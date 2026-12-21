@@ -1,13 +1,15 @@
 import { Buffer } from 'node:buffer';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { type JWK, SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
+import { describe, expect, it, vi } from 'vitest';
 import { jktOfParameter, verifyDpopProof } from '../../src/oauth/dpop';
+import { firstPartyProof } from '../../src/oauth/proof';
 
 const TOKEN_URL = 'https://uts.kiloapps.io/token';
 const NOW = 1_800_000_000;
 
 type ProofOptions = {
-  alg?: 'EdDSA' | 'ES256';
+  alg?: 'EdDSA' | 'ES256' | 'ES384' | 'ES512';
+  jwk?: Partial<JWK>;
   typ?: string;
   htm?: string;
   htu?: string;
@@ -26,7 +28,7 @@ async function proof(options: ProofOptions = {}) {
     htu: options.htu ?? TOKEN_URL,
     iat: options.iat ?? NOW,
   })
-    .setProtectedHeader({ alg, typ: options.typ ?? 'dpop+jwt', jwk })
+    .setProtectedHeader({ alg, typ: options.typ ?? 'dpop+jwt', jwk: { ...jwk, ...options.jwk } })
     .sign(privateKey);
   return { token, thumbprint: await calculateJwkThumbprint(await exportJWK(publicKey), 'sha256') };
 }
@@ -40,7 +42,7 @@ const request = (...values: string[]) => {
 const verify = (input: Request, url = TOKEN_URL) => verifyDpopProof(input, 'POST', url, NOW);
 
 describe('DPoP proof verification', () => {
-  it.each(['EdDSA', 'ES256'] as const)(
+  it.each(['EdDSA', 'ES256', 'ES384'] as const)(
     'accepts a %s proof and returns its key thumbprint, jti and issued time',
     async alg => {
       const jti = crypto.randomUUID();
@@ -53,18 +55,57 @@ describe('DPoP proof verification', () => {
     }
   );
 
+  it.each([
+    ['ES256', 'ES384'],
+    ['ES384', 'ES256'],
+  ] as const)('refuses %s with the public key of %s', async (alg, keyAlg) => {
+    const { publicKey } = await generateKeyPair(keyAlg);
+    const { token } = await proof({ alg, jwk: await exportJWK(publicKey) });
+    expect(await verify(request(token))).toEqual({ status: 'invalid', reason: 'proof header' });
+  });
+
   it('answers missing without a header', async () => {
     expect(await verify(new Request(TOKEN_URL, { method: 'POST' }))).toEqual({ status: 'missing' });
   });
 
-  it('ignores the query of htu and refuses another path or host', async () => {
-    expect((await verify(request((await proof({ htu: `${TOKEN_URL}?a=1` })).token))).status).toBe(
-      'valid'
-    );
+  it('refuses a query or fragment in htu and refuses another path or host', async () => {
+    expect(await verify(request((await proof({ htu: `${TOKEN_URL}?a=1` })).token))).toEqual({
+      status: 'invalid',
+      reason: 'htu',
+    });
+    expect(await verify(request((await proof({ htu: `${TOKEN_URL}#frag` })).token))).toEqual({
+      status: 'invalid',
+      reason: 'htu',
+    });
     const other = await proof({ htu: 'https://uts.kiloapps.io/revoke' });
     expect(await verify(request(other.token))).toEqual({ status: 'invalid', reason: 'htu' });
     const host = await proof({ htu: 'https://evil.example.com/token' });
     expect(await verify(request(host.token))).toEqual({ status: 'invalid', reason: 'htu' });
+  });
+
+  it.each(['https://user@uts.kiloapps.io/token', 'https://user:pass@uts.kiloapps.io/token'])(
+    'refuses userinfo in htu: %s',
+    async htu => {
+      expect(await verify(request((await proof({ htu })).token))).toEqual({
+        status: 'invalid',
+        reason: 'htu',
+      });
+    }
+  );
+
+  it('compares htu after RFC 3986 percent-encoding normalization', async () => {
+    // `%74` is the unreserved `t`, so it names the token endpoint.
+    const unreserved = await proof({ htu: 'https://uts.kiloapps.io/%74oken' });
+    expect((await verify(request(unreserved.token))).status).toBe('valid');
+    // Hex case of a reserved triplet does not matter, but the triplet stays encoded.
+    const target = 'https://uts.kiloapps.io/a%2fb';
+    const upper = await proof({ htu: 'https://uts.kiloapps.io/a%2Fb' });
+    expect((await verify(request(upper.token), target)).status).toBe('valid');
+    const decoded = await proof({ htu: 'https://uts.kiloapps.io/a/b' });
+    expect(await verify(request(decoded.token), target)).toEqual({
+      status: 'invalid',
+      reason: 'htu',
+    });
   });
 
   it.each([
@@ -74,6 +115,11 @@ describe('DPoP proof verification', () => {
     ['a short jti', { jti: 'short' }, 'proof claims'],
     ['another typ', { typ: 'JWT' }, 'proof header'],
     ['a private key in the header', { privateMembers: true }, 'proof header'],
+    ['a private P-384 key', { alg: 'ES384', privateMembers: true }, 'proof header'],
+    ['an ES512 proof with P-521', { alg: 'ES512' }, 'proof header'],
+    ['an unknown curve', { alg: 'ES384', jwk: { crv: 'unknown' } }, 'proof header'],
+    ['a short P-384 x', { alg: 'ES384', jwk: { x: 'A'.repeat(63) } }, 'proof header'],
+    ['a long P-384 y', { alg: 'ES384', jwk: { y: 'A'.repeat(65) } }, 'proof header'],
   ] satisfies [string, ProofOptions, string][])('refuses %s', async (_name, options, reason) => {
     expect(await verify(request((await proof(options)).token))).toEqual({
       status: 'invalid',
@@ -97,6 +143,35 @@ describe('DPoP proof verification', () => {
       .sign(new Uint8Array(32));
     expect(await verify(request(symmetric))).toEqual({ status: 'invalid', reason: 'proof header' });
     expect((await verify(request('x'.repeat(5000)))).status).toBe('invalid');
+  });
+
+  it('logs a refused first-party proof by reason and path without the proof value', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const missing = await firstPartyProof(
+        new Request(TOKEN_URL, { method: 'POST' }),
+        TOKEN_URL,
+        undefined
+      );
+      expect(missing).toBeInstanceOf(Response);
+      const { token } = await proof({
+        htu: 'https://uts.kiloapps.io/revoke',
+        iat: Math.floor(Date.now() / 1000),
+      });
+      const invalid = await firstPartyProof(
+        new Request(TOKEN_URL, { method: 'POST', headers: { DPoP: token } }),
+        TOKEN_URL,
+        undefined
+      );
+      expect(invalid).toBeInstanceOf(Response);
+      expect(warn.mock.calls.map(call => JSON.parse(String(call[0])))).toEqual([
+        { event: 'uts.dpop.refused', reason: 'missing', path: '/token' },
+        { event: 'uts.dpop.refused', reason: 'htu', path: '/token' },
+      ]);
+      expect(warn.mock.calls.flat().join('\n')).not.toContain(token);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('decodes a dpop_jkt parameter of 32 bytes only', () => {

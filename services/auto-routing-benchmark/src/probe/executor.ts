@@ -1,7 +1,6 @@
 import type { ProbeCase } from '../datasets/probe-cases';
 import {
   DECIDER_CLI_TIMEOUT_MS,
-  PROBE_GATEWAY_ENDPOINTS,
   fetchProbeThroughRunner,
   trustedCaseStop,
   type BenchmarkCaseStop,
@@ -11,9 +10,10 @@ import {
   type ProbeGatewayEndpoint,
 } from '../cli-runner';
 import { catalogUsageCostUsd, type CatalogModel } from '../platform-models';
-import { probeFamily } from './family';
+import { probeFamily, type ProbeEndpoint } from './family';
 import { parseProbeStream, type ProbeReply } from './reply';
 import { probeRequestBody, probeTemplate, type ProbeTemplate } from './request';
+import dynamicHeaders from '../../scripts/probe-dynamic-headers.json';
 
 /** The worker cannot build this model's request at all: retrying cannot change that. */
 export class BenchmarkProbeFamilyError extends Error {
@@ -53,17 +53,9 @@ function probeMachineId(): string {
 
 type HeaderSource = 'authorization' | 'apiKey' | 'organization' | 'session' | 'machine';
 
-// Headers whose value is per run. Everything else a template lists is sent verbatim.
-const DYNAMIC_HEADERS: Readonly<Record<string, HeaderSource>> = {
-  authorization: 'authorization',
-  // The Anthropic SDK authenticates with the bare key in `x-api-key`.
-  'x-api-key': 'apiKey',
-  'x-kilocode-organizationid': 'organization',
-  'x-session-id': 'session',
-  'x-session-affinity': 'session',
-  'x-kilocode-taskid': 'session',
-  'x-kilocode-machineid': 'machine',
-};
+// Headers whose value is per run, shared with scripts/probe-gateway.mjs. Everything else a
+// template lists is sent verbatim.
+const DYNAMIC_HEADERS = dynamicHeaders as Readonly<Record<string, HeaderSource>>;
 
 /**
  * The template's headers with this run's values. A `null` token means the transport
@@ -220,9 +212,21 @@ export async function runProbeCaseViaGateway(request: ProbeRunRequest): Promise<
   return runProbe(request, request.kiloToken);
 }
 
+type ProbeTransport = (endpoint: ProbeGatewayEndpoint, init: RequestInit) => Promise<Response>;
+
+const PROBE_ENDPOINT_ROUTES: Record<
+  ProbeEndpoint,
+  { gatewayEndpoint: ProbeGatewayEndpoint; gatewayPath: string }
+> = {
+  chat: { gatewayEndpoint: 'chat/completions', gatewayPath: '/api/gateway/v1/chat/completions' },
+  responses: { gatewayEndpoint: 'responses', gatewayPath: '/api/gateway/v1/responses' },
+  anthropic: { gatewayEndpoint: 'messages', gatewayPath: '/api/gateway/v1/messages' },
+};
+
 async function runProbe(
   request: ProbeRequestFields,
-  kiloToken: string | null
+  kiloToken: string | null,
+  transport?: ProbeTransport
 ): Promise<CliRunResult> {
   const family = probeFamily(request.catalogModel);
   const resolved = probeTemplate(family);
@@ -241,19 +245,15 @@ async function runProbe(
     cutAfterStep: request.benchCase.probe.cutAfterStep,
     today: new Date(startedAt).toDateString(),
   });
-  const path =
-    template.endpoint === 'responses'
-      ? '/api/gateway/v1/responses'
-      : template.endpoint === 'anthropic'
-        ? '/api/gateway/v1/messages'
-        : '/api/gateway/v1/chat/completions';
-  const url = `${request.kiloApiUrl.replace(/\/+$/, '')}${path}`;
+  const route = PROBE_ENDPOINT_ROUTES[template.endpoint];
+  const url = `${request.kiloApiUrl.replace(/\/+$/, '')}${route.gatewayPath}`;
   const fetchImpl = request.fetchImpl ?? fetch;
+  const send: ProbeTransport = transport ?? ((_endpoint, init) => fetchImpl(url, init));
 
   let response: Response;
   const signal = AbortSignal.timeout(PROBE_TIMEOUT_MS);
   try {
-    response = await fetchImpl(url, {
+    response = await send(route.gatewayEndpoint, {
       method: 'POST',
       headers: {
         ...probeHeaders(template, {
@@ -339,19 +339,6 @@ async function runProbe(
 export const PROBE_TIMEOUT_MS = DECIDER_CLI_TIMEOUT_MS;
 const PROBE_TIMEOUT_DIAGNOSTIC = `probe request timed out after ${PROBE_TIMEOUT_MS}ms`;
 
-const GATEWAY_PATHS: Record<ProbeGatewayEndpoint, string> = {
-  'chat/completions': '/api/gateway/v1/chat/completions',
-  responses: '/api/gateway/v1/responses',
-  messages: '/api/gateway/v1/messages',
-};
-
-function probeEndpointForPath(pathname: string): ProbeGatewayEndpoint | null {
-  for (const endpoint of PROBE_GATEWAY_ENDPOINTS) {
-    if (GATEWAY_PATHS[endpoint] === pathname) return endpoint;
-  }
-  return null;
-}
-
 // The runner object cannot be handed an AbortSignal. Its generation controller is reached
 // through `cancelDeciderCase`; this only relays the caller's own timeout so the result is
 // classified the same way it was when the probe fetched the gateway directly.
@@ -403,29 +390,18 @@ export async function runCancellableProbeCase(
   params: CancellableProbeRequest
 ): Promise<CliRunResult> {
   const { instanceName, execution, inference, ...request } = params;
-  return runProbe(
-    {
-      ...request,
-      fetchImpl: async (input, init) => {
-        const url = new URL(
-          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-        );
-        const endpoint = probeEndpointForPath(url.pathname);
-        if (endpoint === null) throw new Error(`probe endpoint not allowed: ${url.pathname}`);
-        const body = init?.body;
-        if (typeof body !== 'string') throw new Error('probe body must be serialized JSON');
-        return abortable(
-          fetchProbeThroughRunner(env, {
-            instanceName,
-            execution,
-            endpoint,
-            inference,
-            body,
-          }),
-          init?.signal
-        );
-      },
-    },
-    null
-  );
+  return runProbe(request, null, (endpoint, init) => {
+    const body = init.body;
+    if (typeof body !== 'string') throw new Error('probe body must be serialized JSON');
+    return abortable(
+      fetchProbeThroughRunner(env, {
+        instanceName,
+        execution,
+        endpoint,
+        inference,
+        body,
+      }),
+      init.signal
+    );
+  });
 }

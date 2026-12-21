@@ -10,6 +10,7 @@ import type {
   WorktreeBranchOperationResult,
 } from '@kilocode/worker-utils/cloud-agent-worktree-operations';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
+import { matchesWorktreeChangesQueryKey } from './worktree-changes';
 
 export type { WorktreeBranchOperationResult };
 
@@ -137,15 +138,8 @@ export function useWorktreeBranchOperations({
       setLastResult(result);
       if (completed(result)) {
         void queryClient.invalidateQueries({
-          predicate: query => {
-            const scope = query.queryKey[3];
-            return (
-              query.queryKey[0] === 'worktree-changes' &&
-              Array.isArray(scope) &&
-              scope[0] === 'worktree' &&
-              scope[1] === target.worktreeId
-            );
-          },
+          predicate: query =>
+            matchesWorktreeChangesQueryKey(query.queryKey, { worktreeId: target.worktreeId }),
         });
         onCompleted?.();
       }

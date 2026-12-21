@@ -72,6 +72,7 @@ describe('Queue Consumer', () => {
           return Response.json({ result: { data: { status: 'running' } } });
         });
         const queueEnv = {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ...env,
           ENVIRONMENT: 'development',
           WEBHOOK_AGENT_URL: 'https://hooks.example.test',

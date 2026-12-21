@@ -2,6 +2,7 @@ import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
+import { invalidatePromoCapCache } from '@kilocode/web-shared/lib/promotionalCredits';
 import {
   recordAdminAction,
   setAdminAuditTarget,
@@ -281,6 +282,7 @@ export const creditCampaignsRouter = createTRPCRouter({
         }
         return { previous: existing, row: updated };
       });
+      invalidatePromoCapCache(row.credit_category);
       await recordAdminAction(ctx, {
         action: 'credit_campaign.update',
         target: null,

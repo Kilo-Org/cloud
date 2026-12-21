@@ -120,31 +120,37 @@ vi.mock('../utils/env-encryption', () => ({
   encryptEnvValue: vi.fn((_key: string, value: string) => `enc:v1:fake_${value}`),
 }));
 
-vi.mock('../utils/encryption', async () => {
-  const actual = await vi.importActual('../utils/encryption');
+vi.mock('../kms-envelope', async () => {
+  const actual = await vi.importActual('../kms-envelope');
   return {
     ...actual,
-    decryptChannelTokens: vi.fn((channels: Record<string, { encryptedData: string }>) => {
-      const result: Record<string, string> = {};
-      if (channels.telegramBotToken) {
-        result.TELEGRAM_BOT_TOKEN = channels.telegramBotToken.encryptedData;
+    decryptChannelTokens: vi.fn(
+      async (_sandboxId: string, channels: Record<string, { encryptedData: string }>) => {
+        const result: Record<string, string> = {};
+        if (channels.telegramBotToken) {
+          result.TELEGRAM_BOT_TOKEN = channels.telegramBotToken.encryptedData;
+        }
+        if (channels.discordBotToken) {
+          result.DISCORD_BOT_TOKEN = channels.discordBotToken.encryptedData;
+        }
+        if (channels.slackBotToken) {
+          result.SLACK_BOT_TOKEN = channels.slackBotToken.encryptedData;
+        }
+        if (channels.slackAppToken) {
+          result.SLACK_APP_TOKEN = channels.slackAppToken.encryptedData;
+        }
+        return result;
       }
-      if (channels.discordBotToken) {
-        result.DISCORD_BOT_TOKEN = channels.discordBotToken.encryptedData;
-      }
-      if (channels.slackBotToken) {
-        result.SLACK_BOT_TOKEN = channels.slackBotToken.encryptedData;
-      }
-      if (channels.slackAppToken) {
-        result.SLACK_APP_TOKEN = channels.slackAppToken.encryptedData;
-      }
-      return result;
-    }),
+    ),
   };
 });
 
 import { KiloClawInstance } from './kiloclaw-instance';
 import { buildChannelConfigPatch } from './kiloclaw-instance/channel-config';
+import { buildKiloClawChannelSecretAad } from '@kilocode/kiloclaw-secret-catalog';
+import { decryptChannelTokens } from '../kms-envelope';
+import { fakeKmsBinding, sealKiloClawTestEnvelope } from '../test-utils';
+import type * as KmsEnvelopeModule from '../kms-envelope';
 import { destroyRetryDelay } from './kiloclaw-instance/log';
 import * as flyClient from '../fly/client';
 import { FlyApiError } from '../fly/client';
@@ -343,7 +349,7 @@ const backgroundWaitUntilPromises: Promise<unknown>[] = [];
 
 function createInstance(
   storage = createFakeStorage(),
-  env = createFakeEnv()
+  env: Record<string, unknown> = createFakeEnv()
 ): {
   instance: KiloClawInstance;
   storage: ReturnType<typeof createFakeStorage>;
@@ -722,8 +728,51 @@ describe('two-phase destroy', () => {
 
     await instance.destroy();
 
+    // No STS binding (local dev, unit tests): the call carries no token.
     expect((env.KILO_CHAT as { destroySandboxData: Mock }).destroySandboxData).toHaveBeenCalledWith(
-      'sandbox-1'
+      'sandbox-1',
+      undefined
+    );
+  });
+
+  it('forwards the minted kilo-chat:sandbox.destroy STS token when STS is bound', async () => {
+    const mintTokens = vi.fn(
+      async (request: { tokens: { audience: string; scope: string }[] }) => ({
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued' as const,
+          audience,
+          scope,
+          token: `fixture-${scope}`,
+          jti: `fixture-${scope}`,
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      })
+    );
+    const destroySandboxData = vi
+      .fn()
+      .mockResolvedValue({ ok: true, conversationsDeleted: 0, failedConversations: [] });
+    const env = {
+      ...createFakeEnv(),
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: { mintTokens },
+      KILO_CHAT: { destroySandboxData },
+    };
+    const { instance, storage } = createInstance(createFakeStorage(), env);
+    await seedRunning(storage);
+
+    (flyClient.destroyMachine as Mock).mockResolvedValue(undefined);
+    (flyClient.deleteVolume as Mock).mockResolvedValue(undefined);
+
+    await instance.destroy();
+
+    expect(mintTokens).toHaveBeenCalledOnce();
+    expect(mintTokens.mock.calls[0][0].tokens).toEqual([
+      expect.objectContaining({ audience: 'kilo-chat', scope: 'kilo-chat:sandbox.destroy' }),
+    ]);
+    expect(destroySandboxData).toHaveBeenCalledWith(
+      'sandbox-1',
+      'fixture-kilo-chat:sandbox.destroy'
     );
   });
 
@@ -3831,6 +3880,11 @@ describe('updateChannels', () => {
 
     await instance.updateChannels({ discordBotToken: discordEnvelope });
 
+    expect(decryptChannelTokens).toHaveBeenLastCalledWith(
+      'sandbox-1',
+      expect.objectContaining({ discordBotToken: discordEnvelope }),
+      expect.anything()
+    );
     const patchCall = fetchMock.mock.calls.find(
       (c: unknown[]) => typeof c[0] === 'string' && c[0].includes('/_kilo/config/patch')
     );
@@ -3885,6 +3939,11 @@ describe('updateChannels', () => {
       discordBotToken: discordEnvelope,
     });
 
+    expect(decryptChannelTokens).toHaveBeenLastCalledWith(
+      'sandbox-1',
+      { discordBotToken: discordEnvelope },
+      expect.anything()
+    );
     const channels = storage._store.get('channels') as Record<string, unknown>;
     expect(channels.telegramBotToken).toBeUndefined();
     expect(channels.discordBotToken).toEqual(discordEnvelope);
@@ -3907,6 +3966,49 @@ describe('updateChannels', () => {
         },
       },
     });
+    expect(storage._store.get('channelsApplyPending')).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it('decrypts a gcp-kms channel token sealed under its sandboxId without the RSA key', async () => {
+    const actual = await vi.importActual<typeof KmsEnvelopeModule>('../kms-envelope');
+    vi.mocked(decryptChannelTokens).mockImplementationOnce(actual.decryptChannelTokens);
+    const { binding, urls } = fakeKmsBinding();
+    const env = {
+      ...createFakeEnv(),
+      FLY_APP_NAME: 'channels-app',
+      AGENT_ENV_VARS_PRIVATE_KEY: '',
+      KMS_GCP: binding,
+    };
+    const kmsEnvelope = await sealKiloClawTestEnvelope(
+      binding,
+      'kms-telegram-token',
+      buildKiloClawChannelSecretAad('sandbox-1', 'telegramBotToken')
+    );
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { instance, storage } = createInstance(undefined, env);
+    await seedRunning(storage, { flyMachineId: 'machine-1', sandboxId: 'sandbox-1' });
+
+    await instance.updateChannels({ telegramBotToken: kmsEnvelope });
+
+    const patchCall = fetchMock.mock.calls.find(
+      (c: unknown[]) => typeof c[0] === 'string' && c[0].includes('/_kilo/config/patch')
+    );
+    expect(patchCall).toBeDefined();
+    const [, init] = patchCall as [unknown, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({
+      channels: {
+        telegram: { botToken: 'kms-telegram-token', enabled: true, dmPolicy: 'pairing' },
+      },
+      plugins: { entries: { telegram: { enabled: true } } },
+    });
+    expect(urls.filter(url => url.endsWith(':decrypt'))).toHaveLength(1);
     expect(storage._store.get('channelsApplyPending')).toBe(false);
     vi.unstubAllGlobals();
   });
@@ -3968,6 +4070,8 @@ describe('updateChannels', () => {
   });
 
   it('keeps channelsApplyPending when live channel patch cannot decrypt stored tokens', async () => {
+    const actual = await vi.importActual<typeof KmsEnvelopeModule>('../kms-envelope');
+    vi.mocked(decryptChannelTokens).mockImplementationOnce(actual.decryptChannelTokens);
     const env = {
       ...createFakeEnv(),
       FLY_APP_NAME: 'channels-app',
@@ -4519,22 +4623,47 @@ describe('updateKiloCodeConfig memory fields', () => {
 });
 
 describe('updateGoogleCredentials', () => {
-  it('persists gmailPushOidcEmail from credentials', async () => {
+  it.each([null, 'new-sandbox'])(
+    'does not store credentials if the sandbox is %s',
+    async sandboxId => {
+      const { instance, storage } = createInstance();
+      if (sandboxId !== null) await seedProvisioned(storage, { sandboxId });
+      const credentials = {
+        gogConfigTarball: {
+          encryptedData: 'enc-data',
+          encryptedDEK: 'enc-dek',
+          algorithm: 'rsa-aes-256-gcm' as const,
+          version: 1 as const,
+        },
+      };
+      await expect(
+        instance.updateGoogleCredentials(credentials, 'previous-sandbox')
+      ).rejects.toThrow('Google credentials target sandbox changed');
+      expect(storage._store.get('googleCredentials')).toBeUndefined();
+      expect(storage._store.get('gmailPushOidcEmail')).toBeUndefined();
+    }
+  );
+
+  it('persists gmailPushOidcEmail when the expected sandbox matches', async () => {
     const { instance, storage } = createInstance();
-    await seedProvisioned(storage);
+    const sandboxId = 'current-sandbox';
+    await seedProvisioned(storage, { sandboxId });
 
     const putSpy = vi.spyOn(storage, 'put');
 
-    await instance.updateGoogleCredentials({
-      gogConfigTarball: {
-        encryptedData: 'enc-data',
-        encryptedDEK: 'enc-dek',
-        algorithm: 'rsa-aes-256-gcm' as const,
-        version: 1 as const,
+    await instance.updateGoogleCredentials(
+      {
+        gogConfigTarball: {
+          encryptedData: 'enc-data',
+          encryptedDEK: 'enc-dek',
+          algorithm: 'rsa-aes-256-gcm' as const,
+          version: 1 as const,
+        },
+        email: 'user@example.com',
+        gmailPushOidcEmail: 'gmail-push@my-project.iam.gserviceaccount.com',
       },
-      email: 'user@example.com',
-      gmailPushOidcEmail: 'gmail-push@my-project.iam.gserviceaccount.com',
-    });
+      sandboxId
+    );
 
     expect(putSpy).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -4563,6 +4692,60 @@ describe('updateGoogleCredentials', () => {
     });
 
     expect(storage._store.get('gmailPushOidcEmail')).toBeNull();
+  });
+
+  it('rejects legacy RSA envelopes in provision, updateGoogleCredentials, and updateSecrets when KMS_GCP is bound', async () => {
+    const { instance, storage } = createInstance(createFakeStorage(), {
+      ...createFakeEnv(),
+      KMS_GCP: { fetch: vi.fn() } as never,
+    });
+    await seedProvisioned(storage, { sandboxId: 'current-sandbox' });
+
+    const legacyEnvelope = {
+      encryptedData: 'enc-data',
+      encryptedDEK: 'enc-dek',
+      algorithm: 'rsa-aes-256-gcm' as const,
+      version: 1 as const,
+    };
+
+    await expect(
+      instance.provision('user-1', { encryptedSecrets: { API_KEY: legacyEnvelope } })
+    ).rejects.toThrow('Legacy RSA envelopes are not supported with KMS_GCP');
+
+    await expect(
+      instance.updateGoogleCredentials({ gogConfigTarball: legacyEnvelope }, 'current-sandbox')
+    ).rejects.toThrow('Legacy RSA envelopes are not supported with KMS_GCP');
+    expect(storage._store.get('googleCredentials')).toBeUndefined();
+
+    await expect(instance.updateSecrets({ telegramBotToken: legacyEnvelope })).rejects.toThrow(
+      'Legacy RSA envelopes are not supported with KMS_GCP'
+    );
+
+    // Existing legacy entry in `channels` must not be copied into `encryptedSecrets` on an unrelated KMS save.
+    storage._store.set('channels', { telegramBotToken: legacyEnvelope });
+    const kmsEnvelope = {
+      scheme: 'gcp-kms-aes-256-gcm' as const,
+      version: 1 as const,
+      kmsKeyVersionName:
+        'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/kiloclaw-env/cryptoKeyVersions/1',
+      wrappedDek: 'd3JhcHBlZA==',
+      iv: 'MTIzNDU2Nzg5MDEy',
+      tag: 'MTIzNDU2Nzg5MDEyMzQ1Ng==',
+      ciphertext: 'Y2lwaGVydGV4dA==',
+    };
+    const { instance: loaded } = createInstance(storage, {
+      ...createFakeEnv(),
+      KMS_GCP: { fetch: vi.fn() } as never,
+    });
+    await expect(loaded.updateSecrets({ discordBotToken: kmsEnvelope })).rejects.toThrow(
+      'Legacy RSA envelopes are not supported with KMS_GCP'
+    );
+    expect(storage._store.get('encryptedSecrets')).toBeUndefined();
+
+    // Removing the legacy entry while adding a KMS entry succeeds cleanly.
+    await expect(
+      loaded.updateSecrets({ telegramBotToken: null, discordBotToken: kmsEnvelope })
+    ).resolves.toEqual({ configured: ['discordBotToken'] });
   });
 
   it('enables gmailNotificationsEnabled when storing Google credentials', async () => {
@@ -11008,7 +11191,7 @@ describe('channel config patch builder', () => {
   };
 
   it('builds telegram, discord, and slack config patches from stored channels', async () => {
-    const patch = await buildChannelConfigPatch(createFakeEnv(), {
+    const patch = await buildChannelConfigPatch(createFakeEnv(), 'sandbox-1', {
       telegramBotToken: { ...fakeEnvelope, encryptedData: 'telegram-token' },
       discordBotToken: { ...fakeEnvelope, encryptedData: 'discord-token' },
       slackBotToken: { ...fakeEnvelope, encryptedData: 'slack-bot-token' },
@@ -11046,19 +11229,22 @@ describe('channel config patch builder', () => {
   it('returns null for empty channels or partial slack state', async () => {
     const env = createFakeEnv();
 
-    await expect(buildChannelConfigPatch(env, null)).resolves.toBeNull();
-    await expect(buildChannelConfigPatch(env, { slackBotToken: fakeEnvelope })).resolves.toBeNull();
+    await expect(buildChannelConfigPatch(env, 'sandbox-1', null)).resolves.toBeNull();
+    await expect(
+      buildChannelConfigPatch(env, 'sandbox-1', { slackBotToken: fakeEnvelope })
+    ).resolves.toBeNull();
   });
 
-  it('throws when stored channels need decrypting but the worker has no private key', async () => {
+  it('throws when stored legacy channels need decrypting but the worker has no private key', async () => {
+    const actual = await vi.importActual<typeof KmsEnvelopeModule>('../kms-envelope');
+    vi.mocked(decryptChannelTokens).mockImplementationOnce(actual.decryptChannelTokens);
     await expect(
       buildChannelConfigPatch(
         { ...createFakeEnv(), AGENT_ENV_VARS_PRIVATE_KEY: undefined },
-        {
-          telegramBotToken: fakeEnvelope,
-        }
+        'sandbox-1',
+        { telegramBotToken: fakeEnvelope }
       )
-    ).rejects.toThrow('AGENT_ENV_VARS_PRIVATE_KEY is required to build live channel config patch');
+    ).rejects.toThrow('AGENT_ENV_VARS_PRIVATE_KEY is required to decrypt legacy RSA envelopes');
   });
 });
 
@@ -11174,6 +11360,11 @@ describe('flushPendingConfigToGateway: alarm retry for pending identity/exec/cha
 
     await instance.alarm();
 
+    expect(decryptChannelTokens).toHaveBeenLastCalledWith(
+      'sandbox-1',
+      expect.objectContaining({ telegramBotToken: expect.anything() }),
+      expect.anything()
+    );
     const patchCall = fetchMock.mock.calls.find(
       (c: unknown[]) => typeof c[0] === 'string' && c[0].includes('/_kilo/config/patch')
     );
@@ -11261,6 +11452,8 @@ describe('flushPendingConfigToGateway: alarm retry for pending identity/exec/cha
       config: { mounts: [{ volume: 'vol-1', path: '/root' }] },
     });
     (flyClient.getVolume as Mock).mockResolvedValue({ id: 'vol-1' });
+    const actual = await vi.importActual<typeof KmsEnvelopeModule>('../kms-envelope');
+    vi.mocked(decryptChannelTokens).mockImplementationOnce(actual.decryptChannelTokens);
 
     await instance.alarm();
 
@@ -11276,24 +11469,51 @@ describe('flushPendingConfigToGateway: alarm retry for pending identity/exec/cha
 });
 
 describe('tryMarkInstanceReady', () => {
-  it('returns shouldNotify: true on first call and persists the flag', async () => {
+  it('returns shouldNotify: true on first call without persisting the flag', async () => {
     const { instance, storage } = createInstance();
     await seedProvisioned(storage, { instanceReadyEmailSent: false });
 
     const result = await instance.tryMarkInstanceReady();
 
     expect(result).toEqual({ shouldNotify: true, userId: 'user-1' });
-    expect(storage._store.get('instanceReadyEmailSent')).toBe(true);
+    expect(storage._store.get('instanceReadyEmailSent')).toBe(false);
   });
 
-  it('returns shouldNotify: false on subsequent calls', async () => {
+  it('persists the flag only after confirmInstanceReadyEmailSent', async () => {
     const { instance, storage } = createInstance();
     await seedProvisioned(storage, { instanceReadyEmailSent: false });
 
     await instance.tryMarkInstanceReady();
-    const result = await instance.tryMarkInstanceReady();
+    await instance.confirmInstanceReadyEmailSent();
 
+    expect(storage._store.get('instanceReadyEmailSent')).toBe(true);
+
+    const result = await instance.tryMarkInstanceReady();
     expect(result).toEqual({ shouldNotify: false, userId: 'user-1' });
+  });
+
+  it('does not duplicate notifications while a claim is in flight', async () => {
+    const { instance, storage } = createInstance();
+    await seedProvisioned(storage, { instanceReadyEmailSent: false });
+
+    const first = await instance.tryMarkInstanceReady();
+    const second = await instance.tryMarkInstanceReady();
+
+    expect(first).toEqual({ shouldNotify: true, userId: 'user-1' });
+    expect(second).toEqual({ shouldNotify: false, userId: 'user-1' });
+  });
+
+  it('allows retry after releasing a failed claim', async () => {
+    const { instance, storage } = createInstance();
+    await seedProvisioned(storage, { instanceReadyEmailSent: false });
+
+    const first = await instance.tryMarkInstanceReady();
+    await instance.releaseInstanceReadyEmailClaim();
+    const second = await instance.tryMarkInstanceReady();
+
+    expect(first).toEqual({ shouldNotify: true, userId: 'user-1' });
+    expect(second).toEqual({ shouldNotify: true, userId: 'user-1' });
+    expect(storage._store.get('instanceReadyEmailSent')).toBe(false);
   });
 
   it('returns shouldNotify: false when flag is already persisted', async () => {
@@ -11319,12 +11539,43 @@ describe('tryMarkInstanceReady', () => {
     expect(result).toEqual({ shouldNotify: false, userId: 'user-1' });
   });
 
+  it('allows a new notification after the in-flight claim expires', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-20T12:00:00.000Z'));
+    const { instance, storage } = createInstance();
+    await seedProvisioned(storage, { instanceReadyEmailSent: false });
+
+    const first = await instance.tryMarkInstanceReady();
+    vi.advanceTimersByTime(60_000);
+    const second = await instance.tryMarkInstanceReady();
+
+    expect(first.shouldNotify).toBe(true);
+    expect(second.shouldNotify).toBe(true);
+  });
+
+  it('does not keep the sent flag in memory when persisting confirmation fails', async () => {
+    const { instance, storage } = createInstance();
+    await seedProvisioned(storage, { instanceReadyEmailSent: false });
+    await instance.tryMarkInstanceReady();
+    const putSpy = vi.spyOn(storage, 'put').mockRejectedValueOnce(new Error('write failed'));
+
+    await expect(instance.confirmInstanceReadyEmailSent()).rejects.toThrow('write failed');
+    putSpy.mockRestore();
+
+    expect(storage._store.get('instanceReadyEmailSent')).toBe(false);
+    expect(await instance.tryMarkInstanceReady()).toEqual({
+      shouldNotify: true,
+      userId: 'user-1',
+    });
+  });
+
   it('allows email for newly provisioned instances with the field explicitly set', async () => {
     const { instance, storage } = createInstance();
     // New instances created after deploy will have the field explicitly in storage.
     await seedProvisioned(storage, { instanceReadyEmailSent: false });
 
     const result = await instance.tryMarkInstanceReady();
+    await instance.confirmInstanceReadyEmailSent();
 
     expect(result).toEqual({ shouldNotify: true, userId: 'user-1' });
     expect(storage._store.get('instanceReadyEmailSent')).toBe(true);

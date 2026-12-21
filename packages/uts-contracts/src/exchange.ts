@@ -1,3 +1,7 @@
+import {
+  STS_UTS_DELEGATION_RENEW,
+  STS_UTS_TOKEN_EXCHANGE,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UtsScopeSchema } from './token';
 
@@ -11,18 +15,21 @@ import { UtsScopeSchema } from './token';
 export const UTS_ACCESS_TOKEN_TYPE_URN = 'urn:ietf:params:oauth:token-type:access_token';
 
 /** The scope of the caller's STS token (audience `uts`); phase 2 owns the workload grant. */
-export const UTS_TOKEN_EXCHANGE_STS_SCOPE = 'uts:token-exchange';
+export const UTS_TOKEN_EXCHANGE_STS_SCOPE = STS_UTS_TOKEN_EXCHANGE.scope;
 
 /** The Kilo MCP broker workload, named by `act.sub` and `req` of its exchanged tokens. */
 export const UTS_TOKEN_EXCHANGE_ACTOR = 'kilo-mcp';
 
 /**
  * The RFC 8693 form parameter naming the one catalog procedure a `kilo-api:mcp.call` exchange is
- * for. The issuer signs only non-guarded targets; no other scope accepts it.
+ * for. The issuer signs only non-guarded targets; on access-token exchanges only
+ * `kilo-api:mcp.call` accepts `target` (one non-guarded catalog procedure; other access-token
+ * scopes reject it). Work-grant exchanges (`UTS_WORK_GRANT_TOKEN_TYPE`) require `target` to name
+ * the grant's exact persisted resource target across work-grant scopes.
  */
 export const UTS_TOKEN_EXCHANGE_TARGET_PARAM = 'target';
 export const UTS_RUNTIME_DELEGATION_ACTOR = 'cloud-agent-next';
-export const UTS_RUNTIME_DELEGATION_STS_SCOPE = 'uts:delegation-renew';
+export const UTS_RUNTIME_DELEGATION_STS_SCOPE = STS_UTS_DELEGATION_RENEW.scope;
 export const UTS_RUNTIME_DELEGATION_PATHS = {
   renew: '/internal/delegations/renew',
   revoke: '/internal/delegations/revoke',

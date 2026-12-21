@@ -163,7 +163,15 @@ export function SupportCard({
             </div>
             {legacyApiKey && (
               <p className="text-muted-foreground text-sm">
-                For compatibility with older Kilo clients.
+                Your legacy API key is a 30-day compatibility JWT for older Kilo clients. For CLI,
+                scripts, third-party tools, and new integrations,{' '}
+                <Link
+                  href="#personal-access-tokens"
+                  className="text-primary font-medium hover:underline"
+                >
+                  create a Personal Access Token
+                </Link>{' '}
+                in the Personal access tokens section.
               </p>
             )}
             <CopyTokenButton kiloToken={kiloToken} />

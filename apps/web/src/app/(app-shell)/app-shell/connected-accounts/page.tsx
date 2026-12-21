@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { requireAppShellUser } from '@/lib/app-shell/session';
 import { readSearchParam } from '@/lib/app-shell/guards';
+import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/config';
 import { LoginMethodsWrapper } from '@/components/profile/LoginMethodsWrapper';
 import { APP_SHELL_PREFIX } from '@/lib/app-shell/shell-paths';
 import { ShellOutcome } from '../components/shell-outcome';
@@ -63,6 +64,7 @@ export default async function AppShellConnectedAccountsPage({ searchParams }: Pa
         primaryEmail={user.google_user_email}
         callbackPath={`${APP_SHELL_PREFIX}/connected-accounts`}
         shell
+        claudeSignInConfigured={Boolean(CLAUDE_SIGN_IN_CLIENT_ID)}
       />
     </>
   );

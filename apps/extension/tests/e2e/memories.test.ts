@@ -23,7 +23,6 @@ const memorySettingsSchema = z.object({ autoApproveMemorySaves: z.boolean() });
 const EMPTY_MEMORIES_MESSAGE =
   'No memories yet. Highlight text on any page, right-click, and choose Add to memory.';
 const FULL_MESSAGE = 'Memory is full. Delete memories to save new ones.';
-const CONFIRMATION_MESSAGE = 'Saved to memory';
 
 const extensionManifestSchema = z.object({
   permissions: z.array(z.string()).optional(),
@@ -306,8 +305,6 @@ test('memories can be saved from a pending draft and listed in settings', async 
 
     await noteField.fill('Ops note');
     await card.getByRole('button', { name: 'Save memory' }).click();
-    await expect(card.getByText(CONFIRMATION_MESSAGE)).toBeVisible();
-    await card.getByRole('button', { name: 'Done' }).click();
     await expect(card).toBeHidden();
 
     const stored = await readExtensionStorage(sidePanel, [AGENT_MEMORIES_KEY, PENDING_DRAFT_KEY]);
@@ -602,7 +599,7 @@ test('memory full state blocks saving, recovers after delete', async () => {
     await expect(card.getByText(FULL_MESSAGE)).toBeHidden();
     await expect(card.getByText(draft.text)).toBeVisible();
     await card.getByRole('button', { name: 'Save memory' }).click();
-    await expect(card.getByText(CONFIRMATION_MESSAGE)).toBeVisible();
+    await expect(card).toBeHidden();
   } finally {
     await context.close();
     await fixture.close();

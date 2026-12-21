@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { parseModelValidationRequest } from './model-validation-request';
+import { modelValidationResponse, type ModelValidationResponse } from './model-validation-contract';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { getGatewayCatalogAuth, resolveGatewayBearer } from './gateway-bearer';
 import { getDirectByokModelsForUser } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
@@ -12,16 +13,8 @@ import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-l
 import { customRouterModelId, isCustomRouterModelId } from '@kilocode/auto-routing-contracts';
 import { listUsableCustomRouters } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { isUnreadableOrganizationError, organizationMemberCatalog } from './organization-catalog';
-import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
-import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
-
-type ValidationResult = { valid: true } | { valid: false; reason: 'unavailable' };
-
-function validationResult(available: boolean) {
-  return NextResponse.json<ValidationResult>(
-    available ? { valid: true } : { valid: false, reason: 'unavailable' }
-  );
-}
+import { tagPersonalByokAvailability } from './personal-catalog';
+import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/catalog-visibility';
 
 /**
  * Answers from the member-effective organization catalog, the same catalog the
@@ -87,15 +80,21 @@ export async function isGatewayModelAvailable(params: {
   if (!Array.isArray(models.data)) {
     throw new Error('Model catalog returned invalid data');
   }
+  // Validation only needs the requested model. Check personal keys and connections only if
+  // the BYOK-only rules would otherwise hide it from the caller's list.
+  const matches = models.data.filter(model => model.id === modelId);
+  if ((await withoutUnservableByokOnlyModels(matches)).length > 0) return true;
+  if (payer && matches.length > 0) {
+    const tagged = await tagPersonalByokAvailability(payer.kiloUserId, matches);
+    if (tagged.some(model => model.hasUserByokAvailable)) return true;
+  }
   const byokModels = payer ? await getDirectByokModelsForUser(payer.kiloUserId) : [];
   const customRouters =
     payer && isCustomRouterModelId(modelId)
       ? await listUsableCustomRouters({ userId: payer.kiloUserId, organizationId: null })
       : [];
   return (
-    appendLocalFakeDeterministicCatalogModels(models.data.concat(byokModels)).some(
-      model => model.id === modelId
-    ) ||
+    appendLocalFakeDeterministicCatalogModels(byokModels).some(model => model.id === modelId) ||
     customRouters.some(router => customRouterModelId(router.ownerType, router.slug) === modelId)
   );
 }
@@ -132,15 +131,12 @@ export async function handleModelValidationRequest(request: NextRequest) {
         ? {
             kiloUserId: auth.user.id,
             organizationId: auth.organizationId ?? null,
-            organizationBot: bearer?.kind === 'uts-org-bot',
+            organizationBot: bearer?.kind === 'uts-org-bot' && bearer.botUserId === undefined,
           }
         : undefined,
     });
-    return validationResult(available);
+    return NextResponse.json<ModelValidationResponse>(modelValidationResponse(available));
   } catch (error) {
-    if (error instanceof OrganizationFeaturesUnavailableError) {
-      return temporarilyUnavailableResponse();
-    }
     captureException(error, {
       tags: { endpoint: 'openrouter/models/validate' },
       extra: {

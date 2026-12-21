@@ -25,7 +25,7 @@ import {
 import { ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
-import { resolveLookupIds } from '@/lib/usage-analytics/lookup-ids';
+import { resolveLookupIds } from '@kilocode/db/lookup-ids';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 import {
   isAutoRoutingUsageCohort,
@@ -34,7 +34,6 @@ import {
 import {
   eligibleUsageHourlyHours,
   HOUR_BUDGET_MS,
-  HOUR_SETTLE_MS,
   MIN_HOUR_START_BUDGET_MS,
   SLICE_MS,
   SLICE_WORK_MEM,
@@ -129,7 +128,7 @@ const SAVINGS_AUTO_MODELS = [
 
 // A confirmed Auto answer with a positive cost billed to the caller, over request source rows
 // `r`. A failed call still counts once it produced output.
-const IS_AUTO_ANSWER = sql`(
+export const IS_AUTO_ANSWER = sql`(
   NOT r.is_classifier
   AND r.routing_outcome = ${ROUTING_OUTCOME_CODES.auto}
   AND r.auto_model_id IN (
@@ -310,7 +309,7 @@ async function setRoutingStatementBudget(tx: Transaction, deadline: number) {
   );
 }
 
-function parseRoutingHour(value: string): number {
+export function parseRoutingHour(value: string): number {
   const ms = Date.parse(value);
   if (
     !UTC_HOUR_PATTERN.test(value) ||
@@ -427,8 +426,10 @@ function isTimedOut(error: unknown): boolean {
   return false;
 }
 
-function settledEnd(now: Date): number {
-  return Math.floor((now.getTime() - HOUR_SETTLE_MS) / HOUR_MS) * HOUR_MS;
+// Routing has its own build and verification schedule. Keep its retry-window
+// allowance independent of how early the general usage rollup can be repaired.
+export function settledRoutingEnd(now: Date): number {
+  return Math.floor(now.getTime() / HOUR_MS) * HOUR_MS - 3 * HOUR_MS;
 }
 
 type RoutingHourInventory = {
@@ -607,19 +608,24 @@ async function buildRoutingHours(
         ? await generalUsageDifference(db, hour, deadline)
         : null;
     if (mismatch) mismatches.push(mismatch);
-    logExceptInTest(
-      JSON.stringify({
-        type: 'routing_usage_rollup_hour',
-        hour,
-        rows,
-        taskCoverage,
-        durationMs,
-        ...(mismatch && {
-          requestCountDifference: mismatch.requestCountDifference,
-          costMicrodollarsDifference: mismatch.costMicrodollarsDifference,
-        }),
-      })
-    );
+    // The hour has committed; a logging failure must not abort the run or skip retry bookkeeping.
+    try {
+      logExceptInTest(
+        JSON.stringify({
+          type: 'routing_usage_rollup_hour',
+          hour,
+          rows,
+          taskCoverage,
+          durationMs,
+          ...(mismatch && {
+            requestCountDifference: mismatch.requestCountDifference,
+            costMicrodollarsDifference: mismatch.costMicrodollarsDifference,
+          }),
+        })
+      );
+    } catch {
+      // Diagnostic only.
+    }
   }
   return { built, failed, overBudget, failedAt, mismatches, attempted };
 }
@@ -636,7 +642,7 @@ export async function buildAutoRoutingUsageHours({
   deadline: number;
   window: { start: string; end: string; retryUnmatched?: boolean };
 }) {
-  const latestEnd = settledEnd(now);
+  const latestEnd = settledRoutingEnd(now);
   const start = parseRoutingHour(window.start);
   const end = parseRoutingHour(window.end);
   if (
@@ -688,7 +694,8 @@ export const RETRY_MAX_DELAY_MS = 24 * HOUR_MS;
 // A failure streak is forgotten this long after its retry fell due without another failure.
 export const RETRY_MEMORY_MS = 24 * HOUR_MS;
 const RETRY_READ_BATCH = 50;
-const MAX_LOGGED_GAPS = 20;
+// The run line lists at most this many coverage gaps and deferred hours; counts give the totals.
+const MAX_LOGGED_ENTRIES = 20;
 
 const retryStateSchema = z.object({
   failures: z.number().int().positive(),
@@ -859,7 +866,7 @@ export async function buildScheduledAutoRoutingUsageHours({
   deadline: number;
 }): Promise<ScheduledRoutingUsageBuild> {
   const runStartedAt = Date.now();
-  const end = settledEnd(now);
+  const end = settledRoutingEnd(now);
   const start = Math.max(
     end - SCHEDULED_HISTORY_HOURS * HOUR_MS,
     Date.parse(AUTO_ROUTING_USAGE_CAPTURE_START)
@@ -920,13 +927,14 @@ export async function buildScheduledAutoRoutingUsageHours({
       pendingHours: summary.pending,
       missingHours: summary.missing.length,
       staleHours: summary.stale.length,
-      coverageGaps: gaps.slice(0, MAX_LOGGED_GAPS),
+      coverageGaps: gaps.slice(0, MAX_LOGGED_ENTRIES),
       coverageGapCount: gaps.length,
       selected,
       built,
       failed,
       overBudget,
-      deferred,
+      deferred: deferred.slice(0, MAX_LOGGED_ENTRIES),
+      deferredCount: deferred.length,
       remainingHours: summary.remaining,
       mismatches,
       hoursWithoutTaskCoverage: summary.withoutTaskCoverage.length,

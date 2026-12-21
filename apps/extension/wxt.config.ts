@@ -41,11 +41,12 @@ export default defineConfig({
         suggested_key: { default: 'Alt+Shift+K' },
       },
     },
+    // Restrict image loads to bundled assets and screenshots while keeping cross-origin GETs out of extension pages.
     // Firefox's MV3 default also carries `upgrade-insecure-requests`, which turns the local agent hub's
     // ws://127.0.0.1 socket into wss:// and the handshake never starts; Chrome's default has no such directive.
-    ...(browser === 'firefox'
-      ? { content_security_policy: { extension_pages: "script-src 'self';" } }
-      : {}),
+    content_security_policy: {
+      extension_pages: "script-src 'self'; object-src 'self'; img-src 'self' data:;",
+    },
     description: 'Side-panel AI chat agent. Use open-weight or frontier models.',
     host_permissions: [
       '<all_urls>',
@@ -108,6 +109,8 @@ export default defineConfig({
       'packages/app-shared/src/**',
       'packages/cloud-agent-sdk/src/**',
       'packages/session-ingest-contracts/src/**',
+      'packages/sts-contracts/src/assertion-keys.ts',
+      'packages/sts-contracts/src/service-names.ts',
       'packages/uts-contracts/src/**',
     ],
     sourcesRoot: '../..',

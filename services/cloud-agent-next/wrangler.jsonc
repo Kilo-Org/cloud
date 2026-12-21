@@ -8,7 +8,7 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
-  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal", "webcrypto_modern_algorithms"],
   "preview_urls": false,
   "upload_source_maps": true,
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
@@ -37,6 +37,17 @@
     },
   },
   "logpush": true,
+  // Keyless GCP Cloud KMS access: Cloudflare exchanges the Worker's OIDC token through the
+  // `cloudflare-workers/kilo-federated` Workload Identity Provider. Decrypt-only IAM.
+  "federated_credentials": [
+    {
+      "binding": "KMS_GCP",
+      "provider": "gcp",
+      "workload_identity_provider": "projects/1000529458754/locations/global/workloadIdentityPools/cloudflare-workers/providers/kilo-federated",
+      "service_account": "kilo-kms-cloud-agent-next@kilocode.iam.gserviceaccount.com",
+      "scopes": ["https://www.googleapis.com/auth/cloudkms"],
+    },
+  ],
   "triggers": {
     "crons": ["17 2 * * *", "*/5 * * * *"],
   },
@@ -81,42 +92,34 @@
     "CONTAINER_BILLING_HEARTBEAT_SECONDS": "300",
     "SANDBOX_V1_ENABLED_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     "SANDBOX_SELECTION_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56,30f1620a-4aad-4456-bf4d-550f335e6f55",
-    "WORKSPACE_SNAPSHOT_IDS": "*",
     "PREVIEW_HOST_SUFFIX": "cloud-agent.kiloapps.ai",
-    "BYOC_VERCEL_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     // A `vars` entry, not an STS secret: `sandboxAllocationUnavailableReason` reads it
     // synchronously (src/sandbox-selection.ts) and a deployment replaces the old secret of the
     // same name in the same version.
-    "BYOC_AWS_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
-    "VERCEL_SANDBOX_RUNTIME": "node24",
-    "VERCEL_SANDBOX_INITIAL_TIMEOUT_MS": "300000",
-    "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
-    "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
-    "USER_BEARER_ACCEPT": "legacy-and-uts",
+    "BYOC_AWS_IDS": "org:*",
+    "AWS_EC2_BYOC_CONFIG": {
+      "approvedHostAmiIds": ["ami-03db87ae65858bf34", "ami-006d0d9635535d4c4"],
+      "release": {
+        "format": 1,
+        "templateVersion": 2,
+        "imageId": "ami-006d0d9635535d4c4",
+        "proxyImageId": "ami-006d0d9635535d4c4",
+        "template": {
+          "bucket": "kilo-byoc-release-481448018896",
+          "key": "templates/ce9b5859204478decd7beea8b2621a931778ee7ccfcc724a56d6bc9f98c397c3/template.ec2.json",
+          "sha256": "ce9b5859204478decd7beea8b2621a931778ee7ccfcc724a56d6bc9f98c397c3",
+        },
+      },
+    },
     // Stay on Worker-signed handles until STS grants the sandbox scopes and UTS serves the grant
     // routes; flipping either here without those deployed breaks every user runtime prepare.
     "RUNTIME_HANDLE_ISSUER": "legacy",
     "SANDBOX_GRANT_ISSUER": "legacy",
-    // Inbound service credential (decision D59) of the tRPC internal guard and both balance
-    // bypasses: production takes only a scoped STS token. The development profile below keeps the
-    // shared secret, and the Hono `/internal/*` routes take only STS in production and have no
-    // selector here. src/internal-route-auth.ts and src/internal-service-auth.ts.
-    "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
     "GITHUB_EGRESS_ORIGIN": "https://ghe.kiloapps.io",
     "GITHUB_EGRESS_ORG_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     // The one STS environment (`env` claim and issuer) service tokens must carry. The `/internal`
     // metadata document answers only while a guard above admits STS.
     "STS_ENVIRONMENT": "production",
-    "CALLBACK_SENDER_AUTH_WEB": "sts",
-    "CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST": "sts",
-    // Code Review independently of the web switch: its receiver admits a dual credential and the
-    // code review orchestrator stamps every target it registers with the private attempt proof
-    // and `?attemptId=` that an STS callback must carry. Targets registered before that proof
-    // rolled out must have drained first. src/callbacks/callback-auth.ts.
-    "CALLBACK_SENDER_AUTH_CODE_REVIEW": "sts",
-    // The two web senders (BYOC lookup, hosted-workspace pull request refresh) are fixed to STS in
-    // production by `webSenderAuth` (src/web-internal-auth.ts), so they have no var here.
-    "CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS": "binding",
   },
   "placement": { "mode": "smart" },
   "ai": { "binding": "AI" },
@@ -162,6 +165,7 @@
       "binding": "GIT_TOKEN_SERVICE",
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
+      "props": { "caller": "cloud-agent-next" },
     },
     {
       "binding": "GIT_COMMIT_SIGNER",
@@ -464,7 +468,6 @@
       ],
       "vars": {
         "ENVIRONMENT": "development",
-        "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
         "STS_ENVIRONMENT": "development",
         "STS_ISSUER": "http://localhost:8825",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",
@@ -474,7 +477,6 @@
         "GITHUB_LITE_APP_SLUG": "",
         "GITHUB_LITE_APP_BOT_USER_ID": "",
         "WORKER_URL": "http://localhost:8794",
-        "SANDBOX_TRANSPORT": "rpc",
         "CLI_TIMEOUT_SECONDS": "900",
         "REAPER_INTERVAL_MS": "300000",
         "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments-dev",
@@ -486,12 +488,7 @@
         // Local QA of the `/v1` Sandbox API. Production keeps both unset.
         "SANDBOX_V1_ENABLED_IDS": "*",
         "SANDBOX_V1_MANAGED_COMPUTE_IDS": "*",
-        "WORKSPACE_SNAPSHOT_IDS": "",
         "CLOUD_WAKEUP_ORG_IDS": "",
-        "BYOC_VERCEL_IDS": "",
-        "VERCEL_SANDBOX_RUNTIME": "node24",
-        "VERCEL_SANDBOX_INITIAL_TIMEOUT_MS": "300000",
-        "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
       },
       "services": [
         {
@@ -511,6 +508,7 @@
           "binding": "GIT_TOKEN_SERVICE",
           "service": "git-token-service-dev",
           "entrypoint": "GitTokenRPCEntrypoint",
+          "props": { "caller": "cloud-agent-next" },
         },
         {
           "binding": "GIT_COMMIT_SIGNER",

@@ -35,6 +35,14 @@ jest.mock('@/lib/account-linking-session', () => ({
   createAccountLinkingSession: jest.fn(),
 }));
 
+// A UTS browser session starts its link on the issuer; the suite stands in for that call and
+// checks what the procedure sends and answers.
+const UTS_LINK_START_URL = 'https://issuer.example.test/signin/oauth/github/start?intent=link';
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
+  startUtsBrowserMethodAdd: jest.fn(),
+}));
+
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-authority-hold'),
   requiresWebAuthorityHold: jest.fn(async () => false),
@@ -112,6 +120,7 @@ import {
 } from '@/routers/test-utils';
 import { createAccountLinkingSession } from '@/lib/account-linking-session';
 import { requiresWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { startUtsBrowserMethodAdd } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { AccountLinkingProviders } from '@/lib/auth/provider-metadata';
 import { linkAccountToExistingUser } from '@/lib/user';
 import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
@@ -129,6 +138,7 @@ import {
 import { authAuditEmailHash } from '@/lib/auth/auth-audit';
 
 const mockCreateLinkingSession = jest.mocked(createAccountLinkingSession);
+const mockStartUtsLink = jest.mocked(startUtsBrowserMethodAdd);
 const mockSendCode = jest.mocked(sendSignInMethodChangeCodeEmail);
 const mockSendRemoved = jest.mocked(sendSignInMethodRemovedEmail);
 const mockSendAdded = jest.mocked(sendNewSignInMethodEmail);
@@ -256,6 +266,12 @@ beforeEach(() => {
   mockCredentialSessionFamily = 'nextauth';
   jest.mocked(requiresWebAuthorityHold).mockResolvedValue(false);
   mockCreateLinkingSession.mockReset();
+  mockStartUtsLink.mockReset();
+  mockStartUtsLink.mockResolvedValue({
+    kind: 'started',
+    linkStartUrl: UTS_LINK_START_URL,
+    expiresAt: Math.floor(Date.now() / 1000) + 120,
+  });
   mockSendCode.mockReset();
   mockSendCode.mockResolvedValue({ sent: true });
   mockSendRemoved.mockReset();
@@ -585,7 +601,8 @@ describe('user.linkAuthProvider', () => {
   it.each([
     { flag: 'on', choice: undefined, expected: 'link' },
     { flag: 'on', choice: 'connect', expected: 'connect' },
-    { flag: 'off', choice: 'connect', expected: undefined },
+    { flag: 'off', choice: undefined, expected: undefined },
+    { flag: 'off', choice: 'connect', expected: 'connect' },
   ] as const)(
     'ChatGPT link start signs only the selected intent ($flag, $choice)',
     async ({ flag, choice, expected }) => {
@@ -925,6 +942,14 @@ describe('user.unlinkAuthProvider', () => {
 });
 
 describe('UTS browser sessions', () => {
+  const testUtsSession = {
+    handle: 'test-uts-handle',
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    generation: '00000000-0000-4000-8000-000000000001',
+    reservationLive: false,
+    sso: null,
+  } as const;
+
   it('forwards the ChatGPT connect intent from a UTS browser session', async () => {
     const user = await insertUser();
     await setSessionCookie(user);
@@ -949,26 +974,165 @@ describe('UTS browser sessions', () => {
     );
   });
 
-  it('links a non-OpenAI provider while UTS serves sign-in', async () => {
+  it('starts a non-OpenAI link on the issuer while UTS serves sign-in', async () => {
     const user = await insertUser();
     await setSessionCookie(user);
     mockCredentialSessionFamily = 'uts';
-    const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
+    const caller = await createSessionCallerForUser(user.id, {
+      browserSessionFamily: 'uts',
+      utsBrowserSession: testUtsSession,
+    });
+
+    const { code, challengeId } = await requestCode(caller, 'link', 'github');
+    await expect(
+      caller.user.linkAuthProvider({ provider: 'github', code, challengeId })
+    ).resolves.toEqual({ success: true, redirectUrl: UTS_LINK_START_URL });
+    expect(mockStartUtsLink).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: 'github', returnPath: '/connected-accounts' })
+    );
+    expect(mockCreateLinkingSession).not.toHaveBeenCalled();
+    // The code is spent: the same code cannot start a second link.
+    await expect(
+      caller.user.linkAuthProvider({ provider: 'github', code, challengeId })
+    ).rejects.toEqual(refusedWith(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.codeInvalid));
+    expect(mockStartUtsLink).toHaveBeenCalledTimes(1);
+  });
+
+  it('names Claude by its UTS provider and returns to the page the card names', async () => {
+    const user = await insertUser();
+    await setSessionCookie(user);
+    mockCredentialSessionFamily = 'uts';
+    const caller = await createSessionCallerForUser(user.id, {
+      browserSessionFamily: 'uts',
+      utsBrowserSession: testUtsSession,
+    });
+
+    const { code, challengeId } = await requestCode(caller, 'link', 'claude');
+    await caller.user.linkAuthProvider({
+      provider: 'claude',
+      code,
+      challengeId,
+      callbackPath: '/app-shell/connected-accounts',
+    });
+    expect(mockStartUtsLink).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'anthropic',
+        returnPath: '/app-shell/connected-accounts',
+      })
+    );
+  });
+
+  it.each(['//evil.example', 'https://evil.example/x', '/api/trpc', '/a/../b', 'relative'])(
+    'refuses the callback path %s before the code is spent',
+    async callbackPath => {
+      const user = await insertUser();
+      await setSessionCookie(user);
+      mockCredentialSessionFamily = 'uts';
+      const caller = await createSessionCallerForUser(user.id, {
+        browserSessionFamily: 'uts',
+        utsBrowserSession: testUtsSession,
+      });
+      const { code, challengeId } = await requestCode(caller, 'link', 'github');
+
+      await expect(
+        caller.user.linkAuthProvider({ provider: 'github', code, challengeId, callbackPath })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(mockStartUtsLink).not.toHaveBeenCalled();
+      await expect(
+        caller.user.linkAuthProvider({ provider: 'github', code, challengeId })
+      ).resolves.toEqual({ success: true, redirectUrl: UTS_LINK_START_URL });
+    }
+  );
+
+  it('asks a UTS session that UTS no longer knows to sign in again', async () => {
+    mockStartUtsLink.mockResolvedValue({ kind: 'invalid_session' });
+    const user = await insertUser();
+    await setSessionCookie(user);
+    mockCredentialSessionFamily = 'uts';
+    const caller = await createSessionCallerForUser(user.id, {
+      browserSessionFamily: 'uts',
+      utsBrowserSession: testUtsSession,
+    });
+
+    const { code, challengeId } = await requestCode(caller, 'link', 'github');
+    await expect(
+      caller.user.linkAuthProvider({ provider: 'github', code, challengeId })
+    ).rejects.toEqual(refusedWith(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.sessionReauthRequired));
+    expect(mockCreateLinkingSession).not.toHaveBeenCalled();
+  });
+
+  it('answers a retryable refusal when UTS cannot start the link', async () => {
+    mockStartUtsLink.mockResolvedValue({ kind: 'retryable', retryAfterSeconds: 2 });
+    const user = await insertUser();
+    await setSessionCookie(user);
+    mockCredentialSessionFamily = 'uts';
+    const caller = await createSessionCallerForUser(user.id, {
+      browserSessionFamily: 'uts',
+      utsBrowserSession: testUtsSession,
+    });
+
+    const { code, challengeId } = await requestCode(caller, 'link', 'github');
+    await expect(
+      caller.user.linkAuthProvider({ provider: 'github', code, challengeId })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(mockCreateLinkingSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps the NextAuth linking session for a NextAuth browser session', async () => {
+    const user = await insertUser();
+    await setSessionCookie(user);
+    const caller = await createSessionCallerForUser(user.id);
 
     const { code, challengeId } = await requestCode(caller, 'link', 'github');
     await expect(
       caller.user.linkAuthProvider({ provider: 'github', code, challengeId })
     ).resolves.toEqual({ success: true });
+    expect(mockStartUtsLink).not.toHaveBeenCalled();
     expect(mockCreateLinkingSession).toHaveBeenCalledWith(
       expect.objectContaining({ existingUserId: user.id, targetProvider: 'github' })
     );
+  });
+
+  it('refuses an unscoped or in-flight UTS session without spending the code', async () => {
+    const user = await insertUser();
+    await setSessionCookie(user);
+    mockCredentialSessionFamily = 'uts';
+    const validCaller = await createSessionCallerForUser(user.id, {
+      browserSessionFamily: 'uts',
+      utsBrowserSession: testUtsSession,
+    });
+    const unscopedCaller = await createSessionCallerForUser(user.id, {
+      browserSessionFamily: 'uts',
+      utsBrowserSession: { ...testUtsSession, generation: null },
+    });
+    const inFlightCaller = await createSessionCallerForUser(user.id, {
+      browserSessionFamily: 'uts',
+      utsBrowserSession: { ...testUtsSession, reservationLive: true },
+    });
+
+    const { code, challengeId } = await requestCode(validCaller, 'link', 'github');
+    await expect(
+      unscopedCaller.user.linkAuthProvider({ provider: 'github', code, challengeId })
+    ).rejects.toEqual(refusedWith(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.sessionReauthRequired));
+    await expect(
+      inFlightCaller.user.linkAuthProvider({ provider: 'github', code, challengeId })
+    ).rejects.toEqual(refusedWith(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.sessionReauthRequired));
+    expect(mockStartUtsLink).not.toHaveBeenCalled();
+
+    // The code was not spent, so a valid session can still use it.
+    await expect(
+      validCaller.user.linkAuthProvider({ provider: 'github', code, challengeId })
+    ).resolves.toEqual({ success: true, redirectUrl: UTS_LINK_START_URL });
   });
 
   it('refuses a non-OpenAI link after the UTS rollback without spending the code', async () => {
     const user = await insertUser();
     await setSessionCookie(user);
     mockCredentialSessionFamily = 'uts';
-    const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
+    const caller = await createSessionCallerForUser(user.id, {
+      browserSessionFamily: 'uts',
+      utsBrowserSession: testUtsSession,
+    });
     const { code, challengeId } = await requestCode(caller, 'link', 'github');
 
     const prior = process.env;
@@ -992,7 +1156,7 @@ describe('UTS browser sessions', () => {
     // deployment serves UTS again.
     await expect(
       caller.user.linkAuthProvider({ provider: 'github', code, challengeId })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toEqual({ success: true, redirectUrl: UTS_LINK_START_URL });
   });
 
   it('refuses a link code for a held account without that provider', async () => {

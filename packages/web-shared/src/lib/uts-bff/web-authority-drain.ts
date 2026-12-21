@@ -82,8 +82,11 @@ export function createWebAuthoritySender({
     ) {
       return { state: 'dead', reason: 'invalid_event' };
     }
+    // The reset payload is the email payload without its optional `move`, so the parsed union no
+    // longer narrows on `move`: an email row reads its move through its own schema.
     const unconfirmedMove =
-      kind === 'email' && 'move' in payload.data && payload.data.move?.kind === 'unconfirmed';
+      kind === 'email' &&
+      webAuthorityPayloads.email.safeParse(payload.data).data?.move?.kind === 'unconfirmed';
     const target = { subject: row.subject };
     const path = unconfirmedMove
       ? UTS_UNCONFIRMED_MAILBOX_PATH
@@ -156,7 +159,10 @@ export function createWebAuthoritySender({
         return { state: 'done' };
       if (
         response.status === 409 &&
-        (kind === 'credential-removal' || kind === 'email') &&
+        (kind === 'credential-removal' ||
+          kind === 'credential-reset' ||
+          kind === 'workos-relink' ||
+          kind === 'email') &&
         answer?.outcome === 'refused' &&
         answer.error === 'credential_recovery_required'
       ) {
@@ -255,7 +261,7 @@ function authorityCandidates(subjects: SQL) {
       q.kind = 'revoke' AND coalesce(q.body->>'reason' IN ('account_deleted', 'access_block'), false) AS urgent,
       q.stream = 'user' AND (
         (q.kind = 'revoke' AND coalesce(q.body->>'reason' IN ('account_recovery', 'account_reset'), false))
-        OR q.kind IN ('credential-removal', 'end-browser-sessions', 'end-device-sessions', 'revoke-api-credentials', 'membership-removed')
+        OR q.kind IN ('credential-removal', 'credential-reset', 'workos-relink', 'end-browser-sessions', 'end-device-sessions', 'revoke-api-credentials', 'membership-removed')
       ) AS security_effect
     ) lane
     WHERE ${subjects} AND q.dead_reason IS NULL

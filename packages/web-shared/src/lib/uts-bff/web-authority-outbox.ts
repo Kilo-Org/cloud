@@ -1,17 +1,25 @@
 import 'server-only';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { waitUntil } from '@vercel/functions';
 import { eq, and, asc, inArray, isNull, ne, or, gt, sql } from 'drizzle-orm';
-import { UTS_MEMBERSHIP_NOTIFY_MAX } from '@kilocode/uts-contracts';
+import {
+  ensurableInternalBotAccount,
+  FixedInternalBotInputSchema,
+  GATEWAY_CI_BOT_ACCOUNT_IDS,
+  UTS_MEMBERSHIP_NOTIFY_MAX,
+} from '@kilocode/uts-contracts';
 import {
   internal_read_proxy_revocations,
   kilocode_users,
   organization_memberships,
   organizations,
+  uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX } from '@kilocode/db/user-soft-delete-reasons';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { utsProviderIdForWebProvider } from '@kilocode/web-shared/lib/auth/constants';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { webAccountCopyEnabled } from './account-import-config';
 import { bumpBrowserSessionReadEpoch } from './browser-session-config';
@@ -21,8 +29,8 @@ import { pushCommittedWebAuthority } from './web-authority-drain';
 import {
   fencedWebAuthorityWriters,
   invalidatesWebAccountCopy,
-  legacyWebAuthorityEnabled,
   webAuthorityEnabled,
+  WebAuthorityHoldUnavailable,
   webAuthorityPayloads,
   type WebAuthorityEvent,
 } from './web-authority-events';
@@ -33,11 +41,23 @@ export type UserAuthorityEvent = WebAuthorityEvent & { invalidates?: boolean };
 type UserAuthorityInput = UserAuthorityEvent & { subject: string };
 
 const copySubject = webCopySubject(sql`u.id`, sql`u.is_bot`);
-// Retired internal bots (`bot-internal-*` carrying the permanent retirement marker) are
-// provisioned directly in UTS rather than mirrored by account copy, so their terminal
-// `revoke` must enter the authority outbox in copy-only mode without creating copy markers
-// or emitting reversible tombstones for active fixed/CI bots.
-const retiredDirectUtsBotSubject = sql`u.is_bot AND starts_with(u.id, 'bot-internal-') AND starts_with(coalesce(u.blocked_reason, ''), ${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX})`;
+// Bots provisioned directly in UTS are never mirrored by account copy, but their lifecycle
+// revokes must still enter the authority outbox without creating copy markers.
+const provisionedInternalBotAccountIds = [
+  ...GATEWAY_CI_BOT_ACCOUNT_IDS,
+  ...FixedInternalBotInputSchema.shape.bot.options.map(
+    bot => ensurableInternalBotAccount(bot).userId
+  ),
+];
+const provisionedInternalBotIds = sql.join(
+  provisionedInternalBotAccountIds.map(id => sql`${id}`),
+  sql`, `
+);
+const provisionedInternalBotSubject = sql`u.is_bot AND u.id IN (${provisionedInternalBotIds})`;
+const directLifecycleRevokeBotSubject = sql`(
+  u.is_bot AND starts_with(u.id, 'bot-internal-')
+    AND starts_with(coalesce(u.blocked_reason, ''), ${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX})
+) OR ${provisionedInternalBotSubject}`;
 
 /**
  * The sender generation shared by the heartbeat renewal, the outbox enqueue and
@@ -71,7 +91,11 @@ const committedEffects = new WeakMap<DrizzleTransaction, string[]>();
  */
 export async function withWebAuthorityWriter<T>(
   work: (tx: DrizzleTransaction) => Promise<T>,
-  { signal, database = db }: { signal?: AbortSignal; database?: typeof db } = {}
+  {
+    signal,
+    database = db,
+    awaitDelivery = false,
+  }: { signal?: AbortSignal; database?: typeof db; awaitDelivery?: boolean } = {}
 ): Promise<T> {
   const fenced = fencedWebAuthorityWriters();
   const copy = webAccountCopyEnabled();
@@ -95,10 +119,30 @@ export async function withWebAuthorityWriter<T>(
       return { kind: 'written' as const, value: await work(tx), operations };
     });
     if (attempt.kind === 'written') {
-      // Invalidate any in-flight same-request auth reuse at the DB commit boundary, before
-      // foreground authority delivery can stall on remote I/O.
+      // Invalidate any in-flight same-request auth reuse at the DB commit boundary.
       bumpBrowserSessionReadEpoch();
-      await pushCommittedWebAuthority(attempt.operations);
+      if (attempt.operations.length > 0) {
+        if (awaitDelivery) {
+          // Callers that immediately follow with a mirror settle (e.g. first-time WorkOS relink)
+          // await the bounded 2s push so queued effects clear before `settleMirror` checks
+          // `pending_authority`, avoiding a spurious 503 retry on first SSO login.
+          await pushCommittedWebAuthority(attempt.operations).catch(error =>
+            console.warn('[uts-web-authority] committed effects delivery failed', error)
+          );
+        } else {
+          // The outbox rows are committed and the cron drain backs delivery, so remote UTS latency
+          // must not stall this request. Keep a rejection handler so background failures never
+          // surface as unhandled rejections.
+          waitUntil(
+            pushCommittedWebAuthority(attempt.operations).catch(error =>
+              console.warn(
+                '[uts-web-authority] background committed effects delivery failed',
+                error
+              )
+            )
+          );
+        }
+      }
       return attempt.value;
     }
     await sleep(attempt.waitMs, undefined, { signal: deadline });
@@ -158,6 +202,34 @@ export function credentialRemovalAuthorityEvent(
   };
 }
 
+export function credentialResetAuthorityEvent(mailbox: string, actor: string): UserAuthorityEvent {
+  return {
+    kind: 'credential-reset',
+    body: { actor, primary_email: getDeliveredEmailAddress(mailbox) },
+  };
+}
+
+export function workosRelinkAuthorityEvent(
+  identity: {
+    providerSubject: string;
+    verifiedEmail: string;
+    workosConnectionId: string | null;
+    deletePasskeys: boolean;
+  },
+  actor: string
+): UserAuthorityEvent {
+  return {
+    kind: 'workos-relink',
+    body: {
+      actor,
+      provider_subject: identity.providerSubject,
+      verified_email: getDeliveredEmailAddress(identity.verifiedEmail),
+      workos_connection_id: identity.workosConnectionId,
+      delete_passkeys: identity.deletePasskeys,
+    },
+  };
+}
+
 export function providerRemovalEvent(
   row: { provider: string; provider_account_id: string },
   actor: string
@@ -177,7 +249,7 @@ export function providerRemovalEvent(
       return credentialRemovalAuthorityEvent(
         {
           kind: 'identity',
-          provider: row.provider === 'claude' ? 'anthropic' : row.provider,
+          provider: utsProviderIdForWebProvider(row.provider),
           provider_subject:
             row.provider === 'email'
               ? getDeliveredEmailAddress(row.provider_account_id)
@@ -280,7 +352,6 @@ export async function advanceUserAuthorityVersion(
   }: { invalidates?: boolean; precomputedSubjectKey?: UtsImportSubject } = {}
 ) {
   if (!webAuthorityEnabled()) return;
-  const legacy = legacyWebAuthorityEnabled();
   if (fencedWebAuthorityWriters()) requireWebAuthorityWriter(tx);
   const copy = webAccountCopyEnabled();
   const updated = await tx.execute<{
@@ -294,7 +365,7 @@ export async function advanceUserAuthorityVersion(
         floor(extract(epoch FROM u.updated_at) * 1000)::bigint) AS version,
         (${copySubject}) AS copy_subject
       FROM ${kilocode_users} u WHERE u.id = ${subject}
-        AND (${legacy || !copy} OR (${copySubject}))
+        AND (${copySubject})
     ), versions AS (
       INSERT INTO ${uts_web_authority_versions} AS v
         (stream, subject, source_version, last_invalidating_version)
@@ -310,7 +381,7 @@ export async function advanceUserAuthorityVersion(
     SELECT subject, source_version::float8 AS source_version, deleted, copy_subject
     FROM versions JOIN source ON source.id = versions.subject
   `);
-  if (updated.rowCount !== 1 && (legacy || (await holdsWebAuthority(tx, subject)))) {
+  if (updated.rowCount !== 1 && (await holdsWebAuthority(tx, subject))) {
     throw new Error('Enrolled authority mutation has no prepared hold');
   }
   if (copy)
@@ -320,6 +391,75 @@ export async function advanceUserAuthorityVersion(
       precomputedSubjectKey === undefined ? undefined : [precomputedSubjectKey]
     );
 }
+/**
+ * The canonical organization id the version row is keyed by: Postgres accepts the hyphenated,
+ * hyphenless, and braced spellings of a UUID in any case, so every spelling must normalize to
+ * the lowercase hyphenated form Postgres stores. A caller holding any other spelling must
+ * advance or read that same row, never a second case-variant row a canonical read cannot fence.
+ */
+export function canonicalOrganizationUuid(organizationId: string): string {
+  const trimmed = organizationId.trim();
+  const unbraced =
+    trimmed.startsWith('{') && trimmed.endsWith('}') ? trimmed.slice(1, -1).trim() : trimmed;
+  const lower = unbraced.toLowerCase();
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(lower)) return lower;
+  if (/^[0-9a-f]{32}$/.test(lower)) {
+    return `${lower.slice(0, 8)}-${lower.slice(8, 12)}-${lower.slice(12, 16)}-${lower.slice(16, 20)}-${lower.slice(20)}`;
+  }
+  throw new Error('advanceOrganizationAuthorityVersion requires a canonical organization UUID');
+}
+
+/**
+ * Advances one organization's authority version in the writer's transaction, under the same
+ * monotonic rule as the user stream: `greatest(now_ms, previous + 1)`. Every write that can move
+ * an organization's SSO policy answer (its claimed domains, its WorkOS binding, or its parent)
+ * calls this in the same transaction, so a versioned live read can fence the policy snapshot it
+ * returns. The organization stream enqueues nothing and marks no account copy, so the advance is
+ * unconditional: the row must exist before any consumer starts enforcing on it.
+ */
+export async function advanceOrganizationAuthorityVersion(
+  tx: DrizzleTransaction,
+  organizationId: string
+): Promise<number> {
+  const subject = canonicalOrganizationUuid(organizationId);
+  const updated = await tx.execute<{ source_version: number }>(sql`
+    INSERT INTO ${uts_web_authority_versions} AS v (stream, subject, source_version)
+    VALUES ('organization', ${subject},
+      floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint)
+    ON CONFLICT (stream, subject) DO UPDATE
+      SET source_version = greatest(v.source_version + 1, excluded.source_version)
+    RETURNING source_version::float8 AS source_version
+  `);
+  return updated.rows[0].source_version;
+}
+
+/**
+ * One subject's stored authority version on one stream, read in the caller's transaction: `0`
+ * when the subject has no row. Unlike {@link readUserAuthorityVersions} this read is not gated
+ * on the authority feed, because a versioned live answer must report the row its own snapshot
+ * holds whether or not the outbox drain is enabled.
+ */
+export async function readAuthoritySourceVersion(
+  tx: DrizzleTransaction,
+  stream: 'user' | 'organization',
+  subject: string
+): Promise<number> {
+  // Organization rows are keyed by the canonical lowercase hyphenated id, the
+  // form Postgres stores. An uppercase, padded, braced, or hyphenless organization
+  // id must read that same row, never miss it and report 0.
+  const canonicalSubject = stream === 'organization' ? canonicalOrganizationUuid(subject) : subject;
+  const [row] = await tx
+    .select({ source_version: uts_web_authority_versions.source_version })
+    .from(uts_web_authority_versions)
+    .where(
+      and(
+        eq(uts_web_authority_versions.stream, stream),
+        eq(uts_web_authority_versions.subject, canonicalSubject)
+      )
+    );
+  return row?.source_version ?? 0;
+}
+
 /**
  * Whether the subject's authority row is enrolled in an operator-held mutation. Such a row belongs
  * to its prepared hold, so an ordinary authority mutation must not advance or enqueue for it.
@@ -338,15 +478,62 @@ export async function holdsWebAuthority(tx: DrizzleTransaction, subject: string)
   return version?.held === true;
 }
 
+async function hasUnresolvedAuthorityIntent(tx: DrizzleTransaction, subject: string) {
+  const [intent] = await tx
+    .select({ subject: uts_web_authority_intents.subject })
+    .from(uts_web_authority_intents)
+    .where(eq(uts_web_authority_intents.subject, subject))
+    .for('update');
+  return intent !== undefined;
+}
+
+async function hasLifecycleAuthorityState(tx: DrizzleTransaction, subject: string) {
+  const result = await tx.execute<{ present: boolean }>(sql`
+    SELECT (
+      EXISTS (
+        SELECT 1 FROM ${uts_web_authority_versions}
+        WHERE stream = 'user' AND subject = ${subject}
+      ) OR EXISTS (
+        SELECT 1 FROM ${uts_web_authority_outbox}
+        WHERE stream = 'user' AND subject = ${subject}
+      )
+    ) AS present
+  `);
+  return result.rows[0]?.present === true;
+}
+
 export async function captureDeletedUserAuthority(
   tx: DrizzleTransaction,
   subject: string,
   actor: string
 ) {
   const event = { kind: 'revoke', subject, body: { actor, reason: 'account_deleted' } } as const;
-  if (!webAuthorityEnabled() && process.env.UTS_WEB_AUTHORITY_SCRUB !== 'on') {
-    await revokeInternalReadProxyOnAuthorityEvents(tx, [event]);
-    return;
+  if (!webAuthorityEnabled()) {
+    const [version] = await tx
+      .select({
+        holdRequired: uts_web_authority_versions.hold_required,
+        deleted: uts_web_authority_versions.deleted,
+      })
+      .from(uts_web_authority_versions)
+      .where(
+        and(
+          eq(uts_web_authority_versions.stream, 'user'),
+          eq(uts_web_authority_versions.subject, subject)
+        )
+      )
+      .for('update');
+    if (version?.holdRequired && !version.deleted) {
+      if (await hasUnresolvedAuthorityIntent(tx, subject)) {
+        throw new WebAuthorityHoldUnavailable('Unresolved Web authority intent blocks deletion');
+      }
+      throw new WebAuthorityHoldUnavailable(
+        'Hold-enrolled authority deletion requires active copy transport'
+      );
+    }
+    if (!(await hasLifecycleAuthorityState(tx, subject))) {
+      await revokeInternalReadProxyOnAuthorityEvents(tx, [event]);
+      return;
+    }
   }
   await enqueue(tx, [event]);
 }
@@ -441,6 +628,8 @@ export async function revokeInternalReadProxyOnAuthorityEvents(
     if (
       ev.kind !== 'revoke' &&
       ev.kind !== 'credential-removal' &&
+      ev.kind !== 'credential-reset' &&
+      ev.kind !== 'workos-relink' &&
       ev.kind !== 'email' &&
       ev.kind !== 'revoke-api-credentials'
     )
@@ -470,7 +659,6 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
   if (input.length === 0) return [];
   await revokeInternalReadProxyOnAuthorityEvents(tx, input);
   const events = input;
-  const legacy = legacyWebAuthorityEnabled();
   if (fencedWebAuthorityWriters()) requireWebAuthorityWriter(tx);
   const copy = webAccountCopyEnabled();
   const rows = events.map(event => ({
@@ -487,7 +675,7 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
     source_version: number;
     deleted: boolean;
     copy_subject: boolean;
-    direct_bot_op: boolean;
+    direct_lifecycle_op: boolean;
   }>(sql`
     WITH input AS (
       SELECT e->>'subject' AS subject, e->>'kind' AS kind, e->'body' AS body,
@@ -498,22 +686,53 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
     ), batch AS (
       SELECT subject, count(*) AS size, bool_or(terminal) AS terminal,
         bool_or(invalidates) AS invalidates,
-        bool_and(kind = 'revoke') AS direct_bot_allowed
+        bool_and(kind = 'revoke') AS lifecycle_revoke_allowed,
+        -- A batch that unblocks reserves one further version for the mirror snapshot the copy
+        -- mark below queues: the snapshot carries versions.source_version, so the explicit
+        -- unblock subject operation always lands strictly before the blocked-to-active
+        -- snapshot it authorizes (unblock.source_version < snapshot.source_version).
+        count(*) + CASE WHEN bool_or(kind = 'unblock') THEN 1 ELSE 0 END AS span
       FROM input GROUP BY subject
     ), mailbox AS (
       SELECT DISTINCT ON (subject) subject, mailbox_unconfirmed FROM input
       WHERE mailbox_unconfirmed IS NOT NULL ORDER BY subject, ordinal DESC
     ), seed AS (
-      SELECT batch.*, mailbox.mailbox_unconfirmed, batch.size + greatest(
+      SELECT batch.*, mailbox.mailbox_unconfirmed, batch.span + greatest(
         floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
         coalesce(floor(extract(epoch FROM u.updated_at) * 1000)::bigint, 0)
       ) AS source_version, (${copySubject}) AS copy_subject,
-        (coalesce(${retiredDirectUtsBotSubject}, false) AND batch.direct_bot_allowed) AS direct_bot_op
+        ((${directLifecycleRevokeBotSubject}) AND batch.lifecycle_revoke_allowed
+          OR batch.terminal AND (
+            EXISTS (
+              SELECT 1 FROM ${uts_web_authority_versions} v
+              WHERE v.stream = 'user' AND v.subject = batch.subject
+            ) OR EXISTS (
+              SELECT 1 FROM ${uts_web_authority_outbox} o
+              WHERE o.stream = 'user' AND o.subject = batch.subject
+            )
+          )) AS direct_lifecycle_op
       FROM batch
       LEFT JOIN mailbox ON mailbox.subject = batch.subject
       LEFT JOIN ${kilocode_users} AS u ON u.id = batch.subject
-      WHERE ${legacy || !copy} OR (${copySubject})
-        OR (coalesce(${retiredDirectUtsBotSubject}, false) AND batch.direct_bot_allowed)
+      WHERE (${copySubject})
+        OR ((${directLifecycleRevokeBotSubject}) AND batch.lifecycle_revoke_allowed
+          OR batch.terminal AND (
+            EXISTS (
+              SELECT 1 FROM ${uts_web_authority_versions} v
+              WHERE v.stream = 'user' AND v.subject = batch.subject
+            ) OR EXISTS (
+              SELECT 1 FROM ${uts_web_authority_outbox} o
+              WHERE o.stream = 'user' AND o.subject = batch.subject
+            )
+          ))
+    ), seed_lookup AS (
+      -- Index seed once by subject so conflict updates are lookups instead of rescanning the
+      -- materialized seed CTE for every conflicting row.
+      SELECT jsonb_object_agg(
+        subject,
+        jsonb_build_object('span', span, 'mailbox_unconfirmed', mailbox_unconfirmed)
+      ) AS entries
+      FROM seed
     ), versions AS (
       INSERT INTO ${uts_web_authority_versions} AS v
         (stream, subject, source_version, deleted, last_invalidating_version, mailbox_unconfirmed)
@@ -523,11 +742,11 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
       FROM seed
       ORDER BY seed.subject
       ON CONFLICT (stream, subject) DO UPDATE SET
-        source_version = greatest(v.source_version + (SELECT size FROM seed WHERE seed.subject = excluded.subject), excluded.source_version),
+        source_version = greatest(v.source_version + (SELECT (entries -> excluded.subject ->> 'span')::bigint FROM seed_lookup), excluded.source_version),
         deleted = excluded.deleted,
-        mailbox_unconfirmed = coalesce((SELECT s.mailbox_unconfirmed FROM seed s WHERE s.subject = excluded.subject), v.mailbox_unconfirmed),
+        mailbox_unconfirmed = coalesce((SELECT (entries -> excluded.subject ->> 'mailbox_unconfirmed')::boolean FROM seed_lookup), v.mailbox_unconfirmed),
         last_invalidating_version = CASE WHEN excluded.last_invalidating_version IS NOT NULL
-          THEN greatest(v.source_version + (SELECT size FROM seed WHERE seed.subject = excluded.subject), excluded.source_version)
+          THEN greatest(v.source_version + (SELECT (entries -> excluded.subject ->> 'span')::bigint FROM seed_lookup), excluded.source_version)
           ELSE v.last_invalidating_version END
       WHERE NOT v.deleted AND NOT v.hold_required
       RETURNING subject, source_version, deleted
@@ -536,7 +755,7 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
     ), operations AS (
       INSERT INTO ${uts_web_authority_outbox} (operation_id, stream, subject, source_version, kind, body)
       SELECT gen_random_uuid(), 'user', ordered.subject,
-        CASE WHEN ordered.terminal THEN versions.source_version ELSE versions.source_version - batch.size + ordered.item END,
+        CASE WHEN ordered.terminal THEN versions.source_version ELSE versions.source_version - batch.span + ordered.item END,
         ordered.kind, ordered.body
       FROM ordered JOIN versions USING (subject) JOIN batch USING (subject)
       WHERE NOT batch.terminal OR ordered.terminal
@@ -544,7 +763,7 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
     )
     SELECT operations.operation_id, operations.kind, versions.subject,
       versions.source_version::float8 AS source_version, versions.deleted,
-      seed.copy_subject, seed.direct_bot_op
+      seed.copy_subject, seed.direct_lifecycle_op
     FROM operations JOIN versions USING (subject) JOIN seed USING (subject)
   `);
   if (copy) {
@@ -552,7 +771,7 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
     await markUtsAccountCopy(tx, [...new Map(copied.map(row => [row.subject, row])).values()]);
     const operations = committedEffects.get(tx);
     for (const row of written.rows) {
-      if (row.copy_subject || row.direct_bot_op) operations?.push(row.operation_id);
+      if (row.copy_subject || row.direct_lifecycle_op) operations?.push(row.operation_id);
     }
   }
   const [held] = await tx

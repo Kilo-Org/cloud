@@ -65,11 +65,25 @@ export function sidebarWorkspaceListInput({
   };
 }
 
-export function sidebarScopeKey(filters: SidebarFilters): string {
+export function sidebarUserQueryKey(
+  baseKey: readonly unknown[],
+  userId?: string | null
+): TRPCQueryKey {
+  if (userId === undefined || userId === null) return baseKey as TRPCQueryKey;
+  if (baseKey.length === 1) return [baseKey[0], { userId }] as unknown as TRPCQueryKey;
+  const options = baseKey[1];
+  if (options && typeof options === 'object' && !Array.isArray(options)) {
+    return [baseKey[0], { ...options, userId }, ...baseKey.slice(2)] as unknown as TRPCQueryKey;
+  }
+  return baseKey as TRPCQueryKey;
+}
+
+export function sidebarScopeKey(filters: SidebarFilters, userId?: string | null): string {
   return JSON.stringify([
     filters.organizationId ?? null,
     filters.createdOnPlatform,
     filters.gitUrl,
+    userId ?? null,
   ]);
 }
 
@@ -82,10 +96,10 @@ export function sidebarQueryScopeKey(queryKey: readonly unknown[]): string | nul
     'organizationId' in input ? (input.organizationId ?? null) : null,
     'createdOnPlatform' in input ? input.createdOnPlatform : undefined,
     'gitUrl' in input ? input.gitUrl : undefined,
+    'userId' in options ? (options.userId ?? null) : null,
   ]);
 }
 
 export function workspaceFoldersQueryKey(baseKey: TRPCQueryKey, userId: string): TRPCQueryKey {
-  const options = { ...baseKey[1], userId };
-  return [baseKey[0], options];
+  return sidebarUserQueryKey(baseKey, userId);
 }

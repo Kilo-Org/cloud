@@ -16,6 +16,9 @@ import {
   USAGE_ENQUEUE_RETRY_TIMEOUT_MS,
   USAGE_ENQUEUE_RETRY_BUDGET_MS,
   USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS,
+  USAGE_ENQUEUE_STS_FIRST_TOKEN_MS,
+  USAGE_ENQUEUE_STS_SINGLE_FIRST_TOKEN_MS,
+  USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS,
 } from './usage-publisher';
 import {
   toUsageRecordWireBody,
@@ -93,7 +96,6 @@ beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
     VERCEL_REGION: undefined,
-    USAGE_PUBLISHER_AUTH: 'legacy',
     USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publisher-secret',
   });
   mockFetch.mockReset();
@@ -135,6 +137,19 @@ function expectUnavailableWarning(
 }
 
 const wirePayload = toUsageRecordWireBody(payload);
+
+describe('production timing policy', () => {
+  test('pins the production confirmation and retry windows', () => {
+    expect(USAGE_ENQUEUE_TIMEOUT_MS).toBe(2_000);
+    expect(USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS).toBe(20_000);
+    expect(USAGE_ENQUEUE_RETRY_TIMEOUT_MS).toBe(5_000);
+    expect(USAGE_ENQUEUE_RETRY_BUDGET_MS).toBe(40_000);
+    expect(USAGE_ENQUEUE_MAX_ATTEMPTS).toBe(4);
+    expect(USAGE_ENQUEUE_STS_FIRST_TOKEN_MS).toBe(2_000);
+    expect(USAGE_ENQUEUE_STS_SINGLE_FIRST_TOKEN_MS).toBe(1_000);
+    expect(USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS).toBe(1_000);
+  });
+});
 
 describe('enqueueUsage', () => {
   test.each([
@@ -282,22 +297,39 @@ describe('enqueueUsage', () => {
     }
   );
 
-  test('bounds a real HTTP request that never responds to two seconds', async () => {
+  test('bounds a real HTTP request that never responds to its timeout', async () => {
     let requests = 0;
-    const server = createServer(() => {
-      requests++;
+    let hang = false;
+    const server = createServer((_request, response) => {
+      if (hang) {
+        requests++;
+        return;
+      }
+      response.writeHead(202);
+      response.end();
     });
     try {
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Missing fixture port');
-      config.USAGE_INGEST_URL = `http://127.0.0.1:${address.port}/usage`;
+      const url = `http://127.0.0.1:${address.port}/usage`;
+      // Complete one request first so the timed request reuses an established connection
+      // instead of racing connection setup under load.
+      const warmup = await nativeFetch(url, { method: 'POST', body: '{}' });
+      expect(warmup.status).toBe(202);
+      await warmup.text();
+      hang = true;
+      config.USAGE_INGEST_URL = url;
       mockFetch.mockImplementation(nativeFetch);
+      const timings = { timeoutMs: 500 };
       const start = performance.now();
-      expect(await enqueueUsage(payload)).toEqual({ kind: 'unavailable', reason: 'timeout' });
+      expect(await enqueueUsage(payload, { timings })).toEqual({
+        kind: 'unavailable',
+        reason: 'timeout',
+      });
       const elapsed = performance.now() - start;
-      expect(elapsed).toBeGreaterThanOrEqual(USAGE_ENQUEUE_TIMEOUT_MS - 100);
-      expect(elapsed).toBeLessThan(USAGE_ENQUEUE_TIMEOUT_MS + 1_000);
+      expect(elapsed).toBeGreaterThanOrEqual(timings.timeoutMs - 10);
+      expect(elapsed).toBeLessThan(timings.timeoutMs + 500);
       expect(requests).toBe(1);
       expect(mockFetch).toHaveBeenCalledTimes(1);
       expectUnavailableWarning('timeout', true);
@@ -324,7 +356,7 @@ describe('enqueueUsage', () => {
 });
 
 describe('enqueueUsage transient retries', () => {
-  test.each([408, 429, 500, 502, 503, 504, 'network'])(
+  test.each([408, 409, 429, 500, 502, 503, 504, 'network'])(
     'recovers from %s with the identical serialized event and fresh timeout',
     async failure => {
       jest.useFakeTimers();
@@ -633,7 +665,14 @@ describe('enqueueUsage transient retries', () => {
         if (!address || typeof address === 'string') throw new Error('Missing fixture port');
         config.USAGE_INGEST_URL = `http://127.0.0.1:${address.port}/usage`;
         mockFetch.mockImplementation(nativeFetch);
-        expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
+        const timings = {
+          firstAttemptTimeoutMs: 300,
+          retryTimeoutMs: 300,
+          retryBudgetMs: 1_500,
+          retryBaseDelayMs: 2,
+          retryMaxDelayMs: 10,
+        };
+        expect(await enqueueUsage(payload, { retryTransientFailures: true, timings })).toEqual({
           kind: 'accepted',
         });
         expect(mockFetch).toHaveBeenCalledTimes(2);
@@ -653,7 +692,7 @@ describe('enqueueUsage transient retries', () => {
         );
       }
     },
-    30_000
+    5_000
   );
 
   test('exhausts four real HTTP timeouts within the bounded attempt/backoff budget', async () => {
@@ -667,8 +706,15 @@ describe('enqueueUsage transient retries', () => {
       if (!address || typeof address === 'string') throw new Error('Missing fixture port');
       config.USAGE_INGEST_URL = `http://127.0.0.1:${address.port}/usage`;
       mockFetch.mockImplementation(nativeFetch);
+      const timings = {
+        firstAttemptTimeoutMs: 300,
+        retryTimeoutMs: 200,
+        retryBudgetMs: 1_200,
+        retryBaseDelayMs: 2,
+        retryMaxDelayMs: 10,
+      };
       const start = performance.now();
-      expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
+      expect(await enqueueUsage(payload, { retryTransientFailures: true, timings })).toEqual({
         kind: 'unavailable',
         reason: 'timeout',
       });
@@ -676,9 +722,9 @@ describe('enqueueUsage transient retries', () => {
       // The first timeout is longer and the last attempt is shortened by the budget, so the
       // four-attempt cap does not promise four full per-attempt windows.
       expect(elapsed).toBeGreaterThanOrEqual(
-        USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS + USAGE_ENQUEUE_RETRY_TIMEOUT_MS * 2
+        timings.firstAttemptTimeoutMs + timings.retryTimeoutMs * 2
       );
-      expect(elapsed).toBeLessThan(USAGE_ENQUEUE_RETRY_BUDGET_MS + 1_000);
+      expect(elapsed).toBeLessThan(timings.retryBudgetMs + 500);
       expect(requests).toBe(USAGE_ENQUEUE_MAX_ATTEMPTS);
       expect(mockFetch).toHaveBeenCalledTimes(USAGE_ENQUEUE_MAX_ATTEMPTS);
       expect(
@@ -697,7 +743,7 @@ describe('enqueueUsage transient retries', () => {
         server.close(error => (error ? reject(error) : resolve()))
       );
     }
-  }, 60_000);
+  }, 10_000);
 });
 
 describe('bounded CF confirmation policy', () => {
@@ -752,38 +798,59 @@ describe('bounded CF confirmation policy', () => {
     }
   }
 
-  test('accepts a 15-second first confirmation within the 20-second window with one fetch', async () => {
+  const confirmationTimings = {
+    firstAttemptTimeoutMs: 500,
+    retryTimeoutMs: 200,
+    retryBudgetMs: 1_500,
+    retryBaseDelayMs: 2,
+    retryMaxDelayMs: 10,
+  };
+
+  test('accepts a delayed first confirmation inside the first-attempt window with one fetch', async () => {
     expect(USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS).toBe(20_000);
     expect(USAGE_ENQUEUE_RETRY_BUDGET_MS).toBe(40_000);
-    await withDelayedServer(15_000, async ({ received, requestAborted }) => {
+    await withDelayedServer(40, async ({ received, requestAborted }) => {
       const start = performance.now();
-      expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
-        kind: 'accepted',
-      });
+      expect(
+        await enqueueUsage(payload, {
+          retryTransientFailures: true,
+          timings: confirmationTimings,
+        })
+      ).toEqual({ kind: 'accepted' });
       const elapsed = performance.now() - start;
-      expect(elapsed).toBeGreaterThanOrEqual(15_000);
-      expect(elapsed).toBeLessThan(USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS);
+      expect(elapsed).toBeGreaterThanOrEqual(40);
+      expect(elapsed).toBeLessThan(confirmationTimings.firstAttemptTimeoutMs);
       expect(received).toEqual([JSON.stringify(wirePayload)]);
       expect(requestAborted).toEqual([false]);
       // The one send is asserted above; `mockFetch` also counts calls made by earlier tests.
       expect(warn).not.toHaveBeenCalled();
     });
-  }, 40_000);
+  }, 5_000);
 
-  test('a first confirmation after the 10 s policy still accepts on the one send', async () => {
-    await withDelayedServer(12_000, async ({ received, requestAborted }) => {
-      expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
-        kind: 'accepted',
-      });
+  test('a later first confirmation still accepts on the one send', async () => {
+    await withDelayedServer(50, async ({ received, requestAborted }) => {
+      expect(
+        await enqueueUsage(payload, {
+          retryTransientFailures: true,
+          timings: confirmationTimings,
+        })
+      ).toEqual({ kind: 'accepted' });
       expect(received).toHaveLength(1);
       expect(requestAborted).toEqual([false]);
       // The one send is asserted above; `mockFetch` also counts calls made by earlier tests.
       expect(warn).not.toHaveBeenCalled();
     });
-  }, 40_000);
+  }, 5_000);
 
-  test('a first send that is lost after its 20 s window recovers only on the retry', async () => {
+  test('a first send that is lost after its first-attempt window recovers only on the retry', async () => {
     jest.spyOn(Math, 'random').mockReturnValue(0);
+    const lostTimings = {
+      firstAttemptTimeoutMs: 300,
+      retryTimeoutMs: 200,
+      retryBudgetMs: 1_500,
+      retryBaseDelayMs: 2,
+      retryMaxDelayMs: 10,
+    };
     const bodies: { body: string; at: number }[] = [];
     const start = performance.now();
     const publisher = createServer((request, response) => {
@@ -793,7 +860,7 @@ describe('bounded CF confirmation policy', () => {
       });
       request.on('end', () => {
         bodies.push({ body, at: performance.now() - start });
-        // The first send is lost: the fixture never answers it, so only the 20 s window ends it.
+        // The first send is lost: the fixture never answers it, so only its window ends it.
         if (bodies.length > 1) {
           response.writeHead(202);
           response.end();
@@ -806,18 +873,21 @@ describe('bounded CF confirmation policy', () => {
       if (!address || typeof address === 'string') throw new Error('Missing fixture port');
       config.USAGE_INGEST_URL = `http://127.0.0.1:${address.port}/usage`;
       mockFetch.mockImplementation(nativeFetch);
-      expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
-        kind: 'accepted',
-      });
+      expect(
+        await enqueueUsage(payload, {
+          retryTransientFailures: true,
+          timings: lostTimings,
+        })
+      ).toEqual({ kind: 'accepted' });
       const elapsed = performance.now() - start;
-      // The old policy retried at 10 s. The lost send now waits for its full 20 s window, so the
-      // recovered second send starts no earlier than that.
+      // The lost send waits for its full first-attempt window, so the recovered second send
+      // starts no earlier than that.
       expect(bodies).toHaveLength(2);
       expect(bodies[0].body).toBe(JSON.stringify(wirePayload));
       expect(bodies[1].body).toBe(JSON.stringify(wirePayload));
-      expect(bodies[1].at).toBeGreaterThanOrEqual(USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS);
-      expect(elapsed).toBeGreaterThanOrEqual(USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS);
-      expect(elapsed).toBeLessThan(USAGE_ENQUEUE_RETRY_BUDGET_MS);
+      expect(bodies[1].at).toBeGreaterThanOrEqual(lostTimings.firstAttemptTimeoutMs);
+      expect(elapsed).toBeGreaterThanOrEqual(lostTimings.firstAttemptTimeoutMs);
+      expect(elapsed).toBeLessThan(lostTimings.retryBudgetMs);
       expect(mockFetch).toHaveBeenCalledTimes(2);
       expect(warn).toHaveBeenCalledTimes(1);
       expect(warn).toHaveBeenCalledWith('usage enqueue retrying', {
@@ -833,9 +903,9 @@ describe('bounded CF confirmation policy', () => {
         publisher.close(error => (error ? reject(error) : resolve()))
       );
     }
-  }, 40_000);
+  }, 5_000);
 
-  test('a first confirmation after eight seconds still accepts with one fetch', async () => {
+  test('a first confirmation inside the first-attempt window still accepts with one fetch', async () => {
     let requests = 0;
     const publisher = createServer((request, response) => {
       requests++;
@@ -845,7 +915,7 @@ describe('bounded CF confirmation policy', () => {
           if (response.destroyed) return;
           response.writeHead(202);
           response.end();
-        }, 8_000);
+        }, 40);
       });
     });
     try {
@@ -855,12 +925,15 @@ describe('bounded CF confirmation policy', () => {
       config.USAGE_INGEST_URL = `http://127.0.0.1:${address.port}/usage`;
       mockFetch.mockImplementation(nativeFetch);
       const start = performance.now();
-      expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
-        kind: 'accepted',
-      });
+      expect(
+        await enqueueUsage(payload, {
+          retryTransientFailures: true,
+          timings: confirmationTimings,
+        })
+      ).toEqual({ kind: 'accepted' });
       const elapsed = performance.now() - start;
-      expect(elapsed).toBeGreaterThanOrEqual(8_000);
-      expect(elapsed).toBeLessThan(USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS);
+      expect(elapsed).toBeGreaterThanOrEqual(40);
+      expect(elapsed).toBeLessThan(confirmationTimings.firstAttemptTimeoutMs);
       expect(requests).toBe(1);
       expect(mockFetch).toHaveBeenCalledTimes(1);
       expect(warn).not.toHaveBeenCalled();
@@ -870,7 +943,7 @@ describe('bounded CF confirmation policy', () => {
         publisher.close(error => (error ? reject(error) : resolve()))
       );
     }
-  }, 30_000);
+  }, 5_000);
 
   test('waits beyond the single-attempt window for the first confirmation', async () => {
     jest.useFakeTimers();

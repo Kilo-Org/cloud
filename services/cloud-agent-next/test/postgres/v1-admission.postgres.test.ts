@@ -5,6 +5,7 @@ import { Hono } from 'hono';
 import type { DeleteHostedWorkspaceSessionParams } from '@kilocode/session-ingest-contracts';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { createDrizzleClient } from '@kilocode/db/client';
+import { formatSandboxV1OperationKey } from '@kilocode/db/operation-ledger';
 import {
   agent_environment_profiles,
   cli_sessions_v2,
@@ -16,14 +17,16 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import type { WorkspaceSpecRecord } from '../../src/control-plane/sandbox/workspace-spec.js';
+import type * as ContainersProviderModule from '../../src/sandbox-control/cloudflare-containers-provider.js';
 import type * as DiagnosticsModule from '../../src/sandbox-control/diagnostics.js';
 import type { HonoContext } from '../../src/hono-context.js';
 import type { Env } from '../../src/types.js';
 import { resolvePlacement } from '../../src/v1/admission.js';
 import type * as Admission from '../../src/v1/admission.js';
 import type { V1Auth } from '../../src/v1/auth.js';
-import { claimIdempotency } from '../../src/v1/idempotency.js';
+import { claimIdempotency, requestHash } from '../../src/v1/idempotency.js';
 import { registerV1Routes } from '../../src/v1/routes.js';
+import { sandboxInfoSchema } from '../../src/v1/schemas.js';
 import { loadChat, publicSandboxId, sandboxIdForWorktree } from '../../src/v1/workspaces.js';
 import type { V1WorkspaceControl, V1WorkspaceSummary } from '../../src/v1/workspace-peer.js';
 import { deleteHostedWorkspaceSessionRows } from '../../../session-ingest/src/services/hosted-workspace-session';
@@ -38,6 +41,11 @@ vi.mock('../../src/v1/admission.js', async importOriginal => {
 });
 
 const diagnostics = vi.hoisted(() => ({ log: vi.fn() }));
+const supportsIsolatedRepository = vi.hoisted(() => vi.fn());
+vi.mock('../../src/sandbox-control/cloudflare-containers-provider.js', async importOriginal => ({
+  ...(await importOriginal<typeof ContainersProviderModule>()),
+  supportsIsolatedReadOnlyRepository: supportsIsolatedRepository,
+}));
 vi.mock('../../src/sandbox-control/diagnostics.js', async importOriginal => ({
   ...(await importOriginal<typeof DiagnosticsModule>()),
   logControlDiagnostic: diagnostics.log,
@@ -53,7 +61,8 @@ if (
 const client = createDrizzleClient({ connectionString, ssl: false });
 const userId = `oauth/test-${randomUUID()}`;
 const orgId = randomUUID();
-const auth = { principal: { userId, orgId: null } } as V1Auth;
+const integrationId = randomUUID();
+let auth = { principal: { userId, orgId: null } } as V1Auth;
 const now = new Date().toISOString();
 const past = new Date(Date.now() - 60_000).toISOString();
 const managed = {
@@ -62,6 +71,39 @@ const managed = {
   allocation: 'cloudflare-containers-standard-3',
 } as const;
 const workspaceId = () => `worktree_${randomUUID()}`;
+
+async function withFactoryGrant(test: (grantId: string) => Promise<void>) {
+  const grantId = randomUUID();
+  const previous = auth;
+  await client.db.insert(organization_memberships).values({
+    organization_id: orgId,
+    kilo_user_id: userId,
+    role: 'member',
+  });
+  auth = {
+    principal: { userId, orgId },
+    credential: 'workflow',
+    factory: {
+      grantId,
+      workspaceId: randomUUID(),
+      workflowId: randomUUID(),
+      activationVersion: randomUUID(),
+      repository: 'o/r',
+    },
+    previewCredential: { kind: 'workflow', exp: 1 },
+    scope: 'cloud-agent-next:sandboxes.v1.use',
+    token: 'fixture',
+    revalidate: async () => true,
+  };
+  try {
+    await test(grantId);
+  } finally {
+    auth = previous;
+    await client.db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, orgId));
+  }
+}
 
 const summaries = new Map<string, V1WorkspaceSummary>();
 const readSummary = vi.fn(
@@ -83,8 +125,8 @@ const exec = vi.fn(async ({ processId }: { processId: string }) => ({
   truncated: false,
   outputGaps: [],
 }));
-const artifacts = new Map<string, string>();
-const putArtifact = vi.fn(async (key: string, value: string) => {
+const artifacts = new Map<string, string | Uint8Array>();
+const putArtifact = vi.fn(async (key: string, value: string | Uint8Array) => {
   artifacts.set(key, value);
 });
 const deleteArtifact = vi.fn(async (key: string) => {
@@ -125,7 +167,24 @@ const prepare = vi.fn(
   }
 );
 
+// The generic lookup also accepts an installation a member owns personally.
 const freshGitCredential = vi.fn(async () => ({ success: true, token: 'fixture-git-value' }));
+// The exact-owner lookup the Sandbox DO also issues with.
+const managedGitAuth = vi.fn<NonNullable<Env['GIT_TOKEN_SERVICE']['getCloudAgentAuthForRepo']>>(
+  async () => ({
+    success: true,
+    githubToken: 'fixture-git-value',
+    installationId: '1',
+    accountLogin: 'acme',
+    appType: 'standard',
+    source: 'installation',
+    ownedByOrganizationId: null,
+    gitAuthor: { name: 'Fixture', email: 'fixture@example.test' },
+  })
+);
+const supportsReadOnlyGitHubSessionCapability = vi.fn<() => Promise<true>>();
+const issueReadOnlyGitHub = vi.fn<Env['GIT_TOKEN_SERVICE']['issueGitHubSessionCapability']>();
+const stopIsolatedRepositoryWorkspace = vi.fn<(key: string) => Promise<'pending' | 'confirmed'>>();
 const writeFile = vi.fn(async (_path: string, bytes: Uint8Array) => ({
   ok: true,
   value: { size: bytes.byteLength },
@@ -155,7 +214,12 @@ const env = {
     registerCloudAgentWorkspace: register,
     deleteHostedWorkspaceSession: deleteHosted,
   },
-  GIT_TOKEN_SERVICE: { getTokenForRepo: freshGitCredential },
+  GIT_TOKEN_SERVICE: {
+    getTokenForRepo: freshGitCredential,
+    getCloudAgentAuthForRepo: managedGitAuth,
+    supportsReadOnlyGitHubSessionCapability,
+    issueGitHubSessionCapability: issueReadOnlyGitHub,
+  },
   SANDBOX_SESSION: {
     idFromName: (id: string) => id,
     get: () => ({
@@ -185,14 +249,21 @@ const env = {
         return true;
       },
       execWorkspaceCommand: exec,
+      stopIsolatedRepositoryWorkspace,
       queueV1ReplayArtifactExpiry: queueArtifact,
       deleteWorkspaceSandbox: deleteSandboxControl,
     }),
   },
   WORKSPACE_ARTIFACTS_BUCKET: {
     put: putArtifact,
-    get: async (key: string) =>
-      artifacts.has(key) ? { text: async () => artifacts.get(key) } : null,
+    get: async (key: string) => {
+      const value = artifacts.get(key);
+      return value === undefined
+        ? null
+        : {
+            text: async () => (typeof value === 'string' ? value : new TextDecoder().decode(value)),
+          };
+    },
     delete: deleteArtifact,
   },
 } as unknown as Env;
@@ -253,11 +324,180 @@ beforeEach(async () => {
   summaries.clear();
   artifacts.clear();
   vi.clearAllMocks();
+  prepare.mockReset();
   readSummary.mockReset();
   wake.mockReset();
   vi.mocked(resolvePlacement).mockResolvedValue(managed);
   defaultBranchAnswer = { status: 200, branch: 'main' };
   branchLookupUrls = [];
+  env.ENVIRONMENT = 'development';
+  env.SANDBOX_V1_ENABLED_IDS = userId;
+});
+
+const isolatedRepository = {
+  repositoryPolicy: 'isolated-read-only',
+  repositories: [{ platform: 'github', fullName: 'O/R', branch: 'main' }],
+};
+
+it.each(['workflow', 'pat'] as const)(
+  'creates an isolated repository sandbox with %s and stops it with a PAT',
+  async credential => {
+    await withFactoryGrant(async grantId => {
+      const pat: V1Auth = {
+        principal: { userId, orgId },
+        credential: 'pat',
+        previewCredential: { kind: 'pat', patId: randomUUID(), exp: 1 },
+        scope: 'cloud-agent-next:sandboxes.v1.use',
+        token: 'fixture',
+        revalidate: async () => true,
+      };
+      if (credential === 'pat') auth = pat;
+      env.SANDBOX_V1_ENABLED_IDS = orgId;
+      supportsIsolatedRepository.mockResolvedValue(true);
+      supportsReadOnlyGitHubSessionCapability.mockResolvedValue(true);
+      const gitAuth = {
+        success: true,
+        installationId: '1',
+        accountLogin: 'o',
+        appType: 'standard',
+        source: 'installation',
+        ownedByOrganizationId: orgId,
+        gitAuthor: { name: 'Fixture', email: 'fixture@example.test' },
+      } as const;
+      issueReadOnlyGitHub.mockResolvedValue({
+        ...gitAuth,
+        capability: 'kgh2.synthetic',
+        readOnly: true,
+        integrationId,
+        repositoryId: 42,
+      });
+
+      const preflight = await http('POST', '/v1/sandboxes/preflight', isolatedRepository);
+      expect(preflight.status).toBe(200);
+      expect(await preflight.json()).toEqual({
+        provider: 'kilo-managed',
+        repositoryPolicy: 'isolated-read-only',
+        organizationId: orgId,
+        repository: 'o/r',
+        model: 'anthropic/claude-sonnet-4.6',
+      });
+      expect(register).not.toHaveBeenCalled();
+      expect(prepare).not.toHaveBeenCalled();
+      expect(await client.db.select().from(operation_ledgers).where(ledgers())).toEqual([]);
+
+      const response = await http('POST', '/v1/sandboxes', isolatedRepository, 'isolated-create');
+      expect(response.status).toBe(201);
+      const sandbox = sandboxInfoSchema.parse(await response.json());
+      expect(sandbox).toMatchObject({
+        provider: 'kilo-managed',
+        repositoryPolicy: 'isolated-read-only',
+        persistence: 'ephemeral',
+      });
+      expect(issueReadOnlyGitHub).toHaveBeenCalledTimes(2);
+      expect(managedGitAuth).not.toHaveBeenCalled();
+      expect(issueReadOnlyGitHub.mock.calls[0]?.[0]).toMatchObject({
+        githubRepo: 'o/r',
+        userId,
+        orgId,
+        readOnly: true,
+        accessPurpose: 'workflow',
+        allowUserAuthorization: false,
+      });
+      expect(register).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kiloUserId: userId,
+          organizationId: orgId,
+          sandboxProvider: 'cloudflare-containers',
+        })
+      );
+      const adopted = adopt.mock.calls[0]?.[1].spec;
+      expect(adopted).toMatchObject({
+        repositoryPolicy: 'isolated-read-only',
+        repositoryAuthority: { integrationId, repositoryId: 42 },
+        payer: { type: 'org', id: orgId },
+      });
+      expect(adopted?.placement).toEqual({ provider: 'kilo-managed' });
+      expect(adopted?.factoryGrantId).toBe(credential === 'workflow' ? grantId : undefined);
+      expect(prepare.mock.calls[0]?.[1]).toMatchObject({
+        spec: { git: { url: 'https://github.com/O/R.git' } },
+      });
+      auth = pat;
+      const path = `/v1/sandboxes/${sandbox.id}/stop`;
+      expect((await http('POST', path)).status).toBe(400);
+      expect(stopIsolatedRepositoryWorkspace).not.toHaveBeenCalled();
+      stopIsolatedRepositoryWorkspace
+        .mockResolvedValueOnce('pending')
+        .mockResolvedValueOnce('confirmed');
+      const pending = await http('POST', path, undefined, 'stop-exact');
+      expect(pending.status).toBe(202);
+      const stopped = await http('POST', path, undefined, 'stop-exact');
+      expect(stopped.status).toBe(200);
+      expect(await stopped.json()).toMatchObject({ status: 'stopped' });
+      expect(stopIsolatedRepositoryWorkspace).toHaveBeenCalledTimes(2);
+      expect(stopIsolatedRepositoryWorkspace.mock.calls[0]).toEqual(
+        stopIsolatedRepositoryWorkspace.mock.calls[1]
+      );
+    });
+  }
+);
+
+it('answers a retryable 503 when a read-only isolated repository lookup is ambiguous', async () => {
+  await withFactoryGrant(async () => {
+    env.SANDBOX_V1_ENABLED_IDS = orgId;
+    supportsIsolatedRepository.mockResolvedValue(true);
+    supportsReadOnlyGitHubSessionCapability.mockResolvedValue(true);
+    issueReadOnlyGitHub.mockResolvedValueOnce({
+      success: false,
+      reason: 'no_installation_found',
+      rejectionProvenance: 'ambiguous_eligible_installations',
+    });
+    const response = await http('POST', '/v1/sandboxes', isolatedRepository, 'isolated-ambiguous');
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: { code: 'repository_policy_unavailable', retryable: true },
+    });
+    expect(register).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+  });
+});
+
+it('refuses missing or unproven controls and incorrect repositories before allocation or reservation', async () => {
+  await withFactoryGrant(async () => {
+    env.SANDBOX_V1_ENABLED_IDS = '*';
+    const launch = (body: unknown = isolatedRepository) =>
+      http('POST', '/v1/sandboxes', body, 'isolated-create');
+    expect((await launch()).status).toBe(403);
+    env.SANDBOX_V1_ENABLED_IDS = orgId;
+    supportsIsolatedRepository.mockResolvedValue(false);
+    expect((await launch()).status).toBe(503);
+    expect(issueReadOnlyGitHub).not.toHaveBeenCalled();
+
+    supportsIsolatedRepository.mockResolvedValue(true);
+    supportsReadOnlyGitHubSessionCapability.mockResolvedValue(true);
+    issueReadOnlyGitHub.mockResolvedValue({
+      success: true,
+      capability: 'kgh2.unattested',
+      installationId: '1',
+      accountLogin: 'o',
+      appType: 'standard',
+      source: 'installation',
+      gitAuthor: { name: 'Fixture', email: 'fixture@example.test' },
+    });
+    expect((await launch()).status).toBe(503);
+    expect((await launch({ ...isolatedRepository, provider: 'aws-ec2' })).status).toBe(400);
+    expect(
+      (
+        await launch({
+          ...isolatedRepository,
+          repositories: [{ platform: 'github', fullName: 'o/other' }],
+        })
+      ).status
+    ).toBe(403);
+    expect(register).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(freshGitCredential).not.toHaveBeenCalled();
+    expect(await client.db.select().from(operation_ledgers).where(ledgers())).toEqual([]);
+  });
 });
 
 afterAll(async () => {
@@ -368,13 +608,69 @@ it('resolves the repository default branch for a create without a branch', async
   // The first chat carries the catalog branch, and the Sandbox DO refuses a chat whose branch
   // differs from the prepared checkout.
   expect(row.git_branch).toBe('trunk');
-  expect(prepare).toHaveBeenCalledExactlyOnceWith(
-    sandboxId,
-    expect.objectContaining({ spec: expect.objectContaining({ branch: 'trunk' }) })
-  );
+  // The token read the default branch only: the Sandbox DO issues the clone's placeholder.
+  expect(prepare).toHaveBeenCalledExactlyOnceWith(sandboxId, {
+    spec: expect.objectContaining({ branch: 'trunk' }),
+    credentials: { sessionId: `workspace_${row.worktree_id.slice('worktree_'.length)}` },
+  });
+  expect(JSON.stringify(prepare.mock.calls[0]?.[1])).not.toContain('fixture-git-value');
   expect(summaries.get(sandboxId)?.workspace?.spec.repositories).toEqual([
     { fullName: 'o/r', branch: 'trunk' },
   ]);
+});
+
+it('refuses an organization repository that only a personal installation covers, before registration', async () => {
+  await client.db
+    .insert(organization_memberships)
+    .values({ organization_id: orgId, kilo_user_id: userId, role: 'member' });
+  auth.principal.orgId = orgId;
+  try {
+    managedGitAuth.mockResolvedValueOnce({
+      success: false,
+      reason: 'no_installation_found',
+      rejectionProvenance: 'managed_lookup_miss',
+    });
+    const response = await http('POST', '/v1/sandboxes', {
+      repositories: [{ platform: 'github', fullName: 'o/r', branch: 'main' }],
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      error: { code: 'repository_not_authorized', retryable: false },
+    });
+    // The Worker asks for the same exact owner the Sandbox DO issues the clone credential for.
+    expect(managedGitAuth).toHaveBeenCalledExactlyOnceWith({
+      githubRepo: 'o/r',
+      userId,
+      orgId,
+      accessPurpose: 'workflow',
+      allowUserAuthorization: false,
+    });
+    expect(freshGitCredential).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+  } finally {
+    auth.principal.orgId = null;
+    await client.db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, orgId));
+  }
+});
+
+it('answers a retryable 503 when more than one GitHub installation is eligible', async () => {
+  managedGitAuth.mockResolvedValueOnce({
+    success: false,
+    reason: 'no_installation_found',
+    rejectionProvenance: 'ambiguous_eligible_installations',
+  });
+  const response = await http('POST', '/v1/sandboxes', {
+    repositories: [{ platform: 'github', fullName: 'o/r' }],
+  });
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({
+    error: { code: 'git_credential_unavailable', retryable: true },
+  });
+  expect(branchLookupUrls).toEqual([]);
+  expect(register).not.toHaveBeenCalled();
 });
 
 it('answers a retryable 503 when the default branch lookup fails', async () => {
@@ -400,6 +696,83 @@ it('refuses a managed container quota failure and lets the same key retry', asyn
   expect((await create()).status).toBe(201);
   expect(register).toHaveBeenCalledOnce();
   expect(adopt).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['quota_exceeded', 403],
+  ['insufficient_credits', 402],
+] as const)('returns %s from managed Factory sandbox creation', async (code, status) => {
+  await withFactoryGrant(async () => {
+    prepare.mockResolvedValueOnce({
+      error: { code, message: 'Synthetic refusal', retryable: false },
+    });
+    const response = await http(
+      'POST',
+      '/v1/sandboxes',
+      {
+        provider: 'kilo-managed',
+        repositories: [{ platform: 'github', fullName: 'o/r', branch: 'main' }],
+      },
+      'factory-create'
+    );
+    expect(response.status).toBe(status);
+    expect(await response.json()).toMatchObject({ error: { code, retryable: false } });
+    expect(adopt.mock.calls[0]?.[1].spec.payer).toEqual({ type: 'org', id: orgId });
+  });
+});
+
+it('refuses Factory BYOC before reservation or provider preparation', async () => {
+  await withFactoryGrant(async () => {
+    const response = await http(
+      'POST',
+      '/v1/sandboxes',
+      {
+        provider: 'aws-ec2',
+        repositories: [{ platform: 'github', fullName: 'o/r', branch: 'main' }],
+      },
+      'factory-byoc'
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: 'compute_not_entitled' } });
+    expect(register).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+  });
+});
+
+it('lets the operator recover the Factory reservation from the ledger after losing the create response', async () => {
+  await withFactoryGrant(async grantId => {
+    const body = {
+      provider: 'kilo-managed',
+      repositories: [{ platform: 'github', fullName: 'o/r', branch: 'main' }],
+    };
+    const key = 'lost-factory-create';
+    const response = await http('POST', '/v1/sandboxes', body, key);
+    expect(response.status).toBe(201);
+    await response.body?.cancel();
+
+    const operationKey = formatSandboxV1OperationKey({
+      orgId,
+      parentId: grantId,
+      operation: 'sandboxes.create',
+      idempotencyKey: key,
+    });
+    const [ledger] = await client.db
+      .select({
+        org: operation_ledgers.organization_id,
+        resourceId: operation_ledgers.canonical_result,
+      })
+      .from(operation_ledgers)
+      .where(and(ledgers(), eq(operation_ledgers.operation_key, operationKey)));
+    expect(ledger).toMatchObject({
+      org: orgId,
+      resourceId: { resourceId: expect.any(String), requestSha256: await requestHash(body) },
+    });
+    const [registration] = register.mock.calls[0] ?? [];
+    const resourceId = ledger?.resourceId?.resourceId;
+    if (typeof resourceId !== 'string') throw new Error('Missing reserved resource ID');
+    expect(registration?.worktreeId).toBe(`worktree_${resourceId}`);
+    expect(register).toHaveBeenCalledOnce();
+  });
 });
 
 it('replays a large buffered HTTP exec from R2 without launching a second process', async () => {
@@ -763,7 +1136,7 @@ it('reads live effective organization membership and refuses a soft-deleted orga
 });
 
 it.each(['start', 'file'] as const)(
-  'reacquires the persisted repository credential on %s wake',
+  'wakes a repository workspace on %s without a Worker Git token',
   async route => {
     const created = await http('POST', '/v1/sandboxes', {
       repositories: [{ platform: 'github', fullName: 'o/r' }],
@@ -775,15 +1148,8 @@ it.each(['start', 'file'] as const)(
     if (!summary?.workspace) throw new Error('Missing workspace fixture');
     summary.status = 'sleeping';
     summary.workspace.desiredState = 'stopped';
-    freshGitCredential.mockClear();
-    wake.mockImplementation(async (id, input) => {
-      if (input.credentials?.git?.token !== 'fixture-git-value') {
-        return {
-          generation: '',
-          preparing: false,
-          error: { code: 'credential_expired', message: 'Credential expired', retryable: true },
-        };
-      }
+    managedGitAuth.mockClear();
+    wake.mockImplementation(async id => {
       await prepare(id);
       return { generation: randomUUID(), preparing: true };
     });
@@ -796,14 +1162,10 @@ it.each(['start', 'file'] as const)(
             prefer: 'wait=1',
           });
     expect(response.status).toBe(route === 'start' ? 202 : 200);
-    expect(freshGitCredential).toHaveBeenCalledExactlyOnceWith({ githubRepo: 'o/r', userId });
-    expect(wake).toHaveBeenNthCalledWith(1, sandboxId, {});
-    expect(wake).toHaveBeenNthCalledWith(2, sandboxId, {
-      credentials: {
-        sessionId: `workspace_${id}`,
-        git: { token: 'fixture-git-value', platform: 'github' },
-      },
-    });
+    // The Sandbox DO issues the clone credential itself, so the wake reads no token.
+    expect(managedGitAuth).not.toHaveBeenCalled();
+    expect(freshGitCredential).not.toHaveBeenCalled();
+    expect(wake).toHaveBeenCalledExactlyOnceWith(sandboxId, {});
     expect(summary.workspace.desiredState).toBe('ready');
     if (route === 'file') expect(await response.json()).toEqual({ path: 'file.txt', bytes: 7 });
   }

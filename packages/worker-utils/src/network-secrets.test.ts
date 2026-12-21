@@ -4,6 +4,7 @@ import {
   networkSecretPolicySchema,
   networkSecretsSchema,
   assertNetworkSecretDestinations,
+  isNetworkSecretAllowedTarget,
 } from './network-secrets';
 
 const excludedUrls = ['https://gitlab.example.com/team/repo.git'];
@@ -76,5 +77,28 @@ describe('network secret destinations', () => {
     expect(() =>
       assertNetworkSecretDestinations(snapshotFor(['api.example.com']), excludedUrls)
     ).not.toThrow();
+  });
+});
+
+describe('network secret allowed targets', () => {
+  it('accepts an HTTPS target on an allowed host', () => {
+    expect(
+      isNetworkSecretAllowedTarget(new URL('https://api.example.com/path'), ['api.example.com'])
+    ).toBe(true);
+  });
+  it.each([
+    ['http://api.example.com', ['api.example.com']],
+    ['https://api.example.com:8443', ['api.example.com']],
+    ['https://other.example.com', ['api.example.com']],
+  ])('rejects %s', (value, allowedHosts) => {
+    expect(isNetworkSecretAllowedTarget(new URL(value), allowedHosts)).toBe(false);
+  });
+  it('rejects targets with username or password', () => {
+    const withUsername = new URL('https://api.example.com');
+    withUsername.username = 'user';
+    expect(isNetworkSecretAllowedTarget(withUsername, ['api.example.com'])).toBe(false);
+    const withPassword = new URL('https://api.example.com');
+    withPassword.password = 'pass';
+    expect(isNetworkSecretAllowedTarget(withPassword, ['api.example.com'])).toBe(false);
   });
 });

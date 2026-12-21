@@ -1,12 +1,14 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
-import { device_sessions, kilocode_users } from '@kilocode/db/schema';
+import { device_sessions, kilocode_users, organizations } from '@kilocode/db/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { developmentScopeEntry } from '@kilocode/uts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
+  decodeSessionTranscriptClaims,
   RUNTIME_PROXY_ORIGIN_HEADER,
+  SESSION_TRANSCRIPT_CLAIMS_HEADER,
   SESSION_TRANSCRIPT_TOKEN_AUDIENCE,
   SESSION_TRANSCRIPT_TOKEN_ISSUER,
   SESSION_TRANSCRIPT_TOKEN_SCHEME,
@@ -18,14 +20,19 @@ import {
   verifyKiloTokenForPolicy,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { organizationAccessQuery } from '@kilocode/worker-utils/organization-membership';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import {
+  admitsInteractiveOrganizationCredentialFromRow,
+  organizationSsoDomainsSql,
+} from '@kilocode/worker-utils/organization-sso';
 import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { decodeJwt, jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
 import {
   createUtsUserGate,
   RESOURCE_METADATA_PATH,
+  stsFeedAuthFromEnv,
   userBearerFamily,
   type UserBearerEnv,
   type UtsFeedBinding,
@@ -43,6 +50,7 @@ import { rateLimit } from './rate-limit';
 import { jsonResponse, requestMetrics, timed } from './metrics';
 import { clientGeoHashKey, readSessionSyncSecret, type SessionSyncSecretsEnv } from './secrets';
 import { exchangeCloudAgentUpload, type CloudAgentUploadEnv } from './cloud-agent-upload';
+import { internalReceiver, SESSION_TRANSCRIPT_ROUTE } from './internal-receiver';
 import {
   localSessionSyncPolicyQuery,
   readLocalSessionSyncPolicy,
@@ -64,6 +72,9 @@ export type AuthEnv = CloudAgentUploadEnv &
     UTS_FEED?: UtsFeedBinding;
     /** The UTS mint Worker's `TicketRedeemer` entrypoint, which consumes one-use live tickets. */
     UTS_TICKETS?: UtsTicketRedeemerBinding;
+    /** The STS receiver settings `src/internal.ts` reads; the transcript STS arm reads them too. */
+    STS_ENVIRONMENT?: string;
+    STS_RESOURCE_ORIGIN?: string;
   };
 
 /**
@@ -96,6 +107,7 @@ const GRANT_AUDIENCE = 'session-sync';
 const GRANT_TTL_SECONDS = 300;
 const MIN_GRANT_SECRET_BYTES = 32;
 const MAX_EXCHANGE_BODY_BYTES = 1024;
+const MAX_EXCHANGE_ORIGIN_PROOF_LENGTH = 128;
 /** Only issue-time checks tolerate skew; expiration remains a hard deadline. */
 export const AUTH_CLOCK_SKEW_SECONDS = 5;
 
@@ -352,6 +364,8 @@ type AccountCheckResult =
   | { denied: Response }
   | { denied?: undefined; localSessionSync?: GrantLocalSessionSync };
 
+const parentOrganizations = alias(organizations, 'worker_sso_policy_parent_organizations');
+
 async function checkAccount(
   db: WorkerDb,
   credential: AccountCredential,
@@ -364,6 +378,9 @@ async function checkAccount(
       ? undefined
       : z.uuid().safeParse(credential.deviceSessionID);
   const readPolicy = readLocalSyncPolicy && organizationID !== undefined;
+  // Organization ids may arrive in either UUID case; the join and policy lookup are canonical.
+  const ssoOrganizationID =
+    credential.kind === 'uts' && credential.interactive ? organizationID?.toLowerCase() : undefined;
   const [user] = await db
     .select({
       pepper: kilocode_users.api_token_pepper,
@@ -397,8 +414,34 @@ async function checkAccount(
           string | null
         >`(${localSessionSyncPolicyQuery(db, organizationID)})`,
       }),
+      ...(ssoOrganizationID !== undefined && {
+        ssoOrganization: {
+          id: organizations.id,
+          deletedAt: organizations.deleted_at,
+          domains: organizationSsoDomainsSql(organizations.id),
+          parentOrganizationId: organizations.parent_organization_id,
+          parentId: parentOrganizations.id,
+          parentDeletedAt: parentOrganizations.deleted_at,
+          parentDomains: organizationSsoDomainsSql(parentOrganizations.id),
+          parentParentOrganizationId: parentOrganizations.parent_organization_id,
+          workosOrganizationId: organizations.external_org_id,
+          parentWorkosOrganizationId: parentOrganizations.external_org_id,
+        },
+      }),
     })
     .from(kilocode_users)
+    .leftJoin(
+      organizations,
+      ssoOrganizationID === undefined
+        ? sql<boolean>`false`
+        : eq(organizations.id, ssoOrganizationID)
+    )
+    .leftJoin(
+      parentOrganizations,
+      ssoOrganizationID === undefined
+        ? sql<boolean>`false`
+        : eq(organizations.parent_organization_id, parentOrganizations.id)
+    )
     .where(eq(kilocode_users.id, credential.userID))
     .limit(1);
   if (!user || (credential.kind === 'legacy' && user.pepper !== credential.pepper)) {
@@ -425,23 +468,39 @@ async function checkAccount(
 
   // An interactive user token acting for an organization answers to that organization's live SSO
   // policy. A workload or delegated token keeps its grant-based admission.
-  if (
-    credential.kind === 'uts' &&
-    organizationID !== undefined &&
-    credential.interactive &&
-    !(await admitsInteractiveOrganizationCredential(db, {
-      organizationId: organizationID,
-      amr: credential.amr,
-      ...(credential.tokenOrganizationId !== undefined && {
-        tokenOrganizationId: credential.tokenOrganizationId,
-      }),
-      ...(credential.ssoOrganizationId !== undefined && {
-        ssoOrganizationId: credential.ssoOrganizationId,
-      }),
-    }))
-  ) {
-    if (denial !== undefined) denial.code = 'sso_required';
-    return { denied: failure(403, 'sso_required', 'Single sign-on is required') };
+  const ssoOrganization = user.ssoOrganization;
+  if (ssoOrganizationID !== undefined && credential.kind === 'uts') {
+    // An unmatched left join can surface as a missing join or all-null columns; either way the
+    // organization row was not loaded and the policy refuses the credential.
+    const admitted =
+      ssoOrganization != null &&
+      ssoOrganization.id != null &&
+      (await admitsInteractiveOrganizationCredentialFromRow(db, {
+        organizationId: ssoOrganizationID,
+        organization: {
+          id: ssoOrganization.id,
+          deletedAt: ssoOrganization.deletedAt ?? null,
+          domains: ssoOrganization.domains ?? [],
+          parentOrganizationId: ssoOrganization.parentOrganizationId ?? null,
+          parentId: ssoOrganization.parentId ?? null,
+          parentDeletedAt: ssoOrganization.parentDeletedAt ?? null,
+          parentDomains: ssoOrganization.parentDomains ?? [],
+          parentParentOrganizationId: ssoOrganization.parentParentOrganizationId ?? null,
+          workosOrganizationId: ssoOrganization.workosOrganizationId ?? null,
+          parentWorkosOrganizationId: ssoOrganization.parentWorkosOrganizationId ?? null,
+        },
+        amr: credential.amr,
+        ...(credential.tokenOrganizationId !== undefined && {
+          tokenOrganizationId: credential.tokenOrganizationId,
+        }),
+        ...(credential.ssoOrganizationId !== undefined && {
+          ssoOrganizationId: credential.ssoOrganizationId,
+        }),
+      }));
+    if (!admitted) {
+      if (denial !== undefined) denial.code = 'sso_required';
+      return { denied: failure(403, 'sso_required', 'Single sign-on is required') };
+    }
   }
   return readPolicy
     ? { localSessionSync: normalizeLocalSessionSyncPolicy(user.localSessionSyncPolicy) }
@@ -532,6 +591,21 @@ export async function exchange(
   return response;
 }
 
+/**
+ * Keys the exchange IP limiter. External requests always use their client IP. Hosted Cloud Agent
+ * sandboxes reach this Worker through a service binding without `CF-Connecting-IP`, carrying a
+ * per-sandbox origin proof instead; each gets its own bucket while every bucket stays bounded.
+ */
+function exchangeRateLimitKey(request: Request): string {
+  const clientIP = request.headers.get('CF-Connecting-IP');
+  if (clientIP) return clientIP;
+  const originProof = request.headers.get(RUNTIME_PROXY_ORIGIN_HEADER);
+  if (originProof && originProof.length <= MAX_EXCHANGE_ORIGIN_PROOF_LENGTH) {
+    return `cloud-agent:${originProof}`;
+  }
+  return 'local';
+}
+
 async function exchangeRequest(
   request: Request,
   env: AuthEnv,
@@ -547,12 +621,13 @@ async function exchangeRequest(
     console.error('Session sync auth configuration error', { missing: 'ENVIRONMENT' });
     return failure(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   }
-  const ipDenied = await rateLimit(
-    env.EXCHANGE_IP_LIMITER,
-    request.headers.get('CF-Connecting-IP') ?? 'local'
-  );
+  const ipDenied = await rateLimit(env.EXCHANGE_IP_LIMITER, exchangeRateLimitKey(request));
   if (ipDenied) return ipDenied;
-  const bearerEnv: UserBearerEnv = { environment, feed: env.UTS_FEED };
+  const bearerEnv: UserBearerEnv = {
+    environment,
+    feed: env.UTS_FEED,
+    feedAuth: stsFeedAuthFromEnv(env, environment, 'session-sync'),
+  };
   const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
   const token = extractBearerToken(request.headers.get('Authorization'));
   if (!token) return missingCredential(bearerEnv, gate, waitUntil);
@@ -771,7 +846,11 @@ export async function verifyUtsCredential(
     console.error('Session sync auth configuration error', { missing: 'ENVIRONMENT' });
     return failure(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   }
-  const bearerEnv: UserBearerEnv = { environment, feed: env.UTS_FEED };
+  const bearerEnv: UserBearerEnv = {
+    environment,
+    feed: env.UTS_FEED,
+    feedAuth: stsFeedAuthFromEnv(env, environment, 'session-sync'),
+  };
   const waitUntil = (promise: Promise<unknown>) => void ctx?.waitUntil(promise);
   const { route, org } = utsRouteOf(token);
   try {
@@ -880,6 +959,55 @@ const transcriptClaims = z.object({
   exp: numericDate,
 });
 
+/**
+ * The principal one verified transcript claims payload names, after every bound the legacy
+ * credential carries: the path session, this deployment's environment, the token TTL and a
+ * not-yet-issued `iat`. `expiresChecked` is the legacy arm, whose `jwtVerify` already refused an
+ * expired or over-aged token; the STS arm carries unsigned claims, so it repeats the expiry
+ * bound here (inside the same clock-skew grace `jwtVerify` applies).
+ */
+function transcriptPrincipal(
+  payload: unknown,
+  env: AuthEnv,
+  pathSession: string,
+  expiresChecked: boolean
+) {
+  const claims = transcriptClaims.safeParse(payload);
+  const now = Math.floor(Date.now() / 1000);
+  let encodedSessionID: string;
+  try {
+    encodedSessionID = claims.success ? encodeURIComponent(claims.data.sessionID) : '';
+  } catch {
+    return invalidCredential('The session transcript credential is invalid or expired');
+  }
+  if (
+    !claims.success ||
+    encodedSessionID !== pathSession ||
+    claims.data.env !== env.ENVIRONMENT ||
+    claims.data.iat > now + AUTH_CLOCK_SKEW_SECONDS ||
+    claims.data.exp - claims.data.iat > SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS ||
+    (!expiresChecked && claims.data.exp <= now - AUTH_CLOCK_SKEW_SECONDS)
+  ) {
+    return invalidCredential('The session transcript credential is invalid or expired');
+  }
+
+  const { sub, organizationID } = claims.data;
+  const principal = principalSchema.safeParse({
+    userID: sub,
+    tenant: organizationID
+      ? { type: 'organization', id: organizationID }
+      : { type: 'user', id: sub },
+  });
+  return principal.success ? principal.data : invalidCredential();
+}
+
+/**
+ * A transcript read carries one of two credentials: the legacy `SessionTranscript <HS256 JWT>`
+ * signed with the shared `NEXTAUTH_SECRET`, or an STS `Bearer` service token of the
+ * `session-ingest` workload (`session-sync:transcript.read`) beside the claims header. The
+ * claims header is the STS arm's marker: a `Bearer` without it is a human credential for the
+ * next check, never a transcript read. Both arms run the same claims bounds.
+ */
 export async function authorizeTranscript(
   request: Request,
   env: AuthEnv,
@@ -887,12 +1015,36 @@ export async function authorizeTranscript(
 ) {
   const prefix = `${SESSION_TRANSCRIPT_TOKEN_SCHEME} `;
   const authorization = request.headers.get('Authorization');
-  if (!authorization?.startsWith(prefix)) return undefined;
+  const claimsHeader = request.headers.get(SESSION_TRANSCRIPT_CLAIMS_HEADER);
+  const legacy = authorization?.startsWith(prefix) === true;
+  if (!legacy && claimsHeader === null) return undefined;
 
   const path = new URL(request.url).pathname;
   const match = /^\/v1\/sessions\/([^/]+)(?:\/entities|\/blobs\/[a-f0-9]{64})?$/.exec(path);
   if (request.method !== 'GET' || !match) {
     return failure(403, 'transcript_read_only', 'Transcript credentials permit session reads only');
+  }
+  const pathSession = match[1];
+  if (pathSession === undefined) return invalidCredential();
+
+  if (!legacy) {
+    // Trust boundary: session-ingest is a trusted same-system workload granted `session-sync:transcript.read`, so its bearer must stay unlogged and never leave session-ingest.
+    // SessionSyncDO still enforces session creator/tenant ownership on the declared principal below.
+    // A claims header without an STS bearer proves nothing: refuse it here instead of letting a
+    // later credential check answer for a header it never reads.
+    if (!authorization?.startsWith('Bearer ')) {
+      return invalidCredential('The session transcript credential is invalid or expired');
+    }
+    const refusal = await internalReceiver.admitSts(request, env, SESSION_TRANSCRIPT_ROUTE, {
+      waitUntil: ctx === undefined ? () => {} : promise => ctx.waitUntil(Promise.resolve(promise)),
+    });
+    if (refusal !== null) return refusal;
+    return transcriptPrincipal(
+      claimsHeader === null ? null : decodeSessionTranscriptClaims(claimsHeader),
+      env,
+      pathSession,
+      false
+    );
   }
 
   let secret: string;
@@ -915,23 +1067,5 @@ export async function authorizeTranscript(
       clockTolerance: AUTH_CLOCK_SKEW_SECONDS,
     }
   ).catch(() => undefined);
-  const claims = transcriptClaims.safeParse(verified?.payload);
-  if (
-    !claims.success ||
-    encodeURIComponent(claims.data.sessionID) !== match[1] ||
-    claims.data.env !== env.ENVIRONMENT ||
-    claims.data.iat > Math.floor(Date.now() / 1000) + AUTH_CLOCK_SKEW_SECONDS ||
-    claims.data.exp - claims.data.iat > SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS
-  ) {
-    return invalidCredential('The session transcript credential is invalid or expired');
-  }
-
-  const { sub, organizationID } = claims.data;
-  const principal = principalSchema.safeParse({
-    userID: sub,
-    tenant: organizationID
-      ? { type: 'organization', id: organizationID }
-      : { type: 'user', id: sub },
-  });
-  return principal.success ? principal.data : invalidCredential();
+  return transcriptPrincipal(verified?.payload, env, pathSession, true);
 }

@@ -1,17 +1,22 @@
 /* eslint-disable max-lines -- cohesive unit suite for conversation storage round-trip with schema validation */
 import { describe, expect, it, vi } from 'vitest';
 import {
+  createCompactionSummary,
   createConversationErrorEvent,
   createRemoteMcpToolCall,
   createSafeToolCall,
   createToolCall,
   createToolResult,
+  createUserMessage,
   createWebMcpToolCall,
   createWorkflowToolCall,
+  SAFE_TOOL_NAMES,
+  WORKFLOW_TOOL_NAMES,
 } from '@/src/shared/agent-conversation';
+import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
-import { conversationEventsSchema } from './agent-conversation-schemas';
+import { LEGACY_PAGE_TOOL_NAMES, conversationEventsSchema } from './agent-conversation-schemas';
 
 // This module transitively imports the WXT '#imports' virtual module; stub it so the graph loads under vitest.
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
@@ -22,6 +27,9 @@ vi.mock('#imports', () => ({
 
 // eslint-disable-next-line import/first
 import {
+  MAX_STORED_CONVERSATIONS,
+  MAX_STORED_EVENTS_PER_CONVERSATION,
+  applyConversationRetention,
   normalizeStoredConversationStore,
   toPersistedConversationStore,
 } from './agent-conversation-storage';
@@ -117,6 +125,46 @@ describe('safe memory tool-call persistence round-trip', () => {
       tabId: 7,
       type: 'tool-call',
     });
+  });
+
+  it('drops retired page-tool fields from a stored safe tool call', () => {
+    const store = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [
+            {
+              elementId: 'e12',
+              id: 'ev-memory-query',
+              memoryId: 'memory-42',
+              name: 'search_memories',
+              query: 'release notes',
+              snapshotId: 'snapshot-1',
+              tabId: 7,
+              textStart: 100,
+              type: 'tool-call',
+            },
+          ],
+          id: 'conversation-1',
+          title: 'Legacy memory chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+
+    const reloaded = normalizeStoredConversationStore(store);
+
+    expect(reloaded?.conversations[0]?.events).toStrictEqual([
+      {
+        id: 'ev-memory-query',
+        memoryId: 'memory-42',
+        name: 'search_memories',
+        query: 'release notes',
+        tabId: 7,
+        type: 'tool-call',
+      },
+    ]);
   });
 });
 
@@ -417,6 +465,102 @@ describe('retired browser tool migration on load', () => {
   });
 });
 
+describe('compaction-summary persistence', () => {
+  it('round-trips a compaction-summary event through storage schema validation', () => {
+    const summary = createCompactionSummary(`${SUMMARY_PREFIX}Earlier context`);
+    const store: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [summary, createUserMessage('next question')],
+          id: 'conversation-1',
+          title: 'Compacted chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+
+    const reloaded = normalizeStoredConversationStore(toPersistedConversationStore(store));
+
+    expect(reloaded?.conversations[0]?.events).toStrictEqual([
+      { id: summary.id, text: `${SUMMARY_PREFIX}Earlier context`, type: 'compaction-summary' },
+      {
+        id: reloaded?.conversations[0]?.events[1]?.id,
+        role: 'user',
+        text: 'next question',
+        type: 'message',
+      },
+    ]);
+  });
+
+  it('migrates a legacy leading assistant summary message to compaction-summary on load', () => {
+    const store = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [
+            {
+              id: 'ev-summary',
+              role: 'assistant',
+              text: `${SUMMARY_PREFIX}Earlier context`,
+              type: 'message',
+            },
+            {
+              id: 'ev-user',
+              role: 'user',
+              text: 'next question',
+              type: 'message',
+            },
+          ],
+          id: 'conversation-1',
+          title: 'Legacy compacted chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+
+    const reloaded = normalizeStoredConversationStore(store);
+
+    expect(reloaded?.conversations[0]?.events[0]).toStrictEqual({
+      id: 'ev-summary',
+      text: `${SUMMARY_PREFIX}Earlier context`,
+      type: 'compaction-summary',
+    });
+  });
+
+  it('does not migrate a non-leading assistant message that starts with the summary prefix', () => {
+    const store = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [
+            { id: 'ev-user-1', role: 'user', text: 'hello', type: 'message' },
+            {
+              id: 'ev-assistant',
+              role: 'assistant',
+              text: `${SUMMARY_PREFIX}quoted`,
+              type: 'message',
+            },
+          ],
+          id: 'conversation-1',
+          title: 'Legacy chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+
+    const reloaded = normalizeStoredConversationStore(store);
+
+    expect(reloaded?.conversations[0]?.events[1]).toMatchObject({
+      role: 'assistant',
+      type: 'message',
+    });
+  });
+});
+
 describe('schema rejection of unknown workflow-shaped tool', () => {
   it('rejects a tool-call with arguments and a name not in WorkflowToolName', () => {
     const result = conversationEventsSchema.safeParse([
@@ -429,6 +573,20 @@ describe('schema rejection of unknown workflow-shaped tool', () => {
       },
     ]);
     expect(result.success).toBe(false);
+  });
+
+  it('accepts every canonical safe, workflow, and retired page tool name', () => {
+    const names = [
+      ...SAFE_TOOL_NAMES,
+      ...WORKFLOW_TOOL_NAMES,
+      ...Object.keys(LEGACY_PAGE_TOOL_NAMES),
+    ];
+    for (const name of names) {
+      const result = conversationEventsSchema.safeParse([
+        { arguments: {}, id: 'ev-canonical', name, tabId: 7, type: 'tool-call' },
+      ]);
+      expect(result.success).toBe(true);
+    }
   });
 });
 
@@ -700,6 +858,264 @@ describe('error event persistence round-trip', () => {
         retry: 'turn',
         title: 'Server busy.',
         type: 'error',
+      },
+    ]);
+  });
+});
+
+describe('discriminated event schema dispatch', () => {
+  it('dispatches on the event type without probing sibling branches', () => {
+    let typeReads = 0;
+    const event = {
+      detail: 'Insufficient credits',
+      id: 'ev-error-1',
+      title: "You're out of credits.",
+      get type() {
+        typeReads++;
+        return 'error';
+      },
+    };
+
+    const result = conversationEventsSchema.safeParse([event]);
+
+    expect(result.success).toBe(true);
+    // Discriminated dispatch reads the key to select a branch, then the selected schema reads it once.
+    expect(typeReads).toBeLessThanOrEqual(2);
+  });
+
+  it('rejects unknown event types', () => {
+    const result = conversationEventsSchema.safeParse([{ id: 'ev-unknown', type: 'unknown' }]);
+
+    expect(result.success).toBe(false);
+  });
+});
+
+describe('single-pass store hydration parse', () => {
+  it('does not re-run conversationEventsSchema.safeParse on validated store events', () => {
+    const event = createUserMessage('hello');
+    const persisted = toPersistedConversationStore({
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [event],
+          id: 'conversation-1',
+          title: 'Hydration chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    });
+    const safeParse = vi.spyOn(conversationEventsSchema, 'safeParse');
+
+    try {
+      const reloaded = normalizeStoredConversationStore(persisted);
+
+      expect(reloaded?.conversations[0]?.events).toHaveLength(1);
+      expect(safeParse).not.toHaveBeenCalled();
+    } finally {
+      safeParse.mockRestore();
+    }
+  });
+
+  it('preserves store and conversation references when nothing needs stripping', () => {
+    const store: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [createUserMessage('hello')],
+          id: 'conversation-1',
+          title: 'Unchanged chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+
+    expect(toPersistedConversationStore(store)).toBe(store);
+  });
+
+  it('caps persisted events and drops orphaned leading tool results', () => {
+    const events: AgentConversationEvent[] = [];
+    for (let index = 0; index < 5; index += 1) {
+      events.push({ id: `m-${index}`, role: 'user', text: 'm', type: 'message' });
+    }
+    events.push({
+      id: 'orphaned-result',
+      ok: true,
+      toolCallId: 'truncated-call',
+      type: 'tool-result',
+    });
+    for (let index = 6; index < MAX_STORED_EVENTS_PER_CONVERSATION + 5; index += 1) {
+      events.push({ id: `m-${index}`, role: 'user', text: 'm', type: 'message' });
+    }
+    expect(events).toHaveLength(MAX_STORED_EVENTS_PER_CONVERSATION + 5);
+
+    const retained = applyConversationRetention({
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events,
+          id: 'conversation-1',
+          title: 'Long chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    });
+
+    const retainedEvents = retained.conversations.flatMap(conversation => conversation.events);
+    expect(retainedEvents.length).toBeLessThanOrEqual(MAX_STORED_EVENTS_PER_CONVERSATION);
+    expect(retainedEvents[0]?.type).toBe('message');
+    expect(retainedEvents.at(-1)?.id).toBe(`m-${MAX_STORED_EVENTS_PER_CONVERSATION + 4}`);
+  });
+
+  it('preserves the latest user message when trimming a long single-turn conversation', () => {
+    const userMessage = createUserMessage('long task');
+    const events: AgentConversationEvent[] = [userMessage];
+    for (let index = 0; index < MAX_STORED_EVENTS_PER_CONVERSATION + 10; index += 1) {
+      events.push({
+        id: `assistant-${index}`,
+        role: 'assistant',
+        text: 'step',
+        type: 'message',
+      });
+    }
+
+    const retained = applyConversationRetention({
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events,
+          id: 'conversation-1',
+          title: 'Long single turn',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    });
+
+    const retainedEvents = retained.conversations.flatMap(conversation => conversation.events);
+    expect(retainedEvents).toHaveLength(MAX_STORED_EVENTS_PER_CONVERSATION);
+    expect(retainedEvents[0]).toBe(userMessage);
+    expect(retainedEvents.at(-1)?.id).toBe(`assistant-${MAX_STORED_EVENTS_PER_CONVERSATION + 9}`);
+  });
+
+  it('drops orphaned tool results from a truncated parallel tool batch', () => {
+    const callA = createToolCall({
+      arguments: { scale: 'css' },
+      name: 'kilo_browser_take_screenshot',
+      tabId: 1,
+    });
+    const callB = createToolCall({
+      arguments: { target: 'e1' },
+      name: 'kilo_browser_click',
+      tabId: 1,
+    });
+    const resultA = createToolResult({
+      ok: true,
+      toolCallId: callA.id,
+      value: { dataUrl: 'data:image/png;base64,c2VjcmV0', mediaType: 'image/png' },
+    });
+    const resultB = createToolResult({ ok: true, toolCallId: callB.id, value: { ok: true } });
+    const events: AgentConversationEvent[] = [
+      { id: 'filler', role: 'assistant', text: 'filler', type: 'message' },
+      callA,
+      callB,
+      resultA,
+      resultB,
+      createUserMessage('after batch'),
+    ];
+    for (let index = events.length; index < MAX_STORED_EVENTS_PER_CONVERSATION + 2; index += 1) {
+      events.push({ id: `tail-${index}`, role: 'assistant', text: 'tail', type: 'message' });
+    }
+
+    const retained = applyConversationRetention({
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events,
+          id: 'conversation-1',
+          title: 'Parallel batch',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    });
+
+    const retainedEvents = retained.conversations.flatMap(conversation => conversation.events);
+    expect(retainedEvents.some(event => event.id === callB.id)).toBe(true);
+    expect(retainedEvents.some(event => event.id === resultB.id)).toBe(true);
+    expect(retainedEvents.some(event => event.id === resultA.id)).toBe(false);
+    expect(retainedEvents[0]?.id).toBe(callB.id);
+  });
+
+  it('evicts only the oldest closed conversations while preserving active and open tabs', () => {
+    const conversations = Array.from({ length: MAX_STORED_CONVERSATIONS + 5 }, (_value, index) => ({
+      events: [createUserMessage(`hello ${index}`)],
+      id: `conversation-${index + 1}`,
+      title: `Conversation ${index + 1}`,
+      updatedAt: new Date(Date.UTC(2026, 0, index + 1)).toISOString(),
+    }));
+    const openConversationIds = ['conversation-1', 'conversation-2'];
+    const retained = applyConversationRetention({
+      activeConversationId: 'conversation-1',
+      conversations,
+      openConversationIds,
+    });
+
+    expect(retained.conversations.map(conversation => conversation.id)).toStrictEqual([
+      'conversation-1',
+      'conversation-2',
+      ...Array.from(
+        { length: MAX_STORED_CONVERSATIONS - 2 },
+        (_value, index) => `conversation-${index + 8}`
+      ),
+    ]);
+    expect(retained.openConversationIds).toStrictEqual(openConversationIds);
+  });
+
+  it('keeps untouched conversation references when a screenshot is stripped elsewhere', () => {
+    const call = createToolCall({
+      arguments: { scale: 'css' },
+      name: 'kilo_browser_take_screenshot',
+      tabId: 1,
+    });
+    const result = createToolResult({
+      ok: true,
+      toolCallId: call.id,
+      value: { dataUrl: 'data:image/png;base64,c2VjcmV0', mediaType: 'image/png' },
+    });
+    const untouched: StoredAgentConversationStore['conversations'][number] = {
+      events: [createUserMessage('hello')],
+      id: 'conversation-1',
+      title: 'Unchanged chat',
+      updatedAt: '2026-06-30T00:00:00.000Z',
+    };
+    const changed: StoredAgentConversationStore['conversations'][number] = {
+      events: [call, result],
+      id: 'conversation-2',
+      title: 'Screenshot chat',
+      updatedAt: '2026-06-30T00:00:00.000Z',
+    };
+    const store: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [untouched, changed],
+      openConversationIds: ['conversation-1'],
+    };
+
+    const persisted = toPersistedConversationStore(store);
+
+    expect(persisted).not.toBe(store);
+    expect(persisted.conversations[0]).toBe(untouched);
+    expect(persisted.conversations[1]).not.toBe(changed);
+    expect(persisted.conversations[1]?.events).toStrictEqual([
+      call,
+      {
+        ...result,
+        value: {
+          mediaType: 'image/png',
+          note: 'Viewport screenshot omitted from persisted history.',
+        },
       },
     ]);
   });

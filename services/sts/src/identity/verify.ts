@@ -1,4 +1,10 @@
-import { type StsEnvironment, type WorkloadName } from '@kilocode/sts-contracts';
+import {
+  isVercelCustomEnvironment,
+  isVercelExchangedFunctionToken,
+  type CallerDeniedReason,
+  type StsEnvironment,
+  type WorkloadName,
+} from '@kilocode/sts-contracts';
 import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
 import {
   base64url,
@@ -13,9 +19,11 @@ import {
 } from 'jose';
 import { z } from 'zod';
 import {
+  FLY_OIDC_ISSUER_PREFIX,
   GCP_OIDC_ISSUER,
   GCP_OIDC_JWKS_URL,
   GCP_OIDC_MAX_LIFETIME_SECONDS,
+  GITHUB_OIDC_ISSUER,
   PROVIDER_FETCH_TIMEOUT_MS,
 } from '../constants';
 import {
@@ -23,11 +31,13 @@ import {
   VERCEL_ISSUER_PREFIX,
   githubLegacySubject,
   githubSubject,
+  issuerForPolicyIdentity,
   type GithubIdentity,
   type Policy,
-  type PolicyIdentity,
   type VercelEnvironment,
 } from '../policy/schema';
+
+export { issuerForPolicyIdentity };
 
 /** Discovery and JWKS documents are small; a larger provider body is a provider fault. */
 const PROVIDER_BODY_MAX_BYTES = 256 * 1024;
@@ -42,25 +52,6 @@ async function readProviderText(response: Response): Promise<string> {
   const read = await readBoundedBody(response.body, PROVIDER_BODY_MAX_BYTES);
   if (!read.ok) throw new Error('provider response body could not be read');
   return new TextDecoder().decode(read.bytes);
-}
-
-const FLY_ISSUER_PREFIX = 'https://oidc.fly.io/';
-const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
-
-/** The issuer a parsed policy identity accepts tokens from; null for a worker binding. */
-export function issuerForPolicyIdentity(identity: PolicyIdentity): string | null {
-  switch (identity.kind) {
-    case 'worker-binding':
-      return null;
-    case 'fly-oidc':
-      return `${FLY_ISSUER_PREFIX}${identity.org}`;
-    case 'github-oidc':
-      return GITHUB_ISSUER;
-    case 'gcp-oidc':
-      return GCP_OIDC_ISSUER;
-    case 'vercel-oidc':
-      return `${VERCEL_ISSUER_PREFIX}${identity.teamSlug}`;
-  }
 }
 
 const DiscoverySchema = z.object({
@@ -129,7 +120,7 @@ const GoogleJwksSchema = z.object({
 });
 
 export type IdentityProvider = 'fly' | 'github' | 'vercel' | 'gcp';
-export type DeniedReason = 'identity_rejected' | 'unknown_workload' | 'environment_mismatch';
+export type DeniedReason = CallerDeniedReason;
 
 /**
  * Who a refused token came from, set only after its signature, issuer, audience and lifetime
@@ -231,11 +222,12 @@ function githubRun(payload: JWTPayload, jobWorkflowRef: string): GithubRun | nul
   return runAttempt !== null && RUN_NUMBER.test(runAttempt) ? { ...run, runAttempt } : run;
 }
 
-/** Only called for an issuer some policy names, so anything else is a Fly org issuer. */
 function providerFor(issuer: string): IdentityProvider {
-  if (issuer === GITHUB_ISSUER) return 'github';
+  if (issuer === GITHUB_OIDC_ISSUER) return 'github';
   if (issuer === GCP_OIDC_ISSUER) return 'gcp';
-  return issuer.startsWith(VERCEL_ISSUER_PREFIX) ? 'vercel' : 'fly';
+  if (issuer.startsWith(VERCEL_ISSUER_PREFIX)) return 'vercel';
+  if (issuer.startsWith(FLY_OIDC_ISSUER_PREFIX)) return 'fly';
+  throw new Error(`No identity provider for issuer ${issuer}`);
 }
 
 const STABLE_CLAIMS: Record<IdentityProvider, readonly string[]> = {
@@ -326,22 +318,9 @@ function isListedVercelEnvironment(
   payload: JWTPayload,
   listed: readonly VercelEnvironment[]
 ): boolean {
-  if (payload.custom_environment_id !== undefined) return false;
+  if (isVercelCustomEnvironment(payload)) return false;
   const environment = claim(payload, 'environment');
   return listed.some(entry => entry === environment);
-}
-
-/**
- * An exchanged function token's `act` names the base token's audience, the team default
- * `https://vercel.com/<team slug>`, and nothing nested: a token exchanged from an already exchanged
- * token, or one without `act`, did not come from a function's own token.
- */
-function isExchangedFromFunctionToken(payload: JWTPayload, issuer: string): boolean {
-  const act = payload.act;
-  if (typeof act !== 'object' || act === null || Array.isArray(act)) return false;
-  if ('act' in act) return false;
-  const teamSlug = issuer.slice(VERCEL_ISSUER_PREFIX.length);
-  return 'aud' in act && act.aud === `https://vercel.com/${teamSlug}`;
 }
 
 /**
@@ -359,6 +338,10 @@ function meetsGithubBindings(
   const ref = claim(payload, 'ref');
   if (ref === null || !identity.refs.includes(ref)) return false;
   if (!jobWorkflowRef.endsWith(`@${ref}`)) return false;
+  // GitHub sends `ref_protected` as the string "true" or "false".
+  if (identity.requireRefProtected === true && claim(payload, 'ref_protected') !== 'true') {
+    return false;
+  }
   const event = claim(payload, 'event_name');
   const events = identity.jobWorkflowEvents?.[jobWorkflowRef] ?? identity.events;
   if (!events.some(listed => listed === event)) return false;
@@ -388,9 +371,10 @@ function isDependencyFailure(error: unknown): boolean {
 
 /**
  * Verifies provider workload tokens and maps them to a policy. Each policy's own fields decide the
- * issuer and the claim bindings, so an unlisted identity can never match. The audience is the one
- * the verifier is built with: this STS's issuer. Only two things are cached for the isolate: a
- * finished key set per issuer, and for 30 s the refusal of a discovery document whose `jwks_uri`
+ * issuer and the claim bindings, so an unlisted identity can never match. The audience is the
+ * single one the verifier is built with: this STS's issuer.
+ * Only two things are cached for the isolate: a finished key set per issuer, and for 30 s the
+ * refusal of a discovery document whose `jwks_uri`
  * leaves the issuer's HTTPS origin (a deterministic answer). Any other failed lookup is not cached
  * (design 7), so the next request recovers.
  *
@@ -410,7 +394,7 @@ export class IdentityVerifier {
   constructor(
     private readonly options: {
       environment: StsEnvironment;
-      /** The only `aud` a token may carry. */
+      /** The `aud` value a token may carry: this STS's issuer. */
       audience: string;
       fetch: typeof fetch;
     } & (
@@ -423,6 +407,9 @@ export class IdentityVerifier {
       | { policiesForIssuer: (issuer: string) => Policy[] }
     )
   ) {
+    if (options.audience.length === 0) {
+      throw new Error('IdentityVerifier requires an audience');
+    }
     if ('policiesForIssuer' in options) {
       this.policiesForIssuer = options.policiesForIssuer;
     } else {
@@ -621,6 +608,13 @@ export class IdentityVerifier {
       if (header.alg === undefined || !ALGORITHMS.includes(header.alg)) {
         return { status: 'denied', reason: 'identity_rejected' };
       }
+      // RFC 8725 3.11: every supported provider types its ID token `JWT` (case-insensitive,
+      // RFC 7519 5.1), so an explicitly typed other JWT (`at+jwt`, `secevent+jwt`, ...) is never
+      // a workload token. No provider uses JOSE `crit` extensions, so refuse any.
+      if (header.typ !== undefined && header.typ.toUpperCase() !== 'JWT') {
+        return { status: 'denied', reason: 'identity_rejected' };
+      }
+      if (header.crit !== undefined) return { status: 'denied', reason: 'identity_rejected' };
       unverified = decodeJwt(token);
     } catch {
       return { status: 'denied', reason: 'identity_rejected' };
@@ -672,7 +666,10 @@ export class IdentityVerifier {
       return { status: 'denied', reason: 'identity_rejected' };
     }
     // Both profiles bind to this STS issuer as a single string, not an audience list.
-    if ((provider === 'vercel' || provider === 'gcp') && payload.aud !== this.options.audience) {
+    if (
+      (provider === 'vercel' || provider === 'gcp') &&
+      !(typeof payload.aud === 'string' && payload.aud === this.options.audience)
+    ) {
       return { status: 'denied', reason: 'identity_rejected' };
     }
     if (
@@ -706,7 +703,7 @@ export class IdentityVerifier {
       // A person's `vercel env pull` or `vercel dev` token carries `user_id`; a deployment's
       // function token does not. Refused in every environment, naming the person.
       if (payload.user_id !== undefined) return rejected(null, 'identity_rejected');
-      if (!isExchangedFromFunctionToken(payload, issuer)) {
+      if (!isVercelExchangedFunctionToken(payload, issuer)) {
         return rejected(null, 'identity_rejected');
       }
     }

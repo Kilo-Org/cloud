@@ -35,6 +35,7 @@ import * as z from 'zod';
 import { getBenchmarkConfig } from './config';
 import caseComplexity from './datasets/case-complexity.json';
 import { exactPairKey, listReadyCurrentProfilesForEntries } from './db';
+import { activePlatformRequestedProfileSql } from './db-schema';
 import type { PaidCaseKey, PaidCreditOwner } from './paid-case-store';
 import {
   ACTIVE_MEASUREMENT_REVISION,
@@ -165,6 +166,25 @@ function setBit(bytes: Uint8Array, bit: number): void {
 
 function readBit(bytes: Uint8Array, bit: number): boolean {
   return (bytes[bit >> 3] & (1 << (bit & 7))) !== 0;
+}
+
+export type DecodedPlanPairBits = { missing: Uint8Array; covered: Uint8Array };
+
+/** Decode one pair's base64 missing/covered bitsets once for repeated slot checks. */
+export function decodePlanPairBits(
+  pair: Pick<PaidPlanPair, 'missing' | 'covered'>
+): DecodedPlanPairBits {
+  return { missing: decodeBitset(pair.missing), covered: decodeBitset(pair.covered) };
+}
+
+/** Whether a decoded pair bitset has the bit for one slot. */
+export function planBitsetHasSlot(
+  bytes: Uint8Array,
+  caseIndex: number,
+  repetitions: number,
+  rep: number
+): boolean {
+  return readBit(bytes, planSlotBit(caseIndex, repetitions, rep));
 }
 
 export function planSlotBit(caseIndex: number, repetitions: number, rep: number): number {
@@ -347,6 +367,42 @@ export function caseCostMicrodollars(input: {
 
 // --- reuse and admission reads -------------------------------------------------------
 
+type PaidSlotFilters = { caseIds?: boolean; reps?: boolean };
+
+/**
+ * Shared slot eligibility predicate for one concrete pair. Placeholders bind in order:
+ * router, engine identity, repetitions, model, variant, optional case list, optional
+ * repetition list, then the minimum-revision map. Both reuse and pending-output reads use
+ * this exact predicate so their guards cannot drift.
+ */
+function paidSlotEligibilityWithPairSql(pairClause: string, filters: PaidSlotFilters = {}): string {
+  const caseFilter = filters.caseIds
+    ? ` AND source.case_id IN (SELECT value FROM json_each(?))`
+    : '';
+  const repFilter = filters.reps ? ` AND source.rep IN (SELECT value FROM json_each(?))` : '';
+  return `
+      AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
+      AND run.router = ? AND run.engine_identity = ?
+      AND source.rep < ?
+      AND ${pairClause}${caseFilter}${repFilter}
+      AND NOT EXISTS (
+        SELECT 1 FROM benchmark_profiles AS profile
+        WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
+          AND profile.repetitions = run.repetitions AND profile.model = source.model
+          AND profile.variant = source.variant AND profile.invalidated_at IS NOT NULL
+          AND run.started_at < profile.invalidated_at
+      )
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) AS minimum
+        WHERE minimum.key = source.case_id AND source.prompt_revision < minimum.value)`;
+}
+
+export function paidSlotEligibilitySql(filters: PaidSlotFilters = {}): string {
+  return paidSlotEligibilityWithPairSql('source.model = ? AND source.variant = ?', filters);
+}
+
+const BATCHED_PAIR_ELIGIBILITY =
+  'source.model = wanted.value ->> 0 AND source.variant = wanted.value ->> 1';
+
 /**
  * Valid stored draws for one concrete pair at this engine identity, restricted to the
  * repetitions the plan measures, the case minimum revisions and the profile invalidation
@@ -359,11 +415,7 @@ export function caseCostMicrodollars(input: {
  * both filters (router, engine identity, repetitions, model, variant, the case list, the
  * repetition list and the minimum-revision map), six with no filter, seven with exactly one.
  */
-export function paidReuseDrawsSql(filters: { caseIds?: boolean; reps?: boolean } = {}): string {
-  const caseFilter = filters.caseIds
-    ? ` AND source.case_id IN (SELECT value FROM json_each(?))`
-    : '';
-  const repFilter = filters.reps ? ` AND source.rep IN (SELECT value FROM json_each(?))` : '';
+export function paidReuseDrawsSql(filters: PaidSlotFilters = {}): string {
   return `
   WITH ranked AS (
     SELECT source.case_id, source.rep, source.cost_usd,
@@ -371,23 +423,11 @@ export function paidReuseDrawsSql(filters: { caseIds?: boolean; reps?: boolean }
         PARTITION BY source.case_id, source.rep
         ORDER BY run.started_at DESC, run.id DESC
       ) AS reuse_rank
-    FROM benchmark_runs AS run
-    CROSS JOIN case_results AS source
-    WHERE run.id = source.run_id
-      AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
-      AND run.router = ? AND run.engine_identity = ?
-      AND source.rep < ?
-      AND source.model = ? AND source.variant = ?${caseFilter}${repFilter}
+    -- Seek compatible slots by the slot index, then probe the run by primary key.
+    FROM case_results AS source
+    CROSS JOIN benchmark_runs AS run
+    WHERE run.id = source.run_id${paidSlotEligibilitySql(filters)}
       AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
-      AND NOT EXISTS (
-        SELECT 1 FROM benchmark_profiles AS profile
-        WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
-          AND profile.repetitions = run.repetitions AND profile.model = source.model
-          AND profile.variant = source.variant AND profile.invalidated_at IS NOT NULL
-          AND run.started_at < profile.invalidated_at
-      )
-      AND NOT EXISTS (SELECT 1 FROM json_each(?) AS minimum
-        WHERE minimum.key = source.case_id AND source.prompt_revision < minimum.value)
   )
   SELECT case_id, rep, cost_usd FROM ranked WHERE reuse_rank = 1`;
 }
@@ -401,34 +441,18 @@ export function paidReuseDrawsSql(filters: { caseIds?: boolean; reps?: boolean }
  * false charge; this query mirrors that eligibility exactly (same run/engine/invalidation and
  * minimum-revision guards, valid exit code, no output already graded for that slot).
  */
-export function paidPendingOutputsSql(filters: { caseIds?: boolean; reps?: boolean } = {}): string {
-  const caseFilter = filters.caseIds
-    ? ` AND source.case_id IN (SELECT value FROM json_each(?))`
-    : '';
-  const repFilter = filters.reps ? ` AND source.rep IN (SELECT value FROM json_each(?))` : '';
+export function paidPendingOutputsSql(filters: PaidSlotFilters = {}): string {
   return `
-  SELECT DISTINCT source.case_id, source.rep FROM benchmark_runs AS run
-  CROSS JOIN pending_decider_outputs AS source
-  WHERE run.id = source.run_id
-    AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
-    AND run.router = ? AND run.engine_identity = ?
-    AND source.rep < ?
-    AND source.model = ? AND source.variant = ?${caseFilter}${repFilter}
-    AND NOT EXISTS (
-      SELECT 1 FROM benchmark_profiles AS profile
-      WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
-        AND profile.repetitions = run.repetitions AND profile.model = source.model
-        AND profile.variant = source.variant AND profile.invalidated_at IS NOT NULL
-        AND run.started_at < profile.invalidated_at
-    )
+  SELECT DISTINCT source.case_id, source.rep
+  FROM pending_decider_outputs AS source
+  CROSS JOIN benchmark_runs AS run
+  WHERE run.id = source.run_id${paidSlotEligibilitySql(filters)}
     AND CASE WHEN json_valid(source.payload) THEN
       json_type(source.payload, '$.result.exitCode') = 'integer'
       AND json_extract(source.payload, '$.result.exitCode') = 0
       AND json_type(source.payload, '$.result.timedOut') = 'false'
       AND json_extract(source.payload, '$.result.unavailableModelId') IS NULL
     ELSE 0 END
-    AND NOT EXISTS (SELECT 1 FROM json_each(?) AS minimum
-      WHERE minimum.key = source.case_id AND source.prompt_revision < minimum.value)
     AND NOT EXISTS (
       SELECT 1 FROM case_results AS graded
       WHERE graded.run_id = source.run_id AND graded.model = source.model
@@ -458,57 +482,68 @@ export async function readPlatformRequestedPairs(
   }
 ): Promise<Set<string>> {
   if (input.pairs.length === 0) return new Set();
+  const pairs = input.pairs.map(pair => [pair.model, variantToStorage(pair.variant)]);
+  const rows = await db
+    .prepare(
+      `SELECT profile.model, profile.variant FROM json_each(?) AS wanted
+      JOIN benchmark_profiles AS profile
+        ON profile.router = ?
+        AND profile.model = wanted.value ->> 0
+        AND profile.variant = wanted.value ->> 1
+        AND profile.engine_identity = ?
+        AND profile.repetitions = ?
+      WHERE ${activePlatformRequestedProfileSql('profile')}`
+    )
+    .bind(JSON.stringify(pairs), input.router, input.engineIdentity, input.repetitions)
+    .all<{ model: string; variant: string }>();
   const found = new Set<string>();
-  for (const pair of input.pairs) {
-    const row = await db
-      .prepare(
-        `SELECT 1 AS present FROM benchmark_profiles
-        WHERE router = ? AND model = ? AND variant = ? AND engine_identity = ?
-          AND repetitions = ? AND platform_requested = 1
-        LIMIT 1`
-      )
-      .bind(
-        input.router,
-        pair.model,
-        variantToStorage(pair.variant),
-        input.engineIdentity,
-        input.repetitions
-      )
-      .first<{ present: number }>();
-    if (row) found.add(exactPairKey(pair.model, pair.variant));
+  for (const row of rows.results) {
+    found.add(exactPairKey(row.model, variantFromStorage(row.variant)));
   }
   return found;
 }
 
 export type StoredDraw = { case_id: string; rep: number; cost_usd: number | null };
 
-export async function readPairStoredDraws(
-  db: D1Database,
-  input: {
-    router: AutoRouter;
-    engineIdentity: string;
-    repetitions: number;
-    pair: BenchmarkPair;
-    minimumRevisions: Record<string, number>;
-    /** Restrict to a staging slice; a maximal plan must not rescan the pair per batch. */
-    caseIds?: readonly string[];
-    reps?: readonly number[];
-  }
-): Promise<StoredDraw[]> {
+type PaidPairSlotInput = {
+  router: AutoRouter;
+  engineIdentity: string;
+  repetitions: number;
+  pair: BenchmarkPair;
+  minimumRevisions: Record<string, number>;
+  caseIds?: readonly string[];
+  reps?: readonly number[];
+};
+
+function paidSlotFilters(input: PaidPairSlotInput): PaidSlotFilters {
+  return {
+    caseIds: (input.caseIds?.length ?? 0) > 0,
+    reps: (input.reps?.length ?? 0) > 0,
+  };
+}
+
+function paidSlotBindings(input: PaidPairSlotInput): Array<string | number> {
   const caseIds = input.caseIds ?? [];
   const reps = input.reps ?? [];
+  return [
+    input.router,
+    input.engineIdentity,
+    input.repetitions,
+    input.pair.model,
+    variantToStorage(input.pair.variant),
+    ...(caseIds.length > 0 ? [JSON.stringify(caseIds)] : []),
+    ...(reps.length > 0 ? [JSON.stringify(reps)] : []),
+    JSON.stringify(input.minimumRevisions),
+  ];
+}
+
+export async function readPairStoredDraws(
+  db: D1Database,
+  input: PaidPairSlotInput
+): Promise<StoredDraw[]> {
   const rows = await db
-    .prepare(paidReuseDrawsSql({ caseIds: caseIds.length > 0, reps: reps.length > 0 }))
-    .bind(
-      input.router,
-      input.engineIdentity,
-      input.repetitions,
-      input.pair.model,
-      variantToStorage(input.pair.variant),
-      ...(caseIds.length > 0 ? [JSON.stringify(caseIds)] : []),
-      ...(reps.length > 0 ? [JSON.stringify(reps)] : []),
-      JSON.stringify(input.minimumRevisions)
-    )
+    .prepare(paidReuseDrawsSql(paidSlotFilters(input)))
+    .bind(...paidSlotBindings(input))
     .all<StoredDraw>();
   return rows.results;
 }
@@ -523,35 +558,192 @@ export type OpenCaseRun = {
   payers: number;
 };
 
-/** Live (or usable) case runs for one concrete pair, with their current payer count. */
+/** Deduplicated storage-form `[model, variant]` tuples for a set-based pair query. */
+function pairTuples(pairs: readonly BenchmarkPair[]): Array<[string, string]> {
+  const seen = new Set<string>();
+  const tuples: Array<[string, string]> = [];
+  for (const pair of pairs) {
+    const variant = variantToStorage(pair.variant);
+    const key = `${pair.model}\u0000${variant}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tuples.push([pair.model, variant]);
+  }
+  return tuples;
+}
+
+type PaidPairsSlotInput = {
+  router: AutoRouter;
+  engineIdentity: string;
+  repetitions: number;
+  pairs: readonly BenchmarkPair[];
+  minimumRevisions: Record<string, number>;
+};
+
+/**
+ * Valid stored draws for every requested pair in one set-based query. Each pair's ranking is
+ * partitioned by `(model, variant, case_id, rep)` so draws from one pair or variant never
+ * shadow another's; the same slot-eligibility predicate as {@link paidReuseDrawsSql}.
+ */
+export async function readPairsStoredDraws(
+  db: D1Database,
+  input: PaidPairsSlotInput
+): Promise<Map<string, StoredDraw[]>> {
+  const byPair = new Map<string, StoredDraw[]>();
+  const tuples = pairTuples(input.pairs);
+  if (tuples.length === 0) return byPair;
+  for (const [model, variant] of tuples)
+    byPair.set(exactPairKey(model, variantFromStorage(variant)), []);
+  const rows = await db
+    .prepare(
+      `WITH ranked AS (
+        SELECT source.model, source.variant, source.case_id, source.rep, source.cost_usd,
+          ROW_NUMBER() OVER (
+            PARTITION BY source.model, source.variant, source.case_id, source.rep
+            ORDER BY run.started_at DESC, run.id DESC
+          ) AS reuse_rank
+        FROM json_each(?) AS wanted
+        CROSS JOIN case_results AS source
+          ON source.model = wanted.value ->> 0 AND source.variant = wanted.value ->> 1
+        CROSS JOIN benchmark_runs AS run
+        WHERE run.id = source.run_id${paidSlotEligibilityWithPairSql(BATCHED_PAIR_ELIGIBILITY)}
+          AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
+      )
+      SELECT model, variant, case_id, rep, cost_usd FROM ranked WHERE reuse_rank = 1`
+    )
+    .bind(
+      JSON.stringify(tuples),
+      input.router,
+      input.engineIdentity,
+      input.repetitions,
+      JSON.stringify(input.minimumRevisions)
+    )
+    .all<StoredDraw & { model: string; variant: string }>();
+  for (const row of rows.results) {
+    const key = exactPairKey(row.model, variantFromStorage(row.variant));
+    byPair.get(key)?.push({ case_id: row.case_id, rep: row.rep, cost_usd: row.cost_usd });
+  }
+  return byPair;
+}
+
+/** Slots whose only live evidence is a recoverable pending output, for every requested pair. */
+export async function readPairsPendingOutputs(
+  db: D1Database,
+  input: PaidPairsSlotInput
+): Promise<Map<string, Array<{ case_id: string; rep: number }>>> {
+  const byPair = new Map<string, Array<{ case_id: string; rep: number }>>();
+  const tuples = pairTuples(input.pairs);
+  if (tuples.length === 0) return byPair;
+  for (const [model, variant] of tuples)
+    byPair.set(exactPairKey(model, variantFromStorage(variant)), []);
+  const rows = await db
+    .prepare(
+      `SELECT DISTINCT source.model, source.variant, source.case_id, source.rep
+      FROM json_each(?) AS wanted
+      CROSS JOIN pending_decider_outputs AS source
+        ON source.model = wanted.value ->> 0 AND source.variant = wanted.value ->> 1
+      CROSS JOIN benchmark_runs AS run
+      WHERE run.id = source.run_id${paidSlotEligibilityWithPairSql(BATCHED_PAIR_ELIGIBILITY)}
+        AND CASE WHEN json_valid(source.payload) THEN
+          json_type(source.payload, '$.result.exitCode') = 'integer'
+          AND json_extract(source.payload, '$.result.exitCode') = 0
+          AND json_type(source.payload, '$.result.timedOut') = 'false'
+          AND json_extract(source.payload, '$.result.unavailableModelId') IS NULL
+        ELSE 0 END
+        AND NOT EXISTS (
+          SELECT 1 FROM case_results AS graded
+          WHERE graded.run_id = source.run_id AND graded.model = source.model
+            AND graded.variant = source.variant AND graded.case_id = source.case_id
+            AND graded.rep = source.rep
+        )`
+    )
+    .bind(
+      JSON.stringify(tuples),
+      input.router,
+      input.engineIdentity,
+      input.repetitions,
+      JSON.stringify(input.minimumRevisions)
+    )
+    .all<{ model: string; variant: string; case_id: string; rep: number }>();
+  for (const row of rows.results) {
+    const key = exactPairKey(row.model, variantFromStorage(row.variant));
+    byPair.get(key)?.push({ case_id: row.case_id, rep: row.rep });
+  }
+  return byPair;
+}
+
+/** Distinct active payer count for the case run's current generation. */
+function openCaseRunPayersSql(includePayers?: boolean): string {
+  return includePayers === false
+    ? `0 AS payers`
+    : `(SELECT COUNT(DISTINCT payer.owner_type || ':' || payer.owner_id)
+          FROM benchmark_case_payers AS payer
+          WHERE payer.engine_identity = run.engine_identity AND payer.model = run.model
+            AND payer.variant = run.variant AND payer.rep = run.rep
+            AND payer.case_id = run.case_id AND payer.generation = run.generation
+            AND payer.status IN ('eligible', 'accepted')) AS payers`;
+}
+
+/**
+ * Live open case runs for every requested pair in one set-based query, with distinct
+ * eligible/accepted payer counts for each run's current generation. Terminal rows are
+ * excluded so historical case runs do not run correlated payer subqueries.
+ */
+export async function readPairsOpenCaseRuns(
+  db: D1Database,
+  input: {
+    engineIdentity: string;
+    pairs: readonly BenchmarkPair[];
+    /** When set, restrict open runs to the plan's measured repetitions (`rep < repetitions`). */
+    repetitions?: number;
+    includePayers?: boolean;
+  }
+): Promise<Map<string, OpenCaseRun[]>> {
+  const byPair = new Map<string, OpenCaseRun[]>();
+  const tuples = pairTuples(input.pairs);
+  if (tuples.length === 0) return byPair;
+  for (const [model, variant] of tuples)
+    byPair.set(exactPairKey(model, variantFromStorage(variant)), []);
+  const repFilter = input.repetitions === undefined ? '' : ' AND run.rep < ?';
+  const payersColumn = openCaseRunPayersSql(input.includePayers);
+  const rows = await db
+    .prepare(
+      `SELECT run.model, run.variant, run.case_id, run.rep, run.status,
+        run.platform_covered, run.result_usable, ${payersColumn}
+      FROM json_each(?) AS wanted
+      CROSS JOIN benchmark_case_runs AS run
+        ON run.engine_identity = ? AND run.model = wanted.value ->> 0
+          AND run.variant = wanted.value ->> 1${repFilter}
+      WHERE run.status IN ('queued', 'running')`
+    )
+    .bind(
+      JSON.stringify(tuples),
+      input.engineIdentity,
+      ...(input.repetitions === undefined ? [] : [input.repetitions])
+    )
+    .all<OpenCaseRun & { model: string; variant: string }>();
+  for (const row of rows.results) {
+    const key = exactPairKey(row.model, variantFromStorage(row.variant));
+    byPair.get(key)?.push({
+      case_id: row.case_id,
+      rep: row.rep,
+      status: row.status,
+      platform_covered: row.platform_covered,
+      result_usable: row.result_usable,
+      payers: row.payers,
+    });
+  }
+  return byPair;
+}
 
 /** Slots whose only live evidence is a recoverable pending output (free, not a new job). */
 export async function readPairPendingOutputs(
   db: D1Database,
-  input: {
-    router: AutoRouter;
-    engineIdentity: string;
-    repetitions: number;
-    pair: BenchmarkPair;
-    minimumRevisions: Record<string, number>;
-    caseIds?: readonly string[];
-    reps?: readonly number[];
-  }
+  input: PaidPairSlotInput
 ): Promise<Array<{ case_id: string; rep: number }>> {
-  const caseIds = input.caseIds ?? [];
-  const reps = input.reps ?? [];
   const rows = await db
-    .prepare(paidPendingOutputsSql({ caseIds: caseIds.length > 0, reps: reps.length > 0 }))
-    .bind(
-      input.router,
-      input.engineIdentity,
-      input.repetitions,
-      input.pair.model,
-      variantToStorage(input.pair.variant),
-      ...(caseIds.length > 0 ? [JSON.stringify(caseIds)] : []),
-      ...(reps.length > 0 ? [JSON.stringify(reps)] : []),
-      JSON.stringify(input.minimumRevisions)
-    )
+    .prepare(paidPendingOutputsSql(paidSlotFilters(input)))
+    .bind(...paidSlotBindings(input))
     .all<{ case_id: string; rep: number }>();
   return rows.results;
 }
@@ -564,6 +756,12 @@ export async function readOpenCaseRuns(
     /** Restrict to a staging slice; a maximal plan must not rescan the pair per batch. */
     caseIds?: readonly string[];
     reps?: readonly number[];
+    /**
+     * Whether callers need the distinct payer count. Staging only reads status and
+     * platform coverage, so skipping the correlated payer subquery avoids one extra
+     * probe per open case run.
+     */
+    includePayers?: boolean;
   }
 ): Promise<OpenCaseRun[]> {
   const caseIds = input.caseIds ?? [];
@@ -571,15 +769,11 @@ export async function readOpenCaseRuns(
   const caseFilter =
     caseIds.length > 0 ? ` AND run.case_id IN (SELECT value FROM json_each(?))` : '';
   const repFilter = reps.length > 0 ? ` AND run.rep IN (SELECT value FROM json_each(?))` : '';
+  const payersColumn = openCaseRunPayersSql(input.includePayers);
   const rows = await db
     .prepare(
       `SELECT run.case_id, run.rep, run.status, run.platform_covered, run.result_usable,
-        (SELECT COUNT(DISTINCT payer.owner_type || ':' || payer.owner_id)
-          FROM benchmark_case_payers AS payer
-          WHERE payer.engine_identity = run.engine_identity AND payer.model = run.model
-            AND payer.variant = run.variant AND payer.rep = run.rep
-            AND payer.case_id = run.case_id
-            AND payer.status IN ('eligible', 'accepted')) AS payers
+        ${payersColumn}
       FROM benchmark_case_runs AS run
       WHERE run.engine_identity = ? AND run.model = ? AND run.variant = ?${caseFilter}${repFilter}`
     )
@@ -617,39 +811,60 @@ export type PaidPlanInput = {
   config?: BenchmarkConfig | null;
 };
 
+const TERMINAL_PAIR_DEFAULT_REASON =
+  'This model is permanently failed in the benchmark registry; an operator must re-admit it.';
+
 /**
- * Why this concrete pair cannot be benchmarked again, or null.
- *
- * The pair is `(router, model, variant, engine_identity)` — repetitions are deliberately not
- * part of eligibility, matching `classifyProfileAdmission` and the permit path, whose
- * re-admission clears `unavailable` at every repetition count of the current engine. A quote
- * at another repetition count of the same engine therefore agrees with the permit, and a
- * stale row from another engine or router cannot veto a pair that is usable now. The
- * predicate is indexed by the registry PK prefix (router, model, variant, engine).
+ * Terminal (`status = 'unavailable'`) failure reasons for every concrete pair requested, in
+ * one batched D1 query. The pair is `(router, model, variant, engine_identity)` — repetitions
+ * are deliberately not part of eligibility, matching `classifyProfileAdmission` and the permit
+ * path, whose re-admission clears `unavailable` at every repetition count of the current
+ * engine. A map entry with a null value still names a terminal pair; callers substitute
+ * {@link TERMINAL_PAIR_DEFAULT_REASON}.
+ */
+export async function readTerminalPairReasons(
+  db: D1Database,
+  input: { router: AutoRouter; engineIdentity: string; pairs: readonly BenchmarkPair[] }
+): Promise<Map<string, string | null>> {
+  const reasons = new Map<string, string | null>();
+  if (input.pairs.length === 0) return reasons;
+  const pairs = input.pairs.map(pair => [pair.model, variantToStorage(pair.variant)]);
+  const rows = await db
+    .prepare(
+      `SELECT profile.model, profile.variant, profile.failure_reason
+      FROM json_each(?) AS wanted
+      JOIN benchmark_profiles AS profile
+        ON profile.router = ?
+        AND profile.model = wanted.value ->> 0
+        AND profile.variant = wanted.value ->> 1
+        AND profile.engine_identity = ?
+      WHERE profile.status = 'unavailable'`
+    )
+    .bind(JSON.stringify(pairs), input.router, input.engineIdentity)
+    .all<{ model: string; variant: string; failure_reason: string | null }>();
+  for (const row of rows.results) {
+    const key = exactPairKey(row.model, variantFromStorage(row.variant));
+    if (!reasons.has(key)) reasons.set(key, row.failure_reason);
+  }
+  return reasons;
+}
+
+/**
+ * Why this concrete pair cannot be benchmarked again, or null. Kept for callers that need a
+ * single pair; the quote path batches the same predicate across all pairs.
  */
 export async function terminalPairReason(
   db: D1Database,
   input: { router: AutoRouter; engineIdentity: string; pair: BenchmarkPair }
 ): Promise<string | null> {
-  const row = await db
-    .prepare(
-      `SELECT failure_reason FROM benchmark_profiles
-      WHERE router = ? AND model = ? AND variant = ? AND engine_identity = ?
-        AND status = 'unavailable'
-      LIMIT 1`
-    )
-    .bind(
-      input.router,
-      input.pair.model,
-      variantToStorage(input.pair.variant),
-      input.engineIdentity
-    )
-    .first<{ failure_reason: string | null }>();
-  if (!row) return null;
-  return (
-    row.failure_reason ??
-    'This model is permanently failed in the benchmark registry; an operator must re-admit it.'
-  );
+  const reasons = await readTerminalPairReasons(db, {
+    router: input.router,
+    engineIdentity: input.engineIdentity,
+    pairs: [input.pair],
+  });
+  const key = exactPairKey(input.pair.model, variantFromStorage(input.pair.variant));
+  if (!reasons.has(key)) return null;
+  return reasons.get(key) ?? TERMINAL_PAIR_DEFAULT_REASON;
 }
 
 /**
@@ -740,26 +955,86 @@ export async function buildPaidBenchmarkPlan(
   // names no measuring run, so it is not counted as serving here either (the same readiness
   // custom table assembly and alias promotion read): such a pair must not back a zero-cost
   // pin move.
+  const [readyRows, terminalReasons] = await Promise.all([
+    listReadyCurrentProfilesForEntries(
+      db,
+      { router, engineIdentity: input.engineIdentity, repetitions },
+      resolved.pairs
+    ),
+    readTerminalPairReasons(db, {
+      router,
+      engineIdentity: input.engineIdentity,
+      pairs: resolved.pairs,
+    }),
+  ]);
   const readyPairs = new Set(
-    (
-      await listReadyCurrentProfilesForEntries(
-        db,
-        { router, engineIdentity: input.engineIdentity, repetitions },
-        resolved.pairs
-      )
-    )
+    readyRows
       .filter(row => row.run_id != null && row.run_id !== '')
       .map(row => exactPairKey(row.model, variantFromStorage(row.variant)))
   );
 
-  // Durable platform ownership, read once per plan: a pair the live platform queue requested
-  // at this engine/repetition count is Kilo-paid even before its case runs exist.
-  const platformPairs = await readPlatformRequestedPairs(db, {
-    router,
-    engineIdentity: input.engineIdentity,
-    repetitions,
-    pairs: resolved.pairs,
-  });
+  // A model the registry diagnosed terminally (catalog-absent or its proven failure budget)
+  // cannot ever be measured: refuse the quote with the reason instead of pricing work that
+  // could not be admitted. Existing results and charges are untouched; other pairs still
+  // serve and still quote.
+  for (const pair of resolved.pairs) {
+    const key = exactPairKey(pair.model, pair.variant);
+    if (terminalReasons.has(key))
+      return {
+        status: 'blocked',
+        reason: terminalReasons.get(key) ?? TERMINAL_PAIR_DEFAULT_REASON,
+        retryable: false,
+      };
+  }
+
+  const unreadyPairs = resolved.pairs.filter(
+    pair => !readyPairs.has(exactPairKey(pair.model, pair.variant))
+  );
+
+  // Durable platform ownership is read once per quote for the pairs that actually need
+  // pricing, and every pair's evidence is read with set-based queries in the same wave rather
+  // than as a serial D1 waterfall per pair. Pairs that already serve need none of these reads.
+  type PairEvidence = [StoredDraw[], OpenCaseRun[], Array<{ case_id: string; rep: number }>];
+  let platformPairs = new Set<string>();
+  const evidenceByPair = new Map<string, PairEvidence>();
+  if (unreadyPairs.length > 0) {
+    const [platform, drawsByPair, runsByPair, pendingsByPair] = await Promise.all([
+      readPlatformRequestedPairs(db, {
+        router,
+        engineIdentity: input.engineIdentity,
+        repetitions,
+        pairs: unreadyPairs,
+      }),
+      readPairsStoredDraws(db, {
+        router,
+        engineIdentity: input.engineIdentity,
+        repetitions,
+        pairs: unreadyPairs,
+        minimumRevisions: minimums,
+      }),
+      readPairsOpenCaseRuns(db, {
+        engineIdentity: input.engineIdentity,
+        pairs: unreadyPairs,
+        repetitions,
+      }),
+      readPairsPendingOutputs(db, {
+        router,
+        engineIdentity: input.engineIdentity,
+        repetitions,
+        pairs: unreadyPairs,
+        minimumRevisions: minimums,
+      }),
+    ]);
+    platformPairs = platform;
+    for (const pair of unreadyPairs) {
+      const key = exactPairKey(pair.model, pair.variant);
+      evidenceByPair.set(key, [
+        drawsByPair.get(key) ?? [],
+        runsByPair.get(key) ?? [],
+        pendingsByPair.get(key) ?? [],
+      ]);
+    }
+  }
 
   const counts: Record<PaidPlanCaseClass, number> = {
     reused: 0,
@@ -771,19 +1046,11 @@ export async function buildPaidBenchmarkPlan(
   let maximumMicrodollars = 0;
   let servingPairs = 0;
   const planPairsOut: PaidPlanPair[] = [];
+  const caseIndexById = new Map(caseIds.map((caseId, index) => [caseId, index]));
 
   for (const pair of resolved.pairs) {
-    // A model the registry diagnosed terminally (catalog-absent or its proven failure budget)
-    // cannot ever be measured: refuse the quote with the reason instead of pricing work that
-    // could not be admitted. Existing results and charges are untouched; other pairs still
-    // serve and still quote.
-    const terminal = await terminalPairReason(db, {
-      router,
-      engineIdentity: input.engineIdentity,
-      pair,
-    });
-    if (terminal !== null) return { status: 'blocked', reason: terminal, retryable: false };
-    if (readyPairs.has(exactPairKey(pair.model, pair.variant))) {
+    const pairKey = exactPairKey(pair.model, pair.variant);
+    if (readyPairs.has(pairKey)) {
       // Already serving: every slot counts as reused, nothing is priced, nothing is staged.
       servingPairs += 1;
       counts.reused += caseIds.length * repetitions;
@@ -797,41 +1064,28 @@ export async function buildPaidBenchmarkPlan(
       });
       continue;
     }
-    const [draws, runs, pendings] = await Promise.all([
-      readPairStoredDraws(db, {
-        router,
-        engineIdentity: input.engineIdentity,
-        repetitions,
-        pair,
-        minimumRevisions: minimums,
-      }),
-      readOpenCaseRuns(db, { engineIdentity: input.engineIdentity, pair }),
-      readPairPendingOutputs(db, {
-        router,
-        engineIdentity: input.engineIdentity,
-        repetitions,
-        pair,
-        minimumRevisions: minimums,
-      }),
-    ]);
-    const caseIndexById = new Map(caseIds.map((caseId, index) => [caseId, index]));
+    const pairEvidence = evidenceByPair.get(pairKey);
+    if (!pairEvidence) throw new Error('paid benchmark plan lost pair evidence');
+    const [draws, runs, pendings] = pairEvidence;
     const reused = new Set<number>();
     for (const draw of draws) {
       const caseIndex = caseIndexById.get(draw.case_id);
-      if (caseIndex !== undefined) reused.add(planSlotBit(caseIndex, repetitions, draw.rep));
+      if (caseIndex !== undefined && draw.rep >= 0 && draw.rep < repetitions)
+        reused.add(planSlotBit(caseIndex, repetitions, draw.rep));
     }
     // A slot whose only live evidence is a recoverable pending output is reused too: the run
     // adopts and grades it without a provider call, so quoting it as paid would be false.
     for (const pending of pendings) {
       const caseIndex = caseIndexById.get(pending.case_id);
-      if (caseIndex !== undefined) reused.add(planSlotBit(caseIndex, repetitions, pending.rep));
+      if (caseIndex !== undefined && pending.rep >= 0 && pending.rep < repetitions)
+        reused.add(planSlotBit(caseIndex, repetitions, pending.rep));
     }
     const openBySlot = new Map(
       runs
         .filter(run => run.status === 'queued' || run.status === 'running')
         .flatMap(run => {
           const caseIndex = caseIndexById.get(run.case_id);
-          return caseIndex === undefined
+          return caseIndex === undefined || run.rep < 0 || run.rep >= repetitions
             ? []
             : [[planSlotBit(caseIndex, repetitions, run.rep), run] as const];
         })
@@ -840,7 +1094,7 @@ export async function buildPaidBenchmarkPlan(
     const pricing = prices.get(pair.model) ?? null;
     // Kilo owns this pair through the platform queue even before it materializes each case
     // run: those slots are covered, not charged, exactly as the runtime latch will make them.
-    const platformOwned = platformPairs.has(exactPairKey(pair.model, pair.variant));
+    const platformOwned = platformPairs.has(pairKey);
 
     // Classify every slot of this pair first, so a case that is entirely reused or covered
     // never needs a price: a fully reused quote must stay $0 even for an unpriced model.

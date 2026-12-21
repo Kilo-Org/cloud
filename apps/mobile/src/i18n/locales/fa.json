@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "خوش آمدید",
+    "subtitle": "برای ادامه به Kilo وارد شوید.",
     "logo": "نشان Kilo",
-    "openSignInPageInBrowser": "باز کردن صفحهٔ ورود در مرورگر",
     "organizationUsesSso": "سازمان شما از ورود یکپارچه استفاده می‌کند.",
     "continueWithSso": "ادامه با SSO",
     "useDifferentEmail": "استفاده از ایمیل دیگر",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "اگر این نشانی واجد شرایط باشد، کد ظرف یک دقیقه می‌رسد.",
     "verifyCode": "تأیید کد",
     "resendCode": "ارسال مجدد کد",
-    "termsPrefix": "با ادامه، موافقت خود را با این موارد اعلام می‌کنید: ",
-    "termsInSentence": "شرایط خدمات",
-    "terms": "شرایط",
-    "termsConnector": " و ",
-    "termsSuffix": ".",
     "moreSignInOptions": "گزینه‌های بیشتر برای ورود",
     "passkeyCancelled": "ورود با کلید عبور لغو شد. لطفاً دوباره تلاش کنید.",
     "passkeyNotFound": "هیچ کلید عبوری برای این دستگاه ذخیره نشده است. به‌جای آن با Apple، Google یا ایمیل خود وارد شوید.",
@@ -258,7 +253,8 @@
     "codeSent": "کد ارسال شد",
     "pleaseEnterEmail": "لطفاً نشانی ایمیل خود را وارد کنید.",
     "signInCodeField": "کد ورود",
-    "or": "یا"
+    "or": "یا",
+    "termsLeadIn": "با ادامه، موافقت خود را با این موارد اعلام می‌کنید:"
   },
   "pendingLink": {
     "description": "حسابی از قبل از {{email}} استفاده می‌کند. برای افزودن {{provider}} با یکی از روش‌های ورود آن وارد شوید.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "روش‌های ورود",
-      "unlink": "حذف اتصال",
-      "unlinkProvider": "لغو اتصال {{provider}}",
-      "unlinkTitle": "اتصال {{provider}} لغو شود؟",
-      "unlinkMessage": "دیگر نمی‌توانید با {{provider}} وارد شوید. روش‌های دیگر شما بدون تغییر باقی می‌مانند.",
-      "unlinked": "اتصال {{provider}} لغو شد",
-      "lastMethod": "نمی‌توانید اتصال تنها روش ورود خود را لغو کنید. ابتدا اتصال روش دیگری را برقرار کنید.",
-      "notLinked": "{{provider}} دیگر به حساب شما متصل نیست.",
       "linkAnother": "اتصال ارائه‌دهنده‌ای دیگر",
       "linkAnotherSubtitle": "صفحه حساب‌های متصل را در kilo.ai باز می‌کند",
       "emptyTitle": "روش ورودی وجود ندارد",
@@ -431,7 +420,6 @@
       "testIncomplete": "ارائه‌دهنده آزمایش را پیش از پایان آن متوقف کرد. دوباره تلاش کنید.",
       "testUnsupportedProvider": "این ارائه‌دهنده دیگر پشتیبانی نمی‌شود. کلید را حذف کنید.",
       "testUnreadableKey": "کلید ذخیره‌شده خوانده نشد. بعداً دوباره تلاش کنید.",
-      "testDeprecatedProvider": "این ارائه‌دهنده منسوخ شده است، بنابراین کلید آن قابل آزمایش نیست.",
       "keyManagedByCodingPlan": "طرح کدنویسی شما کلید این ارائه‌دهنده را مدیریت می‌کند و این کلید فقط‌خواندنی است. برای افزودن کلید خودتان، طرح کدنویسی را لغو کنید.",
       "providerUnavailable": "این ارائه‌دهنده هنوز در دسترس نیست، بنابراین نمی‌توانید برای آن کلید اضافه کنید.",
       "testFailed": "آزمایش کلید ناموفق بود. دوباره تلاش کنید.",
@@ -448,7 +436,6 @@
       "privateKeyBlockRequired": "بلوک کلید خصوصی را بهطور کامل، از خط BEGIN تا خط END جای‌گذاری کنید.",
       "privateKeyEncrypted": "این بلوک کلید با عبارت عبور محافظت شده است. کلید حساب سرویسی را جای‌گذاری کنید که عبارت عبور ندارد.",
       "names": {
-        "codestral": "فقط Codestral قدیمی",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ورود با ChatGPT)",
         "xiaomi": "Xiaomi (پرداخت به‌ازای مصرف)",
@@ -3337,11 +3324,9 @@
     "aiProvidersTitle": "ارائه‌دهندگان مدل هوش مصنوعی",
     "gatewayTitle": "Kilo Gateway (سامانهٔ سمت سرور ما)",
     "crashReportingTitle": "گزارش خرابی",
-    "crashReportingNote": "گزارش‌های خرابی شامل تصویر صفحه نیستند، مگر اینکه اشتراک‌گذاری اختیاری فعال باشد (بخش زیر را ببینید). ما هرگز ساختار سلسله‌مراتبی عناصر صفحهٔ شما را ثبت نمی‌کنیم.",
+    "crashReportingNote": "گزارش‌های خرابی هرگز شامل تصویر صفحه یا ساختار سلسله‌مراتبی عناصر صفحهٔ شما نیستند.",
     "productAnalyticsTitle": "آمار استفاده از برنامه",
     "productAnalyticsNote": "محتوای پیام‌ها و گفت‌وگوها هرگز به سرویس آمار استفاده از برنامه ارسال نمی‌شود.",
-    "errorScreenshotsTitle": "تصاویر صفحه هنگام خطا و بازپخش نشست",
-    "errorScreenshotsNote": "پیش از ارسال هرگونه داده، متن و تصاویر روی دستگاه شما پوشانده می‌شوند.",
     "installAttributionTitle": "شناسایی منبع نصب",
     "voiceTranscriptionTitle": "تبدیل گفتار به متن",
     "retentionPrefix": "جزئیات مدت نگهداری داده‌ها، حقوق شما و اطلاعات تماس در این سند آمده است:",
@@ -3379,12 +3364,6 @@
     "productAnalyticsWhat": "رویدادهای برنامه (باز کردن برنامه، صفحه‌های مشاهده‌شده و استفاده از قابلیت‌ها)، نوع دستگاه و نسخهٔ برنامه.",
     "productAnalyticsWhy": "سنجش عملکرد برنامه و شناخت نحوهٔ استفاده از قابلیت‌ها.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "تصاویر صفحه هنگام خطا و ضبط فعالیت تعداد کمی از نشست‌ها، با متن و تصاویر پوشانده‌شده.",
-    "errorScreenshotsWhy": "مشاهده آنچه برنامه هنگام خرابی نمایش داد.",
-    "performanceProfilingTitle": "پروفایل‌برداری عملکرد",
-    "performanceProfilingWhat": "پروفایل‌های CPU از تعداد کمی نشست، شامل نام توابع و پشته فراخوانی‌ها.",
-    "performanceProfilingWhy": "یافتن و رفع کدی که برنامه را کند می‌کند.",
-    "performanceProfilingNote": "پروفایل‌ها نام توابع و پشته فراخوانی‌ها را ثبت می‌کنند، هرگز محتوای پیام‌ها یا گفت‌وگوهای شما را.",
     "installAttributionWhat": "منبع نصب و شناسه‌های کارزار تبلیغاتی.",
     "installAttributionWhy": "شناسایی مسیرهای جذب کاربران جدید.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3876,8 @@
     "signInTimedOut": "مهلت ورود تمام شد. لطفاً دوباره تلاش کنید.",
     "tooManySignInAttempts": "تعداد تلاش‌های ورود بیش از حد مجاز است. لطفاً کمی صبر کنید و دوباره تلاش کنید.",
     "emailLinkSent": "پیوند ورود را به ایمیل شما فرستادیم. برای ورود آن را باز کنید، یا از «$t(login.moreSignInOptions)» استفاده کنید.",
-    "emailCodesStopped": "کدهای ورود برای این ایمیل موقتاً در دسترس نیستند. از پیوند ورودی که در صندوق ورودی خود دریافت کرده‌اید یا از «$t(login.moreSignInOptions)» استفاده کنید."
+    "emailCodesStopped": "کدهای ورود برای این ایمیل موقتاً در دسترس نیستند. از پیوند ورودی که در صندوق ورودی خود دریافت کرده‌اید یا از «$t(login.moreSignInOptions)» استفاده کنید.",
+    "grantLimit": "تعداد ورودهای فعال بیش از حد مجاز است. در app.kilo.ai/account/sessions از یک دستگاه خارج شوید و حدود ۲۰ دقیقه دیگر دوباره تلاش کنید."
   },
   "models": {
     "auto": {
@@ -4978,7 +4958,23 @@
     "historyPartialNotice": "مصرف پیش از {{date}} هنوز در دسترس نیست، بنابراین ممکن است این مجموع‌ها کامل نباشند.",
     "historyNotBuiltNotice": "سابقه مصرف هنوز در دسترس نیست.",
     "viewDetails": "مشاهده جزئیات مصرف",
-    "orgSelfEntryTitle": "مصرف شما"
+    "orgSelfEntryTitle": "مصرف شما",
+    "viewPicker": "نمای مصرف",
+    "compute": {
+      "title": "هزینه‌های محاسبات",
+      "groupPicker": "گروه‌بندی هزینه‌های محاسبات",
+      "byDay": "بر اساس روز",
+      "bySession": "بر اساس نشست",
+      "payerPersonal": "حساب شخصی",
+      "payerNotice": "پرداخت‌شده توسط: {{payer}}. هزینه‌های مدل به‌طور جداگانه فهرست شده‌اند. تاریخ‌ها به وقت UTC هستند.",
+      "emptyTitle": "هزینه‌های محاسبات در این بازه ثبت نشده است.",
+      "truncated": "هزینه‌های بیشتری موجود است. برای مشاهده آن‌ها بازه زمانی کوتاه‌تری انتخاب کنید.",
+      "sharedSession": "محاسبات مشترک یا تخصیص‌نیافته",
+      "unassignedMember": "تخصیص‌نیافته",
+      "page": "صفحه {{page}} · حداکثر ۱۰۰ ردیف",
+      "previous": "قبلی",
+      "next": "بعدی"
+    }
   },
   "integrations": {
     "title": "یکپارچه‌سازی‌ها",
@@ -5178,17 +5174,20 @@
         "description": "تلاش برای نادیده گرفتن دستورالعمل‌ها یا جیلبریک مدل را تشخیص می‌دهد."
       },
       "pii": {
-        "label": "داده‌های شخصی و اطلاعات محرمانه"
+        "label": "داده‌های شخصی و اطلاعات محرمانه",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "کلیدهای API",
+      "contactInformation": "اطلاعات تماس",
       "personalData": {
         "label": "داده‌های شخصی",
         "description": "نام‌ها، نشانی‌های ایمیل، شماره‌های تلفن."
       },
       "secrets": {
         "label": "اطلاعات محرمانه",
-        "description": "کلیدهای API، توکن‌ها، رمزهای عبور."
+        "description": "کلیدهای API، توکن‌ها."
       }
     }
   },
@@ -5243,5 +5242,24 @@
       "notifications": "اعلان|هشدار",
       "privacy": "تحلیل داده‌ها|ردیابی"
     }
+  },
+  "codingPlans": {
+    "title": "طرح‌های کدنویسی",
+    "profileSubtitle": "اشتراک‌های طرح‌های کدنویسی خود را مشاهده کنید",
+    "intro": "طرح‌های ارائه‌دهندگان که با Kilo Credits پرداخت می‌شوند.",
+    "emptyTitle": "طرح کدنویسی‌ای وجود ندارد",
+    "emptyDescription": "طرح‌های کدنویسی که در آن‌ها مشترک می‌شوید در اینجا نمایش داده می‌شوند.",
+    "sectionLive": "طرح‌های فعال",
+    "sectionEnded": "طرح‌های پایان یافته",
+    "statusCanceled": "لغو شده",
+    "priceMonthly": "{{amount}} در ماه",
+    "priceForDays": "{{amount}} هر {{days}} روز",
+    "billingDateEndedAt": "پایان در",
+    "billingDateGraceExpires": "پایان مهلت",
+    "billingDateAccessEnds": "پایان دسترسی",
+    "billingDateRenewsAt": "تمدید در",
+    "attentionPastDue": "بازیابی پرداخت پیش از {{date}} لازم است.",
+    "attentionPendingCancellation": "دسترسی تا {{date}} فعال باقی می‌ماند.",
+    "staleRefresh": "به‌روزرسانی طرح‌های کدنویسی شما ممکن نشد."
   }
 }

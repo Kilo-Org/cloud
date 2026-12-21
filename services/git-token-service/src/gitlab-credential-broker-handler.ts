@@ -31,7 +31,7 @@ export function createGitLabCredentialService(
   env: CloudflareEnv,
   ctx?: SecretsExecutionContext
 ): GitLabCredentialService {
-  const crypto = new GitLabCredentialCrypto(env, ctx);
+  const crypto = new GitLabCredentialCrypto(env);
   const refresher = new GitLabOAuthCredentialRefresher(env, { crypto }, ctx);
   return new GitLabCredentialService(new DrizzleGitLabCredentialStore(env), crypto, refresher);
 }

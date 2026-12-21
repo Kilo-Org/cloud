@@ -29,9 +29,34 @@ export interface AccountCredential {
   readonly tokenFor: (scope: ExtensionUtsScope, path?: string) => Promise<string>;
 }
 
-/** The one procedure family whose call must carry the selected organization's grant. */
+/*
+ * Personal-router procedures the server binds to the requested organization: called with an
+ * `organizationId`, they accept only that organization's grant. Every other personal-router
+ * procedure (`activeSessions.createWebTicket`, `activeSessions.listInstances`,
+ * `cliSessionsV2.delete`, `cloudAgentNext.*`, `modelPreferences.*`) takes the personal grant.
+ */
+const ORGANIZATION_BOUND_PROCEDURES = {
+  'activeSessions.list': true,
+  'cliSessionsV2.get': true,
+  'cliSessionsV2.getSessionMessages': true,
+  'cliSessionsV2.getSessionMessagesPage': true,
+  'cliSessionsV2.getWithRuntimeState': true,
+  'cliSessionsV2.list': true,
+  'cliSessionsV2.recentRepositories': true,
+  'cliSessionsV2.rename': true,
+  'cliSessionsV2.search': true,
+  'cliSessionsV2.share': true,
+  'cliSessionsV2.unshare': true,
+} as const;
+
+/** The path a selected organization's session stream ticket request names for its token. */
+export const ORGANIZATION_STREAM_TICKET_PATH = 'organizations.cloudAgentNext.streamTicket';
+
+/** Whether a call must carry the selected organization's grant instead of the personal one. */
 export const isOrganizationProcedure = (path: string | undefined): boolean =>
-  path?.startsWith('organizations.cloudAgentNext.') === true;
+  path !== undefined &&
+  (path.startsWith('organizations.cloudAgentNext.') ||
+    Object.hasOwn(ORGANIZATION_BOUND_PROCEDURES, path));
 
 /**
  * The UTS credential of one confirmed grant. The grant id is part of the cache identity, so a
@@ -63,9 +88,11 @@ export const utsCredential = (
 });
 
 /*
- * The scope a tRPC Cloud Agent procedure needs. Read procedures are listed; every other Cloud
+ * The scope a tRPC Cloud Agent procedure needs: personal transcript pages that may hydrate stored
+ * history take the hydrate scope, the active/read procedures listed below take the read scope
+ * (organization-prefixed paths are matched by stripping `organizations.`), and every other Cloud
  * Agent procedure a client may call is a mutation and takes the write scope. The server enforces
- * the same split; a procedure outside both lists is refused there, never here.
+ * the same split; a procedure outside these sets is refused there, never here.
  */
 const CLOUD_AGENT_READ_PROCEDURES = {
   'activeSessions.list': true,
@@ -75,6 +102,7 @@ const CLOUD_AGENT_READ_PROCEDURES = {
   'cliSessionsV2.getSessionMessagesPage': true,
   'cliSessionsV2.getWithRuntimeState': true,
   'cliSessionsV2.list': true,
+  'cliSessionsV2.recentRepositories': true,
   'cliSessionsV2.search': true,
   'cloudAgentNext.getSession': true,
   'cloudAgentNext.getSessionMessages': true,
@@ -107,8 +135,8 @@ export function cloudAgentScopeFor(path: string): ExtensionUtsScope {
 export function trpcScopeFor(path: string): ExtensionUtsScope {
   if (path.startsWith('modelPreferences.')) {
     return Object.hasOwn(MODEL_PREFERENCE_WRITE_PROCEDURES, path)
-      ? 'kilo-api:model-preferences.write'
-      : 'kilo-api:model-preferences.read';
+      ? EXTENSION_UTS_SCOPES.modelPreferencesWrite
+      : EXTENSION_UTS_SCOPES.modelPreferencesRead;
   }
   return cloudAgentScopeFor(path);
 }

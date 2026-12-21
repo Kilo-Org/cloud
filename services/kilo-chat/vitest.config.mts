@@ -7,17 +7,16 @@ const sts = testStsWorker('kilo-chat', {
   R2_SECRET_ACCESS_KEY: 'SECRET-TEST',
 });
 
-// Self-referencing symbol: miniflare resolves this to the current (runner) worker,
-// letting the destroy-sandbox test call the RPC method on our own entrypoint.
-const kCurrentWorker = Symbol.for('miniflare.kCurrentWorker');
-
 export default defineConfig({
   plugins: [
     cloudflareTest({
       wrangler: { configPath: './wrangler.jsonc', environment: 'local' },
       remoteBindings: false,
       miniflare: {
-        bindings: { KILO_CHAT_LOCAL_SECRET_BINDINGS: 'false' },
+        bindings: {
+          KILO_CHAT_LOCAL_SECRET_BINDINGS: 'false',
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        },
         // Point the KILOCLAW service binding at the stub worker below.
         // It must be a named worker reference (not a plain Response function)
         // because the queue handler calls KILOCLAW.deliverChatWebhook() via
@@ -29,7 +28,6 @@ export default defineConfig({
           KILOCLAW: 'kiloclaw-stub',
           EVENT_SERVICE: 'event-service-stub',
           NOTIFICATIONS: 'notifications-stub',
-          KILO_CHAT_SELF: kCurrentWorker,
         },
         workers: [
           ...sts.workers,

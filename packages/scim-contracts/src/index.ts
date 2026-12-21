@@ -342,8 +342,9 @@ export type DirectoryMembershipRemovalResult = z.infer<
  * organization no directory manages, are left alone — they are not this
  * directory's to revoke.
  *
- * Applied for a hard deletion and for an update reporting the user `inactive`.
- * The account itself is never deleted or anonymized (rule 10): the membership
+ * Applied for a hard deletion and for any user event — creation, update, or
+ * group membership add — reporting a non-active `state`. The account itself is
+ * never deleted or anonymized (rule 10): the membership
  * rows are the directory's to revoke, the account is not.
  *
  * Every membership is revoked in one call: the row deletions share a single

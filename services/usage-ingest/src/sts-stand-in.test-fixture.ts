@@ -7,6 +7,7 @@ import { unstable_startWorker } from 'wrangler';
 
 /** The prefix of every token the stand-in issues; never a real credential. */
 export const STS_STAND_IN_TOKEN = 'sts-stand-in-token';
+export const STS_STAND_IN_BROKER_KEY = 'synthetic-usage-ingest-runtime-broker-key';
 
 /**
  * The opaque token the stand-in issues for one requested audience and scope. It records the

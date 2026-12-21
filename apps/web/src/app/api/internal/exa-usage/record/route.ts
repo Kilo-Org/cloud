@@ -4,6 +4,7 @@ import type { NextRequest } from 'next/server';
 import {
   EXA_USAGE_WRITE_PATH,
   USAGE_CLASS_LIMIT_HEADER,
+  USAGE_WRITER_OVERLOADED_ERROR,
   ExaUsageRecordSchema,
   ExaUsageWriteResponseSchema,
   type ExaUsageWriteResponse,
@@ -61,7 +62,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       : null;
   if (admission && !admission.admitted) {
     return NextResponse.json(
-      { error: 'Usage writer overloaded', reason: admission.reason },
+      { error: USAGE_WRITER_OVERLOADED_ERROR, reason: admission.reason },
       {
         status: 429,
         headers: admission.classOnly ? { [USAGE_CLASS_LIMIT_HEADER]: 'non_llm' } : undefined,

@@ -11,6 +11,7 @@ import {
   type DispatchPushInput,
   sessionLiveActivityRelevance,
 } from '@kilocode/notifications';
+import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { NotificationChannelDO, NotificationsService } from '../index';
 import { sendPushNotifications, type ExpoPushMessage } from './expo-push';
@@ -31,6 +32,40 @@ import {
   type GlanceableDeliveryDeps,
   type IosActivityToken,
 } from './glanceable-delivery';
+
+const SNAPSHOT_ORIGIN = 'https://app.kilo.ai';
+const SNAPSHOT_TOKEN = 'fixture-glanceable-snapshot-token';
+
+const apnsTokenByLabel = new Map<string, string>();
+const apnsLabelByToken = new Map<string, string>();
+/** Encode a readable test label as a valid lowercase hexadecimal APNs device token. */
+function apnsToken(label: string): string {
+  const cached = apnsTokenByLabel.get(label);
+  if (cached !== undefined) return cached;
+  const token = Array.from(label, char => char.charCodeAt(0).toString(16).padStart(2, '0'))
+    .join('')
+    .padEnd(32, '0');
+  apnsTokenByLabel.set(label, token);
+  apnsLabelByToken.set(token, label);
+  return token;
+}
+function apnsLabel(token: string): string {
+  return apnsLabelByToken.get(token) ?? token;
+}
+const snapshotSts = {
+  mintTokens: async () => ({
+    status: 'ok' as const,
+    tokens: [
+      {
+        ...STS_WEB_GLANCEABLE_SNAPSHOT_READ,
+        status: 'issued' as const,
+        token: SNAPSHOT_TOKEN,
+        jti: 'fixture-glanceable-snapshot-jti',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      },
+    ],
+  }),
+};
 
 const snapshot: ActiveAgentsGlanceable = {
   type: 'active_agents_glanceable',
@@ -144,6 +179,10 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
         expired?: boolean;
         updated_at: string;
         superseded_at?: string | null;
+        retired_at?: string | null;
+        utsSid?: string | null;
+        grant_id?: string | null;
+        grant_expires_at?: string | null;
       }
     >(
       (
@@ -223,8 +262,19 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
       // making the fake protect rows that the real query would expose or delete.
       const matches = (column: string, value: string | null) => {
         if (sql.includes(`"${column}" is null`)) return value === null;
+        const sameValue = (candidate: unknown): boolean => {
+          if (column !== 'token' || typeof value !== 'string') return candidate === value;
+          return candidate === value || candidate === apnsToken(value);
+        };
         const predicate = sql.match(new RegExp(`"${column}" = \\$(\\d+)`));
-        return predicate === null || params[Number(predicate[1]) - 1] === value;
+        if (predicate !== null) {
+          return sameValue(params[Number(predicate[1]) - 1]);
+        }
+        const list = sql.match(new RegExp(`"${column}" in \\(([^)]+)\\)`));
+        if (list === null) return true;
+        return [...list[1].matchAll(/\$(\d+)/g)].some(match =>
+          sameValue(params[Number(match[1]) - 1])
+        );
       };
       if (sql.startsWith('delete from "user_activity_tokens"')) {
         for (const [key, row] of activityRows) {
@@ -238,6 +288,67 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
           }
         }
         return { rows: [] };
+      }
+      if (sql.includes('from "user_activity_tokens"') && sql.includes('"grant_expires_at"')) {
+        // The unified scoped read emitted by glanceableDeliveryDeps, selecting
+        // every glanceable kind for one (user_id, organization_id) scope.
+        await options.beforeIosTokens?.();
+        const rows = [...activityRows]
+          .filter(([, row]) => {
+            const kind: string = row.kind;
+            if (kind === 'ios_session_activity' || kind === 'android_session_ongoing') {
+              return (row.superseded_at ?? null) === null && (row.sessionId ?? null) !== null;
+            }
+            if (kind === 'ios_widget') {
+              return (
+                (row.retired_at ?? null) === null &&
+                (row.grant_expires_at == null || Date.parse(row.grant_expires_at) > Date.now())
+              );
+            }
+            return (
+              kind === 'ios_activity' || kind === 'ios_push_to_start' || kind === 'android_ongoing'
+            );
+          })
+          .filter(
+            ([, row]) =>
+              matches('user_id', row.userId ?? 'usr_1') &&
+              matches('organization_id', row.organizationId ?? null)
+          )
+          .sort(
+            ([, a], [, b]) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id)
+          )
+          .map(([token, row]) => [
+            row.id,
+            apnsToken(token),
+            row.kind,
+            row.updated_at,
+            row.sessionId ?? null,
+            row.superseded_at ?? null,
+            row.retired_at ?? null,
+            row.utsSid ?? null,
+            row.grant_id ?? null,
+            row.grant_expires_at ?? null,
+            row.expired ?? false,
+          ]);
+        return {
+          rows: [
+            ...rows,
+            // These suites have always treated Android as an active destination.
+            [
+              'android-ongoing',
+              'android-ongoing',
+              'android_ongoing',
+              '1970-01-01T00:00:00.000Z',
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              false,
+            ],
+          ],
+        };
       }
       if (
         sql.includes('from "user_activity_tokens"') &&
@@ -264,7 +375,7 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
                 matches('organization_id', row.organizationId ?? null)
             )
             .map(([token, row]) => [
-              token,
+              apnsToken(token),
               row.sessionId ?? null,
               row.kind,
               row.id,
@@ -290,7 +401,7 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
               ([, a], [, b]) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id)
             )
             .map(([token, row]) => [
-              token,
+              apnsToken(token),
               row.kind,
               row.id,
               row.updated_at,
@@ -312,7 +423,7 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
       if (typeof init.body !== 'string') throw new Error('Expected a JSON request body');
       const apnsPrefix = 'https://api.push.apple.com/3/device/';
       if (url.startsWith(apnsPrefix)) {
-        const token = url.slice(apnsPrefix.length);
+        const token = apnsLabel(url.slice(apnsPrefix.length));
         const request = {
           ...(JSON.parse(init.body) as Omit<ApnsPayload, 'token' | 'priority'>),
           token,
@@ -341,8 +452,11 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
         await options.beforeApnsResponse?.(token);
         return new Response(null, { status });
       }
-      expect(url).toBe('https://snapshot.test/api/internal/glanceable-agents-snapshot');
-      expect(new Headers(init.headers).get('accept')).toBe('application/json');
+      expect(url).toBe(`${SNAPSHOT_ORIGIN}/api/internal/glanceable-agents-snapshot`);
+      const headers = new Headers(init.headers);
+      expect(headers.get('accept')).toBe('application/json');
+      expect(headers.get('authorization')).toBe(`Bearer ${SNAPSHOT_TOKEN}`);
+      expect(headers.has('x-internal-secret')).toBe(false);
       const scope = JSON.parse(init.body) as Scope;
       requestedScopes.push(scope);
       if (scope.organizationId === options.deniedOrganizationId)
@@ -363,8 +477,9 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
     const serviceEnv = {
       WORKER_ENV: 'development',
       HYPERDRIVE: { connectionString: 'postgres://unused' },
-      KILO_WEB_API_BASE_URL: 'https://snapshot.test',
-      INTERNAL_API_SECRET: { get: async () => 'test-internal-secret' },
+      KILO_WEB_API_BASE_URL: SNAPSHOT_ORIGIN,
+      STS: snapshotSts,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-test-broker-key',
       EXPO_ACCESS_TOKEN: { get: options.expoAccessToken ?? (async () => 'test-expo-token') },
       APNS_TEAM_ID: 'test-team',
       APNS_KEY_ID: 'test-key',
@@ -1352,9 +1467,13 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
       expect(apns.map(request => request.aps.event)).toEqual(
         arrivalOrder === 'end-first' ? ['end', 'start'] : ['start', 'end']
       );
+      // Surfaces dispatch concurrently behind the fence, so the first refresh's
+      // Expo wake has already started before the delayed APNs response is superseded.
       expect(messages.map(message => message.data)).toMatchObject([
-        { status: 'happy', needsInput: 1 },
-        { status: 'happy', needsInput: 1 },
+        { status: 'empty', running: 0, revision: 1 },
+        { status: 'empty', running: 0, revision: 1 },
+        { status: 'happy', needsInput: 1, revision: 2 },
+        { status: 'happy', needsInput: 1, revision: 2 },
       ]);
     }
   );
@@ -1836,8 +1955,10 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
     ]);
     expect(apns[1].aps.timestamp).toBeLessThan(apns[0].aps.timestamp);
     expect(messages.map(message => message.data)).toMatchObject([
-      { status: 'empty', running: 0 },
-      { status: 'empty', running: 0 },
+      { status: 'happy', running: 2, revision: 1 },
+      { status: 'happy', running: 2, revision: 1 },
+      { status: 'empty', running: 0, revision: 2 },
+      { status: 'empty', running: 0, revision: 2 },
     ]);
   });
 
@@ -1906,8 +2027,10 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
           ]
     );
     expect(messages.map(message => message.data)).toMatchObject([
-      { status: 'empty', running: 0, needsInputSince: null },
-      { status: 'empty', running: 0, needsInputSince: null },
+      { status: 'happy', running: 2, revision: 1 },
+      { status: 'happy', running: 2, revision: 1 },
+      { status: 'empty', running: 0, needsInputSince: null, revision: 2 },
+      { status: 'empty', running: 0, needsInputSince: null, revision: 2 },
     ]);
   });
 
@@ -2081,8 +2204,9 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
       const service = new NotificationsService(ctx, {
         WORKER_ENV: 'development',
         HYPERDRIVE: { connectionString: 'postgres://unused' },
-        KILO_WEB_API_BASE_URL: 'https://snapshot.test',
-        INTERNAL_API_SECRET: { get: async () => 'test-internal-secret' },
+        KILO_WEB_API_BASE_URL: SNAPSHOT_ORIGIN,
+        STS: snapshotSts,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-test-broker-key',
         EXPO_ACCESS_TOKEN: { get: async () => 'test-expo-token' },
         NOTIFICATION_CHANNEL_DO: {
           idFromName: (userId: string) => userId,
@@ -2887,5 +3011,206 @@ describe('deliverGlanceableSnapshot', () => {
       { token: 'new-activity', event: 'update' },
       { token: 'old-activity', event: 'end' },
     ]);
+  });
+
+  async function flushMicrotasks(): Promise<void> {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  }
+
+  it('starts the independent token reads concurrently', async () => {
+    const iosExpo = Promise.withResolvers<{ token: string; locale: string | null }[]>();
+    const { deps } = fakeDeps({
+      listIosExpoTokens: vi.fn(() => iosExpo.promise),
+      listIosActivityTokens: vi.fn(async () => []),
+      hasAndroidOngoingToken: vi.fn(async () => false),
+    });
+
+    const delivery = deliverGlanceableSnapshot({ userId: 'u1', organizationId: null }, deps);
+    try {
+      await flushMicrotasks();
+      expect(deps.listIosExpoTokens).toHaveBeenCalledExactlyOnceWith('u1', null);
+      expect(deps.listIosActivityTokens).toHaveBeenCalledExactlyOnceWith('u1', null);
+      expect(deps.hasAndroidOngoingToken).toHaveBeenCalledExactlyOnceWith('u1', null);
+    } finally {
+      iosExpo.resolve([]);
+      await delivery;
+    }
+  });
+
+  it('starts every active delivery surface before any of them settles', async () => {
+    const live = Promise.withResolvers<void>();
+    const card = Promise.withResolvers<boolean>();
+    const widget = Promise.withResolvers<void>();
+    const expo = Promise.withResolvers<void>();
+    const sendIosLiveActivity = vi.fn<GlanceableDeliveryDeps['sendIosLiveActivity']>(
+      () => live.promise
+    );
+    const sendIosSessionLiveActivity = vi.fn<
+      NonNullable<GlanceableDeliveryDeps['sendIosSessionLiveActivity']>
+    >(() => card.promise);
+    const sendIosWidgetHints = vi.fn<NonNullable<GlanceableDeliveryDeps['sendIosWidgetHints']>>(
+      () => widget.promise
+    );
+    const sendExpoPush = vi.fn<GlanceableDeliveryDeps['sendExpoPush']>(() => expo.promise);
+    const { deps } = fakeDeps({
+      buildSnapshot: vi.fn(async () => ({
+        ...snapshot,
+        sessionCards: [
+          {
+            sessionId: 'ses_followed',
+            row: {
+              title: 'Followed',
+              status: 'busy',
+              statusUpdatedAt: '2026-08-27T09:00:00.000Z',
+              scheduledAt: null,
+              approvalKey: null,
+            },
+          },
+        ],
+      })),
+      listIosActivityTokens: vi.fn(async () => [
+        {
+          token: 'activity-token',
+          kind: 'ios_activity' as const,
+          id: 'row-0',
+          updated_at: snapshot.updatedAt,
+        },
+      ]),
+      listIosExpoTokens: vi.fn(async () => [{ token: 'ExponentPushToken[ios]', locale: null }]),
+      hasAndroidOngoingToken: vi.fn(async () => true),
+      listAndroidExpoTokens: vi.fn(async () => [
+        { token: 'ExponentPushToken[android]', locale: null },
+      ]),
+      listIosSessionActivityTokens: vi.fn(async () => [
+        { token: 'card-token', sessionId: 'ses_followed' },
+      ]),
+      sendIosLiveActivity,
+      sendIosSessionLiveActivity,
+      sendIosWidgetHints,
+      sendExpoPush,
+    });
+
+    const delivery = deliverGlanceableSnapshot({ userId: 'u1', organizationId: null }, deps);
+    try {
+      await flushMicrotasks();
+      expect(sendIosLiveActivity).toHaveBeenCalled();
+      expect(sendIosSessionLiveActivity).toHaveBeenCalled();
+      expect(sendIosWidgetHints).toHaveBeenCalled();
+      expect(sendExpoPush).toHaveBeenCalledTimes(2);
+    } finally {
+      live.resolve();
+      card.resolve(true);
+      widget.resolve();
+      expo.resolve();
+      await delivery;
+    }
+  });
+
+  it('settles every started surface before rethrowing a rejection', async () => {
+    const widget = Promise.withResolvers<void>();
+    let settled = false;
+    const sendIosLiveActivity = vi.fn<GlanceableDeliveryDeps['sendIosLiveActivity']>(async () => {
+      throw new Error('apns down');
+    });
+    const sendIosWidgetHints = vi.fn<NonNullable<GlanceableDeliveryDeps['sendIosWidgetHints']>>(
+      () => widget.promise
+    );
+    const { deps } = fakeDeps({
+      listIosActivityTokens: vi.fn(async () => [
+        {
+          token: 'activity-token',
+          kind: 'ios_activity' as const,
+          id: 'row-0',
+          updated_at: snapshot.updatedAt,
+        },
+      ]),
+      sendIosLiveActivity,
+      sendIosWidgetHints,
+    });
+
+    const delivery = deliverGlanceableSnapshot({ userId: 'u1', organizationId: null }, deps);
+    const outcome = delivery.then(
+      () => {
+        settled = true;
+        return { status: 'fulfilled' as const };
+      },
+      (error: unknown) => {
+        settled = true;
+        return { status: 'rejected' as const, error };
+      }
+    );
+    try {
+      await flushMicrotasks();
+      expect(sendIosLiveActivity).toHaveBeenCalled();
+      expect(sendIosWidgetHints).toHaveBeenCalled();
+      expect(settled).toBe(false);
+    } finally {
+      widget.resolve();
+    }
+
+    const result = await outcome;
+    expect(result.status).toBe('rejected');
+    if (result.status === 'rejected') {
+      expect(result.error).toMatchObject({ message: 'apns down' });
+    }
+  });
+
+  it('checks the generation fence after token reads and skips all sends when superseded', async () => {
+    const sendIosLiveActivity = vi.fn<GlanceableDeliveryDeps['sendIosLiveActivity']>(
+      async () => undefined
+    );
+    const sendIosWidgetHints = vi.fn<NonNullable<GlanceableDeliveryDeps['sendIosWidgetHints']>>(
+      async () => undefined
+    );
+    const sendExpoPush = vi.fn<GlanceableDeliveryDeps['sendExpoPush']>(async () => undefined);
+    const { deps } = fakeDeps({
+      listIosActivityTokens: vi.fn(async () => [
+        {
+          token: 'activity-token',
+          kind: 'ios_activity' as const,
+          id: 'row-0',
+          updated_at: snapshot.updatedAt,
+        },
+      ]),
+      listIosExpoTokens: vi.fn(async () => [{ token: 'ExponentPushToken[ios]', locale: null }]),
+      hasAndroidOngoingToken: vi.fn(async () => true),
+      listAndroidExpoTokens: vi.fn(async () => [
+        { token: 'ExponentPushToken[android]', locale: null },
+      ]),
+      isCurrent: vi.fn(async () => false),
+      sendIosLiveActivity,
+      sendIosWidgetHints,
+      sendExpoPush,
+    });
+
+    await deliverGlanceableSnapshot({ userId: 'u1', organizationId: null }, deps);
+
+    expect(deps.listIosExpoTokens).toHaveBeenCalled();
+    expect(deps.listIosActivityTokens).toHaveBeenCalled();
+    expect(deps.hasAndroidOngoingToken).toHaveBeenCalled();
+    expect(deps.isCurrent).toHaveBeenCalled();
+    expect(deps.listAndroidExpoTokens).not.toHaveBeenCalled();
+    expect(sendIosLiveActivity).not.toHaveBeenCalled();
+    expect(sendIosWidgetHints).not.toHaveBeenCalled();
+    expect(sendExpoPush).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the generation fence after reading Android Expo tokens', async () => {
+    let current = true;
+    const sendExpoPush = vi.fn<GlanceableDeliveryDeps['sendExpoPush']>(async () => undefined);
+    const { deps } = fakeDeps({
+      hasAndroidOngoingToken: vi.fn(async () => true),
+      listAndroidExpoTokens: vi.fn(async () => {
+        current = false;
+        return [{ token: 'ExponentPushToken[android]', locale: null }];
+      }),
+      isCurrent: vi.fn(async () => current),
+      sendExpoPush,
+    });
+
+    await deliverGlanceableSnapshot({ userId: 'u1', organizationId: null }, deps);
+
+    expect(deps.listAndroidExpoTokens).toHaveBeenCalledOnce();
+    expect(sendExpoPush).not.toHaveBeenCalled();
   });
 });

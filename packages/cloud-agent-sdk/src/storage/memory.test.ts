@@ -45,6 +45,87 @@ describe('createMemoryStorage', () => {
     s = createMemoryStorage();
   });
 
+  describe('batch', () => {
+    test('defers notifications and still serves in-batch reads', () => {
+      const idsCb = jest.fn();
+      const messageCb = jest.fn();
+      s.subscribe('messageIds', idsCb);
+      s.subscribe('message:msg-1', messageCb);
+
+      s.batch!(() => {
+        s.upsertMessage(makeMsg('msg-1'));
+        s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hi'));
+
+        expect(s.getMessageIds()).toEqual(['msg-1']);
+        expect(s.getParts('msg-1')).toHaveLength(1);
+        expect(idsCb).not.toHaveBeenCalled();
+        expect(messageCb).not.toHaveBeenCalled();
+      });
+
+      expect(idsCb).toHaveBeenCalledTimes(1);
+      expect(messageCb).toHaveBeenCalledTimes(1);
+    });
+
+    test('re-entrant batches flush partial writes on throw and reset depth', () => {
+      const idsCb = jest.fn();
+      const messageCb = jest.fn();
+      s.subscribe('messageIds', idsCb);
+      s.subscribe('message:msg-b', messageCb);
+      expect(() =>
+        s.batch!(() => {
+          s.batch!(() => {
+            s.upsertMessage(makeMsg('msg-a'));
+          });
+          expect(idsCb).not.toHaveBeenCalled();
+          s.upsertMessage(makeMsg('msg-b'));
+          throw new Error('boom');
+        })
+      ).toThrow('boom');
+
+      expect(s.getMessageIds()).toEqual(['msg-a', 'msg-b']);
+      expect(idsCb).toHaveBeenCalledTimes(1);
+      expect(messageCb).toHaveBeenCalledTimes(1);
+      s.batch!(() => {
+        s.upsertMessage(makeMsg('msg-c'));
+      });
+      expect(s.getMessageIds()).toEqual(['msg-a', 'msg-b', 'msg-c']);
+    });
+
+    test('a throwing subscriber does not drop queued notifications or mask the batch error', () => {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const calls: string[] = [];
+        const idsCb = jest.fn();
+        const partsCb = jest.fn();
+        s.subscribe('message:msg-1', () => {
+          calls.push('throwing');
+          throw new Error('subscriber failed');
+        });
+        s.subscribe('message:msg-1', () => {
+          calls.push('survivor');
+        });
+        s.subscribe('parts:msg-1', partsCb);
+        s.subscribe('messageIds', idsCb);
+
+        expect(() =>
+          s.batch!(() => {
+            s.upsertMessage(makeMsg('msg-1'));
+            s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hi'));
+            throw new Error('batch failed');
+          })
+        ).toThrow('batch failed');
+
+        expect(calls).toEqual(['throwing', 'survivor']);
+        expect(partsCb).toHaveBeenCalledTimes(1);
+        expect(idsCb).toHaveBeenCalledTimes(1);
+        expect(s.getMessageIds()).toEqual(['msg-1']);
+        expect(s.getParts('msg-1')).toHaveLength(1);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+  });
+
   describe('upsertMessage', () => {
     test('new message is added to messageIds', () => {
       s.upsertMessage(makeMsg('msg-1'));
@@ -56,6 +137,19 @@ describe('createMemoryStorage', () => {
       s.upsertMessage(makeMsg('msg-1', 'assistant'));
       expect(s.getMessageIds()).toEqual(['msg-1']);
       expect(s.getMessageInfo('msg-1')?.role).toBe('assistant');
+    });
+
+    test('structurally identical message update publishes nothing', () => {
+      s.upsertMessage(makeMsg('msg-1'));
+      const messageCb = jest.fn();
+      const idsCb = jest.fn();
+      s.subscribe('message:msg-1', messageCb);
+      s.subscribe('messageIds', idsCb);
+
+      s.upsertMessage(makeMsg('msg-1'));
+
+      expect(messageCb).not.toHaveBeenCalled();
+      expect(idsCb).not.toHaveBeenCalled();
     });
 
     test('messages are sorted by ID', () => {
@@ -119,6 +213,18 @@ describe('createMemoryStorage', () => {
       const parts = s.getParts('msg-1');
       expect(parts).toHaveLength(1);
       expect(parts[0]).toEqual(expect.objectContaining({ id: 'prt-real', text: 'hello' }));
+    });
+
+    test('structurally identical part update publishes nothing', () => {
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hello'));
+      const before = s.getParts('msg-1');
+      const cb = jest.fn();
+      s.subscribe('parts:msg-1', cb);
+
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hello'));
+
+      expect(cb).not.toHaveBeenCalled();
+      expect(s.getParts('msg-1')).toBe(before);
     });
 
     test('keeps a running tool part live when a stale terminal replays through the backend', () => {
@@ -385,10 +491,38 @@ describe('createMemoryStorage', () => {
     });
   });
 
+  describe('part lookups', () => {
+    test('hasPart reports stored parts only', () => {
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hello'));
+
+      expect(s.hasPart?.('msg-1', 'p-1')).toBe(true);
+      expect(s.hasPart?.('msg-1', 'missing')).toBe(false);
+      expect(s.hasPart?.('other', 'p-1')).toBe(false);
+    });
+
+    test('getPart and getPartIds reflect accepted deltas', () => {
+      s.upsertPart('msg-1', makePart('p-2', 'msg-1', 'two'));
+      s.applyPartDelta('msg-1', 'p-1', 'text', 'one');
+      s.applyPartDelta('msg-1', 'p-2', 'text', '!');
+
+      expect(s.getPartIds('msg-1')).toEqual(['p-1', 'p-2']);
+      const part = s.getPart('msg-1', 'p-2');
+      expect((part as (Part & { text: string }) | undefined)?.text).toBe('two!');
+      expect(s.getPart('msg-1', 'missing')).toBeUndefined();
+    });
+  });
+
   describe('subscribe', () => {
     test('messageIds subscription fires on new message insert', () => {
       const cb = jest.fn();
       s.subscribe('messageIds', cb);
+      s.upsertMessage(makeMsg('msg-1'));
+      expect(cb).toHaveBeenCalledTimes(1);
+    });
+
+    test('message:{id} subscription fires on new message insert', () => {
+      const cb = jest.fn();
+      s.subscribe('message:msg-1', cb);
       s.upsertMessage(makeMsg('msg-1'));
       expect(cb).toHaveBeenCalledTimes(1);
     });

@@ -249,6 +249,28 @@ describe.skipIf(!PG15_SUPER_URL)(
             )
           `);
         await admin.query(`
+            CREATE TABLE public.device_session_realtime_closes (
+              id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+              kilo_user_id text NOT NULL,
+              device_session_id uuid,
+              receiver text NOT NULL CHECK (receiver IN ('session-ingest', 'event-service')),
+              status text NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'sending', 'delivered', 'failed')),
+              attempts integer NOT NULL DEFAULT 0,
+              next_attempt_at timestamptz,
+              claimed_at timestamptz,
+              last_error text,
+              created_at timestamptz NOT NULL DEFAULT now(),
+              delivered_at timestamptz
+            )
+          `);
+        await admin.query(`
+            CREATE UNIQUE INDEX uq_device_session_realtime_closes_active_close
+              ON public.device_session_realtime_closes
+                (receiver, kilo_user_id, coalesce(device_session_id, '00000000-0000-0000-0000-000000000000'::uuid))
+              WHERE status IN ('pending', 'sending')
+          `);
+        await admin.query(`
             CREATE TABLE public.organization_membership_removals (
               id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
               organization_id uuid NOT NULL,
@@ -513,6 +535,10 @@ describe.skipIf(!PG15_SUPER_URL)(
           batches: 1,
           liveSessionsRemaining: 0,
           totalSecretRotationRevoked: 1,
+          realtimeClosesEnqueued: 2,
+          realtimeClosesPending: 2,
+          realtimeClosesSending: 0,
+          realtimeClosesFailed: 0,
         });
 
         await withClient(appPgUrl, async admin => {
@@ -526,6 +552,16 @@ describe.skipIf(!PG15_SUPER_URL)(
           expect(sessions.rows.map(row => row.revoked_reason)).toEqual(['secret_rotation', null]);
           expect(sessions.rows[0]?.revoked_at).not.toBeNull();
           expect(sessions.rows[1]?.revoked_at).toBeNull();
+          // Apply enqueues one durable realtime close per receiver for the
+          // revoked session under the app-dml lease (the lease-issuer setup
+          // grants every public table dynamically, so no allowlist change).
+          const closes = await admin.query<{ receiver: string; status: string }>(
+            'SELECT receiver, status FROM public.device_session_realtime_closes ORDER BY receiver'
+          );
+          expect(closes.rows).toEqual([
+            { receiver: 'event-service', status: 'pending' },
+            { receiver: 'session-ingest', status: 'pending' },
+          ]);
         });
 
         // 4. Free-trial backfill in the write lane; exactly one null row is filled.

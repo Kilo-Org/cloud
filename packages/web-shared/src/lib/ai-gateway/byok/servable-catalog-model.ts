@@ -1,4 +1,4 @@
-import { isKiloFundedModel } from '@kilocode/web-shared/lib/ai-gateway/kilo-funded-model';
+import { isFreeModelForRouting } from '@kilocode/web-shared/lib/ai-gateway/is-free-model-for-routing';
 import {
   getVercelLanguageModelIdsFromDatabase,
   isValidOpenRouterModelId,
@@ -19,10 +19,9 @@ export async function isKiloCatalogModelId(modelId: string): Promise<boolean> {
 }
 
 /**
- * Whether a catalog-mode key may serve `modelId`: like a gateway key, it never takes over a model
- * Kilo funds (free, or the Kilo-funded auto-small fallback), and it serves only current catalog ids,
- * as the catalog can drift between syncs.
+ * Like gateway keys, catalog-mode keys skip free models. They also require a current
+ * catalog id because the catalog can drift between syncs.
  */
 export async function isByokServableCatalogModelId(modelId: string): Promise<boolean> {
-  return !(await isKiloFundedModel(modelId)) && (await isKiloCatalogModelId(modelId));
+  return !(await isFreeModelForRouting(modelId)) && (await isKiloCatalogModelId(modelId));
 }

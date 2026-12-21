@@ -102,6 +102,24 @@ describe('workspace history route', () => {
     expect(getStub).not.toHaveBeenCalled();
   });
 
+  it('accepts a bound organization scope in another case', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    requireAccess.mockResolvedValueOnce({
+      kiloSessionId: ROOT,
+      organizationId,
+    });
+
+    await expect(
+      caller({ legacyTokenOrganizationId: organizationId }).getSessionMessagesPage({
+        sessionId: SESSION_ID,
+        organizationId: organizationId.toUpperCase(),
+      })
+    ).resolves.toMatchObject({ updateCursor: 7 });
+    expect(requireAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedOrganizationId: organizationId })
+    );
+  });
+
   it('returns null for missing or unowned selectors without a client fallback', async () => {
     getPage.mockResolvedValue(null);
     expect(await caller().getSessionMessagesPage({ sessionId: SESSION_ID })).toBeNull();

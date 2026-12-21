@@ -323,6 +323,34 @@ describe('PrReviewDiscussionTab full-body states', () => {
     expect(list.props.truncatedConversationCount).toBeNull();
   });
 
+  it('hands the list the loaded comment count when review threads were truncated', () => {
+    discussionState.threads = [
+      {
+        threadId: 'T1',
+        isResolved: false,
+        comments: [{ nodeId: 'c1' }, { nodeId: 'c2' }],
+      },
+    ];
+    discussionState.threadCommentsTruncated = true;
+    const list = mountTab().root.find(node => String(node.type) === 'PrReviewDiscussionList');
+
+    expect(list.props.truncatedConversationCount).toBe(2);
+  });
+
+  it('hands the list the loaded comment count when thread metadata was truncated', () => {
+    discussionState.threads = [
+      {
+        threadId: 'T1',
+        isResolved: false,
+        comments: [{ nodeId: 'c1' }],
+      },
+    ];
+    discussionState.threadsTruncated = true;
+    const list = mountTab().root.find(node => String(node.type) === 'PrReviewDiscussionList');
+
+    expect(list.props.truncatedConversationCount).toBe(1);
+  });
+
   it('renders the comment CTA bar on the empty view and opens the composer', () => {
     const renderer = mountTab();
     expect(renderer.root.find(node => String(node.type) === 'EmptyState')).toBeDefined();

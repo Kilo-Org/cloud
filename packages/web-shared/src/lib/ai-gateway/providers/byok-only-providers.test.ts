@@ -4,6 +4,7 @@ import {
   byokOnlyProviderRulesFor,
   byokOnlyProvidersForModel,
   EMPTY_BYOK_ONLY_PROVIDERS_CONFIG,
+  matchesByokOnlyModel,
   resolveByokOnlyProviders,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import { TEST_BYOK_ONLY_PROVIDERS_CONFIG } from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
@@ -78,8 +79,21 @@ describe('resolveByokOnlyProviders', () => {
   });
 });
 
+describe('matchesByokOnlyModel', () => {
+  it('matches include substrings and skips matching excludes', () => {
+    expect(matchesByokOnlyModel({ includes: ['claude'] }, 'anthropic/claude-opus-5')).toBe(true);
+    expect(matchesByokOnlyModel({ includes: ['gpt'] }, 'anthropic/claude-opus-5')).toBe(false);
+    expect(
+      matchesByokOnlyModel(
+        { includes: ['claude'], excludes: ['haiku'] },
+        'anthropic/claude-haiku-5'
+      )
+    ).toBe(false);
+  });
+});
+
 describe('byokOnlyProviderRulesFor', () => {
-  it('drops includePaidEnterprise from the rules it keeps', () => {
+  it('drops includePaidEnterprise and admin notes from the rules it keeps', () => {
     const rules = byokOnlyProviderRulesFor(TEST_BYOK_ONLY_PROVIDERS_CONFIG, true);
     expect(rules).toEqual([
       { includes: ['openai', 'gpt'], excludes: ['gpt-oss'], providers: ['amazon-bedrock'] },

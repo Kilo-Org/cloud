@@ -1,11 +1,10 @@
 import * as Sentry from '@sentry/react-native';
 
-// Performance tracing (TTID/TTFD, app start), JS profiling, session replay,
-// and error screenshots must not run before the user accepts consent. With
-// optional consent accepted, replay and screenshots are captured MASKED
-// (maskAllText/maskAllImages in _layout.tsx; DEC-02 amendment, owner decision
-// 2026-08-17, disclosed in consent-details.tsx). View-hierarchy capture is
-// never enabled.
+// Performance tracing (TTID/TTFD, app start) must not run before the user
+// accepts consent. Session replay, JS profiling, error screenshots, and
+// view-hierarchy capture stay disabled even when optional consent is granted
+// so mobile stays within the shared Sentry contract and attachment/profile
+// budgets.
 // This is the pure decision function; src/app/_layout.tsx re-inits Sentry
 // with these options (via reinitSentryForConsent below) whenever the stored
 // consent state changes.
@@ -19,21 +18,9 @@ type SentryConsentOptions = {
   readonly profilesSampleRate: number;
   readonly attachScreenshot: boolean;
   readonly attachViewHierarchy: boolean;
-  // The error screenshot's own masking. The RN SDK masks all text and images by
-  // default: sentry-cocoa masks by default, and on Android, where the native SDK
-  // leaves masking off, the RN SDK turns it on. It is pinned so a default change
-  // cannot unmask a screen that shows a secret.
-  readonly screenshot?: { readonly maskAllText: true; readonly maskAllImages: true };
 };
 
-// Profile sampling applies on top of `tracesSampleRate: 0.1`, so 1% of all
-// transactions produce a profile (~1/10 of trace volume); the SDK caps a
-// profile at 30 s and attaches it only to a sampled transaction. 1.0 would
-// profile every sampled transaction (10% of all), and each long agent-chat
-// profile costs a large envelope, for no diagnostic gain. 0.1 covers the
-// KILO-APP-51 cohort (10 users on /agent-chat) with several profiles within
-// days.
-const PROFILES_SAMPLE_RATE = 0.1;
+const CONSENTED_TRACES_SAMPLE_RATE = 0.02;
 
 export function sentryOptionsForConsent(optionalConsented: boolean): SentryConsentOptions {
   if (!optionalConsented) {
@@ -48,12 +35,11 @@ export function sentryOptionsForConsent(optionalConsented: boolean): SentryConse
   }
 
   return {
-    replaysSessionSampleRate: 0.1,
-    replaysOnErrorSampleRate: 1,
-    tracesSampleRate: 0.1,
-    profilesSampleRate: PROFILES_SAMPLE_RATE,
-    attachScreenshot: true,
-    screenshot: { maskAllText: true, maskAllImages: true },
+    replaysSessionSampleRate: 0,
+    replaysOnErrorSampleRate: 0,
+    tracesSampleRate: CONSENTED_TRACES_SAMPLE_RATE,
+    profilesSampleRate: 0,
+    attachScreenshot: false,
     attachViewHierarchy: false,
   };
 }

@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { awsEc2InstanceIdSchema } from './aws-ec2';
+import { awsRegionSchema } from './aws-byoc';
+import {
+  awsStackProxyInstallationIdSchema,
+  awsStackProxyVersionSchema,
+} from './aws-stack-proxy-env';
+import { awsEc2AccountIdSchema, awsEc2InstanceIdSchema } from './aws-ec2';
 import { egressDomainSchema } from './egress-allowlist';
 import { EgressAuditRequestSchema } from './egress-audit';
 import {
@@ -9,6 +14,19 @@ import {
 } from './network-secrets';
 import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES, STANDARD_SCM_HOSTS } from './scm-capability-contract';
 
+export {
+  AWS_STACK_PROXY_ENV_HEADER_PREFIX,
+  awsStackProxyEnvFilePathSchema,
+  awsStackProxyEnvKeySchemas,
+  awsStackProxyEnvV1Schema,
+  awsStackProxyEnvV2Schema,
+  awsStackProxyEnvVersions,
+  awsStackProxyInstallationIdSchema,
+  awsStackProxyVersionSchema,
+  type AwsStackProxyEnvKey,
+  type AwsStackProxyEnvVersion,
+} from './aws-stack-proxy-env';
+
 /**
  * Link between the per-stack egress proxy and the Worker. The proxy opens one WebSocket, proves its
  * instance role, then mirrors the Worker's grants. The Worker owns the address-to-allocation map
@@ -16,10 +34,48 @@ import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES, STANDARD_SCM_HOSTS } from './scm-capab
  */
 export const AWS_STACK_PROXY_MIN_PROTOCOL_VERSION = 1;
 /** Protocol 3 adds the signing-only `git_sign` message pair. */
-export const AWS_STACK_PROXY_PROTOCOL_VERSION = 3;
-/** The first protocol that answers a `git_sign` request. Older proxies never advertise it. */
 export const AWS_STACK_PROXY_GIT_SIGN_MIN_PROTOCOL_VERSION = 3;
-export const awsStackProxyVersionSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
+/** Protocol 4 adds bounded egress failure diagnostics from the proxy. */
+export const AWS_STACK_PROXY_PROTOCOL_VERSION = 4;
+/** The first protocol that sends `egress_diagnostics`. Older proxies never send it. */
+export const AWS_STACK_PROXY_EGRESS_DIAGNOSTICS_MIN_PROTOCOL_VERSION = 4;
+/** The stack proxy's bounded egress failure reasons. Never carries payloads or identifiers. */
+export const awsStackProxyEgressFailureReasonSchema = z.enum([
+  'listener_max_connections',
+  'tls_client_hello_timeout',
+  'grant_connection_limit',
+  'grant_unavailable',
+  'audit_failed',
+  'doh_resolution_failed',
+  'upstream_connect_or_tls_failed',
+  'tunnel_closed_before_response',
+]);
+/** The stack proxy's bounded destination host families. */
+export const awsStackProxyEgressDestinationBucketSchema = z.enum([
+  'kilo_worker',
+  'models_dev',
+  'scm',
+  'other',
+  'unknown',
+]);
+export const awsStackProxyEgressProtocolSchema = z.enum(['http', 'https']);
+export const awsStackProxyEgressCountSchema = z
+  .object({
+    reason: awsStackProxyEgressFailureReasonSchema,
+    destinationBucket: awsStackProxyEgressDestinationBucketSchema,
+    protocol: awsStackProxyEgressProtocolSchema,
+    count: z.number().int().min(1).max(1_000_000),
+  })
+  .strict();
+export type AwsStackProxyEgressCount = z.infer<typeof awsStackProxyEgressCountSchema>;
+export const awsStackProxyEgressDiagnosticsSchema = z
+  .object({
+    intervalMs: z.number().int().min(1).max(3_600_000),
+    endedAt: z.iso.datetime({ precision: 3 }),
+    counts: z.array(awsStackProxyEgressCountSchema).max(64),
+  })
+  .strict();
+export type AwsStackProxyEgressDiagnostics = z.infer<typeof awsStackProxyEgressDiagnosticsSchema>;
 /** The proxy sends a heartbeat at this interval; each reply renews the grants. */
 export const AWS_STACK_PROXY_HEARTBEAT_MS = 10_000;
 /** A proxy without a renewal for this long drops every grant, so a lost link fails closed. */
@@ -40,6 +96,12 @@ export function awsStackProxyGitSignUrl(): string {
 }
 /** Request headers that can carry a managed SCM credential alias. Only these go to the Worker. */
 export const AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS = ['authorization', 'private-token'] as const;
+/** Request headers that can override an SCM request's HTTP method. Forward decisions clear them. */
+export const AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS = [
+  'x-http-method-override',
+  'x-http-method',
+  'x-method-override',
+] as const;
 /**
  * The largest GitHub GraphQL body the link carries with an SCM decision. The token service's
  * `kgh2` policy inspects that body, so the cap matches the one the managed forwarding path uses.
@@ -61,7 +123,21 @@ export function awsStackProxySupportsGitSigning(protocolVersion: number): boolea
   return protocolVersion >= AWS_STACK_PROXY_GIT_SIGN_MIN_PROTOCOL_VERSION;
 }
 
-export const awsStackProxyInstallationIdSchema = z.uuid();
+/** The one AWS stack identity contract shared by the proxy route, its DO, and its clients. */
+export const awsStackProxyStackSchema = z
+  .object({ region: awsRegionSchema, accountId: awsEc2AccountIdSchema })
+  .strict();
+export type AwsStackProxyStack = z.infer<typeof awsStackProxyStackSchema>;
+
+/** The release-health route's wire payload, derived from the canonical stack identity. */
+export const awsStackProxyReleaseHealthRequestSchema = z.object({
+  installation: awsStackProxyInstallationIdSchema,
+  account: awsStackProxyStackSchema.shape.accountId,
+  region: awsStackProxyStackSchema.shape.region,
+});
+export type AwsStackProxyReleaseHealthRequest = z.infer<
+  typeof awsStackProxyReleaseHealthRequestSchema
+>;
 
 /** The template gives the proxy instance role this name, so its STS identity is predictable. */
 export function awsStackProxyRoleName(installationId: string): string {
@@ -227,6 +303,16 @@ export const awsStackProxyMessageSchema = z.discriminatedUnion('type', [
     })
     .strict(),
   z.object({ type: z.literal('heartbeat') }).strict(),
+  /**
+   * One interval of bounded egress failure counters. Distinct from the request/reply messages:
+   * the Worker only logs it, and the proxy sends it only while a link is ready.
+   */
+  z
+    .object({
+      type: z.literal('egress_diagnostics'),
+      diagnostics: awsStackProxyEgressDiagnosticsSchema,
+    })
+    .strict(),
   /**
    * Sent after every revoke, also when nothing matched, once the grant's connections have closed.
    * The Worker may reuse or terminate the address only after this, or after the link is stale.

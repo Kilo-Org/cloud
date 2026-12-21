@@ -11,6 +11,10 @@ import {
 import type { createCallerForUser as TestCallerFactory } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
+// `beforeAll` seeds several users and organizations; raise the default budget
+// because those inserts can exceed 5s once CI is under contention.
+jest.setTimeout(30_000);
+
 const getSummary = jest.fn<OrganizationKiloPassService['getSummary']>();
 const getSetup = jest.fn<OrganizationKiloPassService['getSetup']>();
 const getDetail = jest.fn<OrganizationKiloPassService['getDetail']>();
@@ -76,7 +80,9 @@ describe('organization Kilo Pass router', () => {
       .where(eq(organizations.id, child.id));
     await addUserToOrganization(parent.id, billingManager.id, 'billing_manager');
     await addUserToOrganization(parent.id, member.id, 'member');
-  });
+    // The first dynamic import of the app router compiles its whole module graph, which
+    // exceeds the default hook budget beside other suites in a full run.
+  }, 20_000);
 
   afterAll(async () => {
     const organizationIds = [parent.id, child.id, unrelatedOrganization.id];

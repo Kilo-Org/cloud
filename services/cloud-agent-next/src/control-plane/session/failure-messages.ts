@@ -23,9 +23,14 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   preparation_timeout: 'Environment preparation timed out',
   preparation_cancelled: 'Environment preparation was stopped',
   workspace_setup_failed: 'Workspace setup failed',
+  factory_authorization_unavailable: 'Factory workflow authorization could not be verified',
   credential_upgrade_required: SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE,
   repository_access_failed:
     'A workspace repository could not be accessed. Check that the integration covers every repository, then try again.',
+  github_repository_access_denied:
+    'The Kilo GitHub App cannot access this repository. Check the GitHub connection in Kilo, and check that the app can access this repository on GitHub. Then try again.',
+  github_integration_mismatch:
+    'This session can no longer use its original GitHub connection. Check that the Kilo GitHub App can access this repository on GitHub, or start a new session if you reconnected GitHub.',
   github_installation_token_rejected:
     'GitHub did not issue a repository credential. Try again shortly.',
   github_ip_allow_list:
@@ -34,6 +39,8 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   billing_blocked: 'Sandbox billing requires additional credits',
   billing_unavailable:
     'Sandbox billing or capacity verification is unavailable. Try again shortly.',
+  compute_admission_unavailable:
+    'Sandbox compute eligibility could not be verified. Try again shortly.',
   container_limit_reached:
     'Container limit reached. Stop an existing container before starting another.',
   account_blocked: 'This account is blocked.',
@@ -41,6 +48,8 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   network_secret_configuration_invalid:
     'Network secret configuration is invalid. Check the variable names and allowed domains.',
   sandbox_create_failed: 'The sandbox could not be created',
+  disk_recovery_pending:
+    'The workspace disk is being released. Send a new message in a few minutes.',
   sandbox_unreachable: SANDBOX_UNREACHABLE_MESSAGE,
   connection_lost: 'The sandbox connection was lost',
   sandbox_lost: 'The sandbox was lost',
@@ -64,6 +73,8 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   byoc_aws_not_ready: 'AWS compute setup is not ready',
   byoc_aws_forbidden:
     'AWS rejected access to your compute account. Check the customer role and ExternalId.',
+  byoc_aws_quota_exceeded:
+    'The AWS account reached an EC2 quota limit (volumes, vCPU, instances, IP addresses or Spot capacity). Free unused resources or request a quota increase in the AWS account, then try again.',
   byoc_aws_stack_outdated:
     'The AWS stack needs an update before this sandbox can start. Update the existing CloudFormation stack, then try again.',
   byoc_aws_stack_unavailable:
@@ -94,15 +105,38 @@ export function isControlPlaneFailureReason(value: string): value is ControlPlan
  * Other reasons keep their legacy raw code until settlement, which maps it.
  */
 const IMMEDIATE_FAILURE_COPY: ReadonlySet<ControlPlaneFailureReason> = new Set([
+  'factory_authorization_unavailable',
+  'byoc_aws_quota_exceeded',
   'byoc_aws_stack_outdated',
+  'github_repository_access_denied',
+  'github_integration_mismatch',
   'github_installation_token_rejected',
   'github_ip_allow_list',
+  'disk_recovery_pending',
 ]);
 
 export function immediateFailureText(reason: string): string {
   return isControlPlaneFailureReason(reason) && IMMEDIATE_FAILURE_COPY.has(reason)
     ? CONTROL_REASON_MESSAGES[reason]
     : reason;
+}
+
+/**
+ * Reasons whose stored run diagnostic carries their actionable sentence instead
+ * of the generic workspace failure. Only a reason that names a confirmed cause
+ * belongs here; every other reason keeps its existing stored copy.
+ */
+const STORED_DIAGNOSTIC_COPY: ReadonlySet<ControlPlaneFailureReason> = new Set([
+  'github_repository_access_denied',
+  'github_integration_mismatch',
+]);
+
+export function storedDiagnosticText(reason: string | null): string | undefined {
+  return reason !== null &&
+    isControlPlaneFailureReason(reason) &&
+    STORED_DIAGNOSTIC_COPY.has(reason)
+    ? CONTROL_REASON_MESSAGES[reason]
+    : undefined;
 }
 
 /**

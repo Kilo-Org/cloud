@@ -1,7 +1,8 @@
 // Canonical organization role values. The web validator's OrganizationRoleSchema
 // (packages/web-shared/src/lib/organizations/organization-types.ts, a
-// z.enum(ORGANIZATION_ROLES)) and packages/db's OrganizationRole type must stay in
-// sync with this list.
+// z.enum(ORGANIZATION_ROLES)) and @kilocode/db/schema-types re-export this list and
+// type directly; @kilocode/uts-contracts mirrors the same ordered values, guarded
+// by services/uts/test/repo/scope-registry.test.ts.
 export const ORGANIZATION_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as const;
 export type OrganizationRole = (typeof ORGANIZATION_ROLES)[number];
 

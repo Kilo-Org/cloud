@@ -22,7 +22,6 @@ import {
   paidUsageRejection,
   readGatewayBalance,
   resolveGatewayCaller,
-  resolveOrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { isDeniedByProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
@@ -32,13 +31,6 @@ import {
   isGatewayAccountRateLimited,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import { isFreeModelRateLimited } from '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit';
-import {
-  OrganizationFeaturesUnavailableError,
-  getRuntimeOrganizationFeatures,
-  organizationFeaturesRefreshFailed,
-  organizationFeaturesServedColdDefault,
-} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
-import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import {
   NO_ORGANIZATION_GATEWAY_SETTINGS,
   type OrganizationGatewaySettings,
@@ -69,14 +61,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit', () => ({
     '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit'
   ),
   isFreeModelRateLimited: jest.fn(),
-}));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
-  ...jest.requireActual<Record<string, unknown>>(
-    '@kilocode/web-shared/lib/ai-gateway/organization-features'
-  ),
-  getRuntimeOrganizationFeatures: jest.fn(),
-  organizationFeaturesServedColdDefault: jest.fn(),
-  organizationFeaturesRefreshFailed: jest.fn(),
 }));
 
 const user = { id: 'user-1', google_user_email: 'user@example.com', microdollars_used: 5 } as User;
@@ -472,7 +456,7 @@ describe('gatewayUsageContextBase', () => {
       posthog_distinct_id: 'user@example.com',
       prior_microdollar_usage: 5,
       requestStartedAt: 42,
-      custom_llm_pricing: null,
+      pricing: null,
       promptInfo: { system_prompt_kind: null },
       reasoning_setting: null,
       inference_region: null,
@@ -616,6 +600,36 @@ describe('gatewayAccountRateLimitRejection', () => {
     });
   });
 
+  it('answers a firewall failure with 503 instead of throwing', async () => {
+    jest.mocked(isGatewayAccountRateLimited).mockRejectedValue(new Error('Firewall returned 508'));
+
+    const response = await gatewayAccountRateLimitRejection(request, '192.0.2.1');
+
+    expect(response?.status).toBe(503);
+    await expect(response?.json()).resolves.toMatchObject({
+      error_type: ProxyErrorType.temporarily_unavailable,
+    });
+  });
+
+  it('answers a firewall failure on the validated bot path with 503 instead of throwing', async () => {
+    jest.mocked(isGatewayAccountRateLimited).mockRejectedValue(new Error('Firewall returned 508'));
+    const bot = {
+      kind: 'uts-bot',
+      subject: 'linked-user',
+      purpose: 'github-bot',
+      target: `installation:${crypto.randomUUID()}`,
+      organizationId: null,
+      grantId: crypto.randomUUID(),
+    } as const;
+
+    const response = await gatewayValidatedBotRateLimitRejection(request, bot);
+
+    expect(response?.status).toBe(503);
+    await expect(response?.json()).resolves.toMatchObject({
+      error_type: ProxyErrorType.temporarily_unavailable,
+    });
+  });
+
   it('caps a bot bearer by source address before validation and by account only after it', async () => {
     jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(false);
     const bot = {
@@ -714,6 +728,17 @@ describe('freeModelRateLimitRejection', () => {
     ).resolves.toBeNull();
     expect(isFreeModelRateLimited).not.toHaveBeenCalled();
   });
+
+  it('answers a firewall failure with 503 instead of throwing', async () => {
+    jest.mocked(isFreeModelRateLimited).mockRejectedValue(new Error('Firewall returned 508'));
+
+    const response = await reject(signedIn);
+
+    expect(response?.status).toBe(503);
+    await expect(response?.json()).resolves.toMatchObject({
+      error_type: ProxyErrorType.temporarily_unavailable,
+    });
+  });
 });
 
 describe('gatewaySettingsRejection', () => {
@@ -778,108 +803,6 @@ describe('gatewaySettingsRejection', () => {
     },
   ] as const)('admits a $provider.type route', ({ settings, provider, userByok }) => {
     expect(gatewaySettingsRejection(settings, { provider, userByok })).toBeNull();
-  });
-});
-
-describe('resolveOrganizationGatewaySettings', () => {
-  const settings = { disable_openrouter: true, data_region: 'eu' } as const;
-
-  beforeEach(() => {
-    jest
-      .mocked(getRuntimeOrganizationFeatures)
-      .mockReset()
-      .mockResolvedValue({ ...DEFAULT_ORGANIZATION_FEATURES, gateway_settings: ['org-1'] });
-    jest.mocked(organizationFeaturesServedColdDefault).mockReset().mockReturnValue(false);
-    jest.mocked(organizationFeaturesRefreshFailed).mockReset().mockReturnValue(false);
-  });
-
-  it('returns the settings of an enterprise organization with the organization feature', async () => {
-    await expect(
-      resolveOrganizationGatewaySettings({
-        organizationId: 'org-1',
-        plan: 'enterprise',
-        settings,
-      })
-    ).resolves.toEqual({ openRouterDisabled: true, dataRegion: 'eu' });
-  });
-
-  it('fails closed when a cold feature read served the default for a restricted enterprise organization', async () => {
-    jest.mocked(organizationFeaturesServedColdDefault).mockReturnValue(true);
-    jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
-    await expect(
-      resolveOrganizationGatewaySettings({
-        organizationId: 'org-1',
-        plan: 'enterprise',
-        settings,
-      })
-    ).rejects.toBeInstanceOf(OrganizationFeaturesUnavailableError);
-  });
-
-  it('fails closed when the latest refresh failed and the stale features say disabled', async () => {
-    jest.mocked(organizationFeaturesRefreshFailed).mockReturnValue(true);
-    jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
-    await expect(
-      resolveOrganizationGatewaySettings({
-        organizationId: 'org-1',
-        plan: 'enterprise',
-        settings,
-      })
-    ).rejects.toBeInstanceOf(OrganizationFeaturesUnavailableError);
-  });
-
-  it('applies stored restrictions when a failed refresh still served them enabled', async () => {
-    jest.mocked(organizationFeaturesRefreshFailed).mockReturnValue(true);
-    await expect(
-      resolveOrganizationGatewaySettings({
-        organizationId: 'org-1',
-        plan: 'enterprise',
-        settings,
-      })
-    ).resolves.toEqual({ openRouterDisabled: true, dataRegion: 'eu' });
-  });
-
-  it('serves an unrestricted enterprise organization through a cold feature failure', async () => {
-    jest.mocked(organizationFeaturesServedColdDefault).mockReturnValue(true);
-    jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
-    await expect(
-      resolveOrganizationGatewaySettings({
-        organizationId: 'org-1',
-        plan: 'enterprise',
-        settings: {},
-      })
-    ).resolves.toEqual(NO_ORGANIZATION_GATEWAY_SETTINGS);
-  });
-
-  it.each([
-    { name: 'a teams plan', organizationId: 'org-1', plan: 'teams', settings },
-    { name: 'an unknown plan', organizationId: 'org-1', plan: undefined, settings },
-    {
-      name: 'an organization outside the feature',
-      organizationId: 'org-2',
-      plan: 'enterprise',
-      settings,
-    },
-    { name: 'no organization', organizationId: undefined, plan: 'enterprise', settings },
-    { name: 'no settings', organizationId: 'org-1', plan: 'enterprise', settings: undefined },
-  ] as const)('applies no settings for $name', async ({ organizationId, plan, settings }) => {
-    await expect(
-      resolveOrganizationGatewaySettings({ organizationId, plan, settings })
-    ).resolves.toEqual(NO_ORGANIZATION_GATEWAY_SETTINGS);
-  });
-
-  it('skips the feature lookup without an organization or settings', async () => {
-    await resolveOrganizationGatewaySettings({
-      organizationId: undefined,
-      plan: 'enterprise',
-      settings,
-    });
-    await resolveOrganizationGatewaySettings({
-      organizationId: 'org-1',
-      plan: 'enterprise',
-      settings: undefined,
-    });
-
-    expect(getRuntimeOrganizationFeatures).not.toHaveBeenCalled();
   });
 });
 

@@ -202,6 +202,7 @@ class FakeContainer {
   startCalls: ContainerStartupOptions[] = [];
   destroyCalls = 0;
   destroyBehavior: 'ok' | 'reject' = 'ok';
+  beforeDestroy?: () => void;
   startBehavior: StartBehavior = 'ok';
   execHandler: (cmd: string[]) => ExecProcess = () => execProcess(0);
   // PID 1 identity through `/proc/1/cmdline`. A manual `running = true` models the
@@ -241,6 +242,7 @@ class FakeContainer {
 
   async destroy(): Promise<void> {
     this.destroyCalls += 1;
+    this.beforeDestroy?.();
     if (this.destroyBehavior === 'reject') throw new Error('container destroy failed');
     this.running = false;
   }
@@ -384,7 +386,7 @@ describe('ContainersBilling identity and admission', () => {
     expect(await admission).toMatchObject({ success: false, code: 'meter_unavailable' });
     expect(container.running).toBe(false);
     recordStart.mockImplementation(original);
-    await expect(admit(instance, 'standard-4')).resolves.toEqual({ success: true });
+    await expect(admit(instance, 'standard-4')).resolves.toMatchObject({ success: true });
   });
 
   it('persists and sends the acting member for organization bot admission', async () => {
@@ -410,7 +412,7 @@ describe('ContainersBilling identity and admission', () => {
   it('admits on a real continue meter and rejects on a real insufficient_credits admission', async () => {
     const admitted = setup();
 
-    await expect(admit(admitted.instance, 'standard-4')).resolves.toEqual({ success: true });
+    await expect(admit(admitted.instance, 'standard-4')).resolves.toMatchObject({ success: true });
 
     const context = admitted.storage.map.get(BILLING_CONTEXT_KEY) as {
       generation: string;
@@ -469,7 +471,7 @@ describe('ContainersBilling identity and admission', () => {
 
   it('returns a capacity rejection without retrying or leaving a generation', async () => {
     const admitted = setup();
-    await expect(admit(admitted.instance, 'standard-4')).resolves.toEqual({ success: true });
+    await expect(admit(admitted.instance, 'standard-4')).resolves.toMatchObject({ success: true });
     expect(admitted.meter.recordStartInputs).toEqual([
       expect.objectContaining({ enforceCapacity: true }),
     ]);
@@ -561,10 +563,406 @@ describe('ContainersBilling identity and admission', () => {
     const reconstructed = setup({ storage, container, meter });
     await expect(
       reconstructed.instance.ensureBillingAdmission(BILLING_INPUT, 'standard-3')
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
     await flushPending(reconstructed.pendingTasks);
 
     expect(meter.recordStopInputs.length).toBe(failedStops + 1);
+  });
+});
+
+describe('ContainersBilling acknowledged admission generation', () => {
+  it('reports the admitted generation only after the meter acknowledges the start', async () => {
+    const { instance, storage } = setup();
+    await admit(instance, 'standard-4');
+    const generation = readGeneration(storage);
+    await expect(instance.getBillingRuntimeStatus()).resolves.toMatchObject({
+      admittedGeneration: generation,
+    });
+    await storage.delete(START_ACK_KEY);
+    const status = await instance.getBillingRuntimeStatus();
+    expect(status?.context?.generation).toBe(generation);
+    expect(status?.admittedGeneration).toBeUndefined();
+  });
+});
+
+describe('ContainersBilling terminal shadow admission denial', () => {
+  const deniedStart: RecordStartResult = {
+    success: false,
+    error: { code: 'shadow_not_admitted', message: 'Shadow admission is not allowed' },
+  };
+  const PENDING_ATTRIBUTION_KEY = 'container-usage:pending-attribution:v1';
+  const PENDING_STOP_REASON_KEY = 'container-usage:pending-stop-reason:v1';
+  const TERMINAL_STOP_CALLBACK = 'billingTerminalStop';
+  const TERMINAL_STOP_INTENT_KEY = 'containers:terminal-billing-stop:v1';
+
+  it('retries a denied running container after a failed stop with its billing context', async () => {
+    const { instance, container, storage, meter, pendingTasks, billingStopRequests } = setup({
+      billingStopError: new Error('Control unavailable'),
+    });
+    await admit(instance, 'standard-4');
+    await storage.delete(START_ACK_KEY);
+    meter.startResult = deniedStart;
+    container.running = true;
+    container.destroyBehavior = 'reject';
+    let intentBeforeDestroy = false;
+    container.beforeDestroy = () => {
+      intentBeforeDestroy = storage.map.has(TERMINAL_STOP_INTENT_KEY);
+    };
+    container.execHandler = () => execProcess(2);
+    storage.map.set(RECORD_KEY, {
+      ...readRecord(storage),
+      state: 'launching',
+      allocationRef: REF_A,
+    });
+
+    await expect(launch(instance, REF_A, 'standard-4')).rejects.toThrow(
+      'Wrapper probe was ambiguous'
+    );
+    await flushPending(pendingTasks);
+
+    expect(intentBeforeDestroy).toBe(true);
+    expect(billingStopRequests).toHaveLength(1);
+    expect(container.running).toBe(true);
+    expect(container.destroyCalls).toBe(1);
+    expect(storage.map.get(BILLING_CONTEXT_KEY)).toBeUndefined();
+    expect(storage.map.get(START_ACK_KEY)).toBeUndefined();
+    expect(storage.map.get(PENDING_ATTRIBUTION_KEY)).toBeUndefined();
+    expect(storage.map.get(PENDING_STOP_REASON_KEY)).toBeUndefined();
+    expect(storage.map.get(TERMINAL_STOP_INTENT_KEY)).toMatchObject({
+      allocationRef: REF_A,
+      attempts: 1,
+    });
+    expect(meter.recordStartInputs).toHaveLength(2);
+    const retry = readSchedules(storage)?.[TERMINAL_STOP_CALLBACK];
+    expect(retry).toMatchObject({
+      payload: { allocationRef: REF_A, attempts: 1 },
+    });
+    if (retry === undefined) throw new Error('Expected a terminal stop retry schedule');
+
+    container.destroyBehavior = 'ok';
+    vi.setSystemTime(retry.dueAtMs);
+    await instance.alarm();
+    await flushPending(pendingTasks);
+
+    expect(container.running).toBe(false);
+    expect(readRecord(storage)).toMatchObject({ state: 'idle', allocationRef: null });
+    expect(readSchedules(storage)?.[TERMINAL_STOP_CALLBACK]).toBeUndefined();
+    expect(storage.map.get(TERMINAL_STOP_INTENT_KEY)).toBeUndefined();
+    expect(storage.map.get(BILLING_CONTEXT_KEY)).toBeUndefined();
+    expect(meter.recordStartInputs).toHaveLength(2);
+  });
+
+  it('stops a denied running container through scheduled heartbeat abandonment and retries destroy', async () => {
+    const { instance, container, storage, meter, pendingTasks, billingStopRequests } = setup();
+    await admit(instance, 'standard-4');
+    await launch(instance, REF_A, 'standard-4');
+    await flushPending(pendingTasks);
+    const heartbeat = readSchedules(storage)?.billingHeartbeatTick;
+    if (heartbeat === undefined) throw new Error('Expected a scheduled heartbeat');
+    await storage.delete(START_ACK_KEY);
+    meter.startResult = deniedStart;
+    container.destroyBehavior = 'reject';
+    let intentBeforeDestroy = false;
+    container.beforeDestroy = () => {
+      intentBeforeDestroy = storage.map.has(TERMINAL_STOP_INTENT_KEY);
+    };
+
+    vi.setSystemTime(heartbeat.dueAtMs);
+    await instance.alarm();
+    await flushPending(pendingTasks);
+
+    expect(intentBeforeDestroy).toBe(true);
+    expect(container.running).toBe(true);
+    expect(container.destroyCalls).toBe(1);
+    expect(storage.map.get(BILLING_CONTEXT_KEY)).toBeUndefined();
+    expect(storage.map.get(START_ACK_KEY)).toBeUndefined();
+    expect(storage.map.get(PENDING_ATTRIBUTION_KEY)).toBeUndefined();
+    expect(readSchedules(storage)?.billingHeartbeatTick).toBeUndefined();
+    expect(billingStopRequests).toHaveLength(0);
+    expect(storage.map.get(TERMINAL_STOP_INTENT_KEY)).toMatchObject({
+      allocationRef: REF_A,
+      attempts: 1,
+    });
+    expect(meter.recordStartInputs).toHaveLength(2);
+    const retry = readSchedules(storage)?.[TERMINAL_STOP_CALLBACK];
+    expect(retry).toMatchObject({
+      payload: { allocationRef: REF_A, attempts: 1 },
+    });
+    if (retry === undefined) throw new Error('Expected a terminal stop retry schedule');
+
+    container.destroyBehavior = 'ok';
+    vi.setSystemTime(retry.dueAtMs);
+    await instance.alarm();
+    await flushPending(pendingTasks);
+
+    expect(container.running).toBe(false);
+    expect(readRecord(storage)).toMatchObject({ state: 'idle', allocationRef: null });
+    expect(readSchedules(storage)?.[TERMINAL_STOP_CALLBACK]).toBeUndefined();
+    expect(readSchedules(storage)?.billingHeartbeatTick).toBeUndefined();
+    expect(storage.map.get(TERMINAL_STOP_INTENT_KEY)).toBeUndefined();
+    expect(storage.map.get(BILLING_CONTEXT_KEY)).toBeUndefined();
+    expect(meter.recordStartInputs).toHaveLength(2);
+  });
+
+  it('keeps a due terminal stop retry across a cold Durable Object start', async () => {
+    const first = setup();
+    await admit(first.instance, 'standard-4');
+    await launch(first.instance, REF_A, 'standard-4');
+    await flushPending(first.pendingTasks);
+    const heartbeat = readSchedules(first.storage)?.billingHeartbeatTick;
+    if (heartbeat === undefined) throw new Error('Expected a scheduled heartbeat');
+    await first.storage.delete(START_ACK_KEY);
+    first.meter.startResult = deniedStart;
+    first.container.destroyBehavior = 'reject';
+    vi.setSystemTime(heartbeat.dueAtMs);
+    await first.instance.alarm();
+    await flushPending(first.pendingTasks);
+
+    const retry = readSchedules(first.storage)?.[TERMINAL_STOP_CALLBACK];
+    if (retry === undefined) throw new Error('Expected a terminal stop retry schedule');
+    expect(first.container.running).toBe(true);
+    expect(first.meter.recordStartInputs).toHaveLength(2);
+
+    vi.setSystemTime(retry.dueAtMs);
+    const resumed = setup({
+      storage: first.storage,
+      container: first.container,
+      meter: first.meter,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readSchedules(first.storage)?.[TERMINAL_STOP_CALLBACK]).toMatchObject({
+      dueAtMs: retry.dueAtMs,
+    });
+
+    first.container.destroyBehavior = 'ok';
+    await resumed.instance.alarm();
+    await flushPending(resumed.pendingTasks);
+
+    expect(first.container.running).toBe(false);
+    expect(readRecord(first.storage)).toMatchObject({ state: 'idle', allocationRef: null });
+    expect(readSchedules(first.storage)?.[TERMINAL_STOP_CALLBACK]).toBeUndefined();
+    expect(first.storage.map.get(TERMINAL_STOP_INTENT_KEY)).toBeUndefined();
+    expect(first.meter.recordStartInputs).toHaveLength(2);
+  });
+
+  it('keeps retrying after a failed terminal stop retry until the allocation stops', async () => {
+    const { instance, container, storage, meter, pendingTasks } = setup();
+    await admit(instance, 'standard-4');
+    const generation = readGeneration(storage);
+    await launch(instance, REF_A, 'standard-4');
+    await flushPending(pendingTasks);
+    const heartbeat = readSchedules(storage)?.billingHeartbeatTick;
+    if (heartbeat === undefined) throw new Error('Expected a scheduled heartbeat');
+    await storage.delete(START_ACK_KEY);
+    meter.startResult = deniedStart;
+    container.destroyBehavior = 'reject';
+    vi.setSystemTime(heartbeat.dueAtMs);
+    await instance.alarm();
+    await flushPending(pendingTasks);
+
+    const first = readSchedules(storage)?.[TERMINAL_STOP_CALLBACK];
+    if (first === undefined) throw new Error('Expected a terminal stop retry schedule');
+    vi.setSystemTime(first.dueAtMs);
+    await instance.alarm();
+    await flushPending(pendingTasks);
+
+    const second = readSchedules(storage)?.[TERMINAL_STOP_CALLBACK];
+    expect(second).toMatchObject({ payload: { allocationRef: REF_A, attempts: 2 } });
+    expect(storage.map.get(TERMINAL_STOP_INTENT_KEY)).toMatchObject({
+      allocationRef: REF_A,
+      attempts: 2,
+      deniedGeneration: generation,
+    });
+    expect(container.running).toBe(true);
+    expect(meter.recordStartInputs).toHaveLength(2);
+  });
+
+  it('clears the denied billing context before a cold-start retry stops the container', async () => {
+    const first = setup();
+    await admit(first.instance, 'standard-4');
+    const generation = readGeneration(first.storage);
+    first.container.running = true;
+    first.storage.map.set(RECORD_KEY, {
+      ...readRecord(first.storage),
+      state: 'running',
+      allocationRef: REF_A,
+    });
+    await first.storage.delete(START_ACK_KEY);
+    first.meter.startResult = deniedStart;
+    first.storage.map.set(TERMINAL_STOP_INTENT_KEY, {
+      allocationRef: REF_A,
+      attempts: 1,
+      deniedGeneration: generation,
+    });
+    const resumed = setup({
+      storage: first.storage,
+      container: first.container,
+      meter: first.meter,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const retry = readSchedules(first.storage)?.[TERMINAL_STOP_CALLBACK];
+    if (retry === undefined) throw new Error('Expected a terminal stop retry schedule');
+
+    vi.setSystemTime(retry.dueAtMs);
+    await resumed.instance.alarm();
+    await flushPending(resumed.pendingTasks);
+    await flushPending(first.pendingTasks);
+
+    expect(first.container.running).toBe(false);
+    expect(readRecord(first.storage)).toMatchObject({ state: 'idle', allocationRef: null });
+    expect(first.storage.map.get(BILLING_CONTEXT_KEY)).toBeUndefined();
+    expect(first.storage.map.get(START_ACK_KEY)).toBeUndefined();
+    expect(first.storage.map.get(TERMINAL_STOP_INTENT_KEY)).toBeUndefined();
+    expect(first.meter.recordStartInputs).toHaveLength(1);
+  });
+
+  it('arms the alarm at the earliest due billing schedule when cold-start recovery finds no alarm', async () => {
+    const first = setup();
+    await admit(first.instance, 'standard-4');
+    const generation = readGeneration(first.storage);
+    first.storage.map.set(TERMINAL_STOP_INTENT_KEY, {
+      allocationRef: REF_A,
+      attempts: 1,
+      deniedGeneration: generation,
+    });
+    first.storage.map.set(SCHEDULES_KEY, {
+      billingHeartbeatTick: { dueAtMs: T0 + 1_000 },
+      [TERMINAL_STOP_CALLBACK]: {
+        dueAtMs: T0 + 5_000,
+        payload: { allocationRef: REF_A, attempts: 1 },
+      },
+    });
+    first.storage.alarm = undefined;
+
+    setup({ storage: first.storage, container: first.container, meter: first.meter });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(first.storage.alarm).toBe(T0 + 1_000);
+  });
+
+  it('aborts the initial terminal stop when a newer admitted generation owns the context', async () => {
+    const { instance, container, storage, pendingTasks } = setup();
+    await admit(instance, 'standard-4');
+    const newerGeneration = readGeneration(storage);
+    container.running = true;
+    storage.map.set(RECORD_KEY, {
+      ...readRecord(storage),
+      state: 'running',
+      allocationRef: REF_A,
+    });
+    const stopBillingContainer = (
+      instance as unknown as {
+        stopBillingContainer(budget: {
+          terminalAdmissionDenial: true;
+          deniedGeneration: string;
+        }): Promise<void>;
+      }
+    ).stopBillingContainer.bind(instance);
+
+    await stopBillingContainer({
+      terminalAdmissionDenial: true,
+      deniedGeneration: crypto.randomUUID(),
+    });
+    await flushPending(pendingTasks);
+
+    expect(container.running).toBe(true);
+    expect(storage.map.get(BILLING_CONTEXT_KEY)).toMatchObject({
+      generation: newerGeneration,
+    });
+    expect(storage.map.get(TERMINAL_STOP_INTENT_KEY)).toBeUndefined();
+  });
+
+  it('skips queued terminal shadow cleanup when a newer generation is admitted', async () => {
+    const storage = new FakeStorage();
+    const meter = new FakeMeter();
+    const { className: sandboxClassName, service } = containersBillingIdentity('standard-4');
+    const identity = { sandboxClassName };
+    const waitUntilTasks: Promise<unknown>[] = [];
+    const stopContainer = vi.fn(async () => {});
+    const lifecycle = new MeteredBillingLifecycle({
+      storage,
+      usageClient: createContainerUsageClient(meter, { service }),
+      enforceContainerCapacity: false,
+      schedule: vi.fn(async () => 0),
+      deleteSchedules: vi.fn(),
+      getState: async () => ({ status: 'stopped' }),
+      isContainerRunning: () => false,
+      stopContainer,
+      destroyContainer: vi.fn(),
+      durableObjectId: 'do-id',
+      waitUntil: promise => {
+        waitUntilTasks.push(Promise.resolve(promise));
+      },
+    });
+    let releaseStart!: () => void;
+    const startGate = new Promise<void>(resolve => {
+      releaseStart = resolve;
+    });
+    let markStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      markStarted = resolve;
+    });
+    vi.spyOn(meter, 'recordStart').mockImplementation(async input => {
+      markStarted();
+      await startGate;
+      meter.recordStartInputs.push(input);
+      return { success: true, ack: recordAck() };
+    });
+
+    const admission = lifecycle.ensureBillingAdmission(identity, BILLING_INPUT);
+    await started;
+    const oldContext = {
+      generation: crypto.randomUUID(),
+    } as unknown as Parameters<MeteredBillingLifecycle['onGenerationClosed']>[1];
+    lifecycle.onGenerationClosed(identity, oldContext, {
+      nonRetryableSkuAdmissionCode: 'shadow_not_admitted',
+    });
+    releaseStart();
+    await expect(admission).resolves.toMatchObject({ success: true });
+    await Promise.all(waitUntilTasks);
+
+    const generation = readGeneration(storage);
+    expect(stopContainer).not.toHaveBeenCalled();
+    expect(storage.map.get(BILLING_CONTEXT_KEY)).toMatchObject({ generation });
+    expect(storage.map.get(START_ACK_KEY)).toBe(generation);
+    expect(storage.map.get('container-usage:pending-attribution:v1')).toBeDefined();
+  });
+});
+
+describe('ContainersBilling non-shadow admission rejection on running heartbeat', () => {
+  it('stops a running container when heartbeat admission is rejected with a terminal SKU code', async () => {
+    const { instance, container, storage, meter, pendingTasks, billingStopRequests } = setup();
+    await admit(instance, 'standard-4');
+    await launch(instance, REF_A, 'standard-4');
+    await flushPending(pendingTasks);
+    const heartbeat = readSchedules(storage)?.billingHeartbeatTick;
+    if (heartbeat === undefined) throw new Error('Expected a scheduled heartbeat');
+    await storage.delete(START_ACK_KEY);
+    meter.startResult = {
+      success: false,
+      error: { code: 'sku_not_found', message: 'Billing SKU not found' },
+    };
+
+    vi.setSystemTime(heartbeat.dueAtMs);
+    await instance.alarm();
+    await flushPending(pendingTasks);
+
+    expect(billingStopRequests).toHaveLength(1);
+    expect(billingStopRequests[0].billingFailure.code).toBe('BILLING_UNAVAILABLE');
+    expect(readBlock(storage)).toMatchObject({ code: 'BILLING_UNAVAILABLE' });
+    expect(container.running).toBe(false);
+    expect(container.destroyCalls).toBe(1);
+    expect(storage.map.get(BILLING_CONTEXT_KEY)).toBeDefined();
+    const recovery = readSchedules(storage)?.billingHeartbeatTick;
+    if (recovery === undefined) throw new Error('Expected a scheduled heartbeat recovery');
+
+    meter.startResult = { success: true, ack: recordAck() };
+    vi.setSystemTime(recovery.dueAtMs);
+    await instance.alarm();
+    await flushPending(pendingTasks);
+
+    expect(storage.map.get(BILLING_CONTEXT_KEY)).toBeUndefined();
+    expect(readSchedules(storage)?.billingHeartbeatTick).toBeUndefined();
   });
 });
 
@@ -730,7 +1128,7 @@ describe('ContainersBilling physical lifecycle', () => {
       expect(meter.recordStopInputs[0].reason).toBe('runtime_signal');
 
       meter.heartbeatBudget = { verdict: 'continue' };
-      await expect(admit(instance, 'standard-4')).resolves.toEqual({ success: true });
+      await expect(admit(instance, 'standard-4')).resolves.toMatchObject({ success: true });
       expect(storage.map.get(BLOCK_KEY)).toBeUndefined();
       expect(meter.recordStartInputs).toHaveLength(2);
     }
@@ -1020,7 +1418,7 @@ describe('ContainersBilling stop boundary', () => {
     container.running = false;
     vi.setSystemTime(T0 + 120_000);
 
-    await expect(admit(instance, 'standard-4')).resolves.toEqual({ success: true });
+    await expect(admit(instance, 'standard-4')).resolves.toMatchObject({ success: true });
     await flushPending(pendingTasks);
 
     expect(meter.recordStopInputs).toHaveLength(1);
@@ -1561,7 +1959,7 @@ describe('ContainersBilling identity replacement', () => {
 
     await expect(
       second.instance.ensureBillingAdmission(BILLING_INPUT, 'standard-4')
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
     expect(readRecord(first.storage).instance).toBe('standard-4');
     const starts = first.meter.recordStartInputs;
     expect(starts[starts.length - 1].service).toBe('cloud-agent-next-sandbox-containers-standard4');
@@ -1589,7 +1987,7 @@ describe('ContainersBilling identity replacement', () => {
 
     await expect(
       second.instance.ensureBillingAdmission(BILLING_INPUT, 'standard-4')
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
     expect(readRecord(first.storage).instance).toBe('standard-4');
     const starts = first.meter.recordStartInputs;
     expect(starts[starts.length - 1].service).toBe('cloud-agent-next-sandbox-containers-standard4');
@@ -1678,7 +2076,9 @@ describe('ContainersBilling identity replacement', () => {
       );
       expect(readRecord(storage).instance).toBe('standard-3');
 
-      await expect(instance.ensureBillingAdmission(BILLING_INPUT, 'standard-4')).resolves.toEqual({
+      await expect(
+        instance.ensureBillingAdmission(BILLING_INPUT, 'standard-4')
+      ).resolves.toMatchObject({
         success: true,
       });
       expect(readRecord(storage).instance).toBe('standard-4');
@@ -1738,7 +2138,7 @@ describe('ContainersBilling identity replacement', () => {
 
     await expect(
       reconstructed.instance.ensureBillingAdmission(BILLING_INPUT, 'standard-4')
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
     expect(readRecord(storage).instance).toBe('standard-4');
     const starts = meter.recordStartInputs;
     expect(starts[starts.length - 1].service).toBe('cloud-agent-next-sandbox-containers-standard4');
@@ -2014,7 +2414,7 @@ describe('ContainersBilling inert pre-change records', () => {
     });
     await expect(
       second.instance.ensureBillingAdmission(BILLING_INPUT, 'standard-4')
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
 
     const heartbeatDue = readSchedules(first.storage)?.billingHeartbeatTick?.dueAtMs as number;
     vi.setSystemTime(heartbeatDue);

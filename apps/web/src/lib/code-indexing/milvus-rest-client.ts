@@ -57,11 +57,15 @@ type CreateCollectionParams = {
   properties?: Record<string, unknown>;
 };
 
-type CreateIndexParams = {
-  collection_name: string;
+type IndexDefinition = {
   field_name: string;
   index_type: string;
   metric_type?: string;
+};
+
+type CreateIndexesParams = {
+  collection_name: string;
+  indexes: IndexDefinition[];
 };
 
 type LoadCollectionParams = {
@@ -242,17 +246,19 @@ export class MilvusRestClient {
     await this.request('/v2/vectordb/collections/create', requestBody);
   }
 
-  async createIndex(params: CreateIndexParams): Promise<void> {
-    const indexParams: Record<string, unknown>[] = [
-      {
-        fieldName: params.field_name,
-        indexType: params.index_type,
-      },
-    ];
+  async createIndexes(params: CreateIndexesParams): Promise<void> {
+    const indexParams = params.indexes.map(index => {
+      const indexParam: Record<string, unknown> = {
+        fieldName: index.field_name,
+        indexType: index.index_type,
+      };
 
-    if (params.metric_type) {
-      indexParams[0].metricType = params.metric_type;
-    }
+      if (index.metric_type) {
+        indexParam.metricType = index.metric_type;
+      }
+
+      return indexParam;
+    });
 
     await this.request('/v2/vectordb/indexes/create', {
       collectionName: params.collection_name,

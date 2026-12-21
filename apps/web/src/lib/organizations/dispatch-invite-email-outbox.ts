@@ -25,6 +25,8 @@ const logWarning = sentryLogger('invite-email-outbox', 'warning');
 const logError = sentryLogger('invite-email-outbox', 'error');
 
 const DEFAULT_CLAIM_LIMIT = 100;
+// Bound in-flight send + mark pipelines so a burst does not fan out without limit.
+const DEFAULT_DISPATCH_CONCURRENCY = 10;
 
 export type InviteEmailOutboxDispatchSummary = {
   reclaimed: number;
@@ -42,6 +44,7 @@ type OutboxDispatchOutcome = 'delivered' | 'retried' | 'failed';
  */
 export async function dispatchQueuedInviteEmails(params?: {
   limit?: number;
+  concurrency?: number;
 }): Promise<InviteEmailOutboxDispatchSummary> {
   // Reclaim `sending` claims left behind by crashed drainers.
   const reclaimed = await reclaimStaleInviteEmails(db);
@@ -49,7 +52,12 @@ export async function dispatchQueuedInviteEmails(params?: {
     logWarning('Reclaimed stale invite email outbox claim', outboxLogFields(row));
   }
 
-  // Claim due `pending` rows in bounded batches and send each.
+  const requestedConcurrency = params?.concurrency ?? DEFAULT_DISPATCH_CONCURRENCY;
+  const concurrency = Number.isFinite(requestedConcurrency)
+    ? Math.max(1, Math.floor(requestedConcurrency))
+    : DEFAULT_DISPATCH_CONCURRENCY;
+
+  // Claim due `pending` rows in bounded batches and send each with bounded concurrency.
   const counts: Record<OutboxDispatchOutcome, number> = { delivered: 0, retried: 0, failed: 0 };
   let claimedTotal = 0;
   let remaining = params?.limit ?? DEFAULT_CLAIM_LIMIT;
@@ -60,12 +68,36 @@ export async function dispatchQueuedInviteEmails(params?: {
     }
     claimedTotal += claimed.length;
     remaining -= claimed.length;
-    for (const row of claimed) {
-      counts[await dispatchInviteEmail(row)] += 1;
+    const outcomes = await dispatchBatch(claimed, concurrency);
+    for (const outcome of outcomes) {
+      counts[outcome] += 1;
     }
   }
 
   return { reclaimed: reclaimed.length, claimed: claimedTotal, ...counts };
+}
+
+async function dispatchBatch(
+  rows: ExternalSideEffectOutboxRow[],
+  concurrency: number
+): Promise<OutboxDispatchOutcome[]> {
+  const outcomes = new Array<OutboxDispatchOutcome>(rows.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, rows.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < rows.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        const row = rows[index];
+        if (!row) {
+          continue;
+        }
+        outcomes[index] = await dispatchInviteEmail(row);
+      }
+    })
+  );
+  return outcomes;
 }
 
 /**

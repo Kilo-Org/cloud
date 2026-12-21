@@ -1,7 +1,11 @@
-import type { PreparationAttempt } from '@kilocode/cloud-agent-sdk';
+import {
+  nonFatalCommandPhaseKind,
+  type NonFatalCommandPhaseKind,
+  type PreparationAttempt,
+} from '@kilocode/cloud-agent-sdk';
 
 /** The non-fatal command phases a user needs to see even after preparation succeeds. */
-export type FailedCommandKind = 'session_setup' | 'start';
+export type FailedCommandKind = NonFatalCommandPhaseKind;
 
 export type FailedCommandRow = {
   attemptId: string;
@@ -14,11 +18,6 @@ export type FailedCommandRow = {
   timedOut: boolean;
 };
 
-const COMMAND_KIND_BY_PHASE_KEY: Record<string, FailedCommandKind> = {
-  session_setup_commands: 'session_setup',
-  start_commands: 'start',
-};
-
 /**
  * Failed session setup and start command rows. Build command failures stay in
  * the preparation drawer because they fail the attempt; these commands are
@@ -28,7 +27,8 @@ const COMMAND_KIND_BY_PHASE_KEY: Record<string, FailedCommandKind> = {
 export function failedCommandRows(attempt: PreparationAttempt): FailedCommandRow[] {
   const phaseKinds = new Map<string, FailedCommandKind>();
   for (const step of attempt.steps) {
-    const kind = step.kind === 'phase' ? COMMAND_KIND_BY_PHASE_KEY[step.key] : undefined;
+    if (step.kind !== 'phase') continue;
+    const kind = nonFatalCommandPhaseKind(step.key);
     if (kind) phaseKinds.set(step.id, kind);
   }
 

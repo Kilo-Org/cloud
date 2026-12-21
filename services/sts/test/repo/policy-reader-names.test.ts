@@ -74,16 +74,16 @@ const DEPLOYMENT_CONFIGS: Readonly<Record<string, true>> = {
  * `pnpm dev` (`SESSION_INGEST_CALLER_ACCEPT=legacy-only` against the loopback broker), `auto-routing`
  * for its sender switches, `kilo-code-review-worker` for its `legacy` caller arm, `user-data-export`
  * for its `INTERNAL_CREDENTIAL_ACCEPT` shared-key admission arm, `cloud-agent-next` for its
- * local `pnpm dev` and e2e profiles, `auto-routing-benchmark` for its local
- * `BENCHMARK_CASE_GATEWAY_AUTH=legacy` assignment signing, and `git-token-service` for the legacy
- * shared-key git assertion its production pin (`WORKER_ENV=production` reads
- * `INTERNAL_CREDENTIAL_ACCEPT` as `sts-only`) never reaches. Production mints every bot token at UTS
+ * local `pnpm dev` and e2e profiles, `auto-routing-benchmark` for its local assignment signing,
+ * and `git-token-service` for its local shared-key git assertion. Production mints every bot token at UTS
  * and pins the STS sender, so the policy grants none of them.
  */
 const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
   'session-ingest': ['INTERNAL_API_SECRET'],
   'auto-routing': ['INTERNAL_API_SECRET'],
   'kilo-code-review-worker': ['INTERNAL_API_SECRET'],
+  'cloudflare-gmail-push': ['INTERNAL_API_SECRET'],
+  'kiloclaw-inbound-email': ['INTERNAL_API_SECRET'],
   'user-data-export': ['INTERNAL_API_SECRET'],
   'cloud-agent-next': ['INTERNAL_API_SECRET'],
   'auto-routing-benchmark': ['INTERNAL_API_SECRET'],
@@ -149,7 +149,7 @@ describe('policy secrets match the reader that serves them', () => {
 
   it.each([
     ['cloudflare-security-sync', []],
-    ['container-usage-meter', ['CONTAINER_BILLING_CLOUD_AGENT_USER_IDS']],
+    ['container-usage-meter', []],
   ])('limits %s to its explicit bundle grants', (workload, names) => {
     const entry = policies.find(candidate => candidate.policy.workload === workload);
     if (entry === undefined) throw new Error(`no shipped policy for ${workload}`);

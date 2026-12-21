@@ -57,7 +57,6 @@ async function testEnv(): Promise<Env> {
   return {
     NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
     HYPERDRIVE: { connectionString: 'postgres://fixture' },
-    USER_BEARER_ACCEPT: 'legacy-and-uts',
     ENVIRONMENT: 'development',
     UTS_FEED: (await fixture).feed,
     KILOCODE_BACKEND_BASE_URL: 'https://web.test',
@@ -140,16 +139,6 @@ describe('hosted send before runtime authorization', () => {
   });
 
   it('refuses another owner before the runtime-authorization preflight', async () => {
-    vi.mocked(requireCurrentSessionAccess).mockRejectedValueOnce(
-      new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' })
-    );
-    const response = await send(await mint());
-    expect(response.status).toBe(403);
-    expect(preflightSessionRuntime).not.toHaveBeenCalled();
-    expect(sendRpc).not.toHaveBeenCalled();
-  });
-
-  it('refuses a same-owner organization session before the runtime-authorization preflight', async () => {
     vi.mocked(requireCurrentSessionAccess).mockRejectedValueOnce(
       new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' })
     );

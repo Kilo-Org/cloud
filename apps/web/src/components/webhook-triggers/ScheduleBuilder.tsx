@@ -289,12 +289,12 @@ export const ScheduleBuilder = memo(function ScheduleBuilder({
           <div className="flex items-center gap-2">
             <Input
               type="number"
-              min={10}
+              min={1}
               max={59}
               value={schedule.intervalMinutes}
               onChange={e =>
                 updateSchedule({
-                  intervalMinutes: Math.max(10, Math.min(59, parseInt(e.target.value, 10) || 10)),
+                  intervalMinutes: Math.max(1, Math.min(59, parseInt(e.target.value, 10) || 1)),
                 })
               }
               className="w-20"

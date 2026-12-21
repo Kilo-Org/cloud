@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  OrgRoleSchema,
   UTS_ORGANIZATION_NAME_MAX,
+  UTS_ORG_ROLES,
   UtsOrganizationNameSchema,
   utsOrganizationDisplayName,
 } from './subjects';
+import { UTS_ORG_ROLES as SCOPES_UTS_ORG_ROLES } from './scopes';
 import {
+  UTS_AUTHORITY_VERSION_HEADER,
   UTS_ORGS_LIST_MAX,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
@@ -24,6 +28,7 @@ describe('the organizations list contract', () => {
   it('names the list scope and path UTS calls', () => {
     expect(UTS_ORGS_LIST_SCOPE).toBe('web:uts-orgs.list');
     expect(UTS_ORGS_LIST_PATH).toBe('/api/internal/uts/orgs/list');
+    expect(UTS_AUTHORITY_VERSION_HEADER).toBe('x-uts-authority-version');
   });
 
   it('carries at most five hundred organizations', () => {
@@ -96,6 +101,28 @@ describe('the organizations list contract', () => {
     expect(UtsOrgsListResponseSchema.parse({ outcome: 'retry' })).toEqual({ outcome: 'retry' });
   });
 
+  it('carries the account authority version on an ok answer and refuses an invalid one', () => {
+    expect(
+      UtsOrgsListResponseSchema.parse({ outcome: 'ok', organizations: [], authority_version: 0 })
+    ).toEqual({ outcome: 'ok', organizations: [], authority_version: 0 });
+    expect(
+      UtsOrgsListResponseSchema.parse({
+        outcome: 'ok',
+        organizations: [item],
+        authority_version: 1_700_000_000_000,
+      })
+    ).toMatchObject({ authority_version: 1_700_000_000_000 });
+    for (const authority_version of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '7']) {
+      expect(
+        UtsOrgsListResponseSchema.safeParse({ outcome: 'ok', organizations: [], authority_version })
+          .success
+      ).toBe(false);
+    }
+    expect(
+      UtsOrgsListResponseSchema.safeParse({ outcome: 'not_found', authority_version: 0 }).success
+    ).toBe(false);
+  });
+
   it('refuses an unknown outcome and a list over the limit', () => {
     expect(UtsOrgsListResponseSchema.safeParse({ outcome: 'empty' }).success).toBe(false);
     expect(
@@ -137,5 +164,16 @@ describe('the organization display name', () => {
     const splits = utsOrganizationDisplayName(`${'a'.repeat(254)}🚀`, 'org-1');
     expect(splits).toBe('a'.repeat(254));
     expect(splits.isWellFormed()).toBe(true);
+  });
+});
+
+describe('the organization role contract', () => {
+  it('defines the roles once and derives the schema from them', () => {
+    expect(UTS_ORG_ROLES).toEqual(['owner', 'admin', 'member', 'billing_manager']);
+    expect(OrgRoleSchema.options).toEqual([...UTS_ORG_ROLES]);
+  });
+
+  it('re-exports the same role list from the scope registry entrypoint', () => {
+    expect(SCOPES_UTS_ORG_ROLES).toBe(UTS_ORG_ROLES);
   });
 });

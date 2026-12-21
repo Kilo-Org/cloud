@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { LOCAL_FAKE_TRANSCRIPTION_MODEL_IDS } from '@kilocode/app-shared/local-fake-llm';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import {
   hasBestEffortGuessDataCollectionRequirement,
   isDeniedByProviderPrivacy,
@@ -18,15 +18,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
   getCustomPricingConfig: () => mockGetCustomPricingConfig(),
 }));
 
-const pricing: CustomPricingTiers = [
+const pricing: ModelPricing = [
   {
     start_context_length: 0,
-    pricing: {
-      prompt_per_million: 2,
-      completion_per_million: 8,
-      input_cache_read_per_million: null,
-      input_cache_write_per_million: null,
-    },
+    input: 2,
+    output: 8,
   },
 ];
 
@@ -155,6 +151,10 @@ describe('hasBestEffortGuessDataCollectionRequirement', () => {
       'acme/training-model',
       customLlmDefinition({ pricing, may_train_on_prompts: true })
     );
+    await insertCustomLlmForTest(
+      'acme/custom-model-free',
+      customLlmDefinition({ pricing, may_train_on_prompts: false })
+    );
   });
 
   afterAll(async () => {
@@ -162,6 +162,7 @@ describe('hasBestEffortGuessDataCollectionRequirement', () => {
     await deleteCustomLlmForTest('acme/priced-custom-model');
     await deleteCustomLlmForTest('acme/no-training-model');
     await deleteCustomLlmForTest('acme/training-model');
+    await deleteCustomLlmForTest('acme/custom-model-free');
   });
 
   test.each([
@@ -169,6 +170,7 @@ describe('hasBestEffortGuessDataCollectionRequirement', () => {
     ['acme/priced-custom-model', true],
     ['acme/training-model', true],
     ['acme/no-training-model', false],
+    ['acme/custom-model-free', true],
     ['openrouter/free', true],
     ['openai/gpt-4o', false],
     ['fake-deterministic', false],

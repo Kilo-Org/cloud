@@ -55,22 +55,21 @@ describe('gitBrowserResourceMetadata', () => {
   });
 });
 
-describe('production receiver pin', () => {
+describe('Git token service admission', () => {
   const GITLAB_PATH = '/internal/gitlab/credentials' as const;
 
-  it.each([undefined, '', 'legacy-only', 'legacy-and-sts'])(
-    'refuses the legacy arm under WORKER_ENV=production with mode %j',
-    async mode => {
+  it.each(['production', 'staging', undefined])(
+    'requires an STS service token with WORKER_ENV=%j',
+    async workerEnv => {
       const request = new Request(`https://git-token-service.test${GITLAB_PATH}`, {
         method: 'POST',
       });
       const admission = await admitGitAssertion(
         request,
         {
-          WORKER_ENV: 'production',
+          WORKER_ENV: workerEnv,
           STS_ENVIRONMENT: 'production',
           STS_RESOURCE_ORIGIN: 'https://git-token-service.kilosessions.ai',
-          INTERNAL_CREDENTIAL_ACCEPT: mode,
         },
         GITLAB_PATH
       );
@@ -78,46 +77,27 @@ describe('production receiver pin', () => {
     }
   );
 
-  it('keeps the legacy arm outside production', async () => {
+  it('keeps the legacy arm in development', async () => {
     const request = new Request(`https://git-token-service.test${GITLAB_PATH}`, {
       method: 'POST',
     });
-    const admission = await admitGitAssertion(
-      request,
-      { WORKER_ENV: 'development', INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only' },
-      GITLAB_PATH
-    );
+    const admission = await admitGitAssertion(request, { WORKER_ENV: 'development' }, GITLAB_PATH);
     expect(admission.kind).toBe('legacy');
   });
 });
 
-describe('the STS-protected resource metadata under the production pin', () => {
-  const METADATA_ENV = {
-    WORKER_ENV: 'production',
-    STS_ENVIRONMENT: 'production',
-    STS_RESOURCE_ORIGIN: 'https://git-token-service.kilosessions.ai',
-  } as const;
-
-  it.each([undefined, '', 'legacy-only', 'legacy-and-sts'])(
-    'serves the document under WORKER_ENV=production with mode %j',
-    mode => {
-      const env: GitAssertionEnv = { ...METADATA_ENV, INTERNAL_CREDENTIAL_ACCEPT: mode };
-      expect(gitServiceResourceMetadata(env)?.status).toBe(200);
-    }
-  );
+describe('STS-protected resource metadata', () => {
+  it('serves the document for its configured resource', () => {
+    expect(
+      gitServiceResourceMetadata({
+        WORKER_ENV: 'production',
+        STS_ENVIRONMENT: 'production',
+        STS_RESOURCE_ORIGIN: 'https://git-token-service.kilosessions.ai',
+      })?.status
+    ).toBe(200);
+  });
 
   it('names its own metadata path', () => {
     expect(gitServiceReceiver.metadataPath).toBe('/.well-known/oauth-protected-resource/internal');
-  });
-
-  it('stays absent outside production while the switch does not admit STS', () => {
-    expect(
-      gitServiceResourceMetadata({
-        WORKER_ENV: 'development',
-        STS_ENVIRONMENT: 'development',
-        STS_RESOURCE_ORIGIN: 'http://127.0.0.1:8787',
-        INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only',
-      })
-    ).toBeNull();
   });
 });

@@ -55,6 +55,7 @@ import {
   getActivityKitDenied,
   iosSink,
   renderStoredSnapshotWithNotice,
+  setGlanceableActionApproving,
   setGlanceableActionNotice,
   sweepStrayActivities,
 } from './ios-sink';
@@ -1548,6 +1549,29 @@ describe('iosSink approve-failed notice', () => {
     iosSink.startOrUpdate(stored(), CTX);
 
     expect(mockState.started.at(-1)?.props).not.toHaveProperty('notice');
+  });
+
+  it('clears the previous failure notice when a retry starts approving', () => {
+    recordWaitingAsk(recordedAsk());
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
+    setGlanceableActionNotice('failed');
+
+    setGlanceableActionApproving(true);
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 1), CTX);
+
+    const props = mockState.updated.at(-1);
+    expect(props).toMatchObject({ approving: true });
+    expect(props).not.toHaveProperty('notice');
+  });
+
+  it('clears the in-flight approving mark once no work needs input', () => {
+    recordWaitingAsk(recordedAsk());
+    setGlanceableActionApproving(true);
+    iosSink.publish(snapshotFor([], 1));
+
+    iosSink.startOrUpdate(stored(), CTX);
+
+    expect(mockState.started.at(-1)?.props).not.toHaveProperty('approving');
   });
 
   it('keeps the notice when an older revision is discarded unrendered', () => {

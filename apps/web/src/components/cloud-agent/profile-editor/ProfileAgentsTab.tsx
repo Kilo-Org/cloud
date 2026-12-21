@@ -26,7 +26,11 @@ import { VariantCombobox } from '@/components/shared/VariantCombobox';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { cn } from '@/lib/utils';
 import { useProfileMutations, type ProfileAgent } from '@/hooks/useCloudAgentProfiles';
-import { isRedundantAgentSlug, isReservedAgentSlug } from '@kilocode/app-shared/agent-profile';
+import {
+  AGENT_SLUG_PATTERN,
+  isRedundantAgentSlug,
+  isReservedAgentSlug,
+} from '@kilocode/app-shared/agent-profile';
 import type { AgentConfig } from '@kilocode/db/schema-types';
 import {
   PERMISSION_TOOLS,
@@ -35,8 +39,6 @@ import {
   readWholeToolAction,
   type PermissionTool,
 } from './agent-permissions';
-
-const SLUG_PATTERN = /^[a-z][a-z0-9-]*$/;
 
 type Props = {
   profileId: string;
@@ -301,7 +303,7 @@ function AgentForm({
     const trimmedSlug = state.slug.trim();
     const trimmedName = state.name.trim();
 
-    if (!SLUG_PATTERN.test(trimmedSlug)) {
+    if (!AGENT_SLUG_PATTERN.test(trimmedSlug)) {
       toast.error('Slug must start with a letter and contain only letters, digits, and dashes');
       return;
     }

@@ -11,14 +11,12 @@ import {
   type SessionSnapshotFailure,
 } from './snapshot-page';
 import { parseRemoteCommandCatalog, type RemoteCommandState } from './remote-command-catalog';
-import {
-  buildCreateSessionWireData,
-  createSessionWireMutationIds,
-  hasExtendedCreateSessionFields,
-  isInvalidCreateSessionCommand,
-  parseCreateSessionResponse,
-} from './create-session';
+import { executeCreateSessionCommand, parseCreateSessionResponse } from './create-session';
 import { parseExitSessionResponse } from './exit-session';
+import {
+  REMOTE_SESSION_EXIT_UNAVAILABLE,
+  REMOTE_SESSION_EXIT_UPGRADE_REQUIRED_MESSAGE,
+} from './remote-session-exit-messages';
 import {
   cliConnectionDataSchema,
   heartbeatDataSchema,
@@ -115,8 +113,6 @@ type CliLiveTransportConfig = {
 // the session store's persistence lag behind the live stream; bump if holes
 // still appear after long backgrounding.
 const RECONNECT_RESYNC_DELAY_MS = 5000;
-const REMOTE_SESSION_EXIT_UNAVAILABLE =
-  'Remote session exit is unavailable for the current session';
 
 // Bounded self-healing for remote model discovery. A CLI can answer
 // `list_models` with a valid-but-empty v1 catalog (e.g. while its provider
@@ -830,9 +826,13 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         const drainBufferedCliEvents = (): void => {
           const events = bufferedCliEvents;
           bufferedCliEvents = null;
-          for (const msg of events ?? []) {
-            handleEventMessage(msg.sessionId, msg.parentSessionId, msg.event, msg.data);
-          }
+          const drain = () => {
+            for (const msg of events ?? []) {
+              handleEventMessage(msg.sessionId, msg.parentSessionId, msg.event, msg.data);
+            }
+          };
+          if (sink.batch) sink.batch(drain);
+          else drain();
           sink.onReplayComplete?.();
           schedulePendingRefresh();
         };
@@ -863,14 +863,19 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                 deferredDeltaCount: 0,
               });
           if (touched) touchedChildren.set(sessionId, touched);
-          const finishRead = () => {
+          const finishRead = (replay?: () => void): void => {
             if (isRoot) {
               drainBufferedCliEvents();
-            } else {
-              touchedChildren.delete(sessionId);
-              if (touched) releaseChildDeltas(touched);
-              schedulePendingRefresh();
+              return;
             }
+            touchedChildren.delete(sessionId);
+            const finishChild = () => {
+              replay?.();
+              if (touched) releaseChildDeltas(touched);
+            };
+            if (sink.batch) sink.batch(finishChild);
+            else finishChild();
+            schedulePendingRefresh();
           };
           snapshotReplayGeneration += 1;
           const expectedSnapshotReplayGeneration = snapshotReplayGeneration;
@@ -993,26 +998,28 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                 initialPageRecorded = true;
                 config.onInitialPageLoaded?.(page);
               }
+              let childReplay: (() => void) | undefined;
               if (isRoot) {
                 bufferedEventsFromSupersededSnapshot = [];
                 replaySnapshotPage(sink, page);
               } else if (page.info.id === sessionId && touched) {
-                replayStoredMessages(page.messages, event => {
-                  if (event.type === 'message.updated' && touched.messages.has(event.info.id))
-                    return;
-                  if (event.type === 'message.part.updated') {
-                    if (
-                      touched.messages.get(event.part.messageID) === true ||
-                      touched.parts.has(event.part.id)
-                    )
+                childReplay = () =>
+                  replayStoredMessages(page.messages, event => {
+                    if (event.type === 'message.updated' && touched.messages.has(event.info.id))
                       return;
-                    // CLI deltas carry no offset or sequence, so a stored part might already include them.
-                    touched.deferredDeltas.delete(event.part.id);
-                  }
-                  sink.onChatEvent(event);
-                });
+                    if (event.type === 'message.part.updated') {
+                      if (
+                        touched.messages.get(event.part.messageID) === true ||
+                        touched.parts.has(event.part.id)
+                      )
+                        return;
+                      // CLI deltas carry no offset or sequence, so a stored part might already include them.
+                      touched.deferredDeltas.delete(event.part.id);
+                    }
+                    sink.onChatEvent(event);
+                  });
               }
-              finishRead();
+              finishRead(childReplay);
             };
             const onRejection = (error: unknown): void => {
               settleFailure(error, undefined, true);
@@ -1205,29 +1212,10 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         // snapshotted before the await and SESSION_OWNER_CHANGED is handled.
         // Extended fields degrade via a single bare retry on the exact
         // old-CLI delivered error; other failures are hard rejects.
-        const wireData = buildCreateSessionWireData(input);
-        const wireMutationIds = createSessionWireMutationIds(input?.mutationId);
-        const hasExtendedFields = hasExtendedCreateSessionFields(wireData);
-        const hasCloneField = input?.cloneFromKiloSessionId !== undefined;
-        let result: unknown;
-        try {
-          result = await sendCommand('create_session', wireData, wireMutationIds.extended);
-        } catch (error) {
-          // Only bare-retry when extended fields made the original wire differ
-          // from `{ protocolVersion: 1 }`; otherwise the retry is identical.
-          // Old form is one bare protocolVersion 1 retry for extended fields;
-          // a clone id must never use that fallback because it would create a
-          // fresh session.
-          if (!hasCloneField && hasExtendedFields && isInvalidCreateSessionCommand(error)) {
-            result = await sendCommand(
-              'create_session',
-              { protocolVersion: 1 },
-              wireMutationIds.bare
-            );
-          } else {
-            throw error;
-          }
-        }
+        const result = await executeCreateSessionCommand(
+          (data, mutationId) => sendCommand('create_session', data, mutationId),
+          input
+        );
         const parsed = parseCreateSessionResponse(result);
         if (!parsed.ok) {
           throw new Error('Invalid create_session response');
@@ -1237,8 +1225,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
       exitSession: async () => {
         if (remoteCommandState.refresh === 'upgrade-required') {
           throw new Error(
-            remoteCommandState.message ??
-              'Remote slash commands require a newer Kilo CLI. Update Kilo CLI and reconnect.'
+            remoteCommandState.message ?? REMOTE_SESSION_EXIT_UPGRADE_REQUIRED_MESSAGE
           );
         }
         if (!canExitSession()) {

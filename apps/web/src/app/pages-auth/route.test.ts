@@ -1,14 +1,19 @@
 import { NextRequest } from 'next/server';
-import { getUserFromSessionForCredentialIssuanceOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import {
+  getUserFromSessionForCredentialIssuance,
+  userOrRedirect,
+} from '@kilocode/web-shared/lib/user/server';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { verifyPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromSessionForCredentialIssuanceOrRedirect: jest.fn(),
+  getUserFromSessionForCredentialIssuance: jest.fn(),
+  userOrRedirect: jest.fn(),
 }));
 
-const mockedGetUser = jest.mocked(getUserFromSessionForCredentialIssuanceOrRedirect);
+const mockedGetUser = jest.mocked(getUserFromSessionForCredentialIssuance);
+const mockedUserOrRedirect = jest.mocked(userOrRedirect);
 
 const PAGES_DEV = 'pages-dev';
 const STATE = 'S'.repeat(43);
@@ -23,7 +28,8 @@ const queryOf = (audience: string, state: string) =>
 describe('GET /pages-auth', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockedGetUser.mockResolvedValue({ id: 'user-1' } as never);
+    mockedGetUser.mockResolvedValue({ user: { id: 'user-1' } } as never);
+    mockedUserOrRedirect.mockImplementation(async auth => auth.user as never);
   });
 
   afterEach(() => jest.restoreAllMocks());
@@ -31,6 +37,7 @@ describe('GET /pages-auth', () => {
   test('sends a signed-in person to the fixed callback with a code for them', async () => {
     const response = await enter(queryOf(PAGES_DEV, STATE));
 
+    expect(mockedGetUser).toHaveBeenCalledWith({ DANGEROUS_allowBlockedUsers: true });
     expect(response.status).toBe(303);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(response.headers.get('referrer-policy')).toBe('no-referrer');
@@ -51,7 +58,7 @@ describe('GET /pages-auth', () => {
   test('sign-in is asked to come back to the same link', async () => {
     await enter(queryOf(PAGES_DEV, STATE));
 
-    const signInUrl = mockedGetUser.mock.calls[0]?.[0] ?? '';
+    const signInUrl = mockedUserOrRedirect.mock.calls[0]?.[1] ?? '';
     const callbackPath = new URL(signInUrl, 'http://localhost:3000').searchParams.get(
       'callbackPath'
     );
@@ -72,7 +79,7 @@ describe('GET /pages-auth', () => {
     const response = await enter(query);
     expect(response.status).toBe(303);
 
-    const signInUrl = mockedGetUser.mock.calls[0]?.[0] ?? '';
+    const signInUrl = mockedUserOrRedirect.mock.calls[0]?.[1] ?? '';
     const callbackPath = new URL(signInUrl, 'http://localhost:3000').searchParams.get(
       'callbackPath'
     );
@@ -86,6 +93,26 @@ describe('GET /pages-auth', () => {
       audience: PAGES_DEV,
       state: STATE,
       challenge,
+    });
+  });
+
+  test('carries the browser session SSO provenance into the code', async () => {
+    mockedGetUser.mockResolvedValue({
+      user: { id: 'user-1' },
+      ssoSourceOrganizationId: 'org-source',
+      browserSessionSsoOrganization: 'workos-org',
+    } as never);
+
+    const response = await enter(queryOf(PAGES_DEV, STATE));
+
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(await verifyPagesAuthCode(location.searchParams.get('code'))).toEqual({
+      userId: 'user-1',
+      audience: PAGES_DEV,
+      state: STATE,
+      challenge: CHALLENGE,
+      ssoSourceOrganizationId: 'org-source',
+      browserSessionSsoOrganization: 'workos-org',
     });
   });
 

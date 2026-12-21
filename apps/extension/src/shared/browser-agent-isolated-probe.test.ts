@@ -32,6 +32,14 @@ const runInPage = (
     readonly selector?: string;
     /** Builds what markup cannot: shadow roots, layout boxes, Firefox-only element members. */
     readonly setup?: (window: JSDOM['window']) => void;
+    /** Chrome's isolated-world closed-root reader, when the case tests it. */
+    readonly chrome?:
+      | {
+          readonly dom?: {
+            readonly openOrClosedShadowRoot?: (node: Node) => ShadowRoot | null;
+          };
+        }
+      | undefined;
   } = {}
 ): unknown => {
   const dom = new JSDOM(html, {
@@ -57,7 +65,10 @@ const runInPage = (
         dom.window.location,
         dom.window,
         dom.window.HTMLIFrameElement,
-        { browser: { runtime: { getFrameId: page.frameIdOf ?? (() => -1) } } },
+        {
+          browser: { runtime: { getFrameId: page.frameIdOf ?? (() => -1) } },
+          chrome: page.chrome,
+        },
         kind,
         page.selector ?? ''
       )
@@ -114,6 +125,144 @@ describe('isolated agent probe in the page', () => {
     });
   });
 
+  it('classifies a label by the password field it names', () => {
+    const page = '<form><label id="pw-label">Password <input type="password"></label></form>';
+
+    expect(runInPage(page, 'target', { selector: '#pw-label' })).toStrictEqual({
+      probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+    });
+  });
+
+  it('flags the card-form submit button a descendant targets', () => {
+    const page =
+      '<form><input name="card-number"><button id="pay"><span id="pay-label">Pay</span></button></form>';
+
+    expect(runInPage(page, 'target', { selector: '#pay-label' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: true },
+    });
+  });
+
+  it('resolves a payment form owner through the form attribute for external submit controls', () => {
+    const page =
+      '<form id="checkout"><input name="card-number"></form>' +
+      '<button id="pay" form="checkout"><span id="pay-label">Pay</span></button>' +
+      '<input id="send" type="submit" form="checkout"' +
+      '><input id="image" type="image" form="checkout">' +
+      '<label id="pay-caption" for="pay">Pay</label>';
+
+    for (const selector of ['#pay', '#send', '#image', '#pay-label', '#pay-caption']) {
+      expect(runInPage(page, 'target', { selector })).toStrictEqual({
+        probe: { fields: [], paymentFormSubmit: true },
+      });
+    }
+  });
+
+  it('counts a payment input associated via the form attribute toward that form', () => {
+    const page =
+      '<form id="checkout"><button id="inside">Pay</button></form>' +
+      '<form id="other"><button id="other-pay">Go</button></form>' +
+      '<input id="card" name="card-number" form="checkout">';
+
+    expect(runInPage(page, 'target', { selector: '#inside' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: true },
+    });
+    expect(runInPage(page, 'target', { selector: '#other-pay' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: false },
+    });
+  });
+
+  it('re-associates submit controls away from their payment ancestor form', () => {
+    const page =
+      '<form id="checkout">' +
+      '<input name="card-number">' +
+      '<button id="moved" form="plain">Pay</button>' +
+      '<button id="missing" form="does-not-exist">Pay</button>' +
+      '</form>' +
+      '<form id="plain"></form>';
+
+    expect(runInPage(page, 'target', { selector: '#moved' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: false },
+    });
+    expect(runInPage(page, 'target', { selector: '#missing' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: false },
+    });
+  });
+
+  it('does not taint an ancestor form with payment inputs associated elsewhere', () => {
+    const page =
+      '<form id="plain">' +
+      '<input name="card-number" form="checkout">' +
+      '<button id="go">Go</button>' +
+      '</form>' +
+      '<form id="checkout"></form>';
+
+    expect(runInPage(page, 'target', { selector: '#go' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: false },
+    });
+  });
+
+  it('keeps role="button" fallback and ignores non-field form controls in payment detection', () => {
+    const rolePage =
+      '<form id="checkout"><input name="card-number"><div id="role-pay" role="button">Pay</div></form>';
+
+    expect(runInPage(rolePage, 'target', { selector: '#role-pay' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: true },
+    });
+
+    const controlPage =
+      '<form id="plain"><button name="card-number">Card</button><button id="go">Go</button></form>';
+
+    expect(runInPage(controlPage, 'target', { selector: '#go' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: false },
+    });
+  });
+
+  it('treats a focused <frame> with no readable document as a frame', () => {
+    expect(
+      runInPage('<body></body>', 'focused', {
+        frameIdOf: () => 9,
+        setup: window => {
+          // eslint-disable-next-line typescript/no-deprecated -- the probe handles legacy <frame> elements
+          const frame = window.document.createElement('frame');
+
+          frame.id = 'pay';
+          window.document.body.append(frame);
+          Object.defineProperty(frame, 'contentDocument', { configurable: true, get: () => null });
+          Object.defineProperty(window.document, 'activeElement', {
+            configurable: true,
+            value: frame,
+          });
+        },
+      })
+    ).toStrictEqual({ frameId: 9 });
+  });
+
+  it('traverses a same-origin frame into a nested frame the page cannot read', () => {
+    expect(
+      runInPage('<iframe id="outer"></iframe>', 'focused', {
+        frameIdOf: () => 12,
+        setup: window => {
+          const outer = window.document.querySelector<HTMLIFrameElement>('#outer')!;
+          const innerDocument = outer.contentDocument!;
+          // eslint-disable-next-line react/iframe-missing-sandbox -- a same-origin fixture frame whose document the test writes directly
+          const inner = innerDocument.createElement('iframe');
+
+          inner.id = 'inner';
+          innerDocument.body.append(inner);
+          Object.defineProperty(inner, 'contentDocument', { configurable: true, get: () => null });
+          Object.defineProperty(innerDocument, 'activeElement', {
+            configurable: true,
+            value: inner,
+          });
+          Object.defineProperty(window.document, 'activeElement', {
+            configurable: true,
+            value: outer,
+          });
+        },
+      })
+    ).toStrictEqual({ frameId: 12 });
+  });
+
   it('answers nothing for a selector that names no single element', () => {
     expect(
       runInPage('<button>a</button><button>b</button>', 'target', { selector: 'button' })
@@ -125,6 +274,150 @@ describe('isolated agent probe in the page', () => {
       closed: false,
       present: true,
     });
+  });
+
+  it('sees a password field inside a readable closed shadow root on a built-in host', () => {
+    expect(
+      runInPage('<div id="host"></div>', 'presence', {
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'closed' });
+
+          root.innerHTML = '<input type="password">';
+          const roots: ReadonlyMap<Element, ShadowRoot> = new Map([[host, root]]);
+
+          Object.defineProperty(window.Element.prototype, 'openOrClosedShadowRoot', {
+            configurable: true,
+            get(this: Element) {
+              return roots.get(this);
+            },
+          });
+        },
+      })
+    ).toStrictEqual({ closed: false, present: true });
+  });
+
+  it('reads sensitive values inside open and readable closed shadow roots', () => {
+    expect(
+      runInPage('<div id="open-host"></div><x-pay id="closed-host"></x-pay>', 'values', {
+        setup: window => {
+          const openHost = window.document.querySelector<HTMLElement>('#open-host')!;
+          const openRoot = openHost.attachShadow({ mode: 'open' });
+
+          openRoot.innerHTML = '<inner-field></inner-field>';
+          const inner = openRoot.querySelector<HTMLElement>('inner-field')!;
+          const nested = inner.attachShadow({ mode: 'open' });
+
+          nested.innerHTML = '<input type="password" value="nested-secret">';
+          const closedHost = window.document.querySelector<HTMLElement>('#closed-host')!;
+          const closedRoot = closedHost.attachShadow({ mode: 'closed' });
+
+          closedRoot.innerHTML = '<input type="password" value="closed-secret">';
+          const roots: ReadonlyMap<Element, ShadowRoot> = new Map([[closedHost, closedRoot]]);
+
+          Object.defineProperty(window.Element.prototype, 'openOrClosedShadowRoot', {
+            configurable: true,
+            get(this: Element) {
+              return roots.get(this);
+            },
+          });
+        },
+      })
+    ).toStrictEqual({ values: ['nested-secret', 'closed-secret'] });
+  });
+
+  it('includes sensitive field boxes inside open and readable closed shadow roots', () => {
+    expect(
+      runInPage('<div id="open-host"></div><div id="closed-host"></div>', 'field-boxes', {
+        setup: window => {
+          const openHost = window.document.querySelector<HTMLElement>('#open-host')!;
+          const openRoot = openHost.attachShadow({ mode: 'open' });
+
+          openRoot.innerHTML = '<input type="password">';
+          const closedHost = window.document.querySelector<HTMLElement>('#closed-host')!;
+          const closedRoot = closedHost.attachShadow({ mode: 'closed' });
+
+          closedRoot.innerHTML = '<input type="password">';
+          const closedField = closedRoot.querySelector('input')!;
+          const roots: ReadonlyMap<Element, ShadowRoot> = new Map([[closedHost, closedRoot]]);
+
+          Object.defineProperty(window.Element.prototype, 'openOrClosedShadowRoot', {
+            configurable: true,
+            get(this: Element) {
+              return roots.get(this);
+            },
+          });
+          window.Element.prototype.getBoundingClientRect = function getBoundingClientRect() {
+            return { height: 20, left: 0, top: 10, width: 30 } as DOMRect;
+          };
+          closedField.getBoundingClientRect = function getBoundingClientRect() {
+            return { height: 20, left: 40, top: 10, width: 30 } as DOMRect;
+          };
+        },
+      })
+    ).toStrictEqual({
+      boxes: [
+        // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+        { height: 20, width: 30, x: 0, y: 10 },
+        // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+        { height: 20, width: 30, x: 40, y: 10 },
+      ],
+      scrollX: 0,
+      scrollY: 0,
+    });
+  });
+
+  it('masks a custom element when chrome.dom.openOrClosedShadowRoot throws', () => {
+    expect(
+      runInPage('<x-pay id="host"></x-pay>', 'boxes', {
+        chrome: {
+          dom: {
+            openOrClosedShadowRoot() {
+              throw new Error('closed roots unavailable');
+            },
+          },
+        },
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'closed' });
+
+          root.innerHTML = '<input type="password">';
+          window.Element.prototype.getBoundingClientRect = function getBoundingClientRect() {
+            return { height: 20, left: 7, top: 10, width: 30 } as DOMRect;
+          };
+        },
+      })
+    ).toStrictEqual({
+      fields: [{ height: 20, left: 7, top: 10, width: 30 }],
+      owners: [],
+    });
+  });
+
+  it('follows focus through a readable closed shadow root on a built-in host', () => {
+    expect(
+      runInPage('<div id="host"></div>', 'focused', {
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'closed' });
+
+          root.innerHTML = '<input type="password">';
+          const input = root.querySelector('input')!;
+          const roots: ReadonlyMap<Element, ShadowRoot> = new Map([[host, root]]);
+
+          Object.defineProperty(window.Element.prototype, 'openOrClosedShadowRoot', {
+            configurable: true,
+            get(this: Element) {
+              return roots.get(this);
+            },
+          });
+          Object.defineProperty(root, 'activeElement', { configurable: true, value: input });
+          Object.defineProperty(window.document, 'activeElement', {
+            configurable: true,
+            value: host,
+          });
+        },
+      })
+    ).toStrictEqual({ probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false } });
   });
 
   it('maps each frame element to its frame id', () => {
@@ -143,6 +436,49 @@ describe('isolated agent probe in the page', () => {
         return { height: 20, left: this.id.length, top: 10, width: 30 } as DOMRect;
       };
     };
+    const withComputedStyle = (
+      window: JSDOM['window'],
+      overrides: Record<string, string>,
+      targetId = 'frame'
+    ): void => {
+      const original = window.getComputedStyle.bind(window);
+
+      window.getComputedStyle = (element: Element) => {
+        const style = original(element);
+
+        if (element.id !== targetId) {
+          return style;
+        }
+
+        return new Proxy(style, {
+          get(target, property, receiver) {
+            if (property === 'getPropertyValue') {
+              return (name: string) => overrides[name] ?? target.getPropertyValue(name);
+            }
+
+            if (typeof property === 'string') {
+              const key = property.replaceAll(/[A-Z]/gu, letter => `-${letter.toLowerCase()}`);
+
+              if (key in overrides) {
+                return overrides[key];
+              }
+            }
+
+            return Reflect.get(target, property, receiver) as unknown;
+          },
+        }) as CSSStyleDeclaration;
+      };
+    };
+    const zeroInsets = {
+      'border-bottom-width': '0px',
+      'border-left-width': '0px',
+      'border-right-width': '0px',
+      'border-top-width': '0px',
+      'padding-bottom': '0px',
+      'padding-left': '0px',
+      'padding-right': '0px',
+      'padding-top': '0px',
+    };
     const shadowPage = '<div id="host-a"></div><x-pay id="host-bb"></x-pay>';
     const attach =
       (mode: 'closed' | 'open') =>
@@ -155,11 +491,13 @@ describe('isolated agent probe in the page', () => {
           }
 
           const root = host.attachShadow({ mode });
-          root.innerHTML = '<iframe id="frame"></iframe><input id="pw" type="password">';
+          root.innerHTML =
+            '<iframe id="frame" style="border:0;padding:0"></iframe><input id="pw" type="password">';
           return root;
         });
 
         laidOut(window);
+        withComputedStyle(window, zeroInsets);
         return roots;
       };
 
@@ -177,8 +515,18 @@ describe('isolated agent probe in the page', () => {
           { height: 20, left: 2, top: 10, width: 30 },
         ],
         owners: [
-          { box: { height: 20, left: 5, top: 10, width: 30 }, frameId: 4 },
-          { box: { height: 20, left: 5, top: 10, width: 30 }, frameId: 4 },
+          {
+            box: { height: 20, left: 5, top: 10, width: 30 },
+            contentBox: { height: 20, left: 5, top: 10, width: 30 },
+            frameId: 4,
+            transformed: false,
+          },
+          {
+            box: { height: 20, left: 5, top: 10, width: 30 },
+            contentBox: { height: 20, left: 5, top: 10, width: 30 },
+            frameId: 4,
+            transformed: false,
+          },
         ],
       });
     });
@@ -217,7 +565,7 @@ describe('isolated agent probe in the page', () => {
     it('masks the frame and the password field of an XHTML page, whose element names are lower case', () => {
       const xhtml =
         '<html xmlns="http://www.w3.org/1999/xhtml"><body>' +
-        '<iframe id="frame" src="https://pay.example.com/"></iframe>' +
+        '<iframe id="frame" src="https://pay.example.com/" style="border:0;padding:0"></iframe>' +
         '<input id="pw" type="password"/>' +
         '</body></html>';
 
@@ -225,15 +573,210 @@ describe('isolated agent probe in the page', () => {
         runInPage(xhtml, 'boxes', {
           contentType: 'application/xhtml+xml',
           frameIdOf: () => 8,
-          setup: laidOut,
+          setup: window => {
+            laidOut(window);
+            withComputedStyle(window, zeroInsets);
+          },
         })
       ).toStrictEqual({
         fields: [{ height: 20, left: 2, top: 10, width: 30 }],
-        owners: [{ box: { height: 20, left: 5, top: 10, width: 30 }, frameId: 8 }],
+        owners: [
+          {
+            box: { height: 20, left: 5, top: 10, width: 30 },
+            contentBox: { height: 20, left: 5, top: 10, width: 30 },
+            frameId: 8,
+            transformed: false,
+          },
+        ],
       });
       expect(
         runInPage(xhtml, 'target', { contentType: 'application/xhtml+xml', selector: '#pw' })
       ).toStrictEqual({ probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false } });
+    });
+
+    it('reports content boxes and transforms inherited through shadow hosts', () => {
+      expect(
+        runInPage('<iframe id="frame"></iframe>', 'boxes', {
+          frameIdOf: () => 11,
+          setup: window => {
+            laidOut(window);
+            withComputedStyle(window, {
+              'border-bottom-width': '2px',
+              'border-left-width': '2px',
+              'border-right-width': '2px',
+              'border-top-width': '2px',
+              'padding-bottom': '3px',
+              'padding-left': '3px',
+              'padding-right': '3px',
+              'padding-top': '3px',
+            });
+          },
+        })
+      ).toMatchObject({
+        owners: [
+          {
+            box: { height: 20, left: 5, top: 10, width: 30 },
+            contentBox: { height: 10, left: 10, top: 15, width: 20 },
+            frameId: 11,
+            transformed: false,
+          },
+        ],
+      });
+
+      const transformedPage = '<div id="host"></div>';
+      const moved = runInPage(transformedPage, 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'open' });
+
+          root.innerHTML = '<iframe id="frame"></iframe>';
+          laidOut(window);
+          withComputedStyle(window, { transform: 'matrix(1, 0, 0, 1, 10, 20)' }, 'host');
+        },
+      });
+
+      expect(moved).toMatchObject({ owners: [{ transformed: false }] });
+
+      const scaled = runInPage(transformedPage, 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'open' });
+
+          root.innerHTML = '<iframe id="frame"></iframe>';
+          laidOut(window);
+          withComputedStyle(window, { transform: 'matrix(2, 0, 0, 2, 0, 0)' }, 'host');
+        },
+      });
+
+      expect(scaled).toMatchObject({ owners: [{ transformed: true }] });
+    });
+
+    it('counts transforms on a slot wrapper for a slotted frame', () => {
+      const slotted = runInPage('<div id="host"><iframe id="frame"></iframe></div>', 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'open' });
+
+          root.innerHTML = '<div id="wrap"><slot></slot></div>';
+          const frame = window.document.querySelector<HTMLElement>('#frame')!;
+          const slot = root.querySelector('slot')!;
+
+          Object.defineProperty(frame, 'assignedSlot', { configurable: true, value: slot });
+          laidOut(window);
+          withComputedStyle(window, { transform: 'scale(0.5)' }, 'wrap');
+        },
+      });
+
+      expect(slotted).toMatchObject({ owners: [{ transformed: true }] });
+    });
+
+    it('counts transforms on a slot wrapper inside a closed shadow root', () => {
+      const slotted = runInPage('<div id="host"><iframe id="frame"></iframe></div>', 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'closed' });
+
+          root.innerHTML = '<div id="wrap"><slot></slot></div>';
+          const frame = window.document.querySelector<HTMLElement>('#frame')!;
+          const slot = root.querySelector('slot')!;
+
+          Object.defineProperty(frame, 'assignedSlot', { configurable: true, value: null });
+          Object.defineProperty(slot, 'assignedNodes', {
+            configurable: true,
+            value: () => [frame],
+          });
+          Object.defineProperty(host, 'openOrClosedShadowRoot', {
+            configurable: true,
+            value: root,
+          });
+          laidOut(window);
+          withComputedStyle(window, { transform: 'scale(0.5)' }, 'wrap');
+        },
+      });
+
+      expect(slotted).toMatchObject({ owners: [{ transformed: true }] });
+    });
+
+    it('fails closed on 3D perspective and translation offsets', () => {
+      const projected = runInPage('<div id="host"></div>', 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'open' });
+
+          root.innerHTML = '<iframe id="frame"></iframe>';
+          laidOut(window);
+          withComputedStyle(window, { perspective: '500px' }, 'host');
+          withComputedStyle(window, {
+            transform: 'matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 200, 1)',
+          });
+        },
+      });
+
+      expect(projected).toMatchObject({ owners: [{ transformed: true }] });
+
+      const translated = runInPage('<div id="host"></div>', 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'open' });
+
+          root.innerHTML = '<iframe id="frame"></iframe>';
+          laidOut(window);
+          withComputedStyle(window, { perspective: '500px' }, 'host');
+          withComputedStyle(window, { translate: '0 0 200px' });
+        },
+      });
+
+      expect(translated).toMatchObject({ owners: [{ transformed: true }] });
+    });
+
+    it('parses scientific rotate angles and reports non-1 zoom as transformed', () => {
+      const scientific = runInPage('<iframe id="frame"></iframe>', 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          withComputedStyle(window, { rotate: '1e0deg' });
+          laidOut(window);
+        },
+      });
+
+      expect(scientific).toMatchObject({ owners: [{ transformed: true }] });
+
+      const zoom = runInPage('<iframe id="frame"></iframe>', 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          withComputedStyle(window, { zoom: '2' });
+          laidOut(window);
+        },
+      });
+
+      expect(zoom).toMatchObject({ owners: [{ transformed: true }] });
+    });
+
+    it('treats motion-path offsets and rotations as transformed', () => {
+      const onPath = runInPage('<iframe id="frame"></iframe>', 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          withComputedStyle(window, { 'offset-path': 'path("M 0 0 L 10 10")' });
+          laidOut(window);
+        },
+      });
+
+      expect(onPath).toMatchObject({ owners: [{ transformed: true }] });
+
+      const rotated = runInPage('<iframe id="frame"></iframe>', 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          withComputedStyle(window, { 'offset-rotate': 'auto 45deg' });
+          laidOut(window);
+        },
+      });
+
+      expect(rotated).toMatchObject({ owners: [{ transformed: true }] });
     });
   });
 
@@ -312,14 +855,21 @@ describe('isolated frame list', () => {
     });
   });
 
-  it('names the frame a frame element hosts, and nothing for any other element', () => {
+  it('answers a frame element’s classification and hosted frame, and only classification elsewhere', () => {
     const page =
       '<iframe id="pay" src="https://pay.example.com/"></iframe><button id="go">Go</button>';
 
-    expect(runInPage(page, 'hosted', { frameIdOf: () => 12, selector: '#pay' })).toStrictEqual({
+    expect(runInPage(page, 'target', { frameIdOf: () => 12, selector: '#pay' })).toStrictEqual({
       frameId: 12,
+      probe: { fields: [], paymentFormSubmit: false },
     });
-    expect(runInPage(page, 'hosted', { frameIdOf: () => 12, selector: '#go' })).toStrictEqual({});
+    expect(runInPage(page, 'target', { frameIdOf: () => 12, selector: '#go' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: false },
+    });
+    expect(runInPage(page, 'target', { frameIdOf: () => -1, selector: '#pay' })).toStrictEqual({
+      frameId: null,
+      probe: { fields: [], paymentFormSubmit: false },
+    });
   });
 
   it('asks for the hosted frame’s read grant when a call targets its frame element', async () => {
@@ -330,7 +880,7 @@ describe('isolated frame list', () => {
           parentFrameId: null,
           url: 'https://shop.example.com/',
         },
-        hosted: { frameId: 12 },
+        target: { frameId: 12 },
       },
       12: {
         frame: {
@@ -370,7 +920,7 @@ describe('isolated frame list', () => {
           parentFrameId: null,
           url: 'https://shop.example.com/',
         },
-        hosted: { frameId: 12 },
+        target: { frameId: 12 },
       },
       12: {
         frame: {
@@ -422,7 +972,7 @@ describe('isolated frame list', () => {
           parentFrameId: null,
           url: 'https://shop.example.com/',
         },
-        hosted: { frameId: null },
+        target: { frameId: null },
       },
     });
 
@@ -473,6 +1023,55 @@ describe('isolated sensitive classification', () => {
     });
   });
 
+  it('probes a targeted selector once for frame resolution and classification', async () => {
+    const probeKinds: string[] = [];
+    const delegate = fakeProbe({
+      0: {
+        frame: {
+          origin: 'https://shop.example.com',
+          parentFrameId: null,
+          url: 'https://shop.example.com/',
+        },
+        target: {
+          probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+        },
+      },
+    });
+    const probe: IsolatedAgentProbe = (request, frameIds) => {
+      probeKinds.push(request.kind);
+
+      return delegate(request, frameIds);
+    };
+
+    await expect(
+      preflightAgentCall({
+        args: { target: '#pw' },
+        authorized: [{ class: 'act', origin: 'https://shop.example.com' }],
+        consumeStepToken: () => ({ ok: false }),
+        readWebMcpTools: noWebMcpTools,
+        session: { ...sessionWith(probe), takeDownloads: () => [] },
+        sessionHandle: 'session-1',
+        stepTokens: [],
+        tabId: 7,
+        toolName: 'browser_click',
+      })
+    ).resolves.toMatchObject({
+      failure: {
+        items: [
+          {
+            class: 'sensitive',
+            origin: 'https://shop.example.com',
+            reason: SENSITIVE_REASON.password,
+          },
+        ],
+        kind: 'needs_permission',
+      },
+      ok: false,
+    });
+
+    expect(probeKinds.filter(kind => kind === 'target')).toHaveLength(1);
+  });
+
   it('names the frame that holds focus when the page cannot look into it', async () => {
     const probe = fakeProbe({ 0: { focused: { frameId: 12 } } });
 
@@ -500,12 +1099,10 @@ describe('isolated refs inside a child frame', () => {
       fakeProbe({
         0: {
           frame: { origin: SHOP, owners: [4], parentFrameId: null, url: `${SHOP}/` },
-          hosted: {},
           target: targets.shop,
         },
         4: {
           frame: { origin: PAY, owners: [], parentFrameId: 0, url: `${PAY}/` },
-          hosted: {},
           target: targets.pay,
         },
       })
@@ -551,6 +1148,34 @@ describe('isolated refs inside a child frame', () => {
     ).resolves.toStrictEqual({ class: 'act', ok: true, origin: PAY, targetOriginFrame: true });
   });
 
+  it('requires the main frame’s read grant for a screenshot targeting a child-frame ref', async () => {
+    const screenshot = (
+      authorized: readonly { readonly class: 'read'; readonly origin: string }[]
+    ) =>
+      preflightAgentCall({
+        args: { target: 'e3' },
+        authorized,
+        consumeStepToken: () => ({ ok: false }),
+        readWebMcpTools: noWebMcpTools,
+        session: framedSession({ pay: PLAIN, shop: PLAIN }),
+        sessionHandle: 'session-1',
+        stepTokens: [],
+        tabId: 7,
+        toolName: 'browser_take_screenshot',
+      });
+
+    await expect(screenshot([{ class: 'read', origin: PAY }])).resolves.toStrictEqual({
+      failure: { items: [{ class: 'read', origin: SHOP }], kind: 'needs_permission' },
+      ok: false,
+    });
+    await expect(
+      screenshot([
+        { class: 'read', origin: SHOP },
+        { class: 'read', origin: PAY },
+      ])
+    ).resolves.toStrictEqual({ class: 'read', ok: true, origin: PAY, targetOriginFrame: true });
+  });
+
   it('classifies a frame ref by the element in its frame, not the top document’s', async () => {
     await expect(
       classifyTargetElement(framedSession({ pay: PASSWORD, shop: PLAIN }), 'e3')
@@ -564,11 +1189,10 @@ describe('isolated refs inside a child frame', () => {
       isolatedProbe: fakeProbe({
         0: {
           frame: { origin: SHOP, owners: [4], parentFrameId: null, url: `${SHOP}/` },
-          hosted: {},
         },
         4: {
           frame: { origin: PAY, owners: [6], parentFrameId: 0, url: `${PAY}/` },
-          hosted: { frameId: 6 },
+          target: { frameId: 6 },
         },
         6: { frame: { origin: ADS, owners: [], parentFrameId: 4, url: `${ADS}/` } },
       }),
@@ -599,11 +1223,10 @@ describe('isolated refs inside a child frame', () => {
       isolatedProbe: fakeProbe({
         0: {
           frame: { origin: SHOP, owners: [4], parentFrameId: null, url: `${SHOP}/` },
-          hosted: {},
         },
         4: {
           frame: { origin: PAY, owners: [6], parentFrameId: 0, url: `${PAY}/` },
-          hosted: { frameId: 6 },
+          target: { frameId: 6 },
         },
         6: { frame: { origin: ADS, owners: [], parentFrameId: 4, url: `${ADS}/` } },
       }),
@@ -640,7 +1263,6 @@ describe('isolated refs inside a child frame', () => {
       isolatedProbe: fakeProbe({
         0: {
           frame: { origin: GITHUB, owners: [4], parentFrameId: null, url: `${GITHUB}/` },
-          hosted: {},
           target: PLAIN,
         },
         4: {
@@ -650,7 +1272,6 @@ describe('isolated refs inside a child frame', () => {
             parentFrameId: 0,
             url: `${GITHUB}/login/oauth/authorize?client_id=x`,
           },
-          hosted: {},
           target: PLAIN,
         },
       }),
@@ -679,16 +1300,32 @@ describe('isolated refs inside a child frame', () => {
 });
 
 describe('isolated screenshot mask', () => {
+  const SHOP = 'https://shop.example.com';
+  const PAY = 'https://pay.example.com';
+  const FIELDS = 'https://fields.example.com';
+  const MASK_ERROR =
+    'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.';
   const frames = [
-    { id: '0', origin: 'https://shop.example.com', url: 'https://shop.example.com/' },
-    { id: '12', origin: 'https://pay.example.com', parentId: '0', url: 'https://pay.example.com/' },
+    { id: '0', origin: SHOP, url: `${SHOP}/` },
+    { id: '12', origin: PAY, parentId: '0', url: `${PAY}/` },
   ];
-  const owner = { box: { height: 200, left: 10, top: 20, width: 300 }, frameId: 12 };
+  const box = { height: 200, left: 10, top: 20, width: 300 };
+  const frameOwner = (
+    ownerBox: typeof box,
+    frameId: number | null,
+    options: { readonly contentBox?: typeof box; readonly transformed?: boolean } = {}
+  ) => ({
+    box: ownerBox,
+    contentBox: options.contentBox ?? ownerBox,
+    frameId,
+    transformed: options.transformed ?? false,
+  });
+  const owner = frameOwner(box, 12);
 
   it('blacks out a frame the agent may not read', async () => {
     const probe = fakeProbe({ 0: { boxes: { fields: [], owners: [owner] } } });
 
-    await expect(readIsolatedScreenshotMask(probe, frames, [])).resolves.toStrictEqual({
+    await expect(readIsolatedScreenshotMask(probe, frames, [SHOP])).resolves.toStrictEqual({
       boxes: [owner.box],
     });
   });
@@ -699,18 +1336,107 @@ describe('isolated screenshot mask', () => {
       12: { boxes: { fields: [{ height: 10, left: 5, top: 6, width: 50 }], owners: [] } },
     });
 
+    await expect(readIsolatedScreenshotMask(probe, frames, [SHOP, PAY])).resolves.toStrictEqual({
+      boxes: [{ height: 10, left: 15, top: 26, width: 50 }],
+    });
+  });
+
+  it('translates child frames by content boxes and clips masks to them', async () => {
+    const insetOwner = frameOwner({ height: 200, left: 10, top: 20, width: 300 }, 12, {
+      contentBox: { height: 190, left: 14, top: 24, width: 290 },
+    });
+    const withheld = frameOwner({ height: 8, left: -20, top: 1, width: 50 }, 99);
+    const probe = fakeProbe({
+      0: { boxes: { fields: [], owners: [insetOwner] } },
+      12: {
+        boxes: {
+          fields: [
+            { height: 10, left: 5, top: 6, width: 50 },
+            { height: 4, left: -10, top: 0, width: 30 },
+          ],
+          owners: [withheld],
+        },
+      },
+    });
+
+    await expect(readIsolatedScreenshotMask(probe, frames, [SHOP, PAY])).resolves.toStrictEqual({
+      boxes: [
+        { height: 10, left: 19, top: 30, width: 50 },
+        { height: 4, left: 14, top: 24, width: 20 },
+        { height: 8, left: 14, top: 25, width: 30 },
+      ],
+    });
+  });
+
+  it('masks a transformed readable iframe whole when its subtree hides a sensitive field', async () => {
+    const transformedOwner = frameOwner(box, 12, {
+      contentBox: { height: 190, left: 14, top: 24, width: 290 },
+      transformed: true,
+    });
+    const probe = fakeProbe({
+      0: { boxes: { fields: [], owners: [transformedOwner] } },
+      12: { boxes: { fields: [{ height: 10, left: 5, top: 6, width: 50 }], owners: [] } },
+    });
+
+    await expect(readIsolatedScreenshotMask(probe, frames, [SHOP, PAY])).resolves.toStrictEqual({
+      boxes: [box],
+    });
+  });
+
+  it('leaves a clean transformed readable iframe unmasked', async () => {
+    const transformedOwner = frameOwner(box, 12, { transformed: true });
+    const probe = fakeProbe({
+      0: { boxes: { fields: [], owners: [transformedOwner] } },
+      12: { boxes: { fields: [], owners: [] } },
+    });
+
+    await expect(readIsolatedScreenshotMask(probe, frames, [SHOP, PAY])).resolves.toStrictEqual({
+      boxes: [],
+    });
+  });
+
+  it('masks a transformed readable iframe whole when it holds a withheld nested frame', async () => {
+    const transformedOwner = frameOwner(box, 12, { transformed: true });
+    const nested = frameOwner({ height: 20, left: 5, top: 6, width: 30 }, 24);
+    const probe = fakeProbe({
+      0: { boxes: { fields: [], owners: [transformedOwner] } },
+      12: { boxes: { fields: [], owners: [nested] } },
+    });
+
+    await expect(readIsolatedScreenshotMask(probe, frames, [SHOP, PAY])).resolves.toStrictEqual({
+      boxes: [box],
+    });
+  });
+
+  it('clips a transformed readable iframe’s mask to its parent’s content box', async () => {
+    const outer = frameOwner({ height: 200, left: 10, top: 20, width: 300 }, 12, {
+      contentBox: { height: 100, left: 14, top: 24, width: 120 },
+    });
+    const inner = frameOwner({ height: 80, left: 50, top: 10, width: 200 }, 24, {
+      transformed: true,
+    });
+    const probe = fakeProbe({
+      0: { boxes: { fields: [], owners: [outer] } },
+      12: { boxes: { fields: [], owners: [inner] } },
+      24: { boxes: { fields: [{ height: 5, left: 1, top: 2, width: 6 }], owners: [] } },
+    });
+
     await expect(
-      readIsolatedScreenshotMask(probe, frames, ['https://pay.example.com'])
-    ).resolves.toStrictEqual({ boxes: [{ height: 10, left: 15, top: 26, width: 50 }] });
+      readIsolatedScreenshotMask(
+        probe,
+        [...frames, { id: '24', origin: FIELDS, parentId: '12', url: `${FIELDS}/` }],
+        [SHOP, PAY, FIELDS]
+      )
+    ).resolves.toStrictEqual({ boxes: [{ height: 80, left: 64, top: 34, width: 70 }] });
   });
 
   it('blacks out a frame element whose document was never seen', async () => {
-    const unseen = { box: { height: 50, left: 0, top: 0, width: 50 }, frameId: null };
+    const unseen = frameOwner({ height: 50, left: 0, top: 0, width: 50 }, null);
     const probe = fakeProbe({ 0: { boxes: { fields: [], owners: [unseen] } } });
 
-    await expect(
-      readIsolatedScreenshotMask(probe, frames, ['https://pay.example.com'])
-    ).resolves.toStrictEqual({ boxes: [unseen.box] });
+    await expect(readIsolatedScreenshotMask(probe, frames, [SHOP, PAY])).resolves.toStrictEqual({
+      boxes: [unseen.box],
+    });
   });
 
   it('returns no image when the page geometry cannot be read', async () => {
@@ -719,8 +1445,99 @@ describe('isolated screenshot mask', () => {
         capture: { ok: true, value: { dataUrl: 'data:image/png;base64,AAAA' } },
         frames,
         probe: fakeProbe({}),
-        readableOrigins: [],
+        readableOrigins: [SHOP],
       })
     ).resolves.toMatchObject({ ok: false });
+  });
+
+  it('probes only the main frame and readable frames', async () => {
+    const unreadableOwner = frameOwner({ height: 40, left: 5, top: 7, width: 60 }, 13);
+    const probeCalls: (readonly number[] | undefined)[] = [];
+    const delegate = fakeProbe({
+      0: { boxes: { fields: [], owners: [owner, unreadableOwner] } },
+      12: { boxes: { fields: [{ height: 10, left: 5, top: 6, width: 50 }], owners: [] } },
+      13: { boxes: { fields: [{ height: 1, left: 0, top: 0, width: 1 }], owners: [] } },
+    });
+    const probe: IsolatedAgentProbe = (request, frameIds) => {
+      probeCalls.push(frameIds);
+
+      return delegate(request, frameIds);
+    };
+
+    await expect(
+      readIsolatedScreenshotMask(
+        probe,
+        [
+          ...frames,
+          {
+            id: '13',
+            origin: 'https://evil.example.com',
+            parentId: '0',
+            url: 'https://evil.example.com/',
+          },
+        ],
+        [SHOP, PAY]
+      )
+    ).resolves.toStrictEqual({
+      boxes: [
+        { height: 40, left: 5, top: 7, width: 60 },
+        { height: 10, left: 15, top: 26, width: 50 },
+      ],
+    });
+    expect(probeCalls).toStrictEqual([[0, 12]]);
+  });
+
+  it('probes nested readable frames and translates their fields by cumulative offsets', async () => {
+    const outerOwner = frameOwner({ height: 200, left: 10, top: 20, width: 300 }, 12);
+    const innerOwner = frameOwner({ height: 100, left: 30, top: 40, width: 200 }, 24);
+    const probe = fakeProbe({
+      0: { boxes: { fields: [], owners: [outerOwner] } },
+      12: { boxes: { fields: [], owners: [innerOwner] } },
+      24: { boxes: { fields: [{ height: 5, left: 1, top: 2, width: 6 }], owners: [] } },
+    });
+
+    await expect(
+      readIsolatedScreenshotMask(
+        probe,
+        [
+          { id: '0', origin: SHOP, url: `${SHOP}/` },
+          { id: '12', origin: PAY, parentId: '0', url: `${PAY}/` },
+          { id: '24', origin: FIELDS, parentId: '12', url: `${FIELDS}/` },
+        ],
+        [SHOP, PAY, FIELDS]
+      )
+    ).resolves.toStrictEqual({ boxes: [{ height: 5, left: 41, top: 62, width: 6 }] });
+  });
+
+  it('fails closed when the main frame is absent from the frame list', async () => {
+    const probeCalls: (readonly number[] | undefined)[] = [];
+    const probe: IsolatedAgentProbe = (request, frameIds) => {
+      probeCalls.push(frameIds);
+
+      return fakeProbe({ 0: { boxes: { fields: [], owners: [] } } })(request, frameIds);
+    };
+
+    await expect(readIsolatedScreenshotMask(probe, [], [SHOP])).resolves.toStrictEqual({
+      error: MASK_ERROR,
+    });
+    expect(probeCalls).toStrictEqual([]);
+  });
+
+  it('fails closed when the main frame’s origin is not readable', async () => {
+    const probe = fakeProbe({ 0: { boxes: { fields: [], owners: [] } } });
+
+    await expect(readIsolatedScreenshotMask(probe, frames, [PAY])).resolves.toStrictEqual({
+      error: MASK_ERROR,
+    });
+  });
+
+  it('fails closed when a readable frame has no geometry', async () => {
+    await expect(
+      readIsolatedScreenshotMask(
+        fakeProbe({ 0: { boxes: { fields: [], owners: [owner] } } }),
+        frames,
+        [SHOP, PAY]
+      )
+    ).resolves.toStrictEqual({ error: MASK_ERROR });
   });
 });

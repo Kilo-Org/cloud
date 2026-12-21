@@ -90,13 +90,15 @@ const LIST = `
       select parts.body from parts
       join turns on parts.turn_id = turns.id
       where turns.session_id = chats.session_id
+        and parts.session_id = chats.session_id
         and turns.role = 'user' and parts.kind = 'text'
       order by parts.id limit 1
     )) as title,
     (
       select parts.body from parts
       join turns on parts.turn_id = turns.id
-      where turns.session_id = chats.session_id and parts.kind = 'text'
+      where turns.session_id = chats.session_id
+        and parts.session_id = chats.session_id and parts.kind = 'text'
       order by parts.id desc limit 1
     ) as preview
   from chats

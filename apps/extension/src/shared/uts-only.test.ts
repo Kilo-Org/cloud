@@ -1,11 +1,16 @@
 /* eslint-disable capitalized-comments, import/no-nodejs-modules -- the scans are the test's subject */
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { KILO_EXTENSION_CLIENT_ID, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  KILO_API_UTS_SCOPES,
+  KILO_EXTENSION_CLIENT_ID,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { cloudAgentScopeFor, trpcScopeFor } from './account-credential';
-import { EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
+import { EXTENSION_UTS_SCOPES, EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 
@@ -28,6 +33,29 @@ function sourceFiles(...roots: readonly string[]): string[] {
 }
 
 const SOURCE = sourceFiles('src', 'entrypoints').filter(path => !/\.test\.(?:ts|tsx)$/u.test(path));
+
+interface TokenMint {
+  readonly argument: string;
+  readonly path: string;
+}
+
+function mintFailures(mints: readonly TokenMint[]): string[] {
+  const granted = new Set<string>(EXTENSION_UTS_SCOPE_LIST);
+  const scopeEntries = Object.entries(EXTENSION_UTS_SCOPES);
+  const failures: string[] = [];
+  for (const { argument, path } of mints) {
+    if (/^['"]/u.test(argument)) {
+      failures.push(`${path} mints literal ${argument}`);
+    } else if (argument.startsWith('EXTENSION_UTS_SCOPES.')) {
+      const match = /^EXTENSION_UTS_SCOPES\.([A-Za-z0-9_]+)/u.exec(argument);
+      const entry = scopeEntries.find(([name]) => name === match?.[1]);
+      if (entry === undefined || !granted.has(entry[1])) {
+        failures.push(`${path} mints ${argument}`);
+      }
+    }
+  }
+  return failures;
+}
 
 /** Every tRPC procedure the extension calls, with the organization variant where it has one. */
 const CALLED_PROCEDURES = [
@@ -86,18 +114,39 @@ describe('every product call runs on a UTS token', () => {
   });
 
   it('asks the credential for a registered extension scope at every token mint', () => {
-    const granted = new Set<string>(EXTENSION_UTS_SCOPE_LIST);
-    const literals = SOURCE.flatMap(path => {
+    const mints: TokenMint[] = SOURCE.flatMap(path => {
       const text = readFileSync(path, 'utf8');
-      return [...text.matchAll(/tokenFor\(\s*'([^']+)'/gu)].map(([, scope]) => ({
+      return [...text.matchAll(/tokenFor\(\s*([^)]*)/gu)].map(([, argument]) => ({
+        argument: z.string().parse(argument).trim(),
         path: relative(ROOT, path),
-        scope: z.string().parse(scope),
       }));
     });
-    expect(literals.length).toBeGreaterThan(0);
-    for (const { path, scope } of literals) {
-      expect(granted.has(scope), `${path} mints ${scope}`).toBe(true);
+    expect(mints.length).toBeGreaterThan(0);
+    expect(mintFailures(mints)).toStrictEqual([]);
+  });
+
+  it('matches the canonical scopes admitted for the extension', () => {
+    expect(EXTENSION_UTS_SCOPES).toStrictEqual({
+      cloudAgentHistoryHydrate: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+      cloudAgentRead: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      cloudAgentWrite: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+      exaSearch: KILO_API_UTS_SCOPES.exaSearch,
+      gatewayInference: KILO_GATEWAY_INFERENCE_SCOPE,
+      modelPreferencesRead: KILO_API_UTS_SCOPES.modelPreferencesRead,
+      modelPreferencesWrite: KILO_API_UTS_SCOPES.modelPreferencesWrite,
+      organizationsRead: KILO_API_UTS_SCOPES.organizationsRead,
+      profileRead: KILO_API_UTS_SCOPES.profileRead,
+    });
+    for (const scope of EXTENSION_UTS_SCOPE_LIST) {
+      expect(utsScopeEntry(scope)?.allowedClients).toContain(KILO_EXTENSION_CLIENT_ID);
     }
+  });
+
+  it('no production source hardcodes a Kilo API or gateway scope literal', () => {
+    const offenders = SOURCE.filter(path =>
+      /['"]kilo-(?:api|gateway):[^'"]*['"]/u.test(readFileSync(path, 'utf8'))
+    ).map(path => relative(ROOT, path));
+    expect(offenders).toStrictEqual([]);
   });
 });
 

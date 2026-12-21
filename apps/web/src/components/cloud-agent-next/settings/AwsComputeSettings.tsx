@@ -1,6 +1,6 @@
 'use client';
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Check, Copy, ExternalLink, Info, Loader2 } from 'lucide-react';
 import type { AwsUpdateInstructions } from '@kilocode/worker-utils/aws-onboarding-api';
 import { useAwsComputeData } from '@/hooks/useAwsComputeData';
@@ -35,6 +35,7 @@ import { AwsSignInStep } from './AwsSignInStep';
 import {
   canContinueToLaunch,
   draftStep,
+  isRetryableCheckFailure,
   portalLaunchUrlFor,
   stepAfterNavigation,
   type AwsSetupStep,
@@ -44,6 +45,9 @@ import {
 /** Kilo checks a launched stack this often, for this long, before it asks the user to check again. */
 const POLL_INTERVAL_MS = 15_000;
 const POLL_WINDOW_MS = 20 * 60_000;
+
+/** The check window: a deadline while Kilo polls, `expired` once it ends, `null` before it opens. */
+type CheckWindow = number | 'expired' | null;
 
 const SETUP_STEPS: { step: AwsSetupStep; label: string }[] = [
   { step: 1, label: '1. Account' },
@@ -102,49 +106,22 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   const [portal, setPortal] = useAwsAccessPortal();
   const portalLaunchUrl = portalLaunchUrlFor({ mode: signInMode, portal, launch });
 
-  // Poll a pending draft until its stack completes. A failed check stops polling until the user
-  // checks again, so a final error stays visible after AWS deletes the rolled-back role.
-  const [pollUntil, setPollUntil] = useState<number | null>(() => Date.now() + POLL_WINDOW_MS);
+  // Poll a pending draft until its stack completes. The check window opens when the user launches
+  // the stack or opens Connect, so time spent on sign-in never spends it. A check that cannot pass
+  // stops polling on Connect, where its message and retry live; earlier steps retry quietly.
+  const [checkWindow, setCheckWindow] = useState<CheckWindow>(null);
+  /** Launch and retry both clear the last result and start a fresh 20-minute window. */
   const checkAgain = () => {
     data.validate.reset();
-    setPollUntil(Date.now() + POLL_WINDOW_MS);
+    setCheckWindow(Date.now() + POLL_WINDOW_MS);
   };
   const validateMutate = data.validate.mutate;
   const validateIdle = data.validate.isIdle;
   const validatePending = data.validate.isPending;
   const validateFailed = data.validate.isError;
-  const validatedAt = data.validate.submittedAt;
-  useEffect(() => {
-    if (
-      discardPending ||
-      !pending ||
-      !enrolled ||
-      pollUntil === null ||
-      validatePending ||
-      validateFailed
-    )
-      return;
-    const remaining = Math.max(0, pollUntil - Date.now());
-    const timer = setTimeout(
-      () => (Date.now() >= pollUntil ? setPollUntil(null) : validateMutate()),
-      validateIdle ? 0 : Math.min(POLL_INTERVAL_MS, remaining)
-    );
-    return () => clearTimeout(timer);
-  }, [
-    discardPending,
-    pending,
-    enrolled,
-    pollUntil,
-    validateIdle,
-    validatePending,
-    validateFailed,
-    validatedAt,
-    validateMutate,
-  ]);
-  // A new draft starts a new polling window, even when the form was open for a long time.
-  useEffect(() => {
-    if (pending) setPollUntil(Date.now() + POLL_WINDOW_MS);
-  }, [pending]);
+  // Kilo's own setup outage is worth another poll; every other failure needs the customer to act.
+  const retryableFailure = validateFailed && isRetryableCheckFailure(data.validate.error);
+  const checkFailed = validateFailed && !retryableFailure;
   // Keep the launch link ready, so Launch stack never needs an extra click.
   const instructionsMutate = data.instructions.mutate;
   const instructionsBlocked = data.instructions.isPending || data.instructions.isError;
@@ -154,7 +131,6 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
     instructionsMutate();
   }, [discardPending, pending, enrolled, needsLaunchLink, instructionsBlocked, instructionsMutate]);
   const waitingReason = data.validate.data?.state === 'waiting' ? data.validate.data.reason : null;
-  const checkFailed = data.validate.isError;
   const draftGeneration = draft?.generation ?? null;
   const validateSubmittedAt = data.validate.submittedAt;
   // The step-selection hint lives in a module-level WeakMap keyed by QueryClient, so query eviction
@@ -163,6 +139,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   const queryClient = useQueryClient();
   const draftHint = getAwsDraftStepHint(queryClient, organizationId, draftGeneration);
   const otherDraftHint = hasOtherDraftStepHint(queryClient, organizationId, draftGeneration);
+  const draftChecksStarted = draftHint?.checksStarted === true;
   const liveReasonIsForDraft = otherDraftHint
     ? false
     : draftHint === null || validateSubmittedAt >= draftHint.since;
@@ -176,26 +153,67 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
       organizationId,
       draftGeneration,
       validateSubmittedAt,
-      waitingReason ?? undefined
+      waitingReason ?? undefined,
+      checkWindow !== null
     );
-  }, [waitingReason, draftGeneration, validateSubmittedAt, organizationId, queryClient]);
+  }, [
+    waitingReason,
+    draftGeneration,
+    validateSubmittedAt,
+    organizationId,
+    queryClient,
+    checkWindow,
+  ]);
 
-  // A failed or expired check is only actionable on Connect. Open it as soon as it happens.
-  useEffect(() => {
-    if (pending && (checkFailed || pollUntil === null)) setStep(4);
-  }, [pending, checkFailed, pollUntil]);
+  const pollExpired = checkWindow === 'expired';
 
-  // The flow has one current step. A saved draft resumes at Connect while AWS works on the stack,
-  // and otherwise at the sign-in choice so the user can adjust it before launching.
+  // The flow has one current step. A saved draft resumes at Connect while AWS works on the stack
+  // or after checks started, and otherwise at the sign-in choice before launching.
   const currentStep: AwsSetupStep = !pending
     ? 1
     : draftStep({
         selected: step,
         enrolled,
         lastWaitingReason,
+        checksStarted: draftChecksStarted,
         checkFailed,
-        pollExpired: pollUntil === null,
+        pollExpired,
       });
+  // A failed check is actionable only on Connect. Earlier steps never present one or navigate.
+  const checkFailedOnConnect = checkFailed && currentStep === 4;
+
+  // The window starts at launch or when Connect opens, never at draft creation: a user can spend
+  // longer than the window on sign-in, and background checks must not consume it.
+  useEffect(() => {
+    if (!pending || !enrolled || currentStep !== 4 || checkWindow !== null) return;
+    setCheckWindow(Date.now() + POLL_WINDOW_MS);
+  }, [pending, enrolled, currentStep, checkWindow]);
+  // A draft that ends closes the check window; a replacement waits for Connect before it opens.
+  useEffect(() => {
+    if (pending) return;
+    setCheckWindow(null);
+  }, [pending]);
+  useEffect(() => {
+    if (discardPending || !pending || !enrolled || typeof checkWindow !== 'number') return;
+    if (validatePending || checkFailed) return;
+    const deadline = checkWindow;
+    const remaining = Math.max(0, deadline - Date.now());
+    const timer = setTimeout(
+      () => (Date.now() >= deadline ? setCheckWindow('expired') : validateMutate()),
+      validateIdle ? 0 : Math.min(POLL_INTERVAL_MS, remaining)
+    );
+    return () => clearTimeout(timer);
+  }, [
+    discardPending,
+    pending,
+    enrolled,
+    checkWindow,
+    checkFailed,
+    validateIdle,
+    validatePending,
+    validateSubmittedAt,
+    validateMutate,
+  ]);
 
   function selectStep(next: AwsSetupStep) {
     if (!pending) return;
@@ -249,6 +267,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
               <CardTitle className="text-base" role="heading" aria-level={4}>
                 AWS compute
               </CardTitle>
+              <Badge variant="beta">Beta</Badge>
               <Badge variant={status?.state === 'ready' ? 'new' : 'secondary'}>
                 {status?.state === 'ready'
                   ? 'Connected'
@@ -310,7 +329,10 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
                   busy={busy}
                   enrolled={enrolled}
                   checking={data.validate.isPending}
-                  checked={data.validate.isSuccess}
+                  checked={
+                    data.validate.data?.state === 'ready' &&
+                    data.validate.data.stackId === status.stackId
+                  }
                   loadingUpdate={data.updateInstructions.isPending}
                   updateInstructions={data.updateInstructions.data}
                   disconnecting={data.disconnect.isPending}
@@ -383,6 +405,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
                     instructionsPending={data.instructions.isPending}
                     busy={busy}
                     onLaunch={launchStack}
+                    onCreatedStack={launchStack}
                     onRetry={() => data.instructions.mutate()}
                   />
                 )}
@@ -391,8 +414,8 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
                     accountId={draft.accountId}
                     enrolled={enrolled}
                     checking={data.validate.isPending}
-                    checkFailed={checkFailed}
-                    pollExpired={pollUntil === null}
+                    checkFailed={checkFailedOnConnect}
+                    pollExpired={pollExpired}
                     errorMessage={validateError?.message}
                     busy={busy}
                     onCheckAgain={retryCheck}
@@ -594,7 +617,7 @@ function ConnectedSummary({
   checking,
   checked,
   loadingUpdate,
-  updateInstructions,
+  updateInstructions: loadedUpdate,
   disconnecting,
   disconnectOpen,
   onDisconnectOpenChange,
@@ -624,7 +647,16 @@ function ConnectedSummary({
   onDisconnect: () => void;
 }) {
   const [copiedField, setCopiedField] = useState<'command' | 'template' | null>(null);
-  const updateNeeded = updateInstructions?.updateAvailable === true;
+  const templateInput = useRef<HTMLInputElement>(null);
+  const commandDetails = useRef<HTMLDetailsElement>(null);
+  const matchingStack =
+    loadedUpdate?.stackId === status.stackId &&
+    loadedUpdate.region === status.region &&
+    loadedUpdate.accountId === status.accountId;
+  const updateInstructions = matchingStack ? loadedUpdate : undefined;
+  const changeSetCommand = updateInstructions?.changeSetCommand;
+  const cloudShellUrl = `https://${status.region}.console.aws.amazon.com/cloudshell/home?region=${status.region}`;
+  const stackUrl = `https://${status.region}.console.aws.amazon.com/cloudformation/home?region=${status.region}#/stacks/stackinfo?stackId=${encodeURIComponent(status.stackId)}`;
 
   async function copyValue(field: 'command' | 'template', value: string) {
     try {
@@ -632,26 +664,52 @@ function ConnectedSummary({
       setCopiedField(field);
       setTimeout(() => setCopiedField(current => (current === field ? null : current)), 2_000);
     } catch {
-      /* Clipboard may be unavailable in restricted contexts. */
+      if (field === 'template') {
+        const input = templateInput.current;
+        const details = input?.closest('details');
+        if (details) details.open = true;
+        input?.focus();
+        input?.select();
+      } else if (commandDetails.current) {
+        commandDetails.current.open = true;
+      }
     }
   }
 
   return (
     <>
-      <dl className="bg-background grid min-w-0 grid-cols-1 gap-x-4 gap-y-2 rounded-lg border p-4 text-sm sm:grid-cols-[auto_minmax(0,1fr)]">
-        <dt className="text-muted-foreground">Account</dt>
-        <dd className="min-h-11 font-mono sm:min-h-9">{status.accountId}</dd>
-        <dt className="text-muted-foreground">Role</dt>
-        <dd className="min-w-0 font-mono break-all">{status.roleArn}</dd>
-        <dt className="text-muted-foreground">Region</dt>
-        <dd className="font-mono">{status.region}</dd>
-        <dt className="text-muted-foreground">Egress IP</dt>
-        <dd className="font-mono">{status.egressIp}</dd>
-        <dt className="text-muted-foreground">Last checked</dt>
-        <dd>{new Date(status.lastVerifiedAt).toLocaleString()}</dd>
-      </dl>
+      <div className="@container space-y-2">
+        <dl className="bg-border grid grid-cols-2 gap-px overflow-hidden rounded-lg border @xl:grid-cols-4">
+          <div className="bg-muted min-w-0 px-3 py-2.5">
+            <dt className="text-muted-foreground text-xs">Account</dt>
+            <dd className="mt-1 font-mono text-sm break-all">{status.accountId}</dd>
+          </div>
+          <div className="bg-muted min-w-0 px-3 py-2.5">
+            <dt className="text-muted-foreground text-xs">Region</dt>
+            <dd className="mt-1 font-mono text-sm break-all">{status.region}</dd>
+          </div>
+          <div className="bg-muted min-w-0 px-3 py-2.5">
+            <dt className="text-muted-foreground text-xs">Egress IP</dt>
+            <dd className="mt-1 font-mono text-sm break-all">{status.egressIp}</dd>
+          </div>
+          <div className="bg-muted min-w-0 px-3 py-2.5">
+            <dt className="text-muted-foreground text-xs">Last checked</dt>
+            <dd className="mt-1 text-sm">
+              <time dateTime={status.lastVerifiedAt}>
+                {new Date(status.lastVerifiedAt).toLocaleString()}
+              </time>
+            </dd>
+          </div>
+        </dl>
+        <details className="space-y-2 text-xs">
+          <summary className="text-muted-foreground cursor-pointer">Connection details</summary>
+          <dl className="bg-background space-y-1 rounded-md border p-3">
+            <dt className="text-muted-foreground">Role ARN</dt>
+            <dd className="font-mono break-all">{status.roleArn}</dd>
+          </dl>
+        </details>
+      </div>
       <div className="flex flex-wrap gap-2">
-        {updateNeeded && <Badge variant="secondary">Update available</Badge>}
         <Button
           className="min-h-11 sm:min-h-9"
           variant="outline"
@@ -663,19 +721,15 @@ function ConnectedSummary({
         </Button>
         <Button
           className="min-h-11 sm:min-h-9"
-          variant={updateNeeded ? 'default' : 'outline'}
+          variant="outline"
           disabled={busy || !enrolled}
           onClick={onLoadUpdate}
         >
           {loadingUpdate && <Loader2 className="size-4 animate-spin" />}
-          {loadingUpdate ? 'Loading update…' : 'Update stack'}
+          {loadingUpdate ? 'Checking for updates…' : 'Check stack for updates'}
         </Button>
         <Button className="min-h-11 sm:min-h-9" asChild variant="ghost">
-          <a
-            href={`https://${status.region}.console.aws.amazon.com/cloudformation/home?region=${status.region}#/stacks/stackinfo?stackId=${encodeURIComponent(status.stackId)}`}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
+          <a href={stackUrl} target="_blank" rel="noopener noreferrer">
             Open AWS stack
             <ExternalLink className="size-4" />
           </a>
@@ -689,46 +743,24 @@ function ConnectedSummary({
           Disconnect AWS compute
         </Button>
       </div>
+      {loadedUpdate && !matchingStack && (
+        <Alert>
+          <AlertDescription>
+            The connected stack changed. Select <strong>Check stack for updates</strong> again.
+          </AlertDescription>
+        </Alert>
+      )}
       {updateInstructions && (
         <div className="bg-background space-y-3 rounded-lg border p-4 text-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h5 className="font-medium">
-              {updateInstructions.requiresStagedMigration
-                ? 'Migration not available yet'
-                : updateInstructions.updateAvailable
-                  ? updateInstructions.changeSetCommand
-                    ? 'Stack update ready'
-                    : 'In-place update not offered'
-                  : 'Stack is on the latest template'}
-            </h5>
-            <Badge variant={updateInstructions.updateAvailable ? 'secondary' : 'new'}>
-              Template {updateInstructions.currentTemplateVersion} →{' '}
-              {updateInstructions.latestTemplateVersion}
-            </Badge>
-          </div>
-          <p className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-muted-foreground">Proxy</span>
-            <Badge
-              variant={
-                updateInstructions.proxy.unavailable
-                  ? 'secondary'
-                  : updateInstructions.proxy.connected
-                    ? 'new'
-                    : 'destructive'
-              }
-            >
-              {updateInstructions.proxy.unavailable
-                ? 'Status unavailable'
-                : updateInstructions.proxy.connected
-                  ? 'Connected'
-                  : 'Disconnected'}
-            </Badge>
-            {updateInstructions.proxy.proxyVersion && (
-              <span className="text-muted-foreground font-mono">
-                {updateInstructions.proxy.proxyVersion}
-              </span>
-            )}
-          </p>
+          <h5 className="font-medium">
+            {updateInstructions.requiresStagedMigration
+              ? 'Migration not available yet'
+              : updateInstructions.updateAvailable
+                ? changeSetCommand
+                  ? 'Stack update available'
+                  : 'In-place update not offered'
+                : 'No image or tier update detected'}
+          </h5>
           {updateInstructions.rolledBack && (
             <Alert variant="destructive">
               <AlertDescription>
@@ -747,14 +779,7 @@ function ConnectedSummary({
                 <span className="font-mono">{updateInstructions.egressAllocationId}</span>).
               </AlertDescription>
             </Alert>
-          ) : !updateInstructions.updateAvailable ? (
-            <p className="text-muted-foreground text-xs">
-              No stack update is available. Your static egress IP{' '}
-              <span className="text-foreground font-mono">{updateInstructions.egressIp}</span> (
-              <span className="font-mono">{updateInstructions.egressAllocationId}</span>) stays
-              unchanged.
-            </p>
-          ) : !updateInstructions.changeSetCommand ? (
+          ) : !updateInstructions.updateAvailable ? null : !changeSetCommand ? (
             <Alert variant="destructive">
               <AlertDescription>
                 Kilo does not offer a Change Set for this stack. In-place updates need Template v2
@@ -766,66 +791,142 @@ function ConnectedSummary({
             </Alert>
           ) : (
             <>
-              <p className="text-muted-foreground text-xs">
-                Your static egress IP{' '}
-                <span className="text-foreground font-mono">{updateInstructions.egressIp}</span> (
-                <span className="font-mono">{updateInstructions.egressAllocationId}</span>) stays
-                unchanged. Create the Change Set below, review that{' '}
-                <span className="font-mono">EgressAddress</span> is not replaced, execute it, then
-                run <span className="text-foreground font-medium">Check connection</span>.
+              <p>
+                Run the command in AWS CloudShell for account <code>{status.accountId}</code>. It
+                creates a change set and keeps your stack settings.
               </p>
-              {updateInstructions.changeSetCommand && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground text-xs font-medium">
-                      AWS CLI Change Set command
-                    </span>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 px-2 text-xs"
-                      onClick={() =>
-                        void copyValue('command', updateInstructions.changeSetCommand ?? '')
-                      }
-                    >
-                      {copiedField === 'command' ? (
-                        <Check className="size-3.5" />
-                      ) : (
-                        <Copy className="size-3.5" />
-                      )}
-                      {copiedField === 'command' ? 'Copied' : 'Copy command'}
-                    </Button>
-                  </div>
-                  <pre className="bg-muted/40 overflow-x-auto rounded-md border p-2.5 font-mono text-xs whitespace-pre-wrap break-all">
-                    {updateInstructions.changeSetCommand}
-                  </pre>
-                </div>
-              )}
               <div className="flex flex-wrap items-center gap-2">
-                <Button className="min-h-11 sm:min-h-9" asChild size="sm" variant="outline">
-                  <a href={updateInstructions.consoleUrl} target="_blank" rel="noopener noreferrer">
-                    Open change sets
-                    <ExternalLink className="size-4" />
-                  </a>
-                </Button>
                 <Button
                   type="button"
                   size="sm"
-                  variant="ghost"
                   className="min-h-11 sm:min-h-9"
-                  onClick={() => void copyValue('template', updateInstructions.templateUrl)}
+                  onClick={() => void copyValue('command', changeSetCommand)}
                 >
-                  {copiedField === 'template' ? (
+                  {copiedField === 'command' ? (
                     <Check className="size-4" />
                   ) : (
                     <Copy className="size-4" />
                   )}
-                  {copiedField === 'template' ? 'Template URL copied' : 'Copy template URL'}
+                  {copiedField === 'command' ? 'Command copied' : 'Copy update command'}
+                </Button>
+                <Button className="min-h-11 sm:min-h-9" asChild size="sm" variant="outline">
+                  <a href={cloudShellUrl} target="_blank" rel="noopener noreferrer">
+                    Open CloudShell
+                    <ExternalLink className="size-4" />
+                  </a>
+                </Button>
+                <Button className="min-h-11 sm:min-h-9" asChild size="sm" variant="ghost">
+                  <a href={updateInstructions.consoleUrl} target="_blank" rel="noopener noreferrer">
+                    Open AWS change sets
+                    <ExternalLink className="size-4" />
+                  </a>
                 </Button>
               </div>
+              <p className="text-muted-foreground text-xs">
+                If the command fails, stop. Review only the change set it returns. Stop if AWS will
+                remove or replace <code>EgressAddress</code>.
+              </p>
+              <p className="text-muted-foreground text-xs">
+                After the update, select <strong>Check connection</strong>, then{' '}
+                <strong>Check stack for updates</strong>. Open <strong>Stack details</strong> to
+                verify the images and proxy release. Confirm the egress IP is{' '}
+                <code>{updateInstructions.egressIp}</code>.
+              </p>
+              <details ref={commandDetails} className="space-y-2 text-xs">
+                <summary className="text-muted-foreground cursor-pointer">
+                  Show update command
+                </summary>
+                <pre className="bg-muted/40 overflow-x-auto rounded-md border p-2.5 font-mono whitespace-pre-wrap break-all">
+                  {changeSetCommand}
+                </pre>
+              </details>
+              <details className="space-y-2 text-xs">
+                <summary className="text-muted-foreground cursor-pointer">
+                  Manual AWS console steps
+                </summary>
+                <ol className="text-muted-foreground list-decimal space-y-2 pl-4">
+                  <li>
+                    In the AWS stack, select <strong>Stack actions → Create a change set</strong>.
+                  </li>
+                  <li>
+                    Select <strong>Replace existing template</strong>. Paste the template URL into{' '}
+                    <strong>Amazon S3 URL</strong>.
+                  </li>
+                  <li>
+                    Keep <code>EgressAllocationId</code> and the other parameters as-is. Set{' '}
+                    <code>ProxyRelease</code> to <code>baked</code> only to replace the configured
+                    release with the one built into the image.
+                  </li>
+                  <li>Acknowledge the IAM capabilities. Review and execute the change set.</li>
+                </ol>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button className="min-h-11 sm:min-h-9" asChild size="sm" variant="outline">
+                    <a href={stackUrl} target="_blank" rel="noopener noreferrer">
+                      Open AWS stack
+                      <ExternalLink className="size-4" />
+                    </a>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 sm:min-h-9"
+                    onClick={() => void copyValue('template', updateInstructions.templateUrl)}
+                  >
+                    {copiedField === 'template' ? 'Template URL copied' : 'Copy template URL'}
+                  </Button>
+                </div>
+                <Input
+                  ref={templateInput}
+                  aria-label="CloudFormation template URL"
+                  value={updateInstructions.templateUrl}
+                  onFocus={event => event.currentTarget.select()}
+                  readOnly
+                />
+              </details>
             </>
           )}
+          <details className="space-y-2 text-xs">
+            <summary className="text-muted-foreground cursor-pointer">Stack details</summary>
+            {!updateInstructions.updateAvailable && (
+              <p className="text-muted-foreground">
+                This check compares AMIs and sandbox tier support. An AMI override can differ from
+                the published AMI.
+              </p>
+            )}
+            <dl className="text-muted-foreground grid gap-x-3 gap-y-1 sm:grid-cols-[auto_minmax(0,1fr)]">
+              <dt>CloudFormation status</dt>
+              <dd className="font-mono">{updateInstructions.stackStatus}</dd>
+              <dt>Template (current → published)</dt>
+              <dd className="font-mono">
+                {updateInstructions.currentTemplateVersion} →{' '}
+                {updateInstructions.latestTemplateVersion}
+              </dd>
+              <dt>Proxy</dt>
+              <dd>
+                {updateInstructions.proxy.unavailable
+                  ? 'Status unavailable'
+                  : updateInstructions.proxy.connected
+                    ? 'Connected'
+                    : 'Disconnected'}
+                {updateInstructions.proxy.proxyVersion && (
+                  <span className="ml-2 font-mono">{updateInstructions.proxy.proxyVersion}</span>
+                )}
+              </dd>
+              <dt>Host AMI (current → published)</dt>
+              <dd className="font-mono break-all">
+                {updateInstructions.currentHostAmiId} → {updateInstructions.latestHostAmiId}
+              </dd>
+              {updateInstructions.currentProxyAmiId && updateInstructions.latestProxyAmiId && (
+                <>
+                  <dt>Proxy AMI (current → published)</dt>
+                  <dd className="font-mono break-all">
+                    {updateInstructions.currentProxyAmiId} → {updateInstructions.latestProxyAmiId}
+                  </dd>
+                </>
+              )}
+            </dl>
+          </details>
         </div>
       )}
       {checked && (

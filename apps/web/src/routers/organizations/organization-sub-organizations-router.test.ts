@@ -9,7 +9,9 @@ import {
   organization_user_limits,
   organizations,
 } from '@kilocode/db/schema';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createPendingAgreement } from '@/lib/kilo-pass-org/service';
@@ -19,6 +21,57 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+
+function observeSelectedRows() {
+  let rowCount = 0;
+  const originalSelect = db.select.bind(db);
+  const wrap = <T extends object>(query: T): T =>
+    new Proxy(query, {
+      get(target, property, receiver) {
+        if (property === 'then') {
+          return (
+            onFulfilled: (value: unknown) => unknown,
+            onRejected?: (reason: unknown) => unknown
+          ) =>
+            Promise.resolve(
+              Reflect.apply(
+                Reflect.get(target, 'then') as (...args: unknown[]) => unknown,
+                target,
+                [
+                  (rows: unknown) => {
+                    if (Array.isArray(rows)) rowCount += rows.length;
+                    return rows;
+                  },
+                  onRejected,
+                ]
+              )
+            ).then(onFulfilled, onRejected);
+        }
+        const value = Reflect.get(target, property, receiver);
+        if (typeof value === 'function') {
+          return (...args: unknown[]) => {
+            const result = value.apply(target, args);
+            return result !== null && typeof result === 'object' ? wrap(result) : result;
+          };
+        }
+        return value;
+      },
+    });
+  const selectSpy = jest
+    .spyOn(db, 'select')
+    .mockImplementation((...args) => wrap(originalSelect(...args)));
+  return {
+    get rowCount() {
+      return rowCount;
+    },
+    reset() {
+      rowCount = 0;
+    },
+    restore() {
+      selectSpy.mockRestore();
+    },
+  };
+}
 
 describe('organization sub-organizations router', () => {
   let owner: User;
@@ -324,6 +377,88 @@ describe('organization sub-organizations router', () => {
     expect(result.people.some(person => person.kiloUserId === bot.id)).toBe(false);
   });
 
+  it('collapses people into a single materialized CTE query and keeps out-of-range pages consistent', async () => {
+    const caller = await createCallerForUser(owner.id);
+    const firstPage = await caller.organizations.subOrganizations.people({
+      organizationId: parent.id,
+    });
+
+    const executeSpy = jest.spyOn(db, 'execute');
+    try {
+      const outOfRange = await caller.organizations.subOrganizations.people({
+        organizationId: parent.id,
+        page: 99,
+        pageSize: 10,
+      });
+
+      expect(firstPage.pageInfo.total).toBeGreaterThan(0);
+      expect(outOfRange.people).toEqual([]);
+      expect(outOfRange.children.map(child => child.id)).toEqual([childA.id, childB.id]);
+      expect(outOfRange.pageInfo).toEqual({
+        page: 99,
+        pageSize: 10,
+        total: firstPage.pageInfo.total,
+        pageCount: Math.ceil(firstPage.pageInfo.total / 10),
+      });
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+
+      const statement = executeSpy.mock.calls[0]?.[0];
+      expect(statement).toBeDefined();
+      const { sql: text } = new PgDialect().sqlToQuery(statement as SQL);
+      expect(text).toMatch(/scoped_organizations AS MATERIALIZED/i);
+      expect(text).toMatch(/person_events AS MATERIALIZED/i);
+      expect(text).toMatch(/identities AS MATERIALIZED/i);
+      expect(text).toMatch(/paged_identities AS MATERIALIZED/i);
+      expect(text).toMatch(/SELECT count\(\*\)::int FROM identities/i);
+    } finally {
+      executeSpy.mockRestore();
+    }
+  });
+
+  it('rejects an invalid sub-organization filter and short-circuits person events', async () => {
+    const caller = await createCallerForUser(owner.id);
+    const executeSpy = jest.spyOn(db, 'execute');
+    try {
+      for (const invalidId of [parent.id, unrelatedOrganization.id]) {
+        executeSpy.mockClear();
+        await expect(
+          caller.organizations.subOrganizations.people({
+            organizationId: parent.id,
+            subOrganizationId: invalidId,
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: 'Selected organization must be a current sub-organization',
+        });
+        expect(executeSpy).toHaveBeenCalledTimes(1);
+        const statement = executeSpy.mock.calls[0]?.[0];
+        const { sql: text } = new PgDialect().sqlToQuery(statement as SQL);
+        expect(text).toMatch(/EXISTS \(\s*SELECT 1 FROM scoped_organizations/i);
+      }
+
+      await db
+        .update(organizations)
+        .set({ deleted_at: new Date().toISOString() })
+        .where(eq(organizations.id, childB.id));
+      executeSpy.mockClear();
+      await expect(
+        caller.organizations.subOrganizations.people({
+          organizationId: parent.id,
+          subOrganizationId: childB.id,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Selected organization must be a current sub-organization',
+      });
+    } finally {
+      executeSpy.mockRestore();
+      await db
+        .update(organizations)
+        .set({ deleted_at: null })
+        .where(eq(organizations.id, childB.id));
+    }
+  });
+
   it('searches, filters, and orders aggregate people on the server', async () => {
     const caller = await createCallerForUser(owner.id);
 
@@ -476,11 +611,14 @@ describe('organization sub-organizations router', () => {
     const alpha = result.children.find(child => child.id === childA.id);
     expect(alpha?.organizationRestrictions).toEqual({
       enforcement: 'inactive_plan',
+      modelDenyListSource: 'legacy',
+      pendingAutoEnableCount: null,
       configured: {
         providerAllowList: ['openai'],
+        modelAllowList: null,
         modelDenyList: ['test/denied'],
       },
-      effective: { providerAllowList: null, modelDenyList: [] },
+      effective: { providerAllowList: null, modelAllowList: null, modelDenyList: [] },
     });
     expect(alpha?.dataCollection).toBe('deny');
   });
@@ -521,6 +659,182 @@ describe('organization sub-organizations router', () => {
         enforcedForRole: true,
       }),
     ]);
+  });
+
+  it('filters inherited access, child roles, and child daily limits with targeted queries', async () => {
+    const caller = await createCallerForUser(owner.id);
+    const botOnlyChild = await createOrganization('Gamma child', null);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, botOnlyChild.id));
+    await Promise.all([
+      addUserToOrganization(parent.id, bot.id, 'admin'),
+      addUserToOrganization(botOnlyChild.id, bot.id, 'owner'),
+      db.insert(organization_user_limits).values([
+        {
+          organization_id: childA.id,
+          kilo_user_id: childMember.id,
+          limit_type: 'monthly',
+          microdollar_limit: 9_999_999,
+        },
+        {
+          organization_id: parent.id,
+          kilo_user_id: owner.id,
+          limit_type: 'daily',
+          microdollar_limit: 7_777_777,
+        },
+        {
+          organization_id: childA.id,
+          kilo_user_id: member.id,
+          limit_type: 'daily',
+          microdollar_limit: 8_888_888,
+        },
+        {
+          organization_id: childA.id,
+          kilo_user_id: childBillingManager.id,
+          limit_type: 'daily',
+          microdollar_limit: 2_500_000,
+        },
+        {
+          organization_id: childA.id,
+          kilo_user_id: bot.id,
+          limit_type: 'daily',
+          microdollar_limit: 4_444_444,
+        },
+        {
+          organization_id: childB.id,
+          kilo_user_id: owner.id,
+          limit_type: 'daily',
+          microdollar_limit: 3_333_333,
+        },
+      ]),
+    ]);
+
+    try {
+      const result = await caller.organizations.subOrganizations.permissions({
+        organizationId: parent.id,
+      });
+
+      expect(result.inheritedAccess.users).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kiloUserId: bot.id,
+            parentRole: 'admin',
+            isBot: true,
+          }),
+        ])
+      );
+
+      const alpha = result.children.find(child => child.id === childA.id);
+      expect(alpha?.roleBreakdown).toEqual({
+        owner: 1,
+        admin: 0,
+        billing_manager: 1,
+        member: 1,
+      });
+      expect(alpha?.dailyUserLimits).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kiloUserId: childMember.id,
+            limitMicrodollars: 1_500_000,
+            enforcedForRole: true,
+            enforcedForSeatMode: false,
+          }),
+          expect.objectContaining({
+            kiloUserId: childBillingManager.id,
+            limitMicrodollars: 2_500_000,
+            enforcedForRole: false,
+            enforcedForSeatMode: false,
+          }),
+        ])
+      );
+      expect(alpha?.dailyUserLimits).toHaveLength(2);
+      expect(alpha?.dailyUserLimits.some(limit => limit.kiloUserId === member.id)).toBe(false);
+
+      const beta = result.children.find(child => child.id === childB.id);
+      expect(beta?.dailyUserLimits).toEqual([]);
+
+      const gamma = result.children.find(child => child.id === botOnlyChild.id);
+      expect(gamma?.roleBreakdown).toEqual({
+        owner: 0,
+        admin: 0,
+        billing_manager: 0,
+        member: 0,
+      });
+      expect(gamma?.hasIndependentOwner).toBe(false);
+
+      const unrelatedCaller = await createCallerForUser(unrelatedOwner.id);
+      const emptyResult = await unrelatedCaller.organizations.subOrganizations.permissions({
+        organizationId: unrelatedOrganization.id,
+      });
+      expect(emptyResult.children).toEqual([]);
+      expect(emptyResult.inheritedAccess.appliesToOrganizationIds).toEqual([]);
+    } finally {
+      await db
+        .delete(organization_user_limits)
+        .where(
+          and(
+            inArray(organization_user_limits.organization_id, [parent.id, childA.id, childB.id]),
+            inArray(organization_user_limits.kilo_user_id, [
+              owner.id,
+              member.id,
+              childMember.id,
+              childBillingManager.id,
+              bot.id,
+            ])
+          )
+        );
+      await db
+        .delete(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, parent.id),
+            eq(organization_memberships.kilo_user_id, bot.id)
+          )
+        );
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, botOnlyChild.id));
+      await db.delete(organizations).where(eq(organizations.id, botOnlyChild.id));
+      await db.insert(organization_user_limits).values({
+        organization_id: childA.id,
+        kilo_user_id: childMember.id,
+        limit_type: 'daily',
+        microdollar_limit: 1_500_000,
+      });
+    }
+  });
+
+  it('does not fetch additional rows for regular members without daily limits', async () => {
+    const addedUser = await insertTestUser({
+      google_user_email: `suborg-extra-${crypto.randomUUID()}@example.com`,
+    });
+    const caller = await createCallerForUser(owner.id);
+    const observer = observeSelectedRows();
+
+    try {
+      await caller.organizations.subOrganizations.permissions({
+        organizationId: parent.id,
+      });
+      const baselineRowCount = observer.rowCount;
+
+      await addUserToOrganization(parent.id, addedUser.id, 'member');
+      await addUserToOrganization(childA.id, addedUser.id, 'member');
+      observer.reset();
+      await caller.organizations.subOrganizations.permissions({
+        organizationId: parent.id,
+      });
+
+      expect(baselineRowCount).toBeGreaterThan(0);
+      expect(observer.rowCount).toBe(baselineRowCount);
+    } finally {
+      observer.restore();
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.kilo_user_id, addedUser.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, addedUser.id));
+    }
   });
 
   it.each([

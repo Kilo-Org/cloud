@@ -8,6 +8,11 @@ import { maintainRows } from '../../src/audit/outbox';
 import { IdentityStore } from '../../src/db/client';
 import { deviceRenewalReturnTo } from '../../src/signin/device/continuation';
 import { sendLimitAddress } from '../../src/signin/email/address';
+import {
+  issueMailboxRecovery,
+  openMailboxRecovery,
+  readMailboxRecovery,
+} from '../../src/signin/email/recovery';
 import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
 import { signInWithMethod } from '../../src/signin/identity-settlement';
 import {
@@ -228,6 +233,264 @@ async function sessionSso(tokenValue: string) {
   return result.rows[0];
 }
 
+it('transfers one OAuth flow and keeps its challenge separate from ordinary email', async () => {
+  const { flow } = await startFlow('linkedin');
+  const email = address();
+  const links = [token(), token()];
+  const binderHash = sha256(token());
+  const codeHash = keyed('kilo-uts-email-code', `${email}:123456`);
+  const emailHash = keyed('kilo-uts-email', email);
+  const sendLimitHash = limitKey(email);
+  const returnTo = '/authorize?client_id=kilo-cli';
+  const expiresAt = new Date(Date.now() + 90_000);
+  const recovery = {
+    sealed: 'opaque-recovery-fixture',
+    expiresAt,
+    provider: 'linkedin' as const,
+    stateHash: sha256(flow.state),
+    binderHash: sha256(flow.binder),
+  };
+  const start = {
+    environment,
+    email,
+    emailHash,
+    sendLimitHash,
+    codeHash,
+    binderHash,
+    returnTo,
+    clientIp: network.clientIp,
+    turnstilePassed: true,
+    recovery,
+  } as const;
+  const clients = await Promise.all([db.connect('uts_app_a'), db.connect('uts_app_a')]);
+  const [one, two] = clients.map(client =>
+    identityStoreProviderSignIn(new IdentityStore(client), authorityFixture.sso, {
+      orgs: authorityFixture.orgs,
+    })
+  );
+  try {
+    const results = await Promise.all(
+      links.map((link, index) =>
+        (index === 0 ? one : two).startEmail({ ...start, linkHash: sha256(link) })
+      )
+    );
+    expect(results.map(x => x.outcome).sort()).toEqual(['invalid_recovery', 'stored']);
+    const winner = results.findIndex(x => x.outcome === 'stored');
+    expect(results[winner]).toMatchObject({ expiresAt });
+    const link = links[winner];
+    const row = await app.query(
+      `SELECT purpose FROM uts.email_codes WHERE link_hash = $1 AND status = 'pending'`,
+      [sha256(link)]
+    );
+    expect(row.rows).toEqual([{ purpose: 'mailbox_recovery' }]);
+    const legacy = await app.query(
+      `SELECT id FROM uts.email_codes WHERE purpose = 'sign_in' AND status = 'pending'
+       AND (link_hash = $1 OR (email_hash = $2 AND code_hash = $3))`,
+      [sha256(link), emailHash, codeHash]
+    );
+    expect(legacy.rowCount).toBe(0);
+    const quota = await app.query(
+      `SELECT sent_in_hour, links_in_hour, status FROM uts.email_code_limits
+       WHERE purpose = 'sign_in' AND email_hash = $1`,
+      [sendLimitHash]
+    );
+    expect(quota.rows).toEqual([{ sent_in_hour: 1, links_in_hour: 0, status: 'open' }]);
+    const challenge = {
+      environment,
+      network,
+      sessionTokenHash: sha256(token()),
+      redeemOnly: true,
+    } as const;
+    const code = {
+      ...challenge,
+      emailHash,
+      sendLimitHash,
+      codeHash,
+      purpose: 'mailbox_recovery' as const,
+      unboundReturnTo: '/signin/done',
+    };
+    const follow = { ...challenge, linkHash: sha256(link), otherBrowser: true };
+    expect(await store.readRecoveryDeadline({ emailHash, binderHashes: [binderHash] })).toEqual(
+      expiresAt
+    );
+    expect(
+      await store.readRecoveryDeadline({ emailHash, binderHashes: [sha256(token())] })
+    ).toBeUndefined();
+    expect(
+      await store.verifyEmailCode({
+        ...code,
+        binderHashes: [binderHash],
+        codeHash: keyed('kilo-uts-email-code', `${email}:987654`),
+      })
+    ).toMatchObject({
+      outcome: 'invalid_code',
+      entriesLeft: 4,
+      bound: true,
+      recoveryDeadline: expiresAt,
+    });
+    expect(await store.verifyEmailCode({ ...code, binderHashes: [] })).toEqual({
+      outcome: 'invalid_code',
+      entriesLeft: 0,
+      returnTo: null,
+      bound: false,
+    });
+    expect(await store.completeEmailLink({ ...follow, binderHash: null })).toEqual({
+      outcome: 'invalid_link',
+    });
+    const ordinaryHash = keyed('kilo-uts-email-code', `${email}:654321`);
+    const ordinaryBinder = sha256(token());
+    const ordinary = await store.startEmail({
+      ...start,
+      recovery: undefined,
+      codeHash: ordinaryHash,
+      binderHash: ordinaryBinder,
+      linkHash: sha256(token()),
+    });
+    if (ordinary.outcome !== 'stored') throw new Error('ordinary challenge was not stored');
+    await store.settleEmailStart({ emailHash, sendLimitHash, id: ordinary.id, delivered: true });
+
+    const binderHashes = [binderHash, ordinaryBinder];
+    expect(
+      await store.verifyEmailCode({ ...code, binderHashes, codeHash: ordinaryHash })
+    ).toMatchObject({ outcome: 'invalid_code', bound: true });
+    expect(
+      await store.verifyEmailCode({ ...code, binderHashes, purpose: 'sign_in' })
+    ).toMatchObject({ outcome: 'invalid_code', bound: true });
+    expect(
+      await store.verifyEmailCode({
+        ...code,
+        binderHashes,
+        purpose: 'sign_in',
+        codeHash: ordinaryHash,
+      })
+    ).toEqual({ outcome: 'redeemed_email', email, returnTo, turnstilePassed: true, bound: true });
+    const redeemed = await Promise.all([
+      one.verifyEmailCode({ ...code, binderHashes: [binderHash] }),
+      two.completeEmailLink({ ...follow, binderHash }),
+    ]);
+    expect(redeemed.filter(x => x.outcome === 'redeemed_email')).toEqual([
+      {
+        outcome: 'redeemed_email',
+        email,
+        returnTo,
+        turnstilePassed: true,
+        bound: true,
+        mailboxRecovery: recovery.sealed,
+      },
+    ]);
+    expect(
+      await store.readRecoveryDeadline({ emailHash, binderHashes: [binderHash] })
+    ).toBeUndefined();
+    const { flow: secondFlow } = await startFlow('linkedin');
+    const second = {
+      ...start,
+      recovery: {
+        ...recovery,
+        stateHash: sha256(secondFlow.state),
+        binderHash: sha256(secondFlow.binder),
+      },
+    };
+    await expect(one.startEmail({ ...second, linkHash: sha256(link) })).rejects.toThrow();
+    const secondHash = sha256(token());
+    expect(await two.startEmail({ ...second, linkHash: secondHash })).toMatchObject({
+      outcome: 'stored',
+    });
+    await owner.query(
+      `UPDATE uts.email_codes SET created_at = now() - interval '2 hours 5 minutes',
+       expires_at = now() - interval '2 hours' WHERE link_hash = $1`,
+      [secondHash]
+    );
+    await maintainProviderSignInRows(new IdentityStore(app));
+    expect(
+      await app.query('SELECT id FROM uts.email_codes WHERE link_hash = $1', [secondHash])
+    ).toMatchObject({ rowCount: 0 });
+  } finally {
+    await Promise.all(clients.map(client => client.end()));
+  }
+});
+
+it('refuses to settle a redeemed recovery proof when an account reset wins the account lock', async () => {
+  const email = address();
+  const accountId = await accountWithEmailMethod(email);
+  const returnTo = '/signin/done';
+  const { flow } = await startFlow('linkedin', { returnTo });
+  const issued = await issueMailboxRecovery(hashKey, {
+    accountId,
+    provider: 'linkedin',
+    subject: randomUUID(),
+    observedAt: new Date().toISOString(),
+    stateHash: sha256(flow.state),
+    binderHash: sha256(flow.binder),
+    returnTo,
+  });
+  if (!issued) throw new Error('test recovery did not seal');
+  const transfer = await readMailboxRecovery(
+    new Request('https://issuer.example/signin/email/recovery/start', {
+      headers: { Cookie: issued.cookie.split(';')[0] },
+    }),
+    [issued.selector],
+    hashKey,
+    returnTo
+  );
+  if (transfer.kind !== 'bound') throw new Error('test recovery did not bind');
+  const linkHash = sha256(token());
+  const binderHash = sha256(token());
+  expect(
+    await store.startEmail({
+      environment,
+      email,
+      emailHash: keyed('kilo-uts-email', email),
+      sendLimitHash: limitKey(email),
+      codeHash: keyed('kilo-uts-email-code', `${email}:123456`),
+      linkHash,
+      binderHash,
+      returnTo,
+      clientIp: network.clientIp,
+      turnstilePassed: true,
+      recovery: transfer.transfer,
+    })
+  ).toMatchObject({ outcome: 'stored' });
+  const sessionToken = token();
+  const session = { environment, network, sessionTokenHash: sha256(sessionToken) } as const;
+  const proof = await store.completeEmailLink({
+    ...session,
+    linkHash,
+    binderHash,
+    otherBrowser: false,
+    redeemOnly: true,
+  });
+  if (proof.outcome !== 'redeemed_email' || proof.mailboxRecovery === undefined)
+    throw new Error('test recovery did not redeem');
+  const recovery = await openMailboxRecovery(hashKey, proof.mailboxRecovery);
+  if (!recovery) throw new Error('test recovery did not reopen');
+  const settle = { ...session, proof, method: 'email_link', expectedAccount: accountId } as const;
+  expect(await store.finishResolvedEmail(settle)).toEqual({ outcome: 'link_required', returnTo });
+
+  const reset = await db.connectAsOwner();
+  const {
+    rows: [{ pid }],
+  } = await reset.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  await reset.query('BEGIN');
+  await reset.query('UPDATE uts.accounts SET revoked_before = clock_timestamp() WHERE id = $1', [
+    accountId,
+  ]);
+  const pending = store.finishResolvedEmail({ ...settle, recoveryObservedAt: recovery.observedAt });
+  try {
+    await waitForLockWaiters(owner, pid, 1);
+    await reset.query('COMMIT');
+  } finally {
+    await reset.query('ROLLBACK');
+    await reset.end();
+  }
+  expect(await pending).toEqual({ outcome: 'link_required', returnTo });
+  expect(await sessionRow(sessionToken)).toBeUndefined();
+  const { mailboxRecovery: _, ...ordinary } = proof;
+  expect(await store.finishResolvedEmail({ ...settle, proof: ordinary })).toMatchObject({
+    outcome: 'signed_in',
+    signedIn: { accountId },
+  });
+});
+
 describe('provider sign-in', () => {
   it('allows only the exact imported method when account creation is off', async () => {
     const email = address();
@@ -387,6 +650,138 @@ it('reads a renewal session without advancing its activity', async () => {
     accountId,
   });
   expect(await activity()).toEqual(before);
+});
+
+describe('a kilo-web link through a sealed handoff', () => {
+  const RETURN_TO = '/.web-link/connected-accounts';
+
+  async function webLink(
+    accountId: string,
+    sessionId: string,
+    gatePassId: string,
+    sessionToken: string
+  ) {
+    return await startFlow('github', {
+      intent: {
+        kind: 'web_link',
+        sessionId,
+        accountId,
+        gatePassId,
+        sessionTokenHash: sha256(sessionToken),
+      },
+      returnTo: RETURN_TO,
+    });
+  }
+
+  async function importedAccount() {
+    const accountId = await insertAccount(owner);
+    await owner.query('UPDATE uts.accounts SET imported_at = now() WHERE id = $1', [accountId]);
+    return accountId;
+  }
+
+  async function claim(flow: Flow, subject = randomUUID()) {
+    return await store.claimWebLink?.({
+      stateHash: sha256(flow.state),
+      binderHash: sha256(flow.binder),
+      provider: 'github',
+      subject,
+      verifiedEmail: null,
+    });
+  }
+
+  const statusOf = async (table: 'gate_passes' | 'sign_in_flows', column: string, id: unknown) =>
+    (await owner.query(`SELECT status FROM uts.${table} WHERE ${column} = $1`, [id])).rows;
+
+  it('starts one flow per handoff: a copied start URL never starts a second link', async () => {
+    const accountId = await importedAccount();
+    const session = await browserSession(accountId);
+    const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
+    expect((await webLink(accountId, session.id, gatePassId, session.token)).result.outcome).toBe(
+      'started'
+    );
+    expect((await webLink(accountId, session.id, gatePassId, session.token)).result).toEqual({
+      outcome: 'gate_required',
+    });
+    const flows = await owner.query(
+      'SELECT intent, link_session_id, return_to FROM uts.sign_in_flows WHERE gate_pass_id = $1',
+      [gatePassId]
+    );
+    expect(flows.rows).toEqual([
+      { intent: 'link', link_session_id: session.id, return_to: RETURN_TO },
+    ]);
+  });
+
+  it('refuses a start for another browser session (link CSRF), another account, an ended session or a spent pass', async () => {
+    const accountId = await importedAccount();
+    const session = await browserSession(accountId);
+    const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
+    const other = await importedAccount();
+    const victimSession = await browserSession(other);
+    // Victim opening attacker's leaked handoff URL with victim's own issuer cookie must be refused.
+    expect((await webLink(accountId, session.id, gatePassId, victimSession.token)).result).toEqual({
+      outcome: 'no_session',
+    });
+    expect((await webLink(other, session.id, gatePassId, session.token)).result).toEqual({
+      outcome: 'no_session',
+    });
+    await owner.query(
+      `UPDATE uts.gate_passes SET status = 'consumed', consumed_at = now() WHERE id = $1`,
+      [gatePassId]
+    );
+    expect((await webLink(accountId, session.id, gatePassId, session.token)).result).toEqual({
+      outcome: 'gate_required',
+    });
+    const ended = await browserSession(accountId);
+    const endedPass = await insertGatePass(owner, accountId, 'method_add', ended.id);
+    await owner.query(
+      `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(),
+         revoke_reason = 'sign_out' WHERE id = $1`,
+      [ended.id]
+    );
+    expect((await webLink(accountId, ended.id, endedPass, ended.token)).result).toEqual({
+      outcome: 'no_session',
+    });
+  });
+
+  it('claims a Web-managed account’s flow once, spending the flow and the pass', async () => {
+    const accountId = await importedAccount();
+    const session = await browserSession(accountId);
+    const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
+    const { flow } = await webLink(accountId, session.id, gatePassId, session.token);
+    expect(await claim(flow)).toEqual({ outcome: 'claimed', accountId, returnTo: RETURN_TO });
+    expect(await statusOf('gate_passes', 'id', gatePassId)).toEqual([{ status: 'consumed' }]);
+    expect(await statusOf('sign_in_flows', 'gate_pass_id', gatePassId)).toEqual([
+      { status: 'consumed' },
+    ]);
+    expect(await claim(flow)).toEqual({ outcome: 'invalid_state' });
+    // UTS adds no method of its own for a Web-managed account: Web's copy brings it.
+    const methods = await owner.query('SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1', [
+      accountId,
+    ]);
+    expect(methods.rows).toEqual([]);
+  });
+
+  it('refuses the claim once the session ended, and never reports it claimed', async () => {
+    const accountId = await importedAccount();
+    const session = await browserSession(accountId);
+    const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
+    const { flow } = await webLink(accountId, session.id, gatePassId, session.token);
+    await owner.query('UPDATE uts.accounts SET revoked_before = clock_timestamp() WHERE id = $1', [
+      accountId,
+    ]);
+    expect(await claim(flow)).toEqual({ outcome: 'no_session', returnTo: RETURN_TO });
+    expect(await statusOf('gate_passes', 'id', gatePassId)).toEqual([{ status: 'open' }]);
+  });
+
+  it('leaves the flow of an account UTS manages for its own link statement', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
+    const { flow } = await webLink(accountId, session.id, gatePassId, session.token);
+    expect(await claim(flow)).toEqual({ outcome: 'local' });
+    expect((await complete(flow, {})).result).toEqual({ outcome: 'linked', returnTo: RETURN_TO });
+    expect(await statusOf('gate_passes', 'id', gatePassId)).toEqual([{ status: 'consumed' }]);
+  });
 });
 
 describe('linking inside a session', () => {
@@ -613,6 +1008,45 @@ describe('linking inside a session', () => {
     expect((await complete(flow, { email: address(), emailProven: true })).result).toMatchObject({
       outcome: 'gate_required',
     });
+  });
+
+  it('refuses a link completion once the session ended or the subject was revoked after start', async () => {
+    const endedAccount = await insertAccount(owner);
+    const endedSession = await browserSession(endedAccount);
+    const endedPass = await insertGatePass(owner, endedAccount, 'method_add', endedSession.id);
+    const ended = await linkFlow('gitlab', endedSession, endedPass);
+    await owner.query(
+      `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(),
+         revoke_reason = 'sign_out' WHERE id = $1`,
+      [endedSession.id]
+    );
+    expect((await complete(ended.flow, {})).result).toEqual({
+      outcome: 'no_session',
+      returnTo: '/signin/done',
+    });
+    expect(
+      (await owner.query('SELECT status FROM uts.gate_passes WHERE id = $1', [endedPass])).rows
+    ).toEqual([{ status: 'open' }]);
+
+    const revokedAccount = await insertAccount(owner);
+    const revokedSession = await browserSession(revokedAccount);
+    const revokedPass = await insertGatePass(
+      owner,
+      revokedAccount,
+      'method_add',
+      revokedSession.id
+    );
+    const revoked = await linkFlow('gitlab', revokedSession, revokedPass);
+    await owner.query('UPDATE uts.accounts SET revoked_before = clock_timestamp() WHERE id = $1', [
+      revokedAccount,
+    ]);
+    expect((await complete(revoked.flow, {})).result).toEqual({
+      outcome: 'no_session',
+      returnTo: '/signin/done',
+    });
+    expect(
+      (await owner.query('SELECT status FROM uts.gate_passes WHERE id = $1', [revokedPass])).rows
+    ).toEqual([{ status: 'open' }]);
   });
 
   it('refuses a method that belongs to another account', async () => {
@@ -1522,7 +1956,7 @@ describe('WorkOS SSO', () => {
     const subject = randomUUID();
     await seedMethod(accountId, 'workos', subject, undefined, importedConnection);
 
-    let admission: 'member' | 'pending_workos_invite' | 'not_member' | 'unavailable' = 'not_member';
+    let admission: 'member' | 'invited' | 'denied' | 'unavailable' = 'denied';
     const restoreStore = identityStoreProviderSignIn(new IdentityStore(app), authorityFixture.sso, {
       freshSso: authorityFixture.sso,
       orgs: authorityFixture.orgs,
@@ -1566,7 +2000,7 @@ describe('WorkOS SSO', () => {
     expect(refused.result.outcome).toBe('sso_required');
     expect(await sessionSso(refused.sessionToken)).toBeUndefined();
 
-    admission = 'pending_workos_invite';
+    admission = 'invited';
     const admitted = await runAttempt();
     expect(admitted.result).toMatchObject({ outcome: 'signed_in', signedIn: { accountId } });
     const rows = await auditRows(accountId);
@@ -2273,7 +2707,7 @@ describe('email sign-in', () => {
           unboundReturnTo: UNBOUND_RETURN,
           redeemOnly: true,
         })
-      ).toMatchObject({ outcome: 'redeemed_email', turnstilePassed });
+      ).toMatchObject({ outcome: 'redeemed_email', turnstilePassed, bound: false });
     }
   });
 
@@ -2322,6 +2756,7 @@ describe('email sign-in', () => {
     );
     expect(await follow(link, 'other')).toEqual({
       outcome: 'confirm_other_browser',
+      email,
       returnTo: '/device?user_code=STARTER',
     });
     // B3-C8: confirming in another browser never follows the starter's stored return path.
@@ -3138,7 +3573,7 @@ describe('privileges and maintenance', () => {
          expires_at = now() - interval '110 minutes' WHERE state_hash = $1`,
       [sha256(flow.state)]
     );
-    const rows = await new IdentityStore(app).drizzle(tx => maintainProviderSignInRows(tx));
+    const rows = await maintainProviderSignInRows(new IdentityStore(app));
     const deleted = Object.fromEntries(rows.map(row => [row.kind, row.deleted]));
     expect(deleted.sign_in_flows).toBeGreaterThanOrEqual(1);
     const left = await owner.query('SELECT 1 FROM uts.sign_in_flows WHERE state_hash = $1', [
@@ -3162,7 +3597,7 @@ describe('privileges and maintenance', () => {
       )
     ).toBe('23514');
 
-    const rows = await new IdentityStore(app).drizzle(tx => maintainProviderSignInRows(tx));
+    const rows = await maintainProviderSignInRows(new IdentityStore(app));
     expect(rows.find(row => row.kind === 'sign_in_signup_ja4')?.deleted).toBe(1);
     const left = await owner.query(
       'SELECT ja4 FROM uts.sign_in_signup_ja4 WHERE tx_hash IN ($1, $2)',
@@ -3180,9 +3615,6 @@ describe('privileges and maintenance', () => {
       [renewed, stale]
     );
     const blocker = await db.connectAsOwner();
-    const {
-      rows: [{ pid }],
-    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
     await blocker.query('BEGIN');
     // A start renews the row and still holds it when the batch reaches it.
     await blocker.query(
@@ -3190,17 +3622,14 @@ describe('privileges and maintenance', () => {
        WHERE purpose = 'sign_in' AND email_hash = $1`,
       [renewed]
     );
-    let maintained;
     try {
-      maintained = new IdentityStore(await db.connect('uts_app_b')).drizzle(tx =>
-        maintainProviderSignInRows(tx)
-      );
-      await waitForLockWaiters(owner, pid, 1);
+      await expect(
+        maintainProviderSignInRows(new IdentityStore(await db.connect('uts_app_b')))
+      ).resolves.toBeDefined();
       await blocker.query('COMMIT');
     } finally {
       await blocker.end();
     }
-    await expect(maintained).resolves.toBeDefined();
     const left = await owner.query<{ email_hash: Buffer }>(
       `SELECT email_hash FROM uts.email_code_limits WHERE email_hash IN ($1, $2)`,
       [renewed, stale]
@@ -3228,7 +3657,7 @@ describe('privileges and maintenance', () => {
       `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
        VALUES ((now() at time zone 'utc')::date - 8, 5), ((now() at time zone 'utc')::date, 5)`
     );
-    const rows = await new IdentityStore(app).drizzle(tx => maintainProviderSignInRows(tx));
+    const rows = await maintainProviderSignInRows(new IdentityStore(app));
     expect(rows.map(row => row.kind)).toEqual([
       'sign_in_flows',
       'sign_in_emails',
@@ -3278,7 +3707,7 @@ describe('privileges and maintenance', () => {
               ('account', $1, (now() AT TIME ZONE 'America/Los_Angeles')::date, 4)`,
       [accountId]
     );
-    const rows = await new IdentityStore(app).drizzle(tx => maintainProviderSignInRows(tx));
+    const rows = await maintainProviderSignInRows(new IdentityStore(app));
     expect(rows.find(row => row.kind === 'play_decode_budget')?.deleted).toBe(1);
     const attestations = await owner.query(
       `SELECT client_network::text AS network FROM uts.network_email_start_attestations

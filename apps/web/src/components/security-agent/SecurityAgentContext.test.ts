@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import {
+  canViewSecurityAgentAuditReport,
   getSecurityAgentActiveCommandState,
   getSecurityAgentCommandGitHubError,
   getUnprocessedTerminalSecurityAgentCommands,
@@ -60,25 +61,114 @@ describe('Security Agent help content', () => {
 describe('Security Agent navigation', () => {
   const basePath = '/security-agent';
 
-  it('keeps historical reports available during setup', () => {
-    expect(
-      getSecurityAgentNavItems({ basePath, showSetupOnly: true, isEnabled: undefined }).map(
-        item => item.label
-      )
-    ).toEqual(['Audit report', 'Settings']);
+  it('keeps historical reports available and annotated during setup', () => {
+    const items = getSecurityAgentNavItems({ basePath, showSetupOnly: true, isEnabled: undefined });
+    expect(items.map(item => item.label)).toEqual(['Audit report', 'Settings']);
+    expect(items[0]).toEqual(
+      expect.objectContaining({
+        label: 'Audit report',
+        href: '/security-agent/audit-report',
+        annotation: 'Setup required',
+      })
+    );
   });
 
-  it('preserves configured navigation', () => {
+  it('annotates the organization Audit report tab during setup', () => {
+    const items = getSecurityAgentNavItems({
+      basePath: '/organizations/org-1/security-agent',
+      showSetupOnly: true,
+      isEnabled: undefined,
+    });
+    expect(items[0]).toEqual(
+      expect.objectContaining({
+        label: 'Audit report',
+        href: '/organizations/org-1/security-agent/audit-report',
+        annotation: 'Setup required',
+      })
+    );
+  });
+
+  it('keeps setup-only navigation without the annotation during query errors', () => {
+    const enabledItems = getSecurityAgentNavItems({
+      basePath,
+      showSetupOnly: true,
+      showSetupAnnotation: false,
+      isEnabled: true,
+    });
+    expect(enabledItems.map(item => item.label)).toEqual(['Audit report', 'Settings']);
+    expect(enabledItems.every(item => item.annotation === undefined)).toBe(true);
+
+    const disabledItems = getSecurityAgentNavItems({
+      basePath,
+      showSetupOnly: true,
+      showSetupAnnotation: false,
+      isEnabled: false,
+    });
+    expect(disabledItems.map(item => item.label)).toEqual(['Audit report', 'Settings']);
+    expect(disabledItems.every(item => item.annotation === undefined)).toBe(true);
+  });
+
+  it('preserves configured navigation without setup annotations', () => {
+    const enabledItems = getSecurityAgentNavItems({
+      basePath,
+      showSetupOnly: false,
+      isEnabled: true,
+    });
+    expect(enabledItems.map(item => item.label)).toEqual([
+      'Dashboard',
+      'Findings',
+      'Audit report',
+      'Settings',
+    ]);
+    expect(enabledItems.every(item => item.annotation === undefined)).toBe(true);
+
+    const disabledItems = getSecurityAgentNavItems({
+      basePath,
+      showSetupOnly: false,
+      isEnabled: false,
+    });
+    expect(disabledItems.map(item => item.label)).toEqual([
+      'Dashboard',
+      'Audit report',
+      'Settings',
+    ]);
+    expect(disabledItems.every(item => item.annotation === undefined)).toBe(true);
+  });
+
+  it('hides the audit report from organization members without billing access', () => {
     expect(
-      getSecurityAgentNavItems({ basePath, showSetupOnly: false, isEnabled: true }).map(
-        item => item.label
-      )
-    ).toEqual(['Dashboard', 'Findings', 'Audit report', 'Settings']);
+      getSecurityAgentNavItems({
+        basePath,
+        showSetupOnly: false,
+        isEnabled: true,
+        canViewAuditReport: false,
+      }).map(item => item.label)
+    ).toEqual(['Dashboard', 'Findings', 'Settings']);
     expect(
-      getSecurityAgentNavItems({ basePath, showSetupOnly: false, isEnabled: false }).map(
-        item => item.label
-      )
-    ).toEqual(['Dashboard', 'Audit report', 'Settings']);
+      getSecurityAgentNavItems({
+        basePath,
+        showSetupOnly: true,
+        isEnabled: true,
+        canViewAuditReport: false,
+      }).map(item => item.label)
+    ).toEqual(['Settings']);
+  });
+});
+
+describe('Security Agent audit report role gating', () => {
+  it('allows owners, admins, and billing managers in organizations', () => {
+    expect(canViewSecurityAgentAuditReport(true, 'owner')).toBe(true);
+    expect(canViewSecurityAgentAuditReport(true, 'admin')).toBe(true);
+    expect(canViewSecurityAgentAuditReport(true, 'billing_manager')).toBe(true);
+  });
+
+  it('denies ordinary organization members and unknown roles', () => {
+    expect(canViewSecurityAgentAuditReport(true, 'member')).toBe(false);
+    expect(canViewSecurityAgentAuditReport(true, undefined)).toBe(false);
+  });
+
+  it('allows personal Security Agent owners', () => {
+    expect(canViewSecurityAgentAuditReport(false, undefined)).toBe(true);
   });
 });
 

@@ -1,8 +1,9 @@
 import { describe, expect, test } from '@jest/globals';
 import { captureMessage } from '@sentry/nextjs';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import type { JustTheCostsUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
-import { applyPricingTiers, calculateTieredCost_mUsd } from './custom-pricing';
+import { applyPricingTiers } from './custom-pricing.constants';
+import { calculateTieredCost_mUsd, resolveRequestPricing } from './custom-pricing';
 import { REPORT_WINDOW_MS } from './report-window';
 
 jest.mock('@sentry/nextjs', () => ({ captureMessage: jest.fn() }));
@@ -17,43 +18,31 @@ const makeUsage = (overrides: Partial<JustTheCostsUsageStats> = {}): JustTheCost
   ...overrides,
 });
 
-const promptPricing = (prompt_per_million: number) => ({
-  prompt_per_million,
-  completion_per_million: 0,
-  input_cache_read_per_million: null,
-  input_cache_write_per_million: null,
+const promptPricing = (input: number) => ({
+  input,
+  output: 0,
 });
 
-const windowTiers: CustomPricingTiers = [
+const windowTiers: ModelPricing = [
   {
     start_context_length: 0,
-    pricing: {
-      prompt_per_million: 1,
-      completion_per_million: 2,
-      input_cache_read_per_million: 0.5,
-      input_cache_write_per_million: 1.5,
-    },
+    input: 1,
+    output: 2,
+    cache_read: 0.5,
+    cache_write: 1.5,
   },
 ];
 
-const contextTiers: CustomPricingTiers = [
+const contextTiers: ModelPricing = [
   {
     start_context_length: 0,
-    pricing: {
-      prompt_per_million: 1,
-      completion_per_million: 2,
-      input_cache_read_per_million: null,
-      input_cache_write_per_million: null,
-    },
+    input: 1,
+    output: 2,
   },
   {
     start_context_length: 1_000,
-    pricing: {
-      prompt_per_million: 10,
-      completion_per_million: 20,
-      input_cache_read_per_million: null,
-      input_cache_write_per_million: null,
-    },
+    input: 10,
+    output: 20,
   },
 ];
 
@@ -71,22 +60,35 @@ describe('tiered pricing', () => {
         [
           {
             start_context_length: 0,
-            pricing: {
-              prompt_per_million: 0.75,
-              completion_per_million: 3.75,
-              input_cache_read_per_million: 0.075,
-              input_cache_write_per_million: null,
-            },
+            input: 0.75,
+            output: 3.75,
+            cache_read: 0.075,
           },
         ]
       )
     ).toEqual({
       prompt: '0.000000750000',
       completion: '0.000003750000',
+      internal_reasoning: '0.000003750000',
       input_cache_read: '0.000000075000',
       input_cache_write: undefined,
       request: '0.5',
     });
+  });
+
+  test.each([undefined, 0, 5])('lists the calculated reasoning price for rate %s', reasoning => {
+    const tiers: ModelPricing = [{ start_context_length: 0, input: 1, output: 3, reasoning }];
+    const listed = applyPricingTiers(
+      { prompt: '0', completion: '0', internal_reasoning: '0' },
+      tiers
+    );
+    const cost = calculateTieredCost_mUsd(
+      tiers,
+      'vendor/model',
+      makeUsage({ outputTokens: 1, reasoningTokens: 1 })
+    );
+    expect(cost).toBe(reasoning ?? 3);
+    expect(Number(listed.internal_reasoning) * 1_000_000).toBe(cost);
   });
 
   test('prices cache tokens at their own rates and rounds to whole microdollars', () => {
@@ -95,12 +97,10 @@ describe('tiered pricing', () => {
         [
           {
             start_context_length: 0,
-            pricing: {
-              prompt_per_million: 2,
-              completion_per_million: 10,
-              input_cache_read_per_million: 0.1,
-              input_cache_write_per_million: 0.1875,
-            },
+            input: 2,
+            output: 10,
+            cache_read: 0.1,
+            cache_write: 0.1875,
           },
         ],
         'vendor/model',
@@ -125,6 +125,61 @@ describe('tiered pricing', () => {
         makeUsage({ inputTokens: 1_000, outputTokens: 10 })
       )
     ).toBe(10_000 + 200);
+  });
+
+  test.each([
+    { reasoningRate: undefined, reasoningTokens: 6, cost: 20 },
+    { reasoningRate: 0, reasoningTokens: 6, cost: 8 },
+    { reasoningRate: 5, reasoningTokens: 6, cost: 38 },
+    { reasoningRate: 5, reasoningTokens: 11, cost: 50 },
+    { reasoningRate: 5, reasoningTokens: -1, cost: 20 },
+  ])(
+    'prices $reasoningTokens reasoning tokens within 10 output tokens at $reasoningRate',
+    ({ reasoningRate, reasoningTokens, cost }) => {
+      const pricing = { ...windowTiers[0], reasoning: reasoningRate };
+      expect(
+        calculateTieredCost_mUsd(
+          [pricing],
+          'vendor/model',
+          makeUsage({ outputTokens: 10, reasoningTokens })
+        )
+      ).toBe(cost);
+    }
+  );
+
+  test('uses the request UTC day and half-open time window of the reached context tier', () => {
+    const tiers: ModelPricing = [
+      contextTiers[0],
+      {
+        ...windowTiers[0],
+        start_context_length: 10,
+        reasoning: 6,
+        time_adjustments: [
+          { days: [0], start: '12:30', end: '18:00', multiplier: 2 },
+          {
+            days: [0],
+            start: '18:00',
+            end: '24:00',
+            pricing: { ...promptPricing(3), output: 4 },
+          },
+        ],
+      },
+    ];
+    const usage = makeUsage({
+      inputTokens: 10,
+      cacheHitTokens: 2,
+      cacheWriteTokens: 2,
+      outputTokens: 10,
+      reasoningTokens: 6,
+    });
+    const costAt = (time: string) =>
+      calculateTieredCost_mUsd(resolveRequestPricing(tiers, new Date(time)), 'vendor/model', usage);
+    // Base: 6 uncached + 2 reads × 0.5 + 2 writes × 1.5 + 4 visible × 2 + 6 reasoning × 6.
+    expect(costAt('2026-12-13T12:29:59Z')).toBe(54);
+    expect(costAt('2026-12-13T12:30:00Z')).toBe(108);
+    expect(costAt('2026-12-13T18:00:00Z')).toBe(70);
+    expect(costAt('2026-12-14T00:59:59+01:00')).toBe(70);
+    expect(costAt('2026-12-14T12:30:00Z')).toBe(54);
   });
 
   test('reports invalid negative uncached token counts', () => {
@@ -189,7 +244,7 @@ describe('tiered pricing', () => {
   test('requires the first tier to start at zero', () => {
     expect(() =>
       calculateTieredCost_mUsd(
-        [{ start_context_length: 1, pricing: promptPricing(1) }],
+        [{ start_context_length: 1, ...promptPricing(1) }],
         'vendor/model',
         makeUsage({ inputTokens: 100 })
       )
@@ -200,9 +255,9 @@ describe('tiered pricing', () => {
     expect(() =>
       calculateTieredCost_mUsd(
         [
-          { start_context_length: 0, pricing: promptPricing(1) },
-          { start_context_length: 200, pricing: promptPricing(2) },
-          { start_context_length: 100, pricing: promptPricing(3) },
+          { start_context_length: 0, ...promptPricing(1) },
+          { start_context_length: 200, ...promptPricing(2) },
+          { start_context_length: 100, ...promptPricing(3) },
         ],
         'vendor/model',
         makeUsage({ inputTokens: 100 })

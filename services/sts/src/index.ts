@@ -10,6 +10,7 @@ export { TokenKeySetDO } from './dos/TokenKeySetDO';
 export { TokenSignerDO } from './dos/TokenSignerDO';
 export { SecretCrudDO } from './dos/SecretCrudDO';
 
+import { mintDoCapability } from './dos/capability-auth';
 import { getRefresherStub } from './dos/stubs';
 import { readConfig, type Env } from './env';
 import { handleRequest } from './http';
@@ -20,7 +21,9 @@ import { handleRequest } from './http';
  */
 async function scheduled(_controller: ScheduledController, env: Env): Promise<void> {
   const config = readConfig(env);
-  await getRefresherStub(env, config).ensureStarted();
+  await getRefresherStub(env, config).ensureStarted(
+    await mintDoCapability(env, 'RefresherDO', 'ensureStarted', config.environment)
+  );
 }
 
 export default {

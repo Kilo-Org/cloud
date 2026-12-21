@@ -7,6 +7,7 @@ import { expect, it, vi } from 'vitest';
 import { unstable_readConfig, unstable_startWorker } from 'wrangler';
 import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import {
+  STS_STAND_IN_BROKER_KEY,
   STS_STAND_IN_TOKEN,
   devOptions,
   startStsStandIn,
@@ -68,6 +69,17 @@ async function testQueueRetryDelay(randomValue: number) {
   let worker: Awaited<ReturnType<typeof unstable_startWorker>> | undefined;
   let sts: Awaited<ReturnType<typeof startStsStandIn>> | undefined;
   const logs: unknown[] = [];
+  const processingRecords = () =>
+    logs.flatMap(entry => {
+      const message = (entry as { message?: unknown }).message;
+      if (typeof message !== 'string') return [];
+      try {
+        const record = JSON.parse(message) as Record<string, unknown>;
+        return record.event === 'usage_ingest_processing' ? [record] : [];
+      } catch {
+        return [];
+      }
+    });
   try {
     await new Promise<void>((resolve, reject) => {
       writer.once('error', reject);
@@ -96,6 +108,7 @@ async function testQueueRetryDelay(randomValue: number) {
           ...service.vars,
           // A loopback writer is a local destination: the production environment refuses it.
           STS_ENVIRONMENT: 'development',
+          STS_BROKER_CALLER_HMAC_KEY: STS_STAND_IN_BROKER_KEY,
           USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
           USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass-secret',
         },
@@ -187,12 +200,22 @@ async function testQueueRetryDelay(randomValue: number) {
       statusById = new Map(events.map((event, index) => [event.core.id, outcomes[index]]));
       heldFirst = Promise.withResolvers<void>();
       const priorCalls = calls.length;
+      const priorOverloaded = processingRecords().filter(
+        record => record.reason === 'batch_overloaded'
+      ).length;
       let finished = false;
       const work = entrypoint.queue('local-usage', messages).then(result => {
         finished = true;
         return result;
       });
-      await vi.waitFor(() => expect(calls).toHaveLength(priorCalls + 6));
+      // Once queue-1 reports overload, the remaining queued messages short-circuit without a
+      // writer call while queue-0 stays in flight.
+      await vi.waitFor(() => expect(calls).toHaveLength(priorCalls + 2));
+      await vi.waitFor(() =>
+        expect(
+          processingRecords().filter(record => record.reason === 'batch_overloaded').length
+        ).toBe(priorOverloaded + 4)
+      );
       expect(finished).toBe(false);
       expect(peak).toBe(2);
       heldFirst.resolve();
@@ -200,9 +223,26 @@ async function testQueueRetryDelay(randomValue: number) {
       const result = await work;
       expect(result.outcome).toBe('exception');
       expect(result.ackAll).toBe(false);
-      expect(result.explicitAcks.toSorted()).toEqual(['queue-0', 'queue-3', 'queue-4', 'queue-5']);
-      expect(result.retryMessages.map(message => message.msgId)).toEqual(['queue-1', 'queue-2']);
-      expect(sortById(calls.slice(-6))).toEqual(sortById(events.map(toUsageRecordWireBody)));
+      expect(result.explicitAcks.toSorted()).toEqual(['queue-0']);
+      expect(result.retryMessages.map(message => message.msgId)).toEqual([
+        'queue-1',
+        'queue-2',
+        'queue-3',
+        'queue-4',
+        'queue-5',
+      ]);
+      const overloadDelay =
+        status === 'admission'
+          ? 2 + Math.floor(randomValue * 3)
+          : 60 + Math.floor(randomValue * 61);
+      const batchOverloadDelay = 60 + Math.floor(randomValue * 61);
+      expect(result.retryMessages.map(message => message.delaySeconds)).toEqual([
+        overloadDelay,
+        ...Array<number>(4).fill(batchOverloadDelay),
+      ]);
+      expect(sortById(calls.slice(-2))).toEqual(
+        sortById(events.slice(0, 2).map(toUsageRecordWireBody))
+      );
       // A later delivery retains the usage identity and can settle as a duplicate.
       statusById = undefined;
       statuses = ['duplicate'];
@@ -234,7 +274,7 @@ async function testQueueRetryDelay(randomValue: number) {
         },
       ]);
     }
-    expect(calls).toHaveLength(45);
+    expect(calls).toHaveLength(33);
     const serialized = JSON.stringify(logs);
     expect(serialized).toContain('usage_ingest_handler_entry');
     expect(serialized).toContain('batch_id');

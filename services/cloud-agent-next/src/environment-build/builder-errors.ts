@@ -1,5 +1,6 @@
 /** A provider operation whose outcome is unknown; the coordinator retries it. */
 export class BuilderRetryableError extends Error {
+  readonly retryable = true;
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
     this.name = 'BuilderRetryableError';
@@ -22,11 +23,19 @@ export class BuilderStateInvalidError extends Error {
   }
 }
 
-/** A create request did not become observable within the settle bound. */
-export class BuilderCreateUncertainError extends Error {
+/** The build can no longer hold repository authority: it left `preparing`, or its allocation changed. */
+export class BuildInactiveError extends Error {
   constructor() {
-    super('Vercel builder create did not settle');
-    this.name = 'BuilderCreateUncertainError';
+    super('Environment build is inactive');
+    this.name = 'BuildInactiveError';
+  }
+}
+
+/** A repository URL the builder cannot reach through an alias. Retrying cannot help. */
+export class BuildRepositoryUnsupportedError extends Error {
+  constructor(message = 'The environment repository URL is not supported') {
+    super(message);
+    this.name = 'BuildRepositoryUnsupportedError';
   }
 }
 

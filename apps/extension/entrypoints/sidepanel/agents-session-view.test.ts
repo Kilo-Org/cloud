@@ -2,7 +2,7 @@
 // @vitest-environment jsdom
 
 import { createElement as h, StrictMode } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render } from '@testing-library/react';
 import type { ReactElement } from 'react';
@@ -369,8 +369,160 @@ describe('agents blocking cards rendering', () => {
     expect(container.textContent).toContain('File selection');
     expect(container.textContent).toContain('file-a.ts');
     expect(container.textContent).toContain('file-b.ts');
-    expect(container.textContent).toContain('Answer');
+    expect(container.textContent).not.toContain('Answer');
     expect(container.textContent).toContain('Dismiss');
+  });
+
+  it('submits a single-question single-select prompt immediately on option click', () => {
+    const onAnswer = vi.fn(async () => {});
+    const question: StandaloneQuestion = {
+      requestId: 'q-instant',
+      questions: [
+        {
+          question: 'Which file?',
+          header: 'File selection',
+          options: [
+            { label: 'file-a.ts', description: 'First option' },
+            { label: 'file-b.ts', description: 'Second option' },
+          ],
+        },
+      ],
+    };
+
+    const { container } = render(
+      h(AgentsBlockingCards, {
+        activePermission: null,
+        activeQuestion: question,
+        onAnswerQuestion: onAnswer,
+        onRejectQuestion: asyncNoop,
+        onRespondToPermission: asyncNoop,
+      })
+    );
+
+    const optionButton = [...container.querySelectorAll('button')].find(b =>
+      b.textContent?.includes('file-a.ts')
+    );
+    expect(optionButton).not.toBeNull();
+    fireEvent.click(optionButton!);
+
+    expect(onAnswer).toHaveBeenCalledWith('q-instant', [['file-a.ts']]);
+  });
+
+  it('ignores duplicate option clicks while an instant submission is in flight', () => {
+    const pending = Promise.withResolvers<void>();
+    const onAnswer = vi.fn(() => pending.promise);
+    const question: StandaloneQuestion = {
+      requestId: 'q-dedupe',
+      questions: [
+        {
+          question: 'Which file?',
+          header: 'File selection',
+          options: [{ label: 'file-a.ts', description: 'First option' }],
+        },
+      ],
+    };
+
+    const { container } = render(
+      h(AgentsBlockingCards, {
+        activePermission: null,
+        activeQuestion: question,
+        onAnswerQuestion: onAnswer,
+        onRejectQuestion: asyncNoop,
+        onRespondToPermission: asyncNoop,
+      })
+    );
+
+    const optionButton = [...container.querySelectorAll('button')].find(b =>
+      b.textContent?.includes('file-a.ts')
+    );
+    expect(optionButton).not.toBeNull();
+    fireEvent.click(optionButton!);
+    fireEvent.click(optionButton!);
+
+    // eslint-disable-next-line vitest/prefer-called-once -- a duplicate call would fail this count
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    pending.resolve();
+  });
+
+  it('requires explicit Answer for multi-question prompts', () => {
+    const onAnswer = vi.fn(async () => {});
+    const question: StandaloneQuestion = {
+      requestId: 'q-multi',
+      questions: [
+        {
+          question: 'Which file?',
+          header: 'File selection',
+          options: [{ label: 'file-a.ts', description: 'First option' }],
+        },
+        {
+          question: 'Which mode?',
+          header: 'Mode',
+          options: [{ label: 'fast', description: 'Fast mode' }],
+        },
+      ],
+    };
+
+    const { container } = render(
+      h(AgentsBlockingCards, {
+        activePermission: null,
+        activeQuestion: question,
+        onAnswerQuestion: onAnswer,
+        onRejectQuestion: asyncNoop,
+        onRespondToPermission: asyncNoop,
+      })
+    );
+
+    const optionButtons = [...container.querySelectorAll('button')];
+    fireEvent.click(optionButtons.find(b => b.textContent?.includes('file-a.ts'))!);
+    fireEvent.click(optionButtons.find(b => b.textContent?.includes('fast'))!);
+    expect(onAnswer).not.toHaveBeenCalled();
+
+    const answerButton = [...container.querySelectorAll('button')].find(
+      b => b.textContent?.trim() === 'Answer'
+    );
+    expect(answerButton).not.toBeNull();
+    fireEvent.click(answerButton!);
+
+    expect(onAnswer).toHaveBeenCalledWith('q-multi', [['file-a.ts'], ['fast']]);
+  });
+
+  it('requires explicit Answer when the single question allows multiple selections', () => {
+    const onAnswer = vi.fn(async () => {});
+    const question: StandaloneQuestion = {
+      requestId: 'q-multiple',
+      questions: [
+        {
+          question: 'Which files?',
+          header: 'File selection',
+          multiple: true,
+          options: [{ label: 'file-a.ts', description: 'First option' }],
+        },
+      ],
+    };
+
+    const { container } = render(
+      h(AgentsBlockingCards, {
+        activePermission: null,
+        activeQuestion: question,
+        onAnswerQuestion: onAnswer,
+        onRejectQuestion: asyncNoop,
+        onRespondToPermission: asyncNoop,
+      })
+    );
+
+    const optionButton = [...container.querySelectorAll('button')].find(b =>
+      b.textContent?.includes('file-a.ts')
+    );
+    fireEvent.click(optionButton!);
+    expect(onAnswer).not.toHaveBeenCalled();
+
+    const answerButton = [...container.querySelectorAll('button')].find(
+      b => b.textContent?.trim() === 'Answer'
+    );
+    expect(answerButton).not.toBeNull();
+    fireEvent.click(answerButton!);
+
+    expect(onAnswer).toHaveBeenCalledWith('q-multiple', [['file-a.ts']]);
   });
 });
 
@@ -451,11 +603,7 @@ describe('question card error handling', () => {
     expect(optionBtn).not.toBeNull();
     fireEvent.click(optionBtn!);
 
-    const answerBtn = [...container.querySelectorAll('button')].find(
-      b => b.textContent?.trim() === 'Answer'
-    );
-    expect(answerBtn).not.toBeNull();
-    fireEvent.click(answerBtn!);
+    expect(failingAnswer).toHaveBeenCalledWith('q-err', [['a.ts']]);
 
     await vi.waitFor(() => {
       expect(container.textContent).toContain('Failed to submit answer');
@@ -618,6 +766,7 @@ vi.mock('./use-gateway-models', () => ({
 vi.mock('./use-model-preferences', () => ({
   useModelPreferences: () => ({
     favorites: new Set<string>(),
+    lastSelected: null,
     refetch: () => resolved(),
     status: 'ready',
     toggleError: false,
@@ -882,19 +1031,12 @@ describe('agents session view integration', () => {
     const { container } = await renderView();
     expect(container.textContent).toContain('File');
 
-    // Select the option first so Answer is enabled
+    // Clicking the option submits the single-question prompt immediately.
     const optionBtn = [...container.querySelectorAll('button')].find(b =>
       b.textContent?.includes('a.ts')
     );
     expect(optionBtn).not.toBeNull();
     fireEvent.click(optionBtn!);
-
-    // Click Answer
-    const answerBtn = [...container.querySelectorAll('button')].find(
-      b => b.textContent?.trim() === 'Answer'
-    );
-    expect(answerBtn).not.toBeNull();
-    fireEvent.click(answerBtn!);
 
     // Card component catches the error and shows its own inline message
     await vi.waitFor(() => {
@@ -902,10 +1044,10 @@ describe('agents session view integration', () => {
     });
 
     // Buttons should be re-enabled (card component re-enables after error)
-    const answerBtnAfter = [...container.querySelectorAll('button')].find(
-      b => b.textContent?.trim() === 'Answer'
+    const optionBtnAfter = [...container.querySelectorAll('button')].find(b =>
+      b.textContent?.includes('a.ts')
     );
-    expect(answerBtnAfter?.getAttribute('disabled')).toBeNull();
+    expect(optionBtnAfter?.getAttribute('disabled')).toBeNull();
   });
 
   it('shows blocking card error inline when rejectQuestion fails', async () => {
@@ -1018,6 +1160,7 @@ describe('agents session view integration', () => {
     await vi.waitFor(() => {
       expect(container.textContent).toContain('Retrying did not help');
     });
+    expect(container.textContent?.match(/Retrying did not help/g)).toHaveLength(1);
     const labels = [...container.querySelectorAll('button')].map(button => button.textContent);
     expect(labels).not.toContain('Retry');
     expect(labels).toContain('Dismiss');
@@ -1393,6 +1536,20 @@ describe('agents session view integration', () => {
     expect(container.textContent).toContain('Dismiss');
   });
 
+  it('shows Add credits instead of Retry and suppresses failed-prompt banner for credits errors', async () => {
+    storedAtomValues['error'] = 'Insufficient credits. Please add at least $1 to continue.';
+    storedAtomValues['failedPrompt'] = 'hello world';
+    storedAtomValues['isStreaming'] = false;
+
+    const { container } = await renderView();
+
+    expect(container.textContent).toContain('Add credits');
+    expect(container.textContent).not.toContain('Message failed to send');
+    expect([...container.querySelectorAll('button')].every(b => b.textContent !== 'Retry')).toBe(
+      true
+    );
+  });
+
   it('suppresses error atom Retry while failed-prompt recovery is active', async () => {
     storedAtomValues['error'] = 'Connection lost. Please retry in a moment.';
     storedAtomValues['failedPrompt'] = 'hello world';
@@ -1492,6 +1649,37 @@ describe('agents session view integration', () => {
         mode: 'code',
         model: 'gpt-4',
       },
+    });
+  });
+
+  it('normalizes a missing sessionConfig for composer send', async () => {
+    storedAtomValues['sessionConfig'] = null;
+    storedAtomValues['canSend'] = true;
+    storedAtomValues['isStreaming'] = false;
+
+    const { container } = await renderView();
+    const textarea = container.querySelector('textarea');
+    fireEvent.change(textarea!, { target: { value: 'hello' } });
+    fireEvent.click(
+      [...container.querySelectorAll('button')].find(b => b.textContent === 'Send message')!
+    );
+
+    expect(mockManager.send).toHaveBeenLastCalledWith({
+      payload: { type: 'prompt', prompt: 'hello', mode: 'code', model: '' },
+    });
+  });
+
+  it('normalizes a missing sessionConfig for failed-prompt retry', async () => {
+    storedAtomValues['sessionConfig'] = null;
+    storedAtomValues['failedPrompt'] = 'hello world';
+    storedAtomValues['isStreaming'] = false;
+
+    const { container } = await renderView();
+    const retryBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Retry');
+    fireEvent.click(retryBtn!);
+
+    expect(mockManager.send).toHaveBeenLastCalledWith({
+      payload: { type: 'prompt', prompt: 'hello world', mode: 'code', model: '' },
     });
   });
 
@@ -1638,9 +1826,49 @@ describe('agents session view integration', () => {
     expect(compactBtn?.getAttribute('disabled')).not.toBeNull();
   });
 
+  const originalScrollIntoView = Object.getOwnPropertyDescriptor(
+    Element.prototype,
+    'scrollIntoView'
+  );
+  const originalOffsetHeight = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    'offsetHeight'
+  );
+  const originalScrollTo = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTo');
+
+  const restoreProperty = (
+    target: object,
+    key: string,
+    descriptor: PropertyDescriptor | undefined
+  ): void => {
+    if (descriptor) {
+      Object.defineProperty(target, key, descriptor);
+    } else {
+      Reflect.deleteProperty(target, key);
+    }
+  };
+
+  const restorePickerDomStubs = (): void => {
+    restoreProperty(Element.prototype, 'scrollIntoView', originalScrollIntoView);
+    restoreProperty(HTMLElement.prototype, 'offsetHeight', originalOffsetHeight);
+    restoreProperty(Element.prototype, 'scrollTo', originalScrollTo);
+  };
+
   async function renderWithPicker(sessionType: string, protocol: string) {
-    // Jsdom has no scrollIntoView; the picker scrolls its selected row into view.
+    // Jsdom has no layout or scrolling; the virtualized picker needs the dialog
+    // to report a viewport height before it mounts any rows.
     Element.prototype.scrollIntoView = () => {};
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.getAttribute('role') === 'dialog' ? 600 : 0;
+      },
+    });
+    Object.defineProperty(Element.prototype, 'scrollTo', {
+      configurable: true,
+      value: () => {},
+      writable: true,
+    });
     storedModelOptions = [gatewayModel, { ...gatewayModel, id: 'c/d', name: 'C D' }];
     storedAtomValues['activeSessionType'] = sessionType;
     storedAtomValues['remoteModelState'] = {
@@ -1652,6 +1880,11 @@ describe('agents session view integration', () => {
     const view = await renderView();
     return view;
   }
+
+  // eslint-disable-next-line vitest/no-hooks, vitest/prefer-hooks-on-top -- restore DOM stubs after picker tests
+  afterEach(() => {
+    restorePickerDomStubs();
+  });
 
   it('shows the session model in the composer picker for a cloud-agent session', async () => {
     storedAtomValues['sessionConfig'] = { mode: 'code', model: 'a/b' };

@@ -1,4 +1,11 @@
-import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
+import {
+  ACCESS_TOKEN_ALGORITHMS,
+  FEED_HEAD_TYPE,
+  FEED_INLINE_LIST_MAX_BYTES,
+  FEED_MAX_FUTURE_MS,
+  FEED_SHARD_COUNT,
+  UTS_FEED_KID_PREFIX,
+} from '@kilocode/sts-contracts';
 import { base64url } from 'jose';
 import { z } from 'zod';
 import {
@@ -13,9 +20,15 @@ import {
   type CallScope,
   type Liveness,
 } from './flight';
-import { UTS_FEED_KID_PREFIX } from './jwks';
-import { decodeJws, hasJwsExtension, verifyEd25519, type DecodedJws } from './jws';
+import { decodeJws, hasJwsExtension, verifySignature, type DecodedJws } from './jws';
 import { withTimeoutSignal } from './timeout';
+
+export {
+  FEED_HEAD_TYPE,
+  FEED_INLINE_LIST_MAX_BYTES,
+  FEED_MAX_FUTURE_MS,
+  FEED_SHARD_COUNT,
+} from '@kilocode/sts-contracts';
 
 /** A request starts a background feed refresh this long after the last successful fetch. */
 export const FEED_REFRESH_AFTER_MS = 10_000;
@@ -28,34 +41,43 @@ export const FEED_MAX_FETCHED_HEAD_AGE_MS = 30_000;
  * sandbox fallback): design invariant I1 is that a revoked credential stops working within the
  * 60-second wall clock, less the 5-second head skew.
  */
-export const FEED_MAX_HEAD_AGE_MS = 55_000;
+export const FEED_MAX_HEAD_AGE_MS = 60_000 - FEED_MAX_FUTURE_MS;
 /**
  * A feed refresh (the head, then the list when its hash changed) that has not answered by then
- * counts as a failure. It must outlast the feed Worker's own fail-over: a feed object gets 1 s
- * before the second one is read, and the feed's HTTPS read deadline is 2 x 1 s + 0.5 s, so a
- * verifier that gave up at 1 s would turn the Worker's normal failover into a 503. 2.5 s covers
- * both objects and a changed-list read under one bounded budget, still far inside the 30 s wait.
+ * counts as a failure. It must outlast the feed Worker's own fail-over: a head hedges to the other
+ * after 0.3 s with 1.4 s per object and keeps a healthy primary eligible through the 1.7 s combined
+ * window (or up to 2.0 s when falling back sequentially to a skipped object while keeping 0.5 s of
+ * response margin), while a list read waits 1 s per
+ * object sequentially inside the HTTPS read deadline of 2 x 1 s + 0.5 s, so a verifier that gave
+ * up early would turn the Worker's normal failover into a 503. 2.5 s covers both objects and a
+ * changed-list read under one bounded budget, still far inside the 30 s wait.
  */
 export const FEED_FETCH_TIMEOUT_MS = 2_500;
 /** After a failed fetch, the next fetch waits this long. */
 export const FEED_RETRY_MS = 5_000;
 /** While the held copy still serves short tokens, each further failure doubles the wait, up to this. */
 export const FEED_MAX_RETRY_MS = 30_000;
-/** A head issued further than this in the future counts as a failed fetch: the design 5.6 clock skew. */
-export const FEED_MAX_FUTURE_MS = 5_000;
-
-/** JWS `typ` of a signed feed head. */
-export const FEED_HEAD_TYPE = 'kilo-feed-head+jwt';
-/** Receiver-side cap matching `FEED_INLINE_LIST_MAX_BYTES` in `@kilocode/uts-contracts`. */
-export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
+/**
+ * Minimum time kept inside the attempt heartbeat for the whole-list fallback on a sharded
+ * refresh, so a slow head plus timed-out shard waves (and any unverified/mismatched inline list)
+ * still leave room for a single whole-list read.
+ */
+const FEED_WHOLE_LIST_FALLBACK_RESERVE_MS = 1_500;
 
 /**
  * The payload of a signed feed head (design 5.6): when a feed object signed it, as a JWT
- * NumericDate in seconds, and the base64url SHA-256 of the list bytes it covers.
+ * NumericDate in seconds, and the base64url SHA-256 of the list bytes it covers. `shards`, when
+ * the producer serves them, names the same list per shard; `list_hash` stays required, so a
+ * head from a producer that signals no shards (or a rollback build) is read exactly as before.
  */
 export const FeedHeadPayloadSchema = z.looseObject({
   iat: z.number().int().nonnegative(),
   list_hash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  rev: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  shards: z
+    .array(z.string().regex(/^[A-Za-z0-9_-]{43}$/))
+    .length(FEED_SHARD_COUNT)
+    .optional(),
 });
 
 /** The list as UTS serves it: UTF-8 JSON. Times are JWT NumericDates in seconds. */
@@ -73,8 +95,17 @@ export const RevocationListWireSchema = z.looseObject({
 });
 export type RevocationListWire = z.infer<typeof RevocationListWireSchema>;
 
-/** A verified head. `issuedAt` is a JWT NumericDate in seconds. */
-export type FeedHead = { issuedAt: number; listHash: string };
+/**
+ * A verified head. `issuedAt` is a JWT NumericDate in seconds; `rev` is the signed monotonic
+ * feed revision when present; `shards`, when present, holds the `FEED_SHARD_COUNT` shard list
+ * hashes in shard order beside `listHash`.
+ */
+export type FeedHead = {
+  issuedAt: number;
+  listHash: string;
+  rev?: number;
+  shards?: readonly string[];
+};
 
 /** The parsed revocation list, held in memory. Times are JWT NumericDates in seconds. */
 export type RevocationList = {
@@ -104,16 +135,33 @@ export type RevocationFeedSource = {
   ): Promise<string | { head: string; list?: Uint8Array<ArrayBuffer> }>;
   /** The list bytes whose SHA-256 is `listHash` (cacheable by that hash). */
   list(listHash: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
+  /**
+   * The list bytes for every hash in `listHashes`, in the same order, from one batched read:
+   * a sharded refresh fetches all changed shard lists in one feed-object call. The library
+   * verifies every returned list against its hash exactly as a single `list` read.
+   */
+  lists(
+    listHashes: readonly string[],
+    signal: AbortSignal
+  ): Promise<readonly Uint8Array<ArrayBuffer>[]>;
 };
 
 /** Looks up a feed key of the UTS key set by `kid`; null when the set holds none under it. */
 export type FeedKeyLookup = (kid: string) => CryptoKey | null;
 
-/** A verified head with its verified, parsed list. */
-export type OpenedFeed = { head: FeedHead; list: RevocationList };
+/**
+ * A verified head with its verified, parsed list. `shards`, when the head named shards and
+ * every one was verified, holds the parsed shard lists in shard order beside the union list,
+ * so the next head fetches only the shards whose hash changed.
+ */
+export type OpenedFeed = {
+  head: FeedHead;
+  list: RevocationList;
+  shards?: readonly RevocationList[];
+};
 
 const FeedHeadHeaderSchema = z.looseObject({
-  alg: z.literal(ACCESS_TOKEN_ALGORITHM),
+  alg: z.enum(ACCESS_TOKEN_ALGORITHMS),
   typ: z.literal(FEED_HEAD_TYPE),
   kid: z.string().startsWith(UTS_FEED_KID_PREFIX),
 });
@@ -131,9 +179,39 @@ export async function verifyFeedHead(
   const header = FeedHeadHeaderSchema.parse(jws.header);
   const key = feedKey(header.kid);
   if (key === null) throw new Error('feed head signed under an unknown feed key');
-  if (!(await verifyEd25519(key, jws))) throw new Error('feed head signature does not verify');
+  if (!(await verifySignature(key, jws))) throw new Error('feed head signature does not verify');
   const payload = FeedHeadPayloadSchema.parse(jws.payload);
-  return { issuedAt: payload.iat, listHash: payload.list_hash };
+  return {
+    issuedAt: payload.iat,
+    listHash: payload.list_hash,
+    ...(payload.rev === undefined ? {} : { rev: payload.rev }),
+    ...(payload.shards === undefined ? {} : { shards: payload.shards }),
+  };
+}
+
+/** The union of parsed shard lists: every field merged, a subject's time taking the largest. */
+function unionLists(lists: readonly RevocationList[]): RevocationList {
+  const revokedBefore = new Map<string, number>();
+  const revokedSids = new Set<string>();
+  const revokedKids = new Set<string>();
+  const revokedPatIds = new Set<string>();
+  const blockedAccounts = new Set<string>();
+  for (const list of lists) {
+    for (const [subject, seconds] of list.revokedBefore) {
+      revokedBefore.set(subject, Math.max(revokedBefore.get(subject) ?? 0, seconds));
+    }
+    for (const sid of list.revokedSids) revokedSids.add(sid);
+    for (const kid of list.revokedKids) revokedKids.add(kid);
+    for (const patId of list.revokedPatIds) revokedPatIds.add(patId);
+    for (const account of list.blockedAccounts) blockedAccounts.add(account);
+  }
+  return {
+    revokedBefore,
+    revokedSids,
+    revokedKids,
+    revokedPatIds,
+    blockedAccounts,
+  };
 }
 
 /** Checks list bytes against the head's hash and parses them; throws on any mismatch. */
@@ -190,6 +268,43 @@ export function createRevocationFeed(
   let failure: Failure | null = null;
   const waiters = new WaiterGate();
   let nextAttemptId = 1;
+  // Hash-verified shard lists kept across attempts, keyed by their signed hash, so a transient
+  // failure on one shard does not force refetching the shards already verified in this attempt
+  // or held from the previous copy. Bounded: the oldest entry leaves past the cap.
+  const shardCache = new Map<string, RevocationList>();
+  const MAX_CACHED_SHARDS = 32;
+  function cacheShard(hash: string, parsed: RevocationList): void {
+    shardCache.delete(hash);
+    shardCache.set(hash, parsed);
+    while (shardCache.size > MAX_CACHED_SHARDS) {
+      const oldest = shardCache.keys().next().value;
+      if (oldest === undefined) break;
+      shardCache.delete(oldest);
+    }
+  }
+
+  async function fetchMissingShards(
+    missing: readonly string[],
+    parentSignal: AbortSignal
+  ): Promise<void> {
+    parentSignal.throwIfAborted();
+    // One batched read answers every missing shard list with one feed-object RPC for the whole
+    // refresh; every returned list is still verified against its signed hash before it is kept.
+    const lists = await source.lists(missing, parentSignal);
+    if (lists.length !== missing.length) {
+      throw new Error('batched shard read answered the wrong number of lists');
+    }
+    const verified = await Promise.allSettled(
+      missing.map(async (shardHash, index) => {
+        const bytes = lists[index];
+        if (bytes === undefined) throw new Error('batched shard read omitted a list');
+        cacheShard(shardHash, await parseRevocationList(shardHash, bytes));
+      })
+    );
+    for (const result of verified) {
+      if (result.status === 'rejected') throw result.reason;
+    }
+  }
 
   /**
    * Records `done` as failed: past its timeout, answered with an error or a head that does not
@@ -216,20 +331,48 @@ export function createRevocationFeed(
 
   /**
    * Takes `opened` as the copy unless its head does not count: over 30 s old, more than 5 s in the
-   * future, older than the held head, or signed in the same second as the held head over another
-   * list. `iat` has one-second resolution and two feed objects sign heads, so of two lists signed
+   * future, older than the held head, signed in the same second as the held head over another
+   * list, at a lower `rev` than the held head, or rev-less while the held head carries a `rev`.
+   * At equal `rev` over the same list only a head at least as fresh counts, so `headAt` never
+   * regresses. `iat` has one-second resolution and two feed objects sign heads, so of two lists signed
    * in one second neither is known to be the newer; the held one stays until a later head comes.
    */
   function adopt(opened: OpenedFeed, at: number): boolean {
     const signedAt = opened.head.issuedAt * 1000;
-    const counts =
-      at - signedAt <= FEED_MAX_FETCHED_HEAD_AGE_MS &&
-      signedAt - at <= FEED_MAX_FUTURE_MS &&
-      (copy === null ||
-        opened.head.issuedAt > copy.head.issuedAt ||
-        (opened.head.issuedAt === copy.head.issuedAt &&
-          opened.head.listHash === copy.head.listHash));
-    if (!counts) return false;
+    if (at - signedAt > FEED_MAX_FETCHED_HEAD_AGE_MS || signedAt - at > FEED_MAX_FUTURE_MS) {
+      return false;
+    }
+    if (copy !== null) {
+      const heldRev = copy.head.rev;
+      const candidateRev = opened.head.rev;
+      if (heldRev !== undefined) {
+        // A rev-less candidate never downgrades a rev-bearing head, however fresh its `iat`.
+        if (candidateRev === undefined) return false;
+        if (candidateRev < heldRev) return false;
+        if (candidateRev === heldRev) {
+          if (opened.head.listHash === copy.head.listHash) {
+            // Both heads carry shards over the same list at the same rev: a divergent shard
+            // array is not the same head, however fresh its `iat`.
+            if (
+              copy.head.shards !== undefined &&
+              opened.head.shards !== undefined &&
+              (copy.head.shards.length !== opened.head.shards.length ||
+                copy.head.shards.some((hash, index) => hash !== opened.head.shards?.[index]))
+            ) {
+              return false;
+            }
+            if (opened.head.issuedAt < copy.head.issuedAt) return false;
+          } else if (opened.head.issuedAt <= copy.head.issuedAt) {
+            return false;
+          }
+        }
+      } else if (
+        opened.head.issuedAt < copy.head.issuedAt ||
+        (opened.head.issuedAt === copy.head.issuedAt && opened.head.listHash !== copy.head.listHash)
+      ) {
+        return false;
+      }
+    }
     copy = { ...opened, fetchedAt: at, headAt: Math.min(signedAt, at) };
     return true;
   }
@@ -241,6 +384,7 @@ export function createRevocationFeed(
       deadlineAt: at + FEED_FETCH_TIMEOUT_MS,
     };
     attempt = started;
+    const heartbeatDeadlineAt = at + FEED_FETCH_TIMEOUT_MS * 2;
     startOwned(scope, started, FEED_FETCH_TIMEOUT_MS * 2, async answered => {
       try {
         const heldBefore = copy;
@@ -252,11 +396,78 @@ export function createRevocationFeed(
           kid => feedKey(kid, Date.now())
         );
         const inlineList = typeof headAnswer === 'string' ? undefined : headAnswer.list;
+        // Keep the attempt open up to the heartbeat deadline across post-head stages (shard fetch,
+        // inline-list verification, and fallback transition) so readLoop does not prematurely fail
+        // an attempt right when a shard stage times out before whole-list fallback begins.
+        started.deadlineAt = heartbeatDeadlineAt;
         const held = copy;
         let list: RevocationList | null = null;
-        if (held !== null && held.head.listHash === head.listHash) {
+        let shards: readonly RevocationList[] | undefined;
+        if (head.shards !== undefined) {
+          // The head names the list per shard: fetch only the shards whose hash changed against
+          // the held copy at the same index, each distinct hash once (empty shards share one),
+          // verify every fetched shard against its signed hash, and union all sixteen. Any fetch
+          // or hash mismatch falls through to the dual-served whole-list stage below (bounded by
+          // the remaining attempt heartbeat); if that also fails, the held copy stays fail-closed.
+          const heldHashes = held?.head.shards;
+          const heldShards = held?.shards;
+          if (held !== null && held.head.listHash === head.listHash) {
+            // The held list already hash-verified under this same `listHash`: keep it even when
+            // it arrived via the whole-list path (bootstrap, or a pre-shard head) and holds no
+            // parsed shards. Only shards matching the head shard-for-shard carry forward, so
+            // the next changed head can reuse them; a divergent array is dropped, not fetched.
+            list = held.list;
+            if (
+              heldHashes !== undefined &&
+              heldShards !== undefined &&
+              heldHashes.every((hash, index) => hash === head.shards?.[index])
+            ) {
+              shards = heldShards;
+            }
+          } else {
+            // One deadline for the whole shard stage, capped to the attempt heartbeat deadline,
+            // with all changed shards fetched in one batched read.
+            const remainingForShardsMs =
+              heartbeatDeadlineAt - Date.now() - FEED_WHOLE_LIST_FALLBACK_RESERVE_MS;
+            if (remainingForShardsMs > 0) {
+              const shardStageTimeoutMs = Math.min(FEED_FETCH_TIMEOUT_MS, remainingForShardsMs);
+              // Seed the cross-attempt cache from every held shard by hash (not only same-index):
+              // hash equality already guarantees identical content.
+              if (heldHashes !== undefined && heldShards !== undefined) {
+                for (let index = 0; index < heldHashes.length; index += 1) {
+                  const hash = heldHashes[index];
+                  const parsed = heldShards[index];
+                  if (hash !== undefined && parsed !== undefined) cacheShard(hash, parsed);
+                }
+              }
+              const headShards = head.shards;
+              const distinct = [...new Set(headShards)];
+              try {
+                shards = await withTimeoutSignal(shardStageTimeoutMs, async signal => {
+                  const missing = distinct.filter(shardHash => !shardCache.has(shardHash));
+                  if (missing.length > 0) {
+                    await fetchMissingShards(missing, signal);
+                  }
+                  return headShards.map(shardHash => {
+                    const parsed = shardCache.get(shardHash);
+                    if (parsed === undefined) throw new Error('signed head names a missing shard');
+                    return parsed;
+                  });
+                });
+                list = unionLists(shards);
+              } catch {
+                // Fall through to the dual-served whole-list stage below (hash-verified against
+                // head.listHash); if that also fails, the outer catch keeps the held copy fail-closed.
+                shards = undefined;
+                list = null;
+              }
+            }
+          }
+        } else if (held !== null && held.head.listHash === head.listHash) {
           list = held.list;
-        } else if (
+        }
+        if (
+          list === null &&
           inlineList !== undefined &&
           inlineList.byteLength <= FEED_INLINE_LIST_MAX_BYTES
         ) {
@@ -270,17 +481,21 @@ export function createRevocationFeed(
           }
         }
         if (list === null) {
-          // Both feed Worker endpoints independently fail over past a 1 s primary read; give the
-          // list stage its own 2.5 s window once head succeeds so the waiting caller does not 503.
-          started.deadlineAt = Date.now() + FEED_FETCH_TIMEOUT_MS;
+          // The feed Worker's head stage hedges after 0.3 s and keeps a healthy primary eligible
+          // through the combined 1.7 s window with 1.4 s per object, and its list stage fails over
+          // past a 1 s primary read; give the list stage up to 2.5 s once head
+          // succeeds, capped to the attempt heartbeat deadline so
+          // a whole-list fallback after a slow shard stage never outlives the heartbeat.
+          const remainingMs = heartbeatDeadlineAt - Date.now();
+          if (remainingMs <= 0) throw new Error('revocation refresh heartbeat exhausted');
+          const stageTimeoutMs = Math.min(FEED_FETCH_TIMEOUT_MS, remainingMs);
+          started.deadlineAt = Date.now() + stageTimeoutMs;
           list = await parseRevocationList(
             head.listHash,
-            await withTimeoutSignal(FEED_FETCH_TIMEOUT_MS, signal =>
-              source.list(head.listHash, signal)
-            )
+            await withTimeoutSignal(stageTimeoutMs, signal => source.list(head.listHash, signal))
           );
         }
-        if (!adopt({ head, list }, Date.now())) {
+        if (!adopt({ head, list, ...(shards === undefined ? {} : { shards }) }, Date.now())) {
           fail(started, Date.now());
         } else {
           if (attempt?.id === started.id) attempt = null;

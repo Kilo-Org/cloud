@@ -268,6 +268,10 @@ describe('internal-read-proxy HTTP handler', () => {
         revocation: {
           head: async () => (await signFeed()).head,
           list: async () => new Uint8Array((await signFeed()).listBytes),
+          lists: async hashes => {
+            const feed = await signFeed();
+            return hashes.map(() => new Uint8Array(feed.listBytes));
+          },
         },
         scopeRegistry: () => null,
       },
@@ -1555,7 +1559,7 @@ describe('internal-read-proxy HTTP handler', () => {
         { ...env, UTS_FEED: fakeFeed },
         {
           environment: 'production',
-          stsIssuer: 'https://sts.kiloapps.io',
+          stsIssuer: 'https://sts.kilo-sts.dev',
           webOrigin: 'https://app.kilo.ai',
           doJurisdiction: 'eu',
         }
@@ -1565,7 +1569,7 @@ describe('internal-read-proxy HTTP handler', () => {
         btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
       const now = Math.floor(Date.now() / 1000);
       const token = `${b64u({ alg: 'EdDSA', typ: 'at+jwt', kid: 'sts-test-kid' })}.${b64u({
-        iss: 'https://sts.kiloapps.io',
+        iss: 'https://sts.kilo-sts.dev',
         sub: 'workload:web',
         aud: INTERNAL_READ_PROXY_AUDIENCE,
         scope: STS_INTERNAL_READ_PROXY_TOKENS_MANAGE.scope,
@@ -1580,7 +1584,7 @@ describe('internal-read-proxy HTTP handler', () => {
         { waitUntil: p => ctx.waitUntil(p) }
       );
       await waitOnExecutionContext(ctx);
-      expect(requestedUrls).toEqual(['https://sts.kiloapps.io/.well-known/jwks.json']);
+      expect(requestedUrls).toEqual(['https://sts.kilo-sts.dev/.well-known/jwks.json']);
     } finally {
       fetchSpy.mockRestore();
     }
@@ -1923,5 +1927,18 @@ describe('internal-read-proxy HTTP handler', () => {
         state.storage.kv.get(`feed_verified:${keepTok.summary.tokenId}`)
       )
     ).toBeUndefined();
+  });
+});
+
+describe('STS issuer configuration', () => {
+  it('accepts the production STS issuer alone', () => {
+    const config = readConfig({
+      ...env,
+      ENVIRONMENT: 'production',
+      DO_JURISDICTION: 'eu',
+      WEB_ORIGIN: 'https://app.kilo.ai',
+      STS_ISSUER: 'https://sts.kilo-sts.dev',
+    });
+    expect(config.stsIssuer).toBe('https://sts.kilo-sts.dev');
   });
 });

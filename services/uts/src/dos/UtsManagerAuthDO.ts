@@ -1,3 +1,12 @@
+import {
+  MANAGER_LOGIN_ALGORITHM,
+  MANAGER_LOGIN_JWT_LIFETIME_SECONDS,
+  ManagerPrivateJwkSchema,
+  ManagerPublicJwkSchema,
+  toManagerJwk,
+  type ManagerJwk,
+  type ManagerJwks,
+} from '@kilocode/sts-contracts';
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, SignJWT } from 'jose';
@@ -5,16 +14,15 @@ import { z } from 'zod';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import { managerLoginClaims, type ManagerLoginClaims } from '../manager/config';
 import { KeyLock } from './key-lock';
+import {
+  managerAuthRpcIdentity,
+  UTS_MANAGER_AUTH_DO_CLASS,
+  verifyDoRpcAuth,
+  type DoRpcAuthResult,
+} from './rpc-auth';
 import { managerAuthObjectId } from './stubs';
 
-const PublicJwkSchema = z.object({
-  kty: z.literal('EC'),
-  crv: z.literal('P-256'),
-  x: z.string().min(1),
-  y: z.string().min(1),
-});
-
-const PrivateJwkSchema = PublicJwkSchema.extend({ d: z.string().min(1) });
+export type { ManagerJwk, ManagerJwks } from '@kilocode/sts-contracts';
 
 /**
  * The stored key. It lives in the object's KV storage, not in SQL rows: a Workers trace records
@@ -22,38 +30,23 @@ const PrivateJwkSchema = PublicJwkSchema.extend({ d: z.string().min(1) });
  */
 const StoredLoginKeySchema = z.strictObject({
   kid: z.string().min(1),
-  privateJwk: PrivateJwkSchema,
-  publicJwk: PublicJwkSchema,
+  privateJwk: ManagerPrivateJwkSchema,
+  publicJwk: ManagerPublicJwkSchema,
 });
 type StoredLoginKey = z.infer<typeof StoredLoginKeySchema>;
 
 const LOGIN_KEY_NAME = 'manager-login-key';
 
-/** ES256: Infisical JWT Auth documents RSA and ECDSA keys. */
-const ALGORITHM = 'ES256';
-
-/** Infisical checks the JWT once, at login; a short life limits a leaked login JWT. */
-const LOGIN_JWT_LIFETIME = '2m';
-
-export type ManagerJwk = {
-  kty: 'EC';
-  crv: 'P-256';
-  x: string;
-  y: string;
-  kid: string;
-  alg: 'ES256';
-  use: 'sig';
-};
-
-/** Empty until the first login JWT is signed, which creates the key. */
-export type ManagerJwks = { keys: ManagerJwk[] };
-
 export type ManagerJwksResult =
   | { status: 'ok'; jwks: ManagerJwks }
+  | { status: 'refused'; reason: 'unauthorized' }
+  | { status: 'unavailable' }
   | { status: 'misconfigured'; reason: string };
 
 export type ManagerLoginJwtResult =
   | { status: 'signed'; jwt: string }
+  | { status: 'refused'; reason: 'unauthorized' }
+  | { status: 'unavailable' }
   | { status: 'misconfigured'; reason: string };
 
 type Signing = { key: CryptoKey; jwk: ManagerJwk };
@@ -120,7 +113,35 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
     });
   }
 
-  async jwks(): Promise<ManagerJwksResult> {
+  /**
+   * The caller-auth gate of every RPC method, before any key creation (src/dos/rpc-auth.ts): a
+   * refused object stays `misconfigured` as before; any other phase verifies the token against
+   * this object's one pinned identity.
+   */
+  async #checkAuth(
+    method: string,
+    auth?: string
+  ): Promise<DoRpcAuthResult | { mode: 'misconfigured'; reason: string }> {
+    const phase = this.#phase;
+    if (phase.status === 'refused') return { mode: 'misconfigured', reason: phase.reason };
+    return await verifyDoRpcAuth(
+      this.env,
+      this.#config,
+      this.ctx,
+      {
+        class: UTS_MANAGER_AUTH_DO_CLASS,
+        method,
+        object: managerAuthRpcIdentity(this.#config),
+      },
+      auth
+    );
+  }
+
+  async jwks(auth?: string): Promise<ManagerJwksResult> {
+    const gate = await this.#checkAuth('jwks', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
+    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
     // An overlapping first login must finish persisting its key before this read answers.
     return this.#keyCreation.busy
       ? await this.#keyCreation.run(async () => this.#jwks())
@@ -135,17 +156,25 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
   }
 
   /** A login JWT with the exact issuer, subject and audience this environment's identity trusts. */
-  async signLoginJwt(): Promise<ManagerLoginJwtResult> {
+  async signLoginJwt(auth?: string): Promise<ManagerLoginJwtResult> {
+    const gate = await this.#checkAuth('signLoginJwt', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
+    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const signing = await this.#signing();
     if (signing.status === 'refused') return { status: 'misconfigured', reason: signing.reason };
     const jwt = await new SignJWT({})
-      .setProtectedHeader({ alg: ALGORITHM, kid: signing.signing.jwk.kid, typ: 'JWT' })
+      .setProtectedHeader({
+        alg: MANAGER_LOGIN_ALGORITHM,
+        kid: signing.signing.jwk.kid,
+        typ: 'JWT',
+      })
       .setIssuer(this.#login.issuer)
       .setSubject(this.#login.subject)
       .setAudience(this.#login.audience)
       .setJti(crypto.randomUUID())
       .setIssuedAt()
-      .setExpirationTime(LOGIN_JWT_LIFETIME)
+      .setExpirationTime(`${MANAGER_LOGIN_JWT_LIFETIME_SECONDS}s`)
       .sign(signing.signing.key);
     return { status: 'signed', jwt };
   }
@@ -173,18 +202,17 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
 async function createKey(): Promise<StoredLoginKey> {
   // Generated extractable only so the private JWK can be stored in this object's own storage; the
   // key used for signing is imported again as non-extractable.
-  const pair = await generateKeyPair(ALGORITHM, { extractable: true });
-  const publicJwk = PublicJwkSchema.parse(await exportJWK(pair.publicKey));
+  const pair = await generateKeyPair(MANAGER_LOGIN_ALGORITHM, { extractable: true });
+  const publicJwk = ManagerPublicJwkSchema.parse(await exportJWK(pair.publicKey));
   return {
     kid: await calculateJwkThumbprint(publicJwk),
-    privateJwk: PrivateJwkSchema.parse(await exportJWK(pair.privateKey)),
+    privateJwk: ManagerPrivateJwkSchema.parse(await exportJWK(pair.privateKey)),
     publicJwk,
   };
 }
 
 async function adopt(stored: StoredLoginKey): Promise<Signing> {
-  const key = await importJWK(stored.privateJwk, ALGORITHM, { extractable: false });
+  const key = await importJWK(stored.privateJwk, MANAGER_LOGIN_ALGORITHM, { extractable: false });
   if (!(key instanceof CryptoKey)) throw new Error('login key did not import as a CryptoKey');
-  const { kty, crv, x, y } = stored.publicJwk;
-  return { key, jwk: { kty, crv, x, y, kid: stored.kid, alg: ALGORITHM, use: 'sig' } };
+  return { key, jwk: toManagerJwk(stored.publicJwk, stored.kid) };
 }

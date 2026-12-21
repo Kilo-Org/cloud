@@ -25,11 +25,17 @@ function message(
 }
 
 describe('projectSettledMessageFailure', () => {
-  it('records a catalog network failure in the run report and callback', () => {
+  it.each([
+    ['network', 'network error'],
+    ['schema', 'unreadable response'],
+    ['HTTP 500', 'HTTP 500'],
+    ['HTTP 404', 'HTTP 404'],
+    ['http', 'HTTP error'],
+  ])('preserves the catalog cause %s in the run report and callback', (detail, cause) => {
+    const expected = `The Kilo model catalog could not be loaded (${cause})`;
     const classified = classifyAssistantFailure({
       type: 'provider.no-route',
-      message:
-        'Failed to load the Kilo model catalog (network). Check your connection and credentials.',
+      message: `Failed to load the Kilo model catalog (${detail}). Check your connection and credentials.`,
     });
     const settled = message({ state: 'failed', acceptedAt: 1, reason: classified.safeMessage });
     const facts = { assistantReason: classified.reason };
@@ -45,13 +51,32 @@ describe('projectSettledMessageFailure', () => {
       failureCode: 'assistant_error',
       failureReason: 'model_catalog_unavailable',
       failureResponsibility: 'platform',
-      diagnostic: { errorMessageRedacted: 'The Kilo model catalog could not be loaded' },
+      diagnostic: { errorMessageRedacted: expected },
     });
     expect(projectSettledMessageFailure(settled, facts)).toMatchObject({
       code: 'assistant_error',
       assistantReason: 'model_catalog_unavailable',
-      message: 'The Kilo model catalog could not be loaded',
+      message: expected,
     });
+  });
+
+  it('discards unexpected text attached to a stored catalog reason', () => {
+    const settled = message({
+      state: 'failed',
+      acceptedAt: 1,
+      reason: 'The Kilo model catalog could not be loaded (network error) extra detail',
+    });
+    const facts = { assistantReason: 'model_catalog_unavailable' as const };
+    expect(projectSettledMessageFailure(settled, facts)?.message).toBe(
+      assistantFailureMessage(facts.assistantReason)
+    );
+    expect(
+      buildControlPlaneMessageReport({
+        cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+        message: settled,
+        facts,
+      })?.run.diagnostic?.errorMessageRedacted
+    ).toBe(assistantFailureMessage(facts.assistantReason));
   });
 
   it('projects a confirmed account quota through the terminal callback', () => {
@@ -69,6 +94,42 @@ describe('projectSettledMessageFailure', () => {
       assistantReason: 'account_quota_exceeded',
     });
   });
+
+  it.each([
+    {
+      reason: 'compute_admission_unavailable',
+      diagnostic: 'Sandbox compute admission could not be verified',
+      copy: 'Sandbox compute eligibility could not be verified. Try again shortly.',
+    },
+    {
+      reason: 'billing_unavailable',
+      diagnostic: 'Sandbox billing or capacity verification is unavailable. Try again shortly.',
+      copy: 'Sandbox billing or capacity verification is unavailable. Try again shortly.',
+    },
+  ])(
+    'preserves the $reason admission outage in reports and terminal callbacks',
+    ({ reason, diagnostic, copy }) => {
+      const settled = message({ state: 'failed', reason });
+      const report = buildControlPlaneMessageReport({
+        cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+        message: settled,
+      });
+
+      expect(report?.run).toMatchObject({
+        status: 'failed',
+        failureStage: 'pre_dispatch',
+        failureCode: 'admission_billing_unavailable',
+        failureResponsibility: 'platform',
+        failureReason: 'admission_billing_unavailable',
+        diagnostic: { errorMessageRedacted: diagnostic },
+      });
+      expect(projectSettledMessageFailure(settled, {})).toEqual({
+        stage: 'pre_dispatch',
+        code: 'admission_billing_unavailable',
+        message: copy,
+      });
+    }
+  );
 
   it.each(['completion_unconfirmed', 'no_outcome'])(
     'keeps %s classified in reports and terminal callbacks',
@@ -220,6 +281,159 @@ describe('projectSettledMessageFailure', () => {
       failureReason: 'workspace_unknown',
       diagnostic: { errorMessageRedacted: 'Reading the repository commit timed out' },
     });
+  });
+
+  it('attributes an organization IP allow-list grant denial to user source control', () => {
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: message({ state: 'failed', reason: 'github_ip_allow_list' }),
+    });
+
+    expect(report?.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'pre_dispatch',
+      failureCode: 'workspace_setup_failed',
+      failureResponsibility: 'user',
+      failureReason: 'source_control_configuration',
+      diagnostic: { errorMessageRedacted: 'Workspace setup failed' },
+    });
+    // The route records the denial as a reason without a subtype, so the report
+    // subtype and the message facts stay as they are.
+    expect(report?.run.workspaceFailureSubtype).toBeUndefined();
+  });
+
+  it('keeps an unconfirmed GitHub credential rejection unknown in the report', () => {
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: message({ state: 'failed', reason: 'github_installation_token_rejected' }),
+    });
+
+    expect(report?.run).toMatchObject({
+      failureStage: 'pre_dispatch',
+      failureCode: 'workspace_setup_failed',
+      failureResponsibility: 'unknown',
+      failureReason: 'workspace_unknown',
+    });
+  });
+
+  it('attributes a GitHub repository-access denial to the user and stores its sentence', () => {
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: message({ state: 'failed', reason: 'github_repository_access_denied' }),
+    });
+
+    expect(report?.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'pre_dispatch',
+      failureCode: 'workspace_setup_failed',
+      failureResponsibility: 'user',
+      failureReason: 'source_control_authentication',
+      diagnostic: {
+        errorMessageRedacted:
+          'The Kilo GitHub App cannot access this repository. Check the GitHub connection in Kilo, and check that the app can access this repository on GitHub. Then try again.',
+      },
+    });
+    // The route records the denial as a reason without a subtype, so the public
+    // subtype and the message facts stay as they are.
+    expect(report?.run.workspaceFailureSubtype).toBeUndefined();
+  });
+
+  it('attributes a GitHub connection mismatch denial to the user and stores its sentence', () => {
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: message({ state: 'failed', reason: 'github_integration_mismatch' }),
+    });
+
+    expect(report?.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'pre_dispatch',
+      failureCode: 'workspace_setup_failed',
+      failureResponsibility: 'user',
+      failureReason: 'source_control_authentication',
+      diagnostic: {
+        errorMessageRedacted:
+          'This session can no longer use its original GitHub connection. Check that the Kilo GitHub App can access this repository on GitHub, or start a new session if you reconnected GitHub.',
+      },
+    });
+    expect(report?.run.workspaceFailureSubtype).toBeUndefined();
+  });
+
+  it('keeps the wrapper IP allow-list subtype path attributed to the user', () => {
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: message({ state: 'failed', reason: 'workspace_setup_failed' }),
+      facts: { workspaceSubtype: 'git_ip_allow_list_blocked' },
+    });
+
+    expect(report?.run).toMatchObject({
+      failureStage: 'pre_dispatch',
+      failureCode: 'workspace_setup_failed',
+      workspaceFailureSubtype: 'git_ip_allow_list_blocked',
+      failureResponsibility: 'user',
+      failureReason: 'source_control_configuration',
+      diagnostic: { errorMessageRedacted: expect.stringContaining('IP allow list') },
+    });
+  });
+
+  it('keeps the legacy report and callback classification for a BYOC AWS account quota before activation', () => {
+    const settled = message({
+      state: 'failed',
+      acceptedAt: 1,
+      reason: 'byoc_aws_quota_exceeded',
+    });
+
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: settled,
+    });
+
+    expect(report?.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'pre_dispatch',
+      failureCode: 'container_limit_reached',
+      failureResponsibility: 'user',
+      failureReason: 'container_limit_reached',
+      diagnostic: {
+        errorMessageRedacted:
+          'Concurrent container limit reached. Stop an existing container before starting another.',
+      },
+    });
+    expect(projectSettledMessageFailure(settled, {})).toMatchObject({
+      stage: 'pre_dispatch',
+      code: 'container_limit_reached',
+    });
+  });
+
+  it('reports and projects an enabled BYOC AWS account quota with compute-account guidance', () => {
+    const settled = message({
+      state: 'failed',
+      acceptedAt: 1,
+      reason: 'byoc_aws_quota_exceeded',
+    });
+
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: settled,
+      computeAccountLimitCode: true,
+    });
+
+    expect(report?.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'pre_dispatch',
+      failureCode: 'compute_account_limit_reached',
+      failureResponsibility: 'user',
+      failureReason: 'compute_account_limit_reached',
+      diagnostic: { errorMessageRedacted: 'Compute account limit reached' },
+    });
+
+    const failure = projectSettledMessageFailure(settled, {}, { computeAccountLimitCode: true });
+    expect(failure).toMatchObject({
+      stage: 'pre_dispatch',
+      code: 'compute_account_limit_reached',
+      message:
+        'The compute account reached its quota limit. Free unused resources or request a quota increase in the compute account, then try again.',
+    });
+    expect(failure?.message).not.toContain('container');
   });
 
   it('returns undefined for a non-terminal message', () => {

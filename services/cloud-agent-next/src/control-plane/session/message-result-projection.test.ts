@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import {
+  CLOUD_AGENT_FAILURE_CODES,
+  CloudAgentSafeFailureSchema,
+} from '@kilocode/worker-utils/cloud-agent-failure';
 import { isTerminalFailureRetryable } from '../../session/terminal-error-projector.js';
 import type { PreparationAttempt } from '../../shared/protocol.js';
 import { projectMessageResult } from './message-result-projection.js';
@@ -109,6 +114,37 @@ describe('projectMessageResult', () => {
       message: 'Reading the repository commit timed out',
       retryable: true,
     });
+  });
+
+  it('keeps the pre-upgrade polling code with the compute account message', () => {
+    const message: SessionMessage = {
+      ...completedMessage,
+      state: 'failed',
+      acceptedAt: null,
+      reason: 'byoc_aws_quota_exceeded',
+    };
+
+    const result = projectMessageResult({
+      ...resultInput,
+      message,
+      computeAccountLimitCode: true,
+    });
+
+    expect(result.failure).toMatchObject({
+      stage: 'pre_dispatch',
+      code: 'container_limit_reached',
+      message:
+        'The compute account reached its quota limit. Free unused resources or request a quota increase in the compute account, then try again.',
+      retryable: false,
+    });
+
+    const frozenLegacyOutputSchema = CloudAgentSafeFailureSchema.safeExtend({
+      code: z
+        .enum(CLOUD_AGENT_FAILURE_CODES)
+        .refine(code => code !== 'compute_account_limit_reached'),
+      retryable: z.boolean(),
+    });
+    expect(frozenLegacyOutputSchema.safeParse(result.failure).success).toBe(true);
   });
 
   it('summarizes the last failed setup step without its command or output', () => {

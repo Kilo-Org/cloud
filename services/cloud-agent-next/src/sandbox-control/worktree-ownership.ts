@@ -15,6 +15,7 @@ import { getSandboxProvider, type SessionMetadata } from '../persistence/session
 import { getSandboxSessionStub } from '../sandbox-session/session-stub';
 import { isControlSession } from '../session-identity';
 import type { Env } from '../types';
+import { sessionIngest } from '../session-ingest-auth';
 import { logControlDiagnostic } from './diagnostics';
 
 export const sessionRuntimeLocatorSchema = z
@@ -144,7 +145,7 @@ export async function reconcileSandboxReferences(
   });
   try {
     const verdict = await withCallDeadline(
-      () => env.SESSION_INGEST.canDestroyCloudAgentWorktreeSandbox(params),
+      () => sessionIngest(env).canDestroyCloudAgentWorktreeSandbox(params),
       Math.min(limits.callTimeoutMs, remaining())
     );
     if (verdict === TIMED_OUT) {

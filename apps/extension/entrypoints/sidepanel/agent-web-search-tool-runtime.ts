@@ -1,4 +1,12 @@
-import { z } from 'zod';
+import type { z } from 'zod';
+import {
+  buildWebSearchProxyRequestBody,
+  formatWebSearchProxyResponse,
+  WEB_SEARCH_MAX_SEARCHES_PER_QUESTION,
+  WEB_SEARCH_PROXY_PATH,
+  webSearchProxyErrorSchema,
+  webSearchProxyResponseSchema,
+} from '@kilocode/app-shared/tool-detail';
 import type { FetchLike } from '@/src/shared/kilo-api-url';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 
@@ -15,23 +23,8 @@ export interface WebSearchContext {
 }
 
 const QUERY_REQUIRED_ERROR = 'Search query is required.';
-const MAX_RESULTS = 5;
-const MAX_SNIPPET_CHARS = 1200;
 /** Each search spends the account's allowance, so one turn gets a small budget. */
-export const MAX_SEARCHES_PER_TURN = 5;
-
-const exaResponseSchema = z.object({
-  results: z.array(
-    z.object({
-      publishedDate: z.string().optional(),
-      text: z.string().optional(),
-      title: z.string().nullish(),
-      url: z.string(),
-    })
-  ),
-});
-
-const errorBodySchema = z.object({ error: z.string() });
+export const MAX_SEARCHES_PER_TURN = WEB_SEARCH_MAX_SEARCHES_PER_QUESTION;
 
 type FetchOutcome =
   | { readonly ok: true; readonly response: Response }
@@ -43,12 +36,8 @@ const postSearch = async (query: string, context: WebSearchContext): Promise<Fet
     return { ok: false, reason: 'your Kilo session could not authorize the search' };
   }
   try {
-    const response = await context.fetch(`${context.apiBaseUrl}/api/exa/search`, {
-      body: JSON.stringify({
-        contents: { text: { maxCharacters: MAX_SNIPPET_CHARS } },
-        numResults: MAX_RESULTS,
-        query,
-      }),
+    const response = await context.fetch(`${context.apiBaseUrl}${WEB_SEARCH_PROXY_PATH}`, {
+      body: JSON.stringify(buildWebSearchProxyRequestBody(query)),
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
@@ -78,15 +67,6 @@ const readJson = async <Value>(
   }
 };
 
-const toResultEntry = (result: z.infer<typeof exaResponseSchema>['results'][number]) => ({
-  ...(result.publishedDate === undefined ? {} : { publishedDate: result.publishedDate }),
-  ...(result.title !== undefined && result.title !== null && result.title !== ''
-    ? { title: result.title }
-    : {}),
-  ...(result.text === undefined ? {} : { text: result.text.slice(0, MAX_SNIPPET_CHARS) }),
-  url: result.url,
-});
-
 /**
  * Search the web through the Kilo Exa proxy (`/api/exa/search`). The backend
  * owns auth, the monthly free allowance, and per-request billing; the
@@ -113,7 +93,7 @@ export const executeWebSearchToolCall = async (
 
   if (!response.ok) {
     // The proxy explains allowance and balance failures in its error body; pass that through so the model can tell the user why.
-    const errorBody = await readJson(response, errorBodySchema);
+    const errorBody = await readJson(response, webSearchProxyErrorSchema);
     const detail = errorBody === undefined ? '' : ` ${errorBody.error}`;
     return {
       error: `Web search failed with status ${String(response.status)}.${detail}`,
@@ -121,20 +101,15 @@ export const executeWebSearchToolCall = async (
     };
   }
 
-  const parsed = await readJson(response, exaResponseSchema);
+  const parsed = await readJson(response, webSearchProxyResponseSchema);
 
   if (parsed === undefined) {
     return { error: 'Web search returned an invalid response.', ok: false };
   }
 
-  const results = parsed.results.slice(0, MAX_RESULTS).map(result => toResultEntry(result));
-
   return {
     ok: true,
-    value:
-      results.length === 0
-        ? { message: 'No results found. Try a different query.', results: [] }
-        : { results },
+    value: formatWebSearchProxyResponse(parsed.results),
   };
 };
 

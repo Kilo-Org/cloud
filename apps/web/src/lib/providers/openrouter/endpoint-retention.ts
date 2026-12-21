@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   assertMinimumCount,
   type MetadataSource,
@@ -21,7 +20,8 @@ function routeKey(value: string) {
   return value.trim().toLowerCase();
 }
 
-export type ZdrRoutes = Map<string, Map<string, 'zdr' | 'safety'>>;
+type ModelZdrRoutes = Map<string, 'zdr' | 'safety'>;
+export type ZdrRoutes = Map<string, ModelZdrRoutes>;
 
 export const openRouterZdrSource: MetadataSource<ZdrRoutes> = {
   url: 'https://openrouter.ai/api/v1/endpoints/zdr',
@@ -44,32 +44,65 @@ export const openRouterZdrSource: MetadataSource<ZdrRoutes> = {
   },
 };
 
-/** The provider card samples one route, sometimes a private ZDR route. Check every public tag
- * for this exact model and provider before overriding a more restrictive provider default. */
-export function openRouterRetention(
-  model: OpenRouterModel,
+function getEligibleRoutes(
+  tags: readonly string[],
+  cards: readonly OpenRouterModel[],
+  zdr: ModelZdrRoutes | undefined
+) {
+  // A card may sample only the training route. Require a distinct live non-training sibling
+  // before excluding it. Absence from the ZDR inventory alone says nothing about training.
+  const training = new Set<string>();
+  const nonTraining = new Set<string>();
+  for (const { endpoint } of cards) {
+    if (!endpoint?.provider_slug || endpoint.is_free) continue;
+    const tag = routeKey(endpoint.provider_slug);
+    if (!tags.includes(tag)) continue;
+    if (endpoint.data_policy?.training === true) training.add(tag);
+    if (endpoint.data_policy?.training === false) nonTraining.add(tag);
+  }
+  const remaining = tags.filter(tag => !training.has(tag));
+  const restricted =
+    training.size > 0 && remaining.some(tag => nonTraining.has(tag) || zdr?.has(tag));
+  if (!restricted) return { restricted, tags, cards };
+
+  return {
+    restricted,
+    tags: remaining,
+    cards: cards.filter(
+      ({ endpoint }) => !endpoint?.provider_slug || !training.has(routeKey(endpoint.provider_slug))
+    ),
+  };
+}
+
+/** Resolve the routing restriction and retention together for one provider and model variant. */
+export function openRouterModelPolicy(
+  id: string,
+  cards: readonly OpenRouterModel[],
   provider: OpenRouterProvider,
   models: GatewayModelMap,
   zdrRoutes: ZdrRoutes | null
 ) {
-  const policy = model.endpoint?.data_policy;
-  if (policy?.retainsPrompts) return { retainsPrompts: true };
+  const endpoints = models[id]?.endpoints ?? [];
+  const slug = normalizeInferenceProviderId(provider.slug);
+  const tags = endpoints.flatMap(({ tag }) =>
+    tag && normalizeInferenceProviderId(tag) === slug ? [routeKey(tag)] : []
+  );
+  const zdr = zdrRoutes?.get(routeKey(id));
+  const eligible = getEligibleRoutes(tags, cards, zdr);
 
-  const id = getSnapshotModelVariantId(model);
-  const endpoints = models[id]?.endpoints;
-  let safety = policy?.safetyRetention === true;
-  let matched = false;
-  if (zdrRoutes && endpoints && endpoints.every(endpoint => endpoint.tag)) {
-    const routes = zdrRoutes.get(routeKey(id));
-    for (const { tag } of endpoints) {
-      if (!tag || normalizeInferenceProviderId(tag) !== normalizeInferenceProviderId(provider.slug))
-        continue;
-      matched = true;
-      const retention = routes?.get(routeKey(tag));
-      if (!retention) return { retainsPrompts: true };
-      safety ||= retention === 'safety';
-    }
-  }
-  if (!matched && provider.dataPolicy.retainsPrompts) return { retainsPrompts: true };
-  return { retainsPrompts: false, ...(safety && { safetyRetention: true }) };
+  // Denying training does not guarantee ZDR. Check every remaining route and card.
+  const complete =
+    zdrRoutes !== null && eligible.tags.length > 0 && endpoints.every(endpoint => endpoint.tag);
+  const routesRetain = complete
+    ? eligible.tags.some(tag => !zdr?.has(tag))
+    : eligible.restricted || provider.dataPolicy.retainsPrompts;
+  const retainsPrompts =
+    routesRetain || eligible.cards.some(card => card.endpoint?.data_policy?.retainsPrompts);
+  const safety =
+    eligible.cards.some(card => card.endpoint?.data_policy?.safetyRetention) ||
+    (complete && eligible.tags.some(tag => zdr?.get(tag) === 'safety'));
+  return {
+    restricted: eligible.restricted,
+    retention: { retainsPrompts, ...(!retainsPrompts && safety && { safetyRetention: true }) },
+  };
 }

@@ -2,6 +2,7 @@ import {
   INTERNAL_AUTH_OBSERVATION_EVENT,
   INTERNAL_CALLERS,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import { INTERNAL_AUTH_ANALYTICS_DATASET } from '@kilocode/sts-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 import { readO11yAnalyticsToken, type O11ySecretsEnv } from './secrets';
@@ -32,7 +33,7 @@ export type InternalAuthCounterEnv = O11ySecretsEnv & {
 };
 
 /** The shared dataset both writers use; the reader never names a second one. */
-const DATASET = 'kilo_internal_auth';
+const DATASET = INTERNAL_AUTH_ANALYTICS_DATASET;
 
 /** The only receivers this reader covers, so no other writer can reach Axiom through it. */
 const RECEIVERS = ['notifications', 'usage-ingest'] as const;

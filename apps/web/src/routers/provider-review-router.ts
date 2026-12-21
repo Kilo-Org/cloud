@@ -47,7 +47,10 @@ import {
   settleOperation,
   type OutboxEventInput,
 } from '@kilocode/db/operation-ledger';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { assertTermsAccepted } from './github-pr-review-router';
 import * as gitlabRead from '@/lib/provider-review/gitlab-read';
 import {
@@ -320,6 +323,7 @@ async function gitlabOwner(
   ctx: TRPCContext,
   input: { organizationId?: string }
 ): Promise<GitLabReviewOwner> {
+  assertSignedOrganizationScope(ctx, input.organizationId);
   if (input.organizationId) {
     await ensureOrganizationAccess(ctx, input.organizationId);
     return {

@@ -1,10 +1,11 @@
-import { NextResponse } from 'next/server';
+import type { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import type * as z from 'zod';
 import { OpenRouterProvidersResponseSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { getDirectByokProviderListings } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
+import { catalogJsonResponse } from '@kilocode/web-shared/lib/ai-gateway/handlers/catalog-cache-headers';
 
 type ProviderListEntry = z.infer<typeof OpenRouterProvidersResponseSchema>['data'][number];
 
@@ -24,22 +25,31 @@ export function withDirectByokProviders(
 }
 
 /** Parsed providers for one snapshot; `null` marks a snapshot that failed validation. */
-const compiledProviders = new WeakMap<NormalizedOpenRouterResponse, ProviderListEntry[] | null>();
+const compiledProviders = new WeakMap<
+  NormalizedOpenRouterResponse,
+  { data: ProviderListEntry[] } | null
+>();
 
 /**
  * Validates one snapshot and merges the direct BYOK listings. The snapshot cache
  * hands out the same object until it refreshes, so both the parse and the report
  * of a validation failure happen once per snapshot instead of once per request.
+ * Reusing the `{ data }` wrapper keeps the body reference stable for the shared
+ * serialized response cache.
  */
-function compileProviders(snapshot: NormalizedOpenRouterResponse): ProviderListEntry[] | null {
+function compileProviders(
+  snapshot: NormalizedOpenRouterResponse
+): { data: ProviderListEntry[] } | null {
   const compiled = compiledProviders.get(snapshot);
   if (compiled !== undefined) return compiled;
 
-  let result: ProviderListEntry[] | null;
+  let result: { data: ProviderListEntry[] } | null;
   try {
-    result = withDirectByokProviders(
-      OpenRouterProvidersResponseSchema.shape.data.parse(snapshot.providers)
-    );
+    result = {
+      data: withDirectByokProviders(
+        OpenRouterProvidersResponseSchema.shape.data.parse(snapshot.providers)
+      ),
+    };
   } catch (error) {
     captureException(error, {
       tags: { endpoint: 'openrouter/providers' },
@@ -57,23 +67,28 @@ function compileProviders(snapshot: NormalizedOpenRouterResponse): ProviderListE
  * Test using:
  * curl -vvv 'http://localhost:3000/api/openrouter/providers'
  */
-export async function handleProvidersRequest(): Promise<NextResponse> {
+export async function handleProvidersRequest(request?: Request): Promise<NextResponse> {
   try {
     const snapshot = await getModelsByProviderSnapshot();
     if (snapshot === null) {
-      return NextResponse.json(
+      return catalogJsonResponse(
+        request,
         { error: 'Service Unavailable', message: 'Providers data not yet available' },
-        { status: 503 }
+        { cacheScope: 'perCaller', status: 503 }
       );
     }
-    const data = compileProviders(snapshot);
-    if (data === null) {
-      return NextResponse.json(
+    const responseBody = compileProviders(snapshot);
+    if (responseBody === null) {
+      return catalogJsonResponse(
+        request,
         { error: 'Internal Server Error', message: 'Failed to fetch providers' },
-        { status: 500 }
+        { cacheScope: 'perCaller', status: 500 }
       );
     }
-    return NextResponse.json({ data });
+    return catalogJsonResponse(request, responseBody, {
+      cacheScope: 'shared',
+      cacheRoute: 'openrouter/providers',
+    });
   } catch (error) {
     captureException(error, {
       tags: { endpoint: 'openrouter/providers' },
@@ -81,9 +96,10 @@ export async function handleProvidersRequest(): Promise<NextResponse> {
         action: 'fetching_providers',
       },
     });
-    return NextResponse.json(
+    return catalogJsonResponse(
+      request,
       { error: 'Internal Server Error', message: 'Failed to fetch providers' },
-      { status: 500 }
+      { cacheScope: 'perCaller', status: 500 }
     );
   }
 }

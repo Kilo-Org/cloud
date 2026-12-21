@@ -1,5 +1,4 @@
 import { createR2Client } from '@kilocode/worker-utils';
-import { ExecutionError } from './errors.js';
 import { logger } from '../logger.js';
 import type { Attachments } from '../router/schemas.js';
 import {
@@ -91,9 +90,7 @@ export function assertR2AttachmentDownloadConfigured<T extends R2AttachmentDownl
       hasEndpoint: Boolean(config.R2_ENDPOINT),
       hasBucket: Boolean(config.R2_ATTACHMENTS_BUCKET),
     });
-    throw ExecutionError.workspaceSetupFailed(
-      'Attachments were requested, but R2 attachment download is not configured'
-    );
+    throw new Error('Attachments were requested, but R2 attachment download is not configured');
   }
 }
 

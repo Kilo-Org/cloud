@@ -22,8 +22,6 @@ import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bear
 import { getUserFromRuntimeUtsBearer } from '@kilocode/web-shared/lib/user/server';
 import { CATALOG_CACHE_HEADERS } from './catalog-cache-headers';
 import { authorizeBotCatalog } from './bot-catalog-auth';
-import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
-import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 
 const AudienceSchema = z.enum(ORGANIZATION_MODEL_AUDIENCES).optional();
@@ -155,9 +153,7 @@ async function handleCiBotCatalog(
       { ...result, data: await addAutoRoutingModels(result.data) },
       { headers }
     );
-  } catch (error) {
-    if (error instanceof OrganizationFeaturesUnavailableError)
-      return temporarilyUnavailableResponse();
+  } catch {
     return NextResponse.json({ error: 'CI bot catalog unavailable' }, { status: 503, headers });
   }
 }
@@ -184,24 +180,18 @@ async function handleRuntimeCatalog(
       { status: 403, headers }
     );
   }
-  try {
-    const result = await loadAvailableModelsForOrganization({
-      userId: auth.user.id,
-      organizationId,
-      audience: 'member',
-      allowNonMember: false,
-      headersList: request.headers,
-      fromDb: readDb,
-    });
-    return NextResponse.json(
-      { ...result, data: await addAutoRoutingModels(result.data) },
-      { headers }
-    );
-  } catch (error) {
-    if (error instanceof OrganizationFeaturesUnavailableError)
-      return temporarilyUnavailableResponse();
-    throw error;
-  }
+  const result = await loadAvailableModelsForOrganization({
+    userId: auth.user.id,
+    organizationId,
+    audience: 'member',
+    allowNonMember: false,
+    headersList: request.headers,
+    fromDb: readDb,
+  });
+  return NextResponse.json(
+    { ...result, data: await addAutoRoutingModels(result.data) },
+    { headers }
+  );
 }
 
 export async function handleOrganizationModelsRequest(
@@ -249,9 +239,7 @@ export async function handleOrganizationModelsRequest(
         { ...result, data: await addAutoRoutingModels(result.data) },
         { headers: CATALOG_CACHE_HEADERS.perCaller }
       );
-    } catch (error) {
-      if (error instanceof OrganizationFeaturesUnavailableError)
-        return temporarilyUnavailableResponse();
+    } catch {
       return NextResponse.json(
         { error: 'Bot catalog unavailable' },
         {

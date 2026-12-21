@@ -56,16 +56,21 @@ if [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ -n "${GITHUB_EVENT_PATH:-}" ] && [
       && git cat-file -e "$before" 2>/dev/null; then
     base="$before"
   else
-    base=$(git rev-parse --verify HEAD~1 2>/dev/null || true)
+    base=""
   fi
 else
   event_base=""
+  pr_head=""
   if [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "$GITHUB_EVENT_PATH" ]; then
     event_base=$(jq -r '.pull_request.base.sha // .merge_group.base_sha // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)
+    pr_head=$(jq -r '.pull_request.head.sha // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)
   fi
-  if [ -n "$event_base" ] && git cat-file -e "${event_base}^{commit}" 2>/dev/null; then
+  if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && [ -n "$pr_head" ]; then
+    base=$(PR_BASE_SHA="$event_base" PR_HEAD_SHA="$pr_head" node scripts/ci/resolve-base-sha.mjs 2>/dev/null || true)
+  elif [ -n "$event_base" ] && git cat-file -e "${event_base}^{commit}" 2>/dev/null; then
     base="$event_base"
-  else
+  fi
+  if [ -z "$base" ]; then
     base=$(git merge-base origin/main HEAD 2>/dev/null || true)
   fi
 fi

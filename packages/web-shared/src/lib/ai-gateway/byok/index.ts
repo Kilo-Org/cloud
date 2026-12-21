@@ -6,7 +6,7 @@ import {
   isByokPrivateProviderId,
   type ByokPrivateProviderDefinition,
 } from '@kilocode/db/schema-types';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
 import type { BYOKApiKeyEnvelope } from '@kilocode/db/schema-types';
@@ -22,7 +22,6 @@ import {
   type GatewayUserByokProviderId,
   type UserByokProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
-import { isCodestralModel } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import {
   AI_SDK_PROVIDER_FOR_CHAT_API,
@@ -39,9 +38,13 @@ import {
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
-import { isKiloFundedModel } from '@kilocode/web-shared/lib/ai-gateway/kilo-funded-model';
+import { isFreeModelForRouting } from '@kilocode/web-shared/lib/ai-gateway/is-free-model-for-routing';
 import { markByokAvailable } from '@kilocode/web-shared/lib/ai-gateway/byok/available-model';
-import { hasEnabledUserByokForModel } from '@kilocode/web-shared/lib/ai-gateway/byok/availability';
+import {
+  createUserByokAvailabilityContext,
+  hasEnabledUserByokForModel,
+  type UserByokAvailabilityContext,
+} from '@kilocode/web-shared/lib/ai-gateway/byok/availability';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 
 // A BYOK key belongs to exactly one owner, either a user or an organization.
@@ -50,11 +53,12 @@ export type ByokSourceDb = typeof db | DrizzleTransaction;
 
 async function deriveModelInferenceUserByokProviders(
   modelId: string,
+  vercelModelId: string,
   vercelModelMetadata: GatewayModelMap
 ): Promise<UserByokProviderId[]> {
   const providers: UserByokProviderId[] = [
     ...new Set(
-      vercelModelMetadata[await mapModelIdToVercel(modelId)]?.endpoints
+      vercelModelMetadata[vercelModelId]?.endpoints
         .map(ep => getVercelUserByokProviderIdForEndpoint(ep.provider_name ?? ep.tag))
         .filter(providerId => providerId !== undefined) ?? []
     ),
@@ -62,22 +66,15 @@ async function deriveModelInferenceUserByokProviders(
   if (providers.length === 0) {
     return [];
   }
-  if (isCodestralModel(modelId)) {
-    providers.unshift('codestral');
-  }
   return providers;
 }
 
 /**
- * Free models stay on Kilo's own accounts: they are served through
- * Kilo-specific routes or paid for by Kilo, so a gateway key must not take
- * them over. A model Kilo funds (free, or the Kilo-funded auto-small fallback)
- * stays on Kilo's accounts the same way. A custom LLM can share an id with a
- * gateway catalog model, so callers that may see custom LLM ids exclude them
- * separately.
+ * Free models stay on Kilo's routes. Callers exclude custom LLMs separately
+ * because they can share an id with a gateway catalog model.
  */
 export async function isGatewayUserByokEligibleModel(modelId: string): Promise<boolean> {
-  return !(await isKiloFundedModel(modelId));
+  return !(await isFreeModelForRouting(modelId));
 }
 
 export async function getModelGatewayUserByokProviders(
@@ -96,6 +93,30 @@ export async function getModelGatewayUserByokProviders(
   );
 }
 
+async function getModelGatewayUserByokProvidersForPass(
+  modelId: string,
+  enabled: { vercelAiGateway: boolean; openRouter: boolean },
+  context: UserByokAvailabilityContext
+): Promise<GatewayUserByokProviderId[]> {
+  if (!(await isGatewayUserByokEligibleModel(modelId))) {
+    return [];
+  }
+  const providers: GatewayUserByokProviderId[] = [];
+  if (enabled.vercelAiGateway) {
+    const [vercelLanguageModelIds, vercelModelId] = await Promise.all([
+      context.getVercelLanguageModelIds(),
+      context.resolveVercelModelId(modelId),
+    ]);
+    if (vercelLanguageModelIds.has(vercelModelId)) {
+      providers.push('vercel-ai-gateway');
+    }
+  }
+  if (enabled.openRouter && (await isValidOpenRouterModelId(modelId))) {
+    providers.push('openrouter');
+  }
+  return providers;
+}
+
 async function getVercelModelMetadata(caller: string): Promise<GatewayModelMap | null> {
   const vercelModelMetadata = await getVercelModelsMetadataFromDatabase();
   if (Object.keys(vercelModelMetadata).length === 0) {
@@ -112,7 +133,11 @@ async function lookupInferenceUserByokProviders(
 ): Promise<UserByokProviderId[] | null> {
   const vercelModelMetadata = await getVercelModelMetadata(caller);
   return vercelModelMetadata
-    ? deriveModelInferenceUserByokProviders(modelId, vercelModelMetadata)
+    ? deriveModelInferenceUserByokProviders(
+        modelId,
+        await mapModelIdToVercel(modelId),
+        vercelModelMetadata
+      )
     : null;
 }
 
@@ -188,18 +213,11 @@ const StoredByokSettingsSchema = ByokApiKeySettingsSchema.omit({ private_provide
 
 export type StoredByokSettings = z.infer<typeof StoredByokSettingsSchema>;
 
-/** The owner scoping every read of that owner's keys shares; `enabledOnly` and `providerIds` narrow it. */
-function byokOwnerWhere(
-  owner: ByokOwner,
-  {
-    enabledOnly = false,
-    providerIds,
-  }: { enabledOnly?: boolean; providerIds?: UserByokProviderId[] } = {}
-) {
+/** The owner scoping every read of that owner's keys shares; `enabledOnly` narrows it. */
+function byokOwnerWhere(owner: ByokOwner, { enabledOnly = false }: { enabledOnly?: boolean } = {}) {
   return and(
     eq(ownerColumn(owner), owner.id),
-    enabledOnly ? eq(byok_api_keys.is_enabled, true) : undefined,
-    providerIds ? inArray(byok_api_keys.provider_id, providerIds) : undefined
+    enabledOnly ? eq(byok_api_keys.is_enabled, true) : undefined
   );
 }
 
@@ -342,7 +360,7 @@ export async function getEnabledByokProviders(
 }
 
 /**
- * Every key the owner stored, enabled or not, in the order `getByokCredentials` returns them. Reads
+ * Every key the owner stored, enabled or not, in `BYOK_KEY_ORDER`. Reads
  * no key material, so it suits previews that must not decrypt keys. A stored row whose provider id
  * is not a known `UserByokProviderId` is omitted.
  */
@@ -396,12 +414,16 @@ export async function getStoredByokKeys(
       const row = rows.find(candidate => candidate.provider_id === providerId);
       if (!row?.is_enabled) throw new Error(`No enabled BYOK key for ${providerId}`);
       try {
-        const read = await toByokResult(row, parseByokSettings(row.settings));
+        const read = await readByokRow(row);
         if (read.kind === 'unreadable') {
           reportByokDecryptFailure(row.id, read.cause);
           return BYOK_KEYS_UNREADABLE;
         }
-        return { kind: 'decrypted', credential: read.credential };
+        const priority = getByokKeyPriority(parseByokSettings(row.settings));
+        return {
+          kind: 'decrypted',
+          credential: { ...read.credential, ...(priority !== undefined && { priority }) },
+        };
       } catch (error) {
         reportByokDecryptFailure(row.id, error);
         throw error;
@@ -460,19 +482,42 @@ export async function addUserByokAvailability(
   getAllowedProviders: (modelId: string) => ReadonlySet<string> | undefined = () => undefined
 ): Promise<OpenRouterCatalogModel[]> {
   const enabledProviders = new Set(enabledProviderIds);
+  if (enabledProviders.size === 0) {
+    return models.map(model => ({ ...model, hasUserByokAvailable: false }));
+  }
   const enabled = [...enabledProviders];
-  const vercelModelMetadata = hasInferenceProviderKey(enabled)
-    ? await getVercelModelMetadata('addUserByokAvailability')
-    : null;
-  const gatewayKeyEnabled = hasGatewayKey(enabled);
+  const hasInferenceProviders = hasInferenceProviderKey(enabled);
+  const vercelAiGatewayEnabled = enabledProviders.has('vercel-ai-gateway');
+  const openRouterEnabled = enabledProviders.has('openrouter');
+  const gatewayKeyEnabled = vercelAiGatewayEnabled || openRouterEnabled;
+  let vercelModelMetadata: GatewayModelMap | null = null;
+  let preloadedVercelModelsMetadata: GatewayModelMap | null = null;
+  if (hasInferenceProviders) {
+    preloadedVercelModelsMetadata = await getVercelModelsMetadataFromDatabase();
+    if (Object.keys(preloadedVercelModelsMetadata).length === 0) {
+      console.error('[addUserByokAvailability] no Vercel model metadata');
+    } else {
+      vercelModelMetadata = preloadedVercelModelsMetadata;
+    }
+  }
+  const context = await createUserByokAvailabilityContext({
+    preloadVercelLanguageModelIds: vercelAiGatewayEnabled,
+    preloadVercelModelIdOverrides:
+      vercelAiGatewayEnabled || (hasInferenceProviders && vercelModelMetadata !== null),
+    vercelModelsMetadata: preloadedVercelModelsMetadata,
+  });
   const derived = { examined: 0, withoutInferenceProviders: 0 };
   const modelsWithAvailability = await Promise.all(
     models.map(async model => {
-      if (enabledProviders.size === 0 || (await isCustomLlm(model.id))) {
+      if (await isCustomLlm(model.id)) {
         return { ...model, hasUserByokAvailable: false };
       }
       const inferenceProviders = vercelModelMetadata
-        ? await deriveModelInferenceUserByokProviders(model.id, vercelModelMetadata)
+        ? await deriveModelInferenceUserByokProviders(
+            model.id,
+            await context.resolveVercelModelId(model.id),
+            vercelModelMetadata
+          )
         : [];
       if (vercelModelMetadata) {
         derived.examined += 1;
@@ -482,13 +527,20 @@ export async function addUserByokAvailability(
       }
       const modelProviders = [
         ...inferenceProviders,
-        ...(gatewayKeyEnabled ? await getModelGatewayUserByokProviders(model.id) : []),
+        ...(gatewayKeyEnabled
+          ? await getModelGatewayUserByokProvidersForPass(
+              model.id,
+              { vercelAiGateway: vercelAiGatewayEnabled, openRouter: openRouterEnabled },
+              context
+            )
+          : []),
       ];
       const hasUserByokAvailable = await hasEnabledUserByokForModel({
         modelId: model.id,
         modelProviders,
         enabledProviderIds: enabledProviders,
         allowedProviders: getAllowedProviders(model.id),
+        context,
       });
       return hasUserByokAvailable
         ? markByokAvailable(model)
@@ -517,9 +569,8 @@ const NO_ALLOWED_PROVIDERS: ReadonlySet<string> = new Set();
  * Catalog passes call this once per model, so it writes no per-model record of its own; the shared
  * metadata lookup still reports a missing Vercel metadata.
  *
- * This guard follows the route plan, which excludes only the auto-small fallback because that is the
- * Kilo-funded id the inference providers can be routed to; the gateway and catalog-mode predicates
- * exclude every Kilo-funded model instead.
+ * The Auto Small fallback is the only free model the inference route plan can reach.
+ * Gateway and catalog-mode keys exclude all free models.
  */
 export async function hasInferenceProviderUserByokForModel(
   modelId: string,
@@ -650,112 +701,4 @@ export async function decryptByokRow(row: ByokKeyRow): Promise<BYOKResult> {
   const read = await readByokRow(row);
   if (read.kind === 'unreadable') throw read.cause;
   return read.credential;
-}
-
-export type ByokCredential = BYOKResult & { serveCatalogModels: boolean };
-
-/**
- * The one construction of a decrypted credential: the routing and list paths differ only in the
- * settings they add, so a new credential field needs one edit. An undefined priority is omitted.
- */
-async function toByokResult(row: ByokKeyRow, settings: StoredByokSettings): Promise<ByokRowRead> {
-  const read = await readByokRow(row);
-  if (read.kind === 'unreadable') return read;
-  const priority = getByokKeyPriority(settings);
-  return {
-    kind: 'decrypted',
-    credential: { ...read.credential, ...(priority !== undefined && { priority }) },
-  };
-}
-
-/**
- * The owner's enabled keys for `providerIds`, in `BYOK_KEY_ORDER`. A key the KMS service does
- * not open is skipped while another key opens; when none does, the result is `unreadable`, so
- * the request never falls back to a route Kilo pays for.
- */
-export async function getByokCredentials(
-  fromDb: ByokSourceDb,
-  owner: ByokOwner,
-  providerIds: UserByokProviderId[]
-): Promise<{ kind: 'credentials'; credentials: ByokCredential[] } | ByokKeysUnreadable> {
-  if (providerIds.length === 0) {
-    return { kind: 'credentials', credentials: [] };
-  }
-  const rows = await fromDb
-    .select({ ...encryptedByokKeyColumns, settings: byok_api_keys.settings })
-    .from(byok_api_keys)
-    .where(byokOwnerWhere(owner, { enabledOnly: true, providerIds }))
-    .orderBy(...BYOK_KEY_ORDER);
-
-  // Settled one by one, so a row that fails unexpectedly, such as one without an envelope, does not
-  // hide the keys that decrypt.
-  const results = await Promise.allSettled(
-    rows.map(async row => {
-      const settings = parseByokSettings(row.settings);
-      return { settings, read: await toByokResult(row, settings) };
-    })
-  );
-
-  const credentials: ByokCredential[] = [];
-  let firstFailure: { kind: 'unreadable' } | { kind: 'error'; error: unknown } | undefined;
-  for (const [index, result] of results.entries()) {
-    const rowId = rows[index].id;
-    if (result.status === 'rejected') {
-      reportByokDecryptFailure(rowId, result.reason);
-      firstFailure ??= { kind: 'error', error: result.reason };
-      continue;
-    }
-    const { settings, read } = result.value;
-    if (read.kind === 'unreadable') {
-      reportByokDecryptFailure(rowId, read.cause);
-      firstFailure ??= { kind: 'unreadable' };
-      continue;
-    }
-    credentials.push({ ...read.credential, serveCatalogModels: servesCatalogModels(settings) });
-  }
-
-  if (credentials.length === 0 && firstFailure) {
-    if (firstFailure.kind === 'error') throw firstFailure.error;
-    return BYOK_KEYS_UNREADABLE;
-  }
-  return { kind: 'credentials', credentials };
-}
-
-/**
- * The owner's enabled keys for `providerIds`, empty when the owner has none, or `unreadable` when
- * the owner has some but the KMS service opened none of them.
- */
-export type ByokKeysForOwner =
-  | { kind: 'credentials'; credentials: BYOKResult[] }
-  | ByokKeysUnreadable;
-
-async function getByokRowsForOwner(
-  fromDb: ByokSourceDb,
-  owner: ByokOwner,
-  providerIds: UserByokProviderId[]
-): Promise<ByokKeysForOwner> {
-  const read = await getByokCredentials(fromDb, owner, providerIds);
-  if (read.kind === 'unreadable') return read;
-  return {
-    kind: 'credentials',
-    credentials: read.credentials.map(
-      ({ serveCatalogModels: _serveCatalogModels, ...result }) => result
-    ),
-  };
-}
-
-export async function getBYOKforUser(
-  fromDb: ByokSourceDb,
-  userId: string,
-  providerIds: UserByokProviderId[]
-): Promise<ByokKeysForOwner> {
-  return getByokRowsForOwner(fromDb, { type: 'user', id: userId }, providerIds);
-}
-
-export async function getBYOKforOrganization(
-  fromDb: ByokSourceDb,
-  organizationId: string,
-  providerIds: UserByokProviderId[]
-): Promise<ByokKeysForOwner> {
-  return getByokRowsForOwner(fromDb, { type: 'organization', id: organizationId }, providerIds);
 }

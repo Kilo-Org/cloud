@@ -1,4 +1,4 @@
-import { type Deferred, type Duration, Effect, type Option, PubSub, Ref, type Scope } from 'effect';
+import { type Deferred, type Duration, Effect, Option, PubSub, Ref, type Scope } from 'effect';
 import type { SessionBusyError } from './ask.js';
 import { ModelCatalog, type ModelCatalogService } from './catalog.js';
 import { EntropySource, type EntropySourceService } from './entropy.js';
@@ -86,8 +86,17 @@ interface Wiring extends Omit<SessionOptions, 'tools'> {
   readonly modelTotals: Ref.Ref<ReadonlyMap<string, ModelUsage>>;
   /** What the last request put in front of the model. Drives compaction. */
   readonly prompted: Ref.Ref<number>;
-  /** True while a question is streaming. See `SessionBusyError`. */
-  readonly busy: Ref.Ref<boolean>;
+  /**
+   * How many tool-calling rounds the current turn has completed. It survives
+   * background tool-result continuations so `maxRounds` bounds the whole turn,
+   * and a new caller question resets it.
+   */
+  readonly rounds: Ref.Ref<number>;
+  /**
+   * Who holds the session while a question is streaming, with the token that
+   * wakes everyone waiting for it to end. See `SessionBusyError`.
+   */
+  readonly busy: Ref.Ref<Option.Option<Deferred.Deferred<boolean>>>;
   /**
    * The tools this session offers, resolved once, in the order it named them.
    * Empty when it named none, which is the only test anything makes.
@@ -189,7 +198,8 @@ const wiringFor = (
       totals: yield* Ref.make(zeroUsage),
       modelTotals: yield* Ref.make<ReadonlyMap<string, ModelUsage>>(new Map()),
       prompted: yield* Ref.make(prompted),
-      busy: yield* Ref.make(false),
+      rounds: yield* Ref.make(0),
+      busy: yield* Ref.make<Option.Option<Deferred.Deferred<boolean>>>(Option.none()),
       tools,
       running: yield* Ref.make<ReadonlyMap<string, Running>>(new Map()),
       scope: yield* Effect.scope,

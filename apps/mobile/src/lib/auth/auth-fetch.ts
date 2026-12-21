@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { API_BASE_URL } from '@/lib/config';
-import { clearAttestKeyOnRefusal, getAdmission } from '@/lib/auth/admission';
+import { clearAttestKeyOnRefusal, getAdmission, persistAttestKey } from '@/lib/auth/admission';
 import { ADMISSION_RECOVERY_FAILED } from '@/lib/auth/auth-error-messages';
 import {
   type AuthTerminalRoute,
@@ -18,6 +18,16 @@ import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { reportAppAttestPostFailure } from '@/lib/telemetry/app-attest-events';
 
 const stringCodeErrorSchema = z.object({ code: z.string() });
+
+/**
+ * Routes whose 403 `IOS_ASSERTION_UNKNOWN_KEY` refusal is repaired once with a
+ * fresh attestation. The other auth routes have no such repair contract.
+ */
+const ADMISSION_RECOVERY_ROUTES: ReadonlySet<AuthTerminalRoute> = new Set<AuthTerminalRoute>([
+  '/api/auth/native/token',
+  '/api/auth/passkey/management/authorize',
+  '/api/auth/passkey/management/sso/start',
+]);
 
 const retryableAssertionBodySchema = z.looseObject({
   admission: z.object({
@@ -36,6 +46,38 @@ const retryableAssertionBodySchema = z.looseObject({
 const appleProofBodySchema = z.object({
   admission: z.object({ platform: z.literal('ios') }),
 });
+
+/**
+ * A token POST that carried a fresh iOS attestation: the request whose 2xx
+ * answer means the server has persisted the key. Assertions reuse a stored
+ * key, Android carries no key id, and a passkey ticket skips server-side key
+ * persistence, so a passkey response must never store the key locally.
+ */
+const persistentAttestationBodySchema = z.object({
+  provider: z.enum(['apple', 'google', 'email']),
+  admission: z.object({
+    platform: z.literal('ios'),
+    kind: z.literal('attestation'),
+    keyId: z.string().min(1),
+  }),
+});
+
+/**
+ * Persist the attested key id after the token route stored it server-side.
+ * A local storage failure must never fail an auth request the server already
+ * accepted, so it is swallowed.
+ */
+async function persistTokenAttestKey(body: unknown): Promise<void> {
+  const parsed = persistentAttestationBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return;
+  }
+  try {
+    await persistAttestKey(parsed.data.admission.keyId);
+  } catch {
+    // The key remains usable if the server stored it; a later launch re-attests.
+  }
+}
 
 /**
  * Upper bound on every auth POST. A hung request must reject so the caller's
@@ -154,6 +196,10 @@ async function sendAuthAttempt(
       };
     }
 
+    if (isTokenRoute) {
+      await persistTokenAttestKey(body);
+    }
+
     return { ok: true, data: json };
   } catch {
     // A real abort is named so the caller can show the timeout copy; any other
@@ -199,13 +245,13 @@ function reportIfTerminal(path: AuthTerminalRoute, failure: PostAuthFailure): vo
  * credential is cleared where a stored credential can exist and a 401 proves
  * it dead — the refresh rotation in `credentials.ts`.
  *
- * One refusal is repaired here: the token route's `IOS_ASSERTION_UNKNOWN_KEY`
- * hint, sent only for an iOS assertion against a key id this database has never
- * stored, and only before any provider call, OTP reservation, ticket
- * consumption, or settlement. The request is repeated once with a new
- * attestation, so the retry keeps the caller's provider proof. A retry is never
- * sent without a fresh proof, never repeats the refused key, and never runs a
- * second time.
+ * One refusal is repaired here: the `IOS_ASSERTION_UNKNOWN_KEY` hint on the
+ * token and passkey management routes, sent only for an iOS assertion against a
+ * key id this database has never stored, and only before any provider call, OTP
+ * reservation, ticket consumption, or grant. The request is repeated once with
+ * a new attestation, so the retry keeps the caller's body fields and headers. A
+ * retry is never sent without a fresh proof, never repeats the refused key, and
+ * never runs a second time.
  *
  * `extraHeaders` carries a caller's own auth header; the login routes take
  * none, and only the authenticated passkey registration route sets it.
@@ -221,7 +267,7 @@ export async function postAuth(
   }
 
   const parsed =
-    path === '/api/auth/native/token' && attempt.unknownKeyHint === ADMISSION_RECOVERY_UNKNOWN_KEY
+    ADMISSION_RECOVERY_ROUTES.has(path) && attempt.unknownKeyHint === ADMISSION_RECOVERY_UNKNOWN_KEY
       ? retryableAssertionBodySchema.safeParse(body)
       : undefined;
   if (!parsed?.success) {

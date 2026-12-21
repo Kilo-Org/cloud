@@ -166,7 +166,6 @@ function scheduleWakeup(wrapper: FakeWrapper, chat: WakeupChat, callId: string, 
 
 async function setup(
   options: {
-    enabled?: boolean;
     capability?: boolean;
     legacyHello?: boolean;
     directory?: string;
@@ -260,7 +259,6 @@ async function setup(
       sandboxInstance = { instance, state };
       await instance.getAllocationState();
       installFakeSandboxEnv(instance, createFakeCredentialBroker(), {
-        WORKSPACE_SNAPSHOT_IDS: options.enabled === false ? '' : USER,
         CLOUD_WAKEUP_ORG_IDS: wakeupOrgIds,
         SANDBOX_CONTAINERS: { idFromName: (name: string) => ({ toString: () => `oc_${name}` }) },
       });
@@ -541,8 +539,12 @@ describe('idle workspace disk checkpoint', () => {
     const test = await setup({
       retainedWorkspace: {
         available,
-        generation: async () => 'synthetic-generation',
-        destroy: async () => 'terminal',
+        target: async () => ({
+          generation: 'synthetic-generation',
+          allocationId: 'eeeeeeee-ffff-4000-8111-222222222222',
+          retained: true,
+        }),
+        destroy: async () => 'destroyed',
       },
     });
     const first = await test.checkpoint();
@@ -586,8 +588,12 @@ describe('idle workspace disk checkpoint', () => {
     const test = await setup({
       retainedWorkspace: {
         available: async () => true,
-        generation: async () => 'synthetic-generation',
-        destroy: async () => 'terminal',
+        target: async () => ({
+          generation: 'synthetic-generation',
+          allocationId: 'eeeeeeee-ffff-4000-8111-222222222222',
+          retained: true,
+        }),
+        destroy: async () => 'destroyed',
       },
     });
     const goIdle = async (wrapper: FakeWrapper) => {
@@ -655,11 +661,18 @@ describe('idle workspace disk checkpoint', () => {
     const test = await setup({
       retainedWorkspace: {
         available: async () => retained,
-        generation: async () => (retained ? 'synthetic-generation' : undefined),
-        destroy: async generation => {
-          destroyed.push(generation);
+        target: async () =>
+          retained
+            ? {
+                generation: 'synthetic-generation',
+                allocationId: 'eeeeeeee-ffff-4000-8111-222222222222',
+                retained: true,
+              }
+            : undefined,
+        destroy: async disk => {
+          destroyed.push(disk.generation);
           retained = false;
-          return 'terminal';
+          return 'destroyed';
         },
       },
     });
@@ -668,9 +681,7 @@ describe('idle workspace disk checkpoint', () => {
         readWorkspaceSnapshotAllocation(sandboxDb(ctx))
       );
     const deletion = () =>
-      runInDurableObject(test.sandbox, (_instance, ctx) =>
-        ctx.storage.kv.get<{ generation: string }>('retained_workspace_deletion')
-      );
+      runInDurableObject(test.sandbox, instance => instance['owners'].teardown.retained());
 
     const first = await test.start();
     const prepared = (await test.sandbox.getAllocationState()).allocationId;
@@ -799,12 +810,6 @@ describe('idle workspace disk checkpoint', () => {
 
   it.each([
     {
-      options: { enabled: false },
-      event: 'workspace_snapshot_eligibility',
-      reason: 'not_allowlisted',
-      capable: true,
-    },
-    {
       options: { capability: false },
       event: 'workspace_snapshot_schedule',
       reason: 'not_capable',
@@ -867,7 +872,6 @@ describe('idle workspace disk checkpoint', () => {
   );
 
   it.each([
-    { enabled: false },
     { capability: false },
     { capability: false, legacyHello: true },
     { standalone: true },
@@ -1135,7 +1139,7 @@ describe('idle workspace disk checkpoint', () => {
     const original = await test.start();
     const sibling = await test.attachSibling(original);
     const directory = test.registration.spec.directory;
-    const originProof = await fakeRuntimeProxyOrigin(test.sandboxId, 'cloudflare-containers');
+    const originProof = await fakeRuntimeProxyOrigin(test.sandboxId);
     const deletedMember = {
       ownerId: USER,
       sessionId: sibling.id,
@@ -1241,6 +1245,11 @@ describe('idle workspace disk checkpoint', () => {
           reply: { action: 'answer', questionId: 'q-1', answers: [['yes']] },
         });
       } else if (mutation === 'terminal') {
+        const generationBefore = await runInDurableObject(
+          test.sandbox,
+          (_instance, ctx) =>
+            readWorkspaceSnapshotAllocation(sandboxDb(ctx))?.invalidationGeneration ?? 0
+        );
         const request = test.sandbox.terminal({
           session: {
             sessionId: test.sessionId,
@@ -1259,6 +1268,12 @@ describe('idle workspace disk checkpoint', () => {
         if (frame?.type !== 'terminal.create') throw new Error('Missing terminal frame');
         wrapper.send({ type: 'terminal.result', requestId: frame.requestId, ok: true, result: {} });
         await request;
+        const generationAfter = await runInDurableObject(
+          test.sandbox,
+          (_instance, ctx) =>
+            readWorkspaceSnapshotAllocation(sandboxDb(ctx))?.invalidationGeneration ?? 0
+        );
+        expect(generationAfter - generationBefore).toBe(1);
       } else if (mutation === 'preparation') {
         await test.sandbox.prepare({
           spec: test.registration.spec,
@@ -1566,7 +1581,7 @@ describe('idle workspace disk checkpoint', () => {
     test.wrappers.forEach(wrapper => wrapper.close());
   });
 
-  it.each([{ standalone: true }, { enabled: false }])(
+  it.each([{ standalone: true }])(
     'starts without image lookup when private snapshots are ineligible: %j',
     async options => {
       const test = await setup(options);
@@ -1627,57 +1642,6 @@ describe('idle workspace disk checkpoint', () => {
     });
     wrapper.send({ type: 'session.ready', sessionId: test.sessionId });
     await test.messageState('m2', 'accepted');
-    test.wrappers.forEach(wrapper => wrapper.close());
-  });
-
-  it('stops capture and cold restore when enrollment is removed', async () => {
-    const test = await setup();
-    const wrapper = await test.checkpoint();
-    await runInDurableObject(test.sandbox, instance => {
-      setEnv(instance, { WORKSPACE_SNAPSHOT_IDS: '' });
-    });
-    await test.idle(wrapper);
-    await test.alarm();
-    expect(test.captures).toHaveLength(1);
-    await test.cold();
-    await test.session.send(prompt('m2'));
-    await test.connect(1);
-    expect(test.launchOptions[1]?.snapshot).toBeUndefined();
-    test.wrappers.forEach(wrapper => wrapper.close());
-  });
-
-  it('fences but retains a previous tail when work runs while enrollment is disabled', async () => {
-    const test = await setup();
-    await test.checkpoint();
-    const sourceAllocationId = (await test.sandbox.getAllocationState()).allocationId;
-    await test.cold();
-    await runInDurableObject(test.sandbox, instance => {
-      setEnv(instance, { WORKSPACE_SNAPSHOT_IDS: '' });
-    });
-    await test.session.send(prompt('m2'));
-    const { wrapper } = await test.connect(1);
-    expect(test.launchOptions[1]?.snapshot).toBeUndefined();
-    expect(test.controls.imageLookups).toBe(0);
-    wrapper.send({ type: 'session.ready', sessionId: test.sessionId });
-    await test.messageState('m2', 'accepted');
-    expect(await test.snapshot()).toMatchObject({ snapshotId: 'session-snapshot' });
-    wrapper.send({
-      type: 'session.outcome',
-      sessionId: test.sessionId,
-      status: 'completed',
-      lastMessageId: 'm2',
-    });
-    await test.messageState('m2', 'completed');
-    await test.cold();
-    await runInDurableObject(test.sandbox, instance => {
-      setEnv(instance, { WORKSPACE_SNAPSHOT_IDS: USER });
-    });
-    await test.session.send(prompt('m3'));
-    const resumed = await test.connect(2);
-    expect(test.launchOptions[2]?.snapshot?.snapshotId).toBe('session-snapshot');
-    expect(
-      resumed.frame && 'spec' in resumed.frame && resumed.frame.spec.workspaceSnapshot
-    ).toMatchObject({ sourceAllocationId, workspaceId: test.workspaceId });
     test.wrappers.forEach(wrapper => wrapper.close());
   });
 

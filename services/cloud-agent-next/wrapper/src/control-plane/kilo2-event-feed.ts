@@ -4,6 +4,7 @@ import { fetchKiloServer } from '../kilo-server-auth.js';
 import type { KiloEventFeed, KiloEventFeedOptions } from './kilo-event-feed.js';
 import {
   createKilo2Api,
+  KILO2_REQUEST_TIMEOUT_MS,
   kilo2EventSchema,
   kilo2FormSchema,
   kilo2PermissionSchema,
@@ -17,8 +18,8 @@ import {
   projectKilo2Question,
 } from './kilo2-reads.js';
 import type { HarnessActivity } from './harness-activity.js';
-import { kilo2MessageActivity, kilo2PartId } from './kilo2-message-activity.js';
-import type { Kilo2Message } from '../../../src/shared/kilo2-conversation.js';
+import { kilo2MessageActivity, kilo2MessageRole, kilo2PartId } from './kilo2-message-activity.js';
+import type { Kilo2Message, Kilo2Session } from '../../../src/shared/kilo2-conversation.js';
 import { nativeErrorSchema, nativeTurnError } from './kilo2-native-error.js';
 import { logToFile } from '../utils.js';
 
@@ -26,6 +27,21 @@ export { nativeTurnError } from './kilo2-native-error.js';
 
 const MAX_FRAME_CHARS = 4 * 1024 * 1024;
 const MAX_TRACKED_MESSAGES = 1024;
+const MAX_CACHED_SESSIONS = 256;
+const SESSION_CACHE_TTL_MS = 30_000;
+const drainMarkerSchema = z.object({ sessionID: z.string(), token: z.string().min(1).max(128) });
+const textDeltaSchema = z.object({
+  assistantMessageID: z.string(),
+  ordinal: z.number().int().nonnegative(),
+  delta: z.string().optional(),
+  text: z.string().optional(),
+});
+const retryStatusSchema = z.object({
+  attempt: z.number(),
+  at: z.number(),
+  error: z.object({ message: z.string() }),
+});
+const syntheticEventIdSchema = z.string().startsWith('evt_');
 
 /** V2 uses SSE comments for heartbeats. Preserve them as wrapper liveness evidence. */
 export async function* readKilo2Sse(
@@ -34,21 +50,80 @@ export async function* readKilo2Sse(
 ): AsyncGenerator<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
-  let buffer = '';
+  const parts: string[] = [];
+  let frameLength = 0;
+  let pendingCr = false;
+  let pendingNewline = false;
   try {
     while (!signal.aborted) {
       const next = await reader.read();
       if (next.done) return;
-      buffer = (buffer + decoder.decode(next.value, { stream: true })).replaceAll('\r\n', '\n');
-      let boundary: number;
-      while ((boundary = buffer.indexOf('\n\n')) !== -1) {
-        const frame = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-        if (frame.length > MAX_FRAME_CHARS)
-          throw new Error('Kilo v2 event exceeded its bounded window');
-        yield frame;
+      const decoded = decoder.decode(next.value, { stream: true });
+      if (decoded.length === 0) continue;
+
+      // Normalize CRLF per chunk, carrying a split `\r` across chunk boundaries.
+      let text = decoded;
+      let normalized = '';
+      if (pendingCr) {
+        if (text[0] === '\n') {
+          normalized = '\n';
+          text = text.slice(1);
+        } else {
+          normalized = '\r';
+        }
+        pendingCr = false;
       }
-      if (buffer.length > MAX_FRAME_CHARS)
+      const rest = text.replaceAll('\r\n', '\n');
+      if (rest.endsWith('\r')) {
+        pendingCr = true;
+        normalized += rest.slice(0, -1);
+      } else {
+        normalized += rest;
+      }
+
+      let start = 0;
+      if (pendingNewline && normalized.length > 0) {
+        if (normalized[0] === '\n') {
+          if (frameLength > MAX_FRAME_CHARS)
+            throw new Error('Kilo v2 event exceeded its bounded window');
+          yield parts.length === 0 ? '' : parts.join('');
+          parts.length = 0;
+          frameLength = 0;
+          start = 1;
+        } else {
+          parts.push('\n');
+          frameLength += 1;
+        }
+        pendingNewline = false;
+      }
+
+      while (start < normalized.length) {
+        const boundary = normalized.indexOf('\n\n', start);
+        if (boundary === -1) {
+          let segment = normalized.slice(start);
+          if (segment.endsWith('\n')) {
+            pendingNewline = true;
+            segment = segment.slice(0, -1);
+          }
+          if (segment.length > 0) {
+            parts.push(segment);
+            frameLength += segment.length;
+          }
+          break;
+        }
+        const segment = normalized.slice(start, boundary);
+        if (segment.length > 0) {
+          parts.push(segment);
+          frameLength += segment.length;
+        }
+        if (frameLength > MAX_FRAME_CHARS)
+          throw new Error('Kilo v2 event exceeded its bounded window');
+        yield parts.length === 0 ? '' : parts.join('');
+        parts.length = 0;
+        frameLength = 0;
+        start = boundary + 2;
+      }
+      if (frameLength + (pendingNewline ? 1 : 0) > MAX_FRAME_CHARS)
         throw new Error('Kilo v2 event exceeded its bounded window');
     }
   } finally {
@@ -57,18 +132,59 @@ export async function* readKilo2Sse(
   }
 }
 
-export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFeed {
+export function createKilo2EventFeed(
+  options: KiloEventFeedOptions & { readTimeoutMs?: number }
+): KiloEventFeed {
   const lifetime = new AbortController();
   const signal = AbortSignal.any([options.signal, lifetime.signal]);
+  const readTimeoutMs = options.readTimeoutMs ?? KILO2_REQUEST_TIMEOUT_MS;
   const api = createKilo2Api(options.source.server);
   const { session, messages, findEarlierParent } = createKilo2Reads(api, options.source.directory);
   const log = options.log ?? logToFile;
   // Each projection re-reads recent messages; forward only assistant messages that changed.
   // A digest keeps change detection from retaining every full native message.
   // `parentUnresolved` records a lookup that history cannot satisfy, so later projections skip it.
-  type Projection = { digest?: string; parentID?: string; parentUnresolved?: boolean };
+  type Projection = {
+    digest?: string;
+    parentID?: string;
+    parentUnresolved?: boolean;
+    settled?: boolean;
+    completedAt?: number;
+  };
   const projected = new Map<string, Projection>();
   const emittedPermissions = new Map<string, string>();
+  const sessionCache = new Map<string, { info: Kilo2Session; expiresAt: number }>();
+  async function readSession(id: string, forceRefresh: boolean, requestSignal: AbortSignal) {
+    if (!forceRefresh) {
+      const cached = sessionCache.get(id);
+      if (cached && cached.expiresAt > Date.now()) {
+        sessionCache.delete(id);
+        sessionCache.set(id, cached);
+        return cached.info;
+      }
+      if (cached) sessionCache.delete(id);
+    } else sessionCache.delete(id);
+    const info = await session(id, requestSignal);
+    if (!signal.aborted) {
+      sessionCache.delete(id);
+      sessionCache.set(id, { info, expiresAt: Date.now() + SESSION_CACHE_TTL_MS });
+      if (sessionCache.size > MAX_CACHED_SESSIONS) {
+        const oldest = sessionCache.keys().next().value;
+        if (oldest !== undefined) sessionCache.delete(oldest);
+      }
+    }
+    return info;
+  }
+  function isSettledMessage(message: Kilo2Message) {
+    if (message.type === 'compaction') return message.status === 'completed';
+    if (message.type !== 'assistant') return false;
+    if (message.time.completed === undefined || message.retry !== undefined) return false;
+    return !(message.content ?? []).some(
+      item =>
+        item.type === 'tool' &&
+        (!item.state || item.state.status === 'streaming' || item.state.status === 'running')
+    );
+  }
   function recordProjection(
     sessionId: string,
     message: Kilo2Message,
@@ -76,11 +192,30 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
     parentUnresolved = false
   ) {
     const key = `${sessionId}/${message.id}`;
-    const digest = createHash('sha256').update(JSON.stringify({ message, parentID })).digest('hex');
     const previous = projected.get(key);
+    const settled = isSettledMessage(message);
+    const completedAt = message.time.completed;
+    if (
+      settled &&
+      previous?.settled === true &&
+      previous.digest !== undefined &&
+      previous.parentID === parentID &&
+      previous.completedAt === completedAt
+    ) {
+      if ((previous.parentUnresolved ?? false) !== parentUnresolved)
+        trackProjection(key, { ...previous, parentUnresolved });
+      return false;
+    }
+    const digest = createHash('sha256').update(JSON.stringify({ message, parentID })).digest('hex');
     const changed = previous?.digest !== digest;
-    if (changed || (previous?.parentUnresolved ?? false) !== parentUnresolved)
-      trackProjection(key, { digest, parentID, parentUnresolved });
+    if (
+      changed ||
+      (previous?.parentUnresolved ?? false) !== parentUnresolved ||
+      previous?.settled !== settled ||
+      previous?.completedAt !== completedAt ||
+      previous?.parentID !== parentID
+    )
+      trackProjection(key, { digest, parentID, parentUnresolved, settled, completedAt });
     return changed;
   }
   function trackProjection(key: string, projection: Projection) {
@@ -93,6 +228,37 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
   }
   let opened = false;
   let frames: AsyncGenerator<string> | undefined;
+
+  function createReadScope() {
+    const controller = new AbortController();
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    return {
+      signal: AbortSignal.any([signal, controller.signal]),
+      read<T>(start: () => Promise<T>): Promise<T> {
+        const timer = setTimeout(() => {
+          controller.abort(new Error(`Kilo v2 read timed out after ${readTimeoutMs}ms`));
+        }, readTimeoutMs);
+        timers.add(timer);
+        let promise: Promise<T>;
+        try {
+          promise = start();
+        } catch (error) {
+          clearTimeout(timer);
+          timers.delete(timer);
+          throw error;
+        }
+        return promise.finally(() => {
+          clearTimeout(timer);
+          timers.delete(timer);
+        });
+      },
+      close() {
+        for (const timer of timers) clearTimeout(timer);
+        timers.clear();
+        controller.abort();
+      },
+    };
+  }
 
   function emit(type: string, properties: Record<string, unknown>, directory?: string) {
     if (!signal.aborted)
@@ -132,9 +298,7 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
       return;
     }
     if (event.type === 'rpc.kilocode.session-drain.drained') {
-      const marker = z
-        .object({ sessionID: z.string(), token: z.string().min(1).max(128) })
-        .parse(event.data);
+      const marker = drainMarkerSchema.parse(event.data);
       emit('session.drained', marker, directory);
       return;
     }
@@ -158,24 +322,31 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
       // Envelope IDs do not identify permission requests. V2's event schema
       // omits the request ID; the pending list owns that identity.
       const permissionDirectory = directory ?? options.source.directory;
-      const pending = z.array(kilo2PermissionSchema).parse(
-        await api.data(`/api/permission/request?${kilo2LocationQuery(permissionDirectory)}`, {
-          signal,
-        })
-      );
-      const pendingIds = new Set(pending.map(request => request.id));
-      for (const [requestId, requestDirectory] of emittedPermissions)
-        if (requestDirectory === permissionDirectory && !pendingIds.has(requestId))
-          emittedPermissions.delete(requestId);
-      for (const request of pending) {
-        if (
-          request.sessionID === id &&
-          request.action === event.data.action &&
-          !emittedPermissions.has(request.id)
-        ) {
-          emittedPermissions.set(request.id, permissionDirectory);
-          emit('permission.asked', projectKilo2Permission(request), directory);
+      const reads = createReadScope();
+      try {
+        const pending = z.array(kilo2PermissionSchema).parse(
+          await reads.read(() =>
+            api.data(`/api/permission/request?${kilo2LocationQuery(permissionDirectory)}`, {
+              signal: reads.signal,
+            })
+          )
+        );
+        const pendingIds = new Set(pending.map(request => request.id));
+        for (const [requestId, requestDirectory] of emittedPermissions)
+          if (requestDirectory === permissionDirectory && !pendingIds.has(requestId))
+            emittedPermissions.delete(requestId);
+        for (const request of pending) {
+          if (
+            request.sessionID === id &&
+            request.action === event.data.action &&
+            !emittedPermissions.has(request.id)
+          ) {
+            emittedPermissions.set(request.id, permissionDirectory);
+            emit('permission.asked', projectKilo2Permission(request), directory);
+          }
         }
+      } finally {
+        reads.close();
       }
       return;
     }
@@ -196,14 +367,7 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
         ? 'reasoning'
         : undefined;
     if (textKind) {
-      const text = z
-        .object({
-          assistantMessageID: z.string(),
-          ordinal: z.number().int().nonnegative(),
-          delta: z.string().optional(),
-          text: z.string().optional(),
-        })
-        .parse(event.data);
+      const text = textDeltaSchema.parse(event.data);
       const partId = kilo2PartId(text.assistantMessageID, textKind, text.ordinal);
       if (event.type.endsWith('.delta'))
         report(
@@ -234,29 +398,59 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
     }
     if (event.type.endsWith('.delta')) return;
     if (event.type === 'session.deleted') {
+      sessionCache.delete(id);
       emit(event.type, { info: { id } }, directory);
       return;
     }
     // Terminal and retry state does not depend on the native reads below; a failed read
     // must not leave the turn open.
     let nativeDirectory = directory;
+    const refreshSession =
+      event.type === 'session.created' ||
+      event.type === 'session.renamed' ||
+      event.type === 'session.updated' ||
+      event.type === 'session.model.selected' ||
+      event.type === 'session.agent.selected' ||
+      event.type === 'session.moved' ||
+      event.type === 'session.execution.started';
+    const readsMessageHistory =
+      event.type === 'session.inbox.delivered' ||
+      event.type.startsWith('session.step.') ||
+      event.type.startsWith('session.tool.') ||
+      event.type.startsWith('session.execution.');
+    const reads = createReadScope();
+    const eventSignal = reads.signal;
+    const sessionPromise = reads.read(() => readSession(id, refreshSession, eventSignal));
+    sessionPromise.catch(() => undefined);
+    const syntheticPromise =
+      event.type === 'session.synthetic'
+        ? reads.read(async () => {
+            const messageID = syntheticEventIdSchema.parse(event.id).replace(/^evt_/, 'msg_');
+            const message = kilo2MessageSchema.parse(
+              await api.data(`${kilo2SessionPath(id)}/message/${encodeURIComponent(messageID)}`, {
+                signal: eventSignal,
+              })
+            );
+            if (message.id !== messageID || message.type !== 'synthetic')
+              throw new Error('Native notice identity mismatch');
+            return message;
+          })
+        : undefined;
+    syntheticPromise?.catch(() => undefined);
+    const messageHistoryPromise = readsMessageHistory
+      ? reads.read(() => messages(id, eventSignal))
+      : undefined;
+    messageHistoryPromise?.catch(() => undefined);
     try {
-      const info = await session(id, signal);
+      const info = await sessionPromise;
       nativeDirectory = info.location.directory;
       emit(
         'conversation.source',
         { sessionID: id, source: { version: 'v2', session: info } },
         nativeDirectory
       );
-      if (event.type === 'session.synthetic') {
-        const messageID = z.string().startsWith('evt_').parse(event.id).replace(/^evt_/, 'msg_');
-        const message = kilo2MessageSchema.parse(
-          await api.data(`${kilo2SessionPath(id)}/message/${encodeURIComponent(messageID)}`, {
-            signal,
-          })
-        );
-        if (message.id !== messageID || message.type !== 'synthetic')
-          throw new Error('Native notice identity mismatch');
+      if (syntheticPromise) {
+        const message = await syntheticPromise;
         if (recordProjection(id, message))
           emit(
             'conversation.message.updated',
@@ -273,25 +467,19 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
       }
       // Read the native database. This preserves content ordinals, tool state,
       // and user-message identity without maintaining a second execution state machine.
-      if (
-        event.type === 'session.inbox.delivered' ||
-        event.type.startsWith('session.step.') ||
-        event.type.startsWith('session.tool.') ||
-        event.type.startsWith('session.execution.')
-      ) {
+      if (messageHistoryPromise) {
         // The prompt an assistant message answers is the user message before it.
-        const page = await messages(id, signal);
+        const page = await messageHistoryPromise;
         const stepStart = event.type === 'session.step.started';
         let lookback = page.olderCursor;
         let parentID: string | undefined;
         let parentUnresolved = false;
         for (const message of page.messages) {
-          const activity = kilo2MessageActivity(id, message);
-          if (!activity) continue;
-          const { parts, ...summary } = activity;
+          const role = kilo2MessageRole(message);
+          if (!role) continue;
           const key = `${id}/${message.id}`;
           const cached = projected.get(key);
-          if (summary.role === 'user') {
+          if (role === 'user') {
             parentID = message.id;
             parentUnresolved = false;
           } else {
@@ -301,24 +489,22 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
           // A database read can overtake this event and include the next queued
           // prompt. Only its own delivery event may acknowledge a user message.
           if (
-            summary.role === 'user' &&
+            role === 'user' &&
             (event.type !== 'session.inbox.delivered' || message.id !== event.data.inboxID)
           )
             continue;
           // A step start reports only its assistant message and omits parts.
           // It must not suppress a later full projection.
           if (stepStart && message.id !== event.data.assistantMessageID) continue;
-          if (
-            summary.role === 'assistant' &&
-            parentID === undefined &&
-            !parentUnresolved &&
-            lookback
-          ) {
+          if (role === 'assistant' && parentID === undefined && !parentUnresolved && lookback) {
+            const cursor = lookback;
             try {
-              const found = await findEarlierParent(
-                id,
-                lookback,
-                AbortSignal.any([signal, AbortSignal.timeout(2000)])
+              const found = await reads.read(() =>
+                findEarlierParent(
+                  id,
+                  cursor,
+                  AbortSignal.any([eventSignal, AbortSignal.timeout(2000)])
+                )
               );
               if ('parentID' in found) parentID = found.parentID;
               else {
@@ -328,23 +514,28 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
                 );
               }
             } catch (error) {
-              if (signal.aborted) throw error;
+              if (signal.aborted || eventSignal.aborted) throw error;
               log(
                 `kilo2 feed phase=parent_lookup_failed sessionID=${id} messageID=${message.id} error=${error instanceof Error ? error.message : String(error)}`
               );
             }
             lookback = undefined;
           }
-          if (summary.role === 'assistant') {
+          if (role === 'assistant') {
             const unresolved = parentID === undefined && parentUnresolved;
             if (stepStart) {
               if (
                 (parentID !== undefined && cached?.parentID !== parentID) ||
-                (cached?.parentUnresolved ?? false) !== unresolved
+                (cached?.parentUnresolved ?? false) !== unresolved ||
+                cached?.digest !== undefined ||
+                cached?.settled === true
               )
-                trackProjection(key, { ...cached, parentID, parentUnresolved: unresolved });
+                trackProjection(key, { parentID, parentUnresolved: unresolved });
             } else if (!recordProjection(id, message, parentID, unresolved)) continue;
           }
+          const activity = kilo2MessageActivity(id, message);
+          if (!activity) continue;
+          const { parts, ...summary } = activity;
           report({ type: 'message', message: summary }, nativeDirectory);
           emit(
             'conversation.message.updated',
@@ -360,10 +551,9 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
         }
       }
     } finally {
+      reads.close();
       if (event.type === 'session.retry.scheduled') {
-        const retry = z
-          .object({ attempt: z.number(), at: z.number(), error: z.object({ message: z.string() }) })
-          .parse(event.data);
+        const retry = retryStatusSchema.parse(event.data);
         emit(
           'session.status',
           {
@@ -441,6 +631,7 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
       void consume().catch(() => undefined);
     },
     close() {
+      sessionCache.clear();
       lifetime.abort();
     },
   };

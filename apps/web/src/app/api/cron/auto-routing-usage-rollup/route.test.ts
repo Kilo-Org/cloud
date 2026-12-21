@@ -1,11 +1,12 @@
-import { captureException } from '@sentry/nextjs';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { withCronRunLock } from '@/lib/cron-run-lock';
 import { buildScheduledAutoRoutingUsageHours } from '@/lib/auto-routing-usage-hourly-rollup';
 import { GET } from './route';
 
-jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/server-secret', () => ({ readServerSecret: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/server-secret'),
+  readServerSecret: jest.fn(),
+}));
 jest.mock('@/lib/cron-run-lock', () => ({ withCronRunLock: jest.fn() }));
 jest.mock('@/lib/auto-routing-usage-hourly-rollup', () => ({
   buildScheduledAutoRoutingUsageHours: jest.fn(),
@@ -45,22 +46,27 @@ test('requires cron authorization before acquiring the routing job lock or writi
   expect(buildScheduledAutoRoutingUsageHours).not.toHaveBeenCalled();
 });
 
-test('a secret-store read failure returns 500 without the secret or credentials', async () => {
-  jest
-    .mocked(readServerSecret)
-    .mockRejectedValue(new Error('store unreachable: fixture-secret leaked-detail'));
+test('an unreadable secret answers a retryable 503 without the secret or running', async () => {
+  const unavailable = new Error('store unreachable: fixture-secret leaked-detail');
+  unavailable.name = 'SecretUnavailableError';
+  jest.mocked(readServerSecret).mockRejectedValue(unavailable);
 
   const response = await GET(request('Bearer fixture-secret'));
 
-  expect(response.status).toBe(500);
-  expect(await response.json()).toEqual({ error: 'Cron secret unavailable' });
+  expect(response.status).toBe(503);
+  expect(response.headers.get('Retry-After')).toBe('30');
+  const body = await response.text();
+  expect(body).not.toContain('fixture-secret');
+  expect(body).not.toContain('leaked-detail');
   expect(withCronRunLock).not.toHaveBeenCalled();
   expect(buildScheduledAutoRoutingUsageHours).not.toHaveBeenCalled();
-  expect(captureException).toHaveBeenCalledTimes(1);
-  const reported = String(jest.mocked(captureException).mock.calls[0]);
-  expect(reported).toContain('CRON_SECRET');
-  expect(reported).not.toContain('fixture-secret');
-  expect(reported).not.toContain('leaked-detail');
+});
+
+test('any other secret read failure refuses as unauthorized', async () => {
+  jest.mocked(readServerSecret).mockRejectedValue(new Error('unexpected'));
+
+  expect((await GET(request('Bearer fixture-secret'))).status).toBe(401);
+  expect(withCronRunLock).not.toHaveBeenCalled();
 });
 
 test('an authorized run uses the separate routing lock and reports failed builds', async () => {
@@ -70,23 +76,33 @@ test('an authorized run uses the separate routing lock and reports failed builds
   }));
   const summary = {
     window: { start: '2026-12-03T00:00:00.000Z', end: '2026-12-14T11:00:00.000Z' },
-    pending: 5,
+    pending: 12,
     missing: ['2026-12-14T09:00:00.000Z'],
     stale: [],
     selected: ['2026-12-14T10:00:00.000Z', '2026-12-14T09:00:00.000Z'],
     built: ['2026-12-14T10:00:00.000Z'],
     failed: ['2026-12-14T09:00:00.000Z'],
     overBudget: [],
-    deferred: ['2026-12-14T08:00:00.000Z'],
-    remaining: 2,
+    deferred: ['2026-12-14T08:00:00.000Z', '2026-12-14T07:00:00.000Z', '2026-12-14T06:00:00.000Z'],
+    remaining: 5,
     mismatches: [
       {
         hour: '2026-12-14T10:00:00.000Z',
         requestCountDifference: 1,
         costMicrodollarsDifference: 16,
       },
+      {
+        hour: '2026-12-14T05:00:00.000Z',
+        requestCountDifference: null,
+        costMicrodollarsDifference: null,
+      },
     ],
-    withoutTaskCoverage: ['2026-12-14T10:00:00.000Z'],
+    withoutTaskCoverage: [
+      '2026-12-14T10:00:00.000Z',
+      '2026-12-14T05:00:00.000Z',
+      '2026-12-14T04:00:00.000Z',
+      '2026-12-14T03:00:00.000Z',
+    ],
     retryStateAvailable: true,
     durationMs: 12,
   };
@@ -103,10 +119,10 @@ test('an authorized run uses the separate routing lock and reports failed builds
     built: 1,
     failed: summary.failed,
     overBudget: [],
-    deferred: 1,
-    remaining: 2,
-    mismatches: 1,
-    hoursWithoutTaskCoverage: 1,
+    deferred: 3,
+    remaining: 5,
+    mismatches: 2,
+    hoursWithoutTaskCoverage: 4,
     success: false,
   });
 });

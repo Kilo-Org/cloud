@@ -25,6 +25,7 @@ import {
   type StepUpOptions,
 } from './step-up-ceremony';
 import { StepUpSignInAgainButton } from './StepUpSignInAgainButton';
+import { isUtsStepUpAdminPath } from './admin-return-path';
 import {
   buildUtsPasskeyStepUpUrl,
   currentAdminReturnPath,
@@ -202,20 +203,28 @@ export function StepUpCeremonyContent({
     return () => window.removeEventListener('pageshow', onPageShow);
   }, []);
 
-  async function runCeremony() {
+  async function runCeremony(options?: { preferUts?: boolean }) {
     if (isRunning) return;
     if (utsStepUp !== null) {
-      setIsRunning(true);
-      setError(null);
-      try {
-        navigateToUtsStepUp(
-          buildUtsPasskeyStepUpUrl(utsStepUp.issuer, currentAdminReturnPath(), utsStepUp.sessionId)
-        );
-      } catch {
-        setIsRunning(false);
-        setError('Could not open passkey verification. Try again.');
+      const currentPathname =
+        typeof window !== 'undefined' ? (window.location?.pathname ?? '') : '';
+      if (options?.preferUts || isUtsStepUpAdminPath(currentPathname)) {
+        setIsRunning(true);
+        setError(null);
+        try {
+          navigateToUtsStepUp(
+            buildUtsPasskeyStepUpUrl(
+              utsStepUp.issuer,
+              currentAdminReturnPath(),
+              utsStepUp.sessionId
+            )
+          );
+        } catch {
+          setIsRunning(false);
+          setError('Could not open passkey verification. Try again.');
+        }
+        return;
       }
-      return;
     }
     setIsRunning(true);
     setError(null);
@@ -239,7 +248,15 @@ export function StepUpCeremonyContent({
         return;
       }
       if (result.code === 'NOT_ENROLLED') {
-        enrollment.start();
+        if (utsStepUp !== null) {
+          await queryClient.cancelQueries({ queryKey: statusQueryOptions.queryKey });
+          queryClient.setQueryData(statusQueryOptions.queryKey, prev =>
+            prev !== undefined ? { ...prev, enrolled: false, passkeyCount: 0 } : prev
+          );
+          setError(errorMessage(result.code));
+        } else {
+          enrollment.start();
+        }
       } else if (result.code === 'SESSION_UNBOUND' || result.code === 'REAUTH_REQUIRED') {
         setSignInRefusal(result.code);
         setError(errorMessage(result.code));
@@ -339,13 +356,20 @@ export function StepUpCeremonyContent({
             <StepUpSignInAgainButton size="default" revokeAllBrowsers={sessionUnbound} />
           ) : (
             <>
-              {utsStepUp !== null && !enrolled && statusKnown && !unavailable ? (
+              {utsStepUp !== null &&
+              statusKnown &&
+              !unavailable &&
+              (!enrolled ||
+                (error !== null &&
+                  !isUtsStepUpAdminPath(
+                    typeof window !== 'undefined' ? (window.location?.pathname ?? '') : ''
+                  ))) ? (
                 <Button
                   variant="outline"
-                  onClick={() => void runCeremony()}
+                  onClick={() => void runCeremony({ preferUts: true })}
                   disabled={actionDisabled}
                 >
-                  Verify with existing passkey
+                  {enrolled ? 'Verify with UTS passkey' : 'Verify with existing passkey'}
                 </Button>
               ) : null}
               <Button

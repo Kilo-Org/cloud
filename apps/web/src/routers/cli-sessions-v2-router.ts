@@ -1,5 +1,5 @@
 import 'server-only';
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { KILO_API_UTS_SCOPES, KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   baseProcedure,
@@ -107,7 +107,10 @@ import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  assertOrganizationSso,
+  personalUtsBearerSsoContext,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -146,7 +149,6 @@ import {
 import { workspaceTabProcedures } from '@/lib/cloud-agent/workspace-tab-state';
 import { after } from 'next/server';
 import {
-  sessionAssociatedPr,
   associatedPrSchema,
   formatAssociatedPr,
   parseGitHubPrUrl,
@@ -154,6 +156,11 @@ import {
   type AssociatedPrRow,
   type SessionPrFields,
 } from '@/lib/session-associated-pr';
+import {
+  sessionAssociatedPr,
+  selectSessionAssociatedPrColumns,
+  selectSessionAssociatedPrRefreshColumns,
+} from '@kilocode/db';
 
 import {
   changeWatchPr,
@@ -199,7 +206,7 @@ function isParentLookupUnavailableError(err: unknown): boolean {
   return sessionTrpcErrorCode(err) === 'FORBIDDEN' || isSessionNotFoundError(err);
 }
 
-async function readRuntimeSessionFromWorker(
+async function prepareRuntimeSessionRead(
   ctx: TRPCContext,
   organizationId: string | null,
   cloudAgentSessionId: string
@@ -209,10 +216,24 @@ async function readRuntimeSessionFromWorker(
     organizationId: organizationId ?? undefined,
     tokenSource: 'cloud-agent',
   });
-  const client = createCloudAgentNextClient(token);
-  return organizationId === null
-    ? client.getSessionIfPresent(cloudAgentSessionId)
-    : client.getSessionIfPresent(cloudAgentSessionId, organizationId);
+  // A forwarded UTS bearer goes only to the canonical Worker, with no internal key.
+  const client =
+    ctx.userBearerFamily === 'uts'
+      ? createCloudAgentNextClient(token, { forwardedUtsBearer: true })
+      : createCloudAgentNextClient(token);
+  return () =>
+    organizationId === null
+      ? client.getSessionIfPresent(cloudAgentSessionId)
+      : client.getSessionIfPresent(cloudAgentSessionId, organizationId);
+}
+
+async function readRuntimeSessionFromWorker(
+  ctx: TRPCContext,
+  organizationId: string | null,
+  cloudAgentSessionId: string
+) {
+  const read = await prepareRuntimeSessionRead(ctx, organizationId, cloudAgentSessionId);
+  return read();
 }
 
 const privateTranscriptPathFields = new Set([
@@ -402,7 +423,7 @@ function latestRunField<T>(field: SQL<T>): SQL<T | null> {
   return sql<T | null>`(
     SELECT ${field}
     FROM ${cloud_agent_session_runs}
-    WHERE ${cloud_agent_session_runs.cloud_agent_session_id} = ${cli_sessions_v2.cloud_agent_session_id}
+    WHERE ${eq(cloud_agent_session_runs.cloud_agent_session_id, cli_sessions_v2.cloud_agent_session_id)}
     ORDER BY ${cloud_agent_session_runs.queued_at} DESC NULLS LAST,
       ${cloud_agent_session_runs.message_id} DESC
     LIMIT 1
@@ -454,20 +475,7 @@ const commonSessionFields = {
  */
 const commonSessionFieldsWithPr = {
   ...commonSessionFields,
-  pr_url: sessionAssociatedPr.pr_url,
-  pr_number: sessionAssociatedPr.pr_number,
-  pr_state: sessionAssociatedPr.pr_state,
-  pr_title: sessionAssociatedPr.pr_title,
-  pr_head_sha: sessionAssociatedPr.pr_head_sha,
-  pr_observations: sessionAssociatedPr.pr_observations,
-  pr_last_synced_at: sessionAssociatedPr.pr_last_synced_at,
-  pr_review_decision: sessionAssociatedPr.pr_review_decision,
-  review_decision_pending: sessionAssociatedPr.review_decision_pending,
-  pr_base_ref: sessionAssociatedPr.pr_base_ref,
-  stack_number: sessionAssociatedPr.stack_number,
-  stack_position: sessionAssociatedPr.stack_position,
-  stack_size: sessionAssociatedPr.stack_size,
-  pr_from_workspace: sessionAssociatedPr.pr_from_workspace,
+  ...selectSessionAssociatedPrColumns(sessionAssociatedPr),
   // Session's own stored PR link (distinct names so they never collide with
   // the cache aliases above).
   session_pr_platform: cli_sessions_v2.platform,
@@ -623,7 +631,25 @@ function sessionNotFound() {
   return new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
 }
 
-type CliSessionTenantContext = Parameters<typeof ensureOrganizationAccess>[0];
+type CliSessionTenantContext = Parameters<typeof ensureOrganizationAccess>[0] &
+  Pick<TRPCContext, 'userBearerClientId'>;
+
+/** A UTS history grant without a signed organization. */
+function isPersonalUtsBearer(ctx: CliSessionTenantContext): boolean {
+  return ctx.userBearerFamily === 'uts' && ctx.signedOrganizationId === undefined;
+}
+
+/**
+ * A personal UTS grant that never reads a session in any organization: a personal-only MCP grant,
+ * or a personal grant of any client but the mobile app. The mobile app's personal grant names the
+ * organization it reads, which then answers to membership and the organization's live SSO policy.
+ */
+function isPersonalOnlyUtsBearer(ctx: CliSessionTenantContext): boolean {
+  return (
+    ctx.utsPersonalScopeOnly === true ||
+    (isPersonalUtsBearer(ctx) && ctx.userBearerClientId !== KILO_MOBILE_CLIENT_ID)
+  );
+}
 
 async function assertCliSessionTenant(
   ctx: CliSessionTenantContext,
@@ -631,11 +657,11 @@ async function assertCliSessionTenant(
 ): Promise<void> {
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
   if (organizationId === null) return;
-  // A first-party UTS history grant without a signed organization is personal.
-  if (ctx.userBearerFamily === 'uts' && ctx.signedOrganizationId === undefined) {
+  // A personal UTS grant reaches an organization's session only from the mobile app.
+  if (isPersonalOnlyUtsBearer(ctx)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
-  await ensureOrganizationAccess(ctx, organizationId);
+  await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), organizationId);
 }
 
 async function assertWorktreeScope(ctx: CliSessionTenantContext, organizationId: string | null) {
@@ -871,14 +897,17 @@ async function addOrganizationCondition(
   const scopedOrganizationId =
     organizationId === undefined ? ctx.signedOrganizationId : organizationId;
   assertSignedOrganizationScope(ctx, scopedOrganizationId ?? undefined);
-  // Personal UTS history grants never list sessions in any organization.
-  if (
-    ctx.utsPersonalScopeOnly === true ||
-    (ctx.userBearerFamily === 'uts' && ctx.signedOrganizationId === undefined)
-  ) {
+  // Personal-only UTS history grants never list sessions in any organization.
+  if (isPersonalOnlyUtsBearer(ctx)) {
     if (organizationId !== undefined && organizationId !== null) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
     }
+    whereConditions.push(isNull(cli_sessions_v2.organization_id));
+    return;
+  }
+  // The mobile app's personal grant lists an organization only when the input names it; an
+  // omitted organization stays personal.
+  if (isPersonalUtsBearer(ctx) && (organizationId === undefined || organizationId === null)) {
     whereConditions.push(isNull(cli_sessions_v2.organization_id));
     return;
   }
@@ -896,21 +925,22 @@ async function addOrganizationCondition(
     return;
   }
 
-  await ensureOrganizationAccess(ctx, scopedOrganizationId);
+  await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), scopedOrganizationId);
   whereConditions.push(eq(cli_sessions_v2.organization_id, scopedOrganizationId));
 }
 
 /**
  * The tenant a hosted (Session Sync) read uses, mirroring `addOrganizationCondition`: a
- * personal-only UTS grant never widens, a signed organization is the caller's tenant when the
- * input omits one, and an unbound caller keeps every accessible tenant.
+ * personal-only UTS grant never widens, the mobile app's personal grant reads only the
+ * organization its input names, a signed organization is the caller's tenant when the input
+ * omits one, and an unbound caller keeps every accessible tenant.
  */
 function hostedOrganizationScope(
   ctx: CliSessionTenantContext,
   organizationId: string | null | undefined
 ): string | null | undefined {
-  if (ctx.utsPersonalScopeOnly === true) return null;
-  if (ctx.userBearerFamily === 'uts' && ctx.signedOrganizationId === undefined) return null;
+  if (isPersonalOnlyUtsBearer(ctx)) return null;
+  if (isPersonalUtsBearer(ctx)) return organizationId ?? null;
   return organizationId === undefined ? ctx.signedOrganizationId : organizationId;
 }
 
@@ -1673,7 +1703,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * List sessions for the current user with cursor-based pagination.
    */
   list: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(ListSessionsInputSchema)
     .query(async ({ ctx, input }) => {
       const {
@@ -1839,7 +1869,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * Search sessions by title or session_id with ILIKE matching.
    */
   search: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(SearchInputSchema)
     .query(async ({ ctx, input }) => {
       const {
@@ -2003,7 +2033,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     }),
 
   recentRepositories: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(
       z.object({
         organizationId: z.uuid().nullable().optional(),
@@ -2053,7 +2083,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       } else if (scopedOrganizationId === null) {
         workspaceConditions.push(isNull(cloud_agent_worktrees.organization_id));
       } else {
-        await ensureOrganizationAccess(ctx, scopedOrganizationId);
+        await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), scopedOrganizationId);
         workspaceConditions.push(eq(cloud_agent_worktrees.organization_id, scopedOrganizationId));
       }
       const workspaceRepositories = await db
@@ -2091,7 +2121,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * Get a single session by session_id.
    */
   get: sessionLookupProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .query(async ({ ctx, input }) => {
       const { session_id } = input;
 
@@ -2226,7 +2256,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * Get snapshot metadata and messages for a V2 session from the session ingest worker.
    */
   getSessionMessages: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithAccessCheck(input.session_id, ctx);
@@ -2261,7 +2291,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * retryable from non-retryable failures without inferring retry semantics.
    */
   getSessionMessagesPage: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(getSessionMessagesPageInputSchema)
     .query(async ({ ctx, input, signal }) => {
       const session = await getSessionWithAccessCheck(input.session_id, ctx);
@@ -2407,7 +2437,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * oversized diff is a typed `too_large` result.
    */
   getSessionDiff: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       await getSessionWithAccessCheck(input.session_id, ctx);
@@ -2444,7 +2474,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * Failures reading a supported runtime ID still propagate to the caller.
    */
   getWithRuntimeState: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(GetSessionInputSchema)
     .output(
       z.object({
@@ -2485,16 +2515,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         .select({
           session: cli_sessions_v2,
           ...latestRunFields,
-          pr_url: sessionAssociatedPr.pr_url,
-          pr_number: sessionAssociatedPr.pr_number,
-          pr_state: sessionAssociatedPr.pr_state,
-          pr_title: sessionAssociatedPr.pr_title,
-          pr_head_sha: sessionAssociatedPr.pr_head_sha,
-          pr_observations: sessionAssociatedPr.pr_observations,
-          pr_last_synced_at: sessionAssociatedPr.pr_last_synced_at,
-          pr_review_decision: sessionAssociatedPr.pr_review_decision,
-          review_decision_pending: sessionAssociatedPr.review_decision_pending,
-          pr_from_workspace: sessionAssociatedPr.pr_from_workspace,
+          ...selectSessionAssociatedPrColumns(sessionAssociatedPr),
         })
         .from(cli_sessions_v2)
         .leftJoinLateral(sessionAssociatedPr, sql`true`)
@@ -2525,24 +2546,21 @@ export const cliSessionsV2Router = createTRPCRouter({
       let runtimeState: z.infer<typeof baseGetSessionNextOutputSchema> | null = null;
 
       if (session.cloud_agent_session_id && SESSION_ID_RE.test(session.cloud_agent_session_id)) {
-        const nativeUts = ctx.userBearerFamily === 'uts';
-        if (nativeUts && !usesNativeUtsRuntimeRead(ctx, session.organization_id)) {
-          throw new TRPCError({
-            code: 'SERVICE_UNAVAILABLE',
-            message: 'Cloud Agent runtime state is unavailable',
-          });
-        }
+        const nativeUts = usesNativeUtsRuntimeRead(ctx, session.organization_id);
+        const cloudAgentSessionId = session.cloud_agent_session_id;
         const useUts = usesPersonalUtsRuntimeRead(ctx, session.organization_id);
+        // Mint the control token before entering the Worker-error catch so local
+        // resource-delegation refusals (401/403/503) propagate unchanged instead
+        // of being translated to INTERNAL_SERVER_ERROR. A native UTS bearer reading an
+        // organization session forwards itself as that control token, which rechecks the
+        // organization binding, membership and SSO policy.
+        const readRuntime = nativeUts
+          ? () => readNativeUtsSession(ctx, cloudAgentSessionId)
+          : useUts
+            ? () => readPersonalUtsSession(ctx, cloudAgentSessionId)
+            : await prepareRuntimeSessionRead(ctx, session.organization_id, cloudAgentSessionId);
         try {
-          runtimeState = nativeUts
-            ? await readNativeUtsSession(ctx, session.cloud_agent_session_id)
-            : useUts
-              ? await readPersonalUtsSession(ctx, session.cloud_agent_session_id)
-              : await readRuntimeSessionFromWorker(
-                  ctx,
-                  session.organization_id,
-                  session.cloud_agent_session_id
-                );
+          runtimeState = await readRuntime();
         } catch (error) {
           if ((useUts || nativeUts) && error instanceof TRPCError) throw error;
           // Only swallow "not found" errors - these indicate legacy sessions
@@ -2609,18 +2627,7 @@ export const cliSessionsV2Router = createTRPCRouter({
             git_url: session.git_url,
             pr_link_verified_at: session.pr_link_verified_at,
           },
-          {
-            pr_url: row.pr_url,
-            pr_number: row.pr_number,
-            pr_state: row.pr_state,
-            pr_title: row.pr_title,
-            pr_head_sha: row.pr_head_sha,
-            pr_observations: row.pr_observations,
-            pr_last_synced_at: row.pr_last_synced_at,
-            pr_review_decision: row.pr_review_decision,
-            review_decision_pending: row.review_decision_pending,
-            pr_from_workspace: row.pr_from_workspace,
-          }
+          row
         ),
       };
     }),
@@ -2657,23 +2664,8 @@ export const cliSessionsV2Router = createTRPCRouter({
       const [row] = await db
         .select({
           session: cli_sessions_v2,
-          pr_url: sessionAssociatedPr.pr_url,
-          pr_number: sessionAssociatedPr.pr_number,
-          pr_state: sessionAssociatedPr.pr_state,
-          pr_title: sessionAssociatedPr.pr_title,
-          pr_head_sha: sessionAssociatedPr.pr_head_sha,
-          pr_observations: sessionAssociatedPr.pr_observations,
-          pr_last_synced_at: sessionAssociatedPr.pr_last_synced_at,
-          pr_review_decision: sessionAssociatedPr.pr_review_decision,
-          review_decision_pending: sessionAssociatedPr.review_decision_pending,
-          pr_from_workspace: sessionAssociatedPr.pr_from_workspace,
-          cache_updated_at: sessionAssociatedPr.updated_at,
-          cache_git_url: sessionAssociatedPr.git_url,
-          cache_git_branch: sessionAssociatedPr.git_branch,
-          pr_base_ref: sessionAssociatedPr.pr_base_ref,
-          stack_number: sessionAssociatedPr.stack_number,
-          stack_position: sessionAssociatedPr.stack_position,
-          stack_size: sessionAssociatedPr.stack_size,
+          ...selectSessionAssociatedPrColumns(sessionAssociatedPr),
+          ...selectSessionAssociatedPrRefreshColumns(sessionAssociatedPr),
         })
         .from(cli_sessions_v2)
         .leftJoinLateral(sessionAssociatedPr, sql`true`)
@@ -3146,6 +3138,11 @@ export const cliSessionsV2Router = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const { session_id } = input;
       const session = await findSessionWithAccessCheck(session_id, ctx);
+      // Cloud Agent accepts a forwarded UTS bearer only for a personal delete, so a UTS bearer
+      // deletes no organization session, the mobile app's included.
+      if (ctx.userBearerFamily === 'uts' && session && session.organization_id !== null) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+      }
       let cleanup: 'complete' | 'pending' = 'complete';
       let scopedManagedCloudId: string | undefined;
 
@@ -3452,7 +3449,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * session-ingest (Next `after` — rename response never fails on notify errors).
    */
   rename: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(RenameSessionInputSchema)
     .mutation(async ({ ctx, input }) => {
       const { session_id, title } = input;
@@ -3523,7 +3520,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * previous link.
    */
   share: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(ShareSessionInputSchema)
     .mutation(async ({ ctx, input }) => {
       const { session_id, ...shareOptions } = input;
@@ -3567,7 +3564,7 @@ export const cliSessionsV2Router = createTRPCRouter({
    * session is NOT_FOUND. Worker 404 is mapped the same way.
    */
   unshare: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(UnshareSessionInputSchema)
     .mutation(async ({ ctx, input }) => {
       const { session_id } = input;

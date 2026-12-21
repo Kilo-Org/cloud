@@ -1,0 +1,235 @@
+import { consumeBoundedRequestBodyBytes } from '../bounded-request-body.js';
+
+const MAX_INFERENCE_BODY_BYTES = 4 * 1024 * 1024;
+const requestFields = new Set([
+  'model',
+  'messages',
+  'input',
+  'instructions',
+  'system',
+  'tools',
+  'tool_choice',
+  'parallel_tool_calls',
+  'stream',
+  'stream_options',
+  'temperature',
+  'top_p',
+  'top_k',
+  'max_tokens',
+  'max_completion_tokens',
+  'max_output_tokens',
+  'stop',
+  'stop_sequences',
+  'frequency_penalty',
+  'presence_penalty',
+  'seed',
+  'reasoning',
+  'reasoning_effort',
+  'thinking',
+  'response_format',
+  'text',
+  'metadata',
+  'dimensions',
+  'encoding_format',
+  'include',
+  'store',
+  'truncation',
+  'verbosity',
+  'user',
+]);
+
+const localContentTypes = new Set([
+  'text',
+  'input_text',
+  'output_text',
+  'reasoning',
+  'thinking',
+  'redacted_thinking',
+  'image',
+  'image_url',
+  'input_image',
+  'function_call',
+  'function_call_output',
+  'tool_use',
+  'tool_result',
+  'message',
+  'refusal',
+  'summary_text',
+]);
+
+const modelInputFields = new Set([
+  'type',
+  'role',
+  'name',
+  'text',
+  'thinking',
+  'signature',
+  'data',
+  'image_url',
+  'source',
+  'detail',
+  'id',
+  'call_id',
+  'arguments',
+  'output',
+  'input',
+  'tool_use_id',
+  'is_error',
+  'tool_calls',
+  'tool_call_id',
+  'reasoning',
+  'reasoning_details',
+  'refusal',
+  'status',
+  'cache_control',
+  'encrypted_content',
+  'annotations',
+]);
+const reasoningDetailTypes = new Set([
+  'reasoning.encrypted',
+  'reasoning.text',
+  'reasoning.summary',
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function base64Image(value: unknown): boolean {
+  return (
+    typeof value === 'string' &&
+    /^data:image\/(?:jpeg|png|gif|webp);base64,[a-zA-Z0-9+/=]+$/.test(value)
+  );
+}
+
+function localModelInput(value: unknown, depth = 0): boolean {
+  if (depth > 24) return false;
+  if (Array.isArray(value)) return value.every(item => localModelInput(item, depth + 1));
+  if (!isRecord(value)) return true;
+  if (
+    value.type !== undefined &&
+    (typeof value.type !== 'string' || !localContentTypes.has(value.type))
+  )
+    return false;
+  if ('image_url' in value) {
+    const image = value.image_url;
+    if (!base64Image(isRecord(image) ? image.url : image)) return false;
+    if (isRecord(image) && Object.keys(image).some(key => key !== 'url' && key !== 'detail'))
+      return false;
+  }
+  if (value.type === 'image') {
+    if (
+      !isRecord(value.source) ||
+      value.source.type !== 'base64' ||
+      Object.keys(value.source).some(
+        key => key !== 'type' && key !== 'media_type' && key !== 'data'
+      ) ||
+      typeof value.source.media_type !== 'string' ||
+      typeof value.source.data !== 'string' ||
+      !base64Image(`data:${value.source.media_type};base64,${value.source.data}`)
+    )
+      return false;
+  } else if ('source' in value) {
+    return false;
+  }
+  return (
+    Object.entries(value).every(([key, field]) => {
+      if (key === 'content' || key === 'summary') return localModelInput(field, depth + 1);
+      if (key === 'reasoning_details')
+        return (
+          Array.isArray(field) &&
+          field.every(
+            detail =>
+              isRecord(detail) &&
+              typeof detail.type === 'string' &&
+              reasoningDetailTypes.has(detail.type)
+          )
+        );
+      if (key === 'tool_calls')
+        return (
+          Array.isArray(field) &&
+          field.every(
+            call =>
+              isRecord(call) &&
+              call.type === 'function' &&
+              isRecord(call.function) &&
+              Object.keys(call).every(key => ['type', 'id', 'index', 'function'].includes(key)) &&
+              Object.keys(call.function).every(key => key === 'name' || key === 'arguments')
+          )
+        );
+      return modelInputFields.has(key);
+    }) &&
+    (value.type !== 'function_call_output' || typeof value.output === 'string')
+  );
+}
+
+function clientTool(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (value.type !== undefined && value.type !== 'function' && value.type !== 'custom')
+    return false;
+  if (
+    'function' in value &&
+    (!isRecord(value.function) ||
+      Object.keys(value.function).some(
+        key => !['name', 'description', 'parameters', 'strict'].includes(key)
+      ))
+  )
+    return false;
+  return Object.keys(value).every(key =>
+    [
+      'type',
+      'name',
+      'description',
+      'function',
+      'input_schema',
+      'parameters',
+      'strict',
+      'cache_control',
+    ].includes(key)
+  );
+}
+
+function clientToolChoice(value: unknown): boolean {
+  if (value === undefined || typeof value === 'string') return true;
+  if (
+    isRecord(value) &&
+    typeof value.type === 'string' &&
+    ['auto', 'any', 'none', 'tool'].includes(value.type)
+  )
+    return Object.keys(value).every(key =>
+      ['type', 'name', 'disable_parallel_tool_use'].includes(key)
+    );
+  return clientTool(value);
+}
+
+export async function isolatedInferenceBody(request: Request): Promise<string | null> {
+  if (
+    request.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase() !==
+      'application/json' ||
+    request.headers.has('Content-Encoding')
+  )
+    return null;
+  const bytes = await consumeBoundedRequestBodyBytes(request, MAX_INFERENCE_BODY_BYTES);
+  if (!bytes) return null;
+  try {
+    const body: unknown = JSON.parse(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
+    );
+    if (
+      !isRecord(body) ||
+      Object.keys(body).some(key => !requestFields.has(key)) ||
+      body.model !== ISOLATED_REPOSITORY_MODEL ||
+      ![body.messages, body.input, body.system, body.instructions].every(value =>
+        localModelInput(value)
+      ) ||
+      (body.tools !== undefined && (!Array.isArray(body.tools) || !body.tools.every(clientTool))) ||
+      !clientToolChoice(body.tool_choice)
+    ) {
+      return null;
+    }
+    return JSON.stringify(body);
+  } catch {
+    return null;
+  }
+}
+import { ISOLATED_REPOSITORY_MODEL } from '../kilo/isolated-repository-gateway.js';

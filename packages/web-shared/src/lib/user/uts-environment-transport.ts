@@ -119,6 +119,37 @@ function feedTokenPrewarm(readToken: ReadToken): (waitUntil: WaitUntil) => void 
 
 const keySetFetch: FetchLike = (url, init) => fetch(url, { ...init, redirect: 'manual' });
 
+export const UTS_ENVIRONMENT_TRANSPORT_CACHE_TTL_MS = 30 * 60_000;
+export const UTS_ENVIRONMENT_TRANSPORT_CACHE_MAX_ENTRIES = 16;
+
+type ConfiguredTransport = Extract<UtsEnvironmentTransportConfig, { status: 'configured' }>;
+
+type TransportCacheEntry = {
+  config: ConfiguredTransport;
+  expiresAt: number;
+  lastAccess: number;
+};
+
+const TRANSPORT_CACHE_KEY = Symbol.for('kilocode.utsEnvironmentTransportCache');
+
+function transportCacheEntries(): Map<string, TransportCacheEntry> {
+  const globals = globalThis as unknown as Record<
+    symbol,
+    Map<string, TransportCacheEntry> | undefined
+  >;
+  let entries = globals[TRANSPORT_CACHE_KEY];
+  if (entries === undefined) {
+    entries = new Map();
+    globals[TRANSPORT_CACHE_KEY] = entries;
+  }
+  return entries;
+}
+
+/** Clears every cached transport, so the next lookup builds fresh sources. */
+export function invalidateUtsEnvironmentTransportCache(): void {
+  transportCacheEntries().clear();
+}
+
 export function utsEnvironmentTransportFor(
   environment: UtsEnvironment | null,
   stsUrl: string
@@ -135,13 +166,26 @@ export function utsEnvironmentTransportFor(
   if (!local && resolvedStsUrl !== stsIssuer) {
     return { status: 'unconfigured', reason: `STS_URL is not the ${environment} STS issuer` };
   }
+  const entries = transportCacheEntries();
+  const cacheKey = `${environment}\0${resolvedStsUrl}`;
+  const now = Date.now();
+  const cached = entries.get(cacheKey);
+  if (cached !== undefined && now < cached.expiresAt) {
+    cached.lastAccess = now;
+    // Sliding expiry: active entries keep their source identity, so long-lived verifiers never
+    // lose the trust caches keyed by those sources. Only idle entries expire.
+    cached.expiresAt = now + UTS_ENVIRONMENT_TRANSPORT_CACHE_TTL_MS;
+    return cached.config;
+  }
+  if (cached !== undefined) entries.delete(cacheKey);
+
   const endpoints = UTS_ENDPOINTS[environment];
   const readToken = async () =>
     local
       ? stsServiceTokenFrom(resolvedStsUrl, FEED_READ_TOKEN)
       : stsServiceToken(environment, FEED_READ_TOKEN);
   const feed = httpsFeedSources(endpoints.feedOrigin, workloadFeedFetch(readToken));
-  return {
+  const config: ConfiguredTransport = {
     status: 'configured',
     transport: {
       issuer: endpoints.issuer,
@@ -153,10 +197,30 @@ export function utsEnvironmentTransportFor(
       prewarmFeedToken: feedTokenPrewarm(readToken),
     },
   };
+
+  for (const [key, entry] of entries) {
+    if (now >= entry.expiresAt) entries.delete(key);
+  }
+  while (entries.size >= UTS_ENVIRONMENT_TRANSPORT_CACHE_MAX_ENTRIES) {
+    let oldestKey: string | undefined;
+    let oldestAccess = Number.POSITIVE_INFINITY;
+    for (const [key, entry] of entries) {
+      if (entry.lastAccess < oldestAccess) {
+        oldestKey = key;
+        oldestAccess = entry.lastAccess;
+      }
+    }
+    if (oldestKey === undefined) break;
+    entries.delete(oldestKey);
+  }
+  entries.set(cacheKey, {
+    config,
+    expiresAt: now + UTS_ENVIRONMENT_TRANSPORT_CACHE_TTL_MS,
+    lastAccess: now,
+  });
+  return config;
 }
 
-let config: UtsEnvironmentTransportConfig | undefined;
-
 export function utsEnvironmentTransport(): UtsEnvironmentTransportConfig {
-  return (config ??= utsEnvironmentTransportFor(utsDeploymentEnvironment(), STS_URL));
+  return utsEnvironmentTransportFor(utsDeploymentEnvironment(), STS_URL);
 }

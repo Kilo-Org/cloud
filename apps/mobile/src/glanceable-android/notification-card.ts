@@ -1,13 +1,17 @@
 import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { type TOptions } from 'i18next';
 
+import {
+  getActionNotice,
+  isActionApproving,
+  pruneActionNotice,
+} from '@/lib/glanceable/action-notice';
 import { formatGlanceableCount } from '@/lib/glanceable/count-format';
 import { getSurfaceExtras } from '@/lib/glanceable/surface-extras';
 import { glanceableTranslate } from '@/lib/glanceable/translate';
 import { getWaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { LAUNCHER_NEW_AGENT_URL } from '@/lib/launcher-surfaces';
 
-import { getActionNotice, isActionApproving, pruneActionNotice } from './action-notice';
 import { formatGlanceableClock } from './count-format';
 import { buildNotificationActions, type LiveUpdateCard } from './live-update';
 import {

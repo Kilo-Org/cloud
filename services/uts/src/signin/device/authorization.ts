@@ -4,11 +4,18 @@ import {
   UTS_MAX_TOKENS_PER_CALL,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
+  isOidcScope,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { identifyClient } from '../../oauth/clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../../oauth/errors';
-import { parseScopes, readForm } from '../../oauth/params';
+import {
+  audiencesOfResources,
+  parseScopes,
+  readForm,
+  resourceTargetMismatch,
+  targetMismatch,
+} from '../../oauth/params';
 import { jsonResponse } from '../../responses';
 import {
   type ScopeRegistry,
@@ -32,17 +39,14 @@ import { formatUserCode, importUserCodeKey, newUserCode, userCodeHash } from './
 export type DeviceDeps = SignInDeps & {
   userCodeSecret: string;
   scopes: ScopeRegistry;
-  thirdParty?: { clients: ThirdPartyClients; store: ThirdPartyAccess } | undefined;
+  thirdParty: { clients: ThirdPartyClients; store: ThirdPartyAccess };
 };
 
 export async function resolveDeviceClient(
-  clients: ThirdPartyClients | undefined,
+  clients: ThirdPartyClients,
   clientId: string,
   address: string | null
 ) {
-  if (clients === undefined) {
-    return oauthError('unauthorized_client', 400, 'this endpoint serves first-party clients only');
-  }
   const resolved = await clients(clientId, address);
   switch (resolved.kind) {
     case 'client':
@@ -56,7 +60,7 @@ export async function resolveDeviceClient(
         'Retry-After': String(resolved.retryAfterSeconds),
       });
     case 'refused':
-      return oauthError('invalid_client', 401, publicClientRefusalDescription(resolved.reason));
+      return oauthError('invalid_client', 400, publicClientRefusalDescription(resolved.reason));
   }
 }
 
@@ -79,7 +83,7 @@ export async function handleDeviceAuthorization(
   }
   const identity = identifyClient(clientIdParam.value);
   if (identity.kind === 'unknown') {
-    return oauthError('invalid_client', 401, publicUnknownClientDescription(clientIdParam.value));
+    return oauthError('invalid_client', 400, publicUnknownClientDescription(clientIdParam.value));
   }
   // A first-party client may name the organization its grant acts in (`org`), matching
   // `/authorize`. A third-party client picks its organization on the approval page instead: its
@@ -104,7 +108,7 @@ export async function handleDeviceAuthorization(
   const client =
     identity.kind === 'first_party'
       ? identity.client
-      : await resolveDeviceClient(deps.thirdParty?.clients, identity.clientId, network.clientIp);
+      : await resolveDeviceClient(deps.thirdParty.clients, identity.clientId, network.clientIp);
   if (client instanceof Response) return client;
   if (!client.deviceGrant) {
     return oauthError('unauthorized_client', 400, 'this client does not use the device grant');
@@ -112,6 +116,9 @@ export async function handleDeviceAuthorization(
   const maxScopes =
     identity.kind === 'first_party' ? UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES : UTS_MAX_TOKENS_PER_CALL;
   const scopeParam = form.params.one('scope');
+  if (scopeParam.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'scope must not be repeated');
+  }
   const requested =
     scopeParam.status === 'present' ? parseScopes(scopeParam.value, maxScopes) : null;
   if (requested === null) {
@@ -122,6 +129,14 @@ export async function handleDeviceAuthorization(
     );
   }
   const scopes = requested.sort();
+  // OIDC Core 3.1: an ID Token comes only from the authorization code flow, never a device grant.
+  if (scopes.some(isOidcScope)) {
+    return oauthError(
+      'invalid_scope',
+      400,
+      'OpenID Connect scopes need the authorization code flow'
+    );
+  }
   if (
     clientScopeRefusal(scopes, { kind: identity.kind, clientId: client.clientId }, deps.scopes) !==
     null
@@ -145,6 +160,22 @@ export async function handleDeviceAuthorization(
   }
   if (scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) && scopes.length !== 1) {
     return oauthError('invalid_scope', 400, 'request organization pending interactions separately');
+  }
+  // RFC 8707: validate any `resource` indicators against the requested scopes.
+  const resources = form.params.all('resource');
+  if (resources.length > 0) {
+    const named = audiencesOfResources(resources, deps.config.environment);
+    if (
+      named === null ||
+      targetMismatch(scopes, named) ||
+      resourceTargetMismatch(scopes, resources, deps.config.environment)
+    ) {
+      return oauthError(
+        'invalid_target',
+        400,
+        'each resource must name a Kilo service that a scope belongs to'
+      );
+    }
   }
 
   const deviceCode = randomCredential();

@@ -1201,6 +1201,90 @@ describe('GitHub installation persistence', () => {
     expect(approvedLink?.disconnectedAt).toBeNull();
   });
 
+  test('resolves leaving-family review links in a single query', async () => {
+    const parent = await createTestOrganization('Single query parent', ownerId, 0);
+    const holder = await createTestOrganization('Single query holder', otherOwnerId, 0);
+    const leavingChild = await createTestOrganization('Single query leaver', otherOwnerId, 0);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(inArray(organizations.id, [holder.id, leavingChild.id]));
+    await connectVerifiedGitHubInstallation({ type: 'org', id: holder.id }, data());
+
+    const querySpy = jest.spyOn(db.$client, 'query');
+    try {
+      await disconnectLeavingFamilyReviewLinks({
+        organizationId: leavingChild.id,
+        previousRootOrganizationId: parent.id,
+      });
+      expect(querySpy).toHaveBeenCalledTimes(1);
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  test('ignores a deleted family child as the workflow holder when an organization leaves', async () => {
+    const parent = await createTestOrganization('Deleted holder parent', ownerId, 0);
+    const deletedHolder = await createTestOrganization('Deleted holder', otherOwnerId, 0);
+    const leavingChild = await createTestOrganization('Deleted holder leaver', otherOwnerId, 0);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(inArray(organizations.id, [deletedHolder.id, leavingChild.id]));
+    await connectVerifiedGitHubInstallation({ type: 'org', id: deletedHolder.id }, data());
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: leavingChild.id },
+      { ...data(), kiloUserId: otherOwnerId }
+    );
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, deletedHolder.id));
+
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: leavingChild.id,
+      previousRootOrganizationId: parent.id,
+    });
+
+    const [leavingLink] = await db
+      .select({ disconnectedAt: platform_integrations.github_disconnected_at })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, leavingChild.id));
+    expect(leavingLink?.disconnectedAt).toBeNull();
+  });
+
+  test('includes a deleted previous root as the workflow holder', async () => {
+    const parent = await createTestOrganization('Deleted root parent', ownerId, 0);
+    const leavingChild = await createTestOrganization('Deleted root leaver', otherOwnerId, 0);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, leavingChild.id));
+    await connectVerifiedGitHubInstallation({ type: 'org', id: parent.id }, data());
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: leavingChild.id },
+      { ...data(), kiloUserId: otherOwnerId }
+    );
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, parent.id));
+
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: leavingChild.id,
+      previousRootOrganizationId: parent.id,
+    });
+
+    const [leavingLink] = await db
+      .select({ disconnectedAt: platform_integrations.github_disconnected_at })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, leavingChild.id));
+    expect(leavingLink?.disconnectedAt).not.toBeNull();
+  });
+
   test('admits a secondary without changing an incumbent automation workflow', async () => {
     const organizationA = await createTestOrganization('Automated GitHub A', ownerId, 0);
     const organizationB = await createTestOrganization('Automated GitHub B', otherOwnerId, 0);
@@ -3450,6 +3534,144 @@ describe('GitHub installation persistence', () => {
       github_disconnected_at: expect.any(String),
       integration_status: 'suspended',
     });
+  });
+
+  test('recovers legacy provider suspensions only when recoverLegacyProviderSuspensions is enabled', async () => {
+    const organization = await createTestOrganization('Legacy provider recovery gate', ownerId, 0);
+    const inserted = await db
+      .insert(platform_integrations)
+      .values(
+        (
+          [
+            ['810001', 'github_suspend'],
+            ['810002', 'octocat'],
+          ] as const
+        ).map(([installationId, suspendedBy]) => ({
+          owned_by_organization_id: organization.id,
+          platform: 'github',
+          integration_type: 'app',
+          platform_installation_id: installationId,
+          github_app_type: 'standard' as const,
+          platform_account_id: '98765',
+          platform_account_login: 'acme',
+          integration_status: 'suspended' as const,
+          suspended_at: new Date().toISOString(),
+          suspended_by: suspendedBy,
+          repository_access: 'all',
+        }))
+      )
+      .returning();
+    const read = async (installationId: string) => {
+      const row = inserted.find(value => value.platform_installation_id === installationId);
+      if (!row) throw new Error('Expected the inserted association');
+      const [current] = await db
+        .select()
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, row.id));
+      return current;
+    };
+
+    for (const installationId of ['810001', '810002']) {
+      await observeGitHubInstallationLifecycle({
+        installationId,
+        appType: 'standard',
+        state: 'active',
+      });
+      await expect(read(installationId)).resolves.toMatchObject({
+        integration_status: 'suspended',
+        suspended_at: expect.any(String),
+      });
+      await observeGitHubInstallationLifecycle({
+        installationId,
+        appType: 'standard',
+        state: 'active',
+        recoverLegacyProviderSuspensions: false,
+      });
+      await expect(read(installationId)).resolves.toMatchObject({
+        integration_status: 'suspended',
+        suspended_at: expect.any(String),
+      });
+      await observeGitHubInstallationLifecycle({
+        installationId,
+        appType: 'standard',
+        state: 'active',
+        recoverLegacyProviderSuspensions: true,
+      });
+      await expect(read(installationId)).resolves.toMatchObject({
+        integration_status: 'active',
+        suspended_at: null,
+        suspended_by: null,
+      });
+    }
+  });
+
+  test('legacy provider recovery leaves terminal and disconnected suspensions untouched', async () => {
+    const organization = await createTestOrganization('Legacy recovery exclusions', ownerId, 0);
+    const inserted = await db
+      .insert(platform_integrations)
+      .values([
+        {
+          owned_by_organization_id: organization.id,
+          platform: 'github',
+          integration_type: 'app',
+          platform_installation_id: '810003',
+          github_app_type: 'standard',
+          platform_account_id: '98765',
+          platform_account_login: 'acme',
+          integration_status: 'suspended',
+          suspended_at: new Date().toISOString(),
+          suspended_by: 'local_disconnect',
+          repository_access: 'all',
+        },
+        {
+          owned_by_organization_id: organization.id,
+          platform: 'github',
+          integration_type: 'app',
+          platform_installation_id: '810004',
+          github_app_type: 'standard',
+          platform_account_id: '98765',
+          platform_account_login: 'acme',
+          integration_status: 'suspended',
+          suspended_at: new Date().toISOString(),
+          suspended_by: 'github_deleted',
+          repository_access: 'all',
+        },
+        {
+          owned_by_organization_id: organization.id,
+          platform: 'github',
+          integration_type: 'app',
+          platform_installation_id: '810005',
+          github_app_type: 'standard',
+          platform_account_id: '98765',
+          platform_account_login: 'acme',
+          integration_status: 'suspended',
+          suspended_at: new Date().toISOString(),
+          suspended_by: 'github_suspend',
+          github_disconnected_at: new Date().toISOString(),
+          repository_access: 'all',
+        },
+      ])
+      .returning();
+
+    for (const row of inserted) {
+      if (!row.platform_installation_id) throw new Error('Expected an installation id');
+      await observeGitHubInstallationLifecycle({
+        installationId: row.platform_installation_id,
+        appType: 'standard',
+        state: 'active',
+        recoverLegacyProviderSuspensions: true,
+      });
+      const [current] = await db
+        .select()
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, row.id));
+      await expect(current).toMatchObject({
+        integration_status: 'suspended',
+        suspended_at: expect.any(String),
+        suspended_by: row.suspended_by,
+      });
+      await expect(current?.github_disconnected_at).toEqual(row.github_disconnected_at);
+    }
   });
 
   test('backfills one safe legacy association as a shadow observation', async () => {

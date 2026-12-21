@@ -23,7 +23,6 @@ export const CROSS_APP_FEATURE_FLAG_KEYS = {
   codeReviewMdConversion: 'code-review-md-conversion',
   codeReviewCouncil: 'code-review-council',
   organizationAutoModel: 'organization-auto-model-routing',
-  chatGptSignIn: 'sign-in-with-chatgpt',
 } as const satisfies Record<string, string>;
 
 /**
@@ -45,13 +44,6 @@ export const CODE_REVIEW_COUNCIL_FLAG = CROSS_APP_FEATURE_FLAG_KEYS.codeReviewCo
  * "Auto" default model in organization settings.
  */
 export const ORGANIZATION_AUTO_MODEL_FLAG = CROSS_APP_FEATURE_FLAG_KEYS.organizationAutoModel;
-
-/**
- * The OpenAI (ChatGPT subscription) BYOK connection card and the entries that
- * lead to it. The flag's release condition holds the approved email domains, so
- * it needs a person. "Continue with ChatGPT" sign-in itself is not gated.
- */
-export const CHATGPT_ACCESS_FLAG = CROSS_APP_FEATURE_FLAG_KEYS.chatGptSignIn;
 
 /**
  * Every flag key this repository evaluates in more than one app.

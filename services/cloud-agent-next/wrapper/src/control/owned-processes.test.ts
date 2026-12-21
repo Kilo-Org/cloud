@@ -1,6 +1,23 @@
-import { describe, expect, it } from 'vitest';
+import { spawn, spawnSync } from 'node:child_process';
 import {
+  closeSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  confirmedWorkloadMembers,
+  createOwnedProcessScope,
   isKernelThread,
+  migrateWorkloadProcesses,
   PF_KTHREAD,
   processIdentity,
   scanProcessIdentities,
@@ -100,6 +117,571 @@ describe('process identity scan', () => {
       })
     ).rejects.toThrow('Process identity unavailable');
   });
+});
+
+describe('workload process migration', () => {
+  const entry = (pid: number) => ({ pid, ppid: 1, argv: ['tool'] });
+
+  it('confirms a batch of migrated pids with one cgroup.procs read', async () => {
+    const written: number[] = [];
+    let reads = 0;
+    const migrated = await migrateWorkloadProcesses({
+      pids: [11, 12, 13],
+      table: new Map([11, 12, 13].map(pid => [pid, entry(pid)])),
+      members: new Set(),
+      procRoot: '/proc',
+      write: pid => written.push(pid),
+      readMembers: async () => {
+        reads += 1;
+        return written;
+      },
+      identityMatches: async () => true,
+    });
+
+    expect(written).toEqual([11, 12, 13]);
+    expect(reads).toBe(1);
+    expect(migrated).toBe(3);
+  });
+
+  it('reads no membership when no pid was written', async () => {
+    let reads = 0;
+    let writes = 0;
+    const migrated = await migrateWorkloadProcesses({
+      pids: [11, 12],
+      table: new Map([11, 12].map(pid => [pid, entry(pid)])),
+      members: new Set(),
+      procRoot: '/proc',
+      write: () => {
+        writes += 1;
+      },
+      readMembers: async () => {
+        reads += 1;
+        return [];
+      },
+      identityMatches: async () => false,
+    });
+
+    expect(reads).toBe(0);
+    expect(writes).toBe(0);
+    expect(migrated).toBe(0);
+  });
+
+  it('re-checks identity freshly after an awaited OOM score update before writing', async () => {
+    const procRoot = mkdtempSync(join(tmpdir(), 'owned-processes-'));
+    try {
+      const dir = join(procRoot, '11');
+      mkdirSync(dir);
+      writeFileSync(join(dir, 'oom_score_adj'), '-1000\n');
+      let checks = 0;
+      const written: number[] = [];
+      await migrateWorkloadProcesses({
+        pids: [11],
+        table: new Map([[11, entry(11)]]),
+        members: new Set(),
+        procRoot,
+        write: pid => written.push(pid),
+        readMembers: async () => [],
+        identityMatches: async () => {
+          checks += 1;
+          return checks === 1;
+        },
+        oomScoreAdj: '0',
+      });
+
+      expect(checks).toBe(2);
+      expect(written).toEqual([]);
+    } finally {
+      rmSync(procRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('confirmed workload members', () => {
+  const entry = (pid: number, argv: string[]) => ({ pid, ppid: 1, argv });
+
+  it('drops a recycled pid that left the cgroup before the process table was read', () => {
+    const table = new Map([
+      [10, entry(10, ['root'])],
+      [20, entry(20, ['unrelated'])],
+      [21, entry(21, ['tool'])],
+    ]);
+    const confirmed = confirmedWorkloadMembers({
+      pids: [10, 20, 21],
+      confirmedPids: new Set([10, 21]),
+      table,
+      rootPid: 10,
+    });
+
+    expect(confirmed.pids).toEqual([10, 21]);
+    expect([...confirmed.table.keys()]).toEqual([10, 21]);
+  });
+
+  it('keeps the root even when it is not itself a cgroup member', () => {
+    const table = new Map([[21, entry(21, ['tool'])]]);
+    const confirmed = confirmedWorkloadMembers({
+      pids: [10, 21],
+      confirmedPids: new Set([21]),
+      table,
+      rootPid: 10,
+    });
+
+    expect(confirmed.pids).toEqual([10, 21]);
+    expect([...confirmed.table.keys()]).toEqual([21]);
+  });
+});
+
+function runUnderAncestor(directory: string, source: string) {
+  const script = join(directory, 'builder.ts');
+  const ancestor = join(directory, 'ancestor.ts');
+  writeFileSync(script, source);
+  writeFileSync(
+    ancestor,
+    [
+      "import { spawnSync } from 'node:child_process';",
+      `const result = spawnSync(process.execPath, [${JSON.stringify(script)}], { stdio: 'inherit' });`,
+      'process.exit(result.status ?? 1);',
+    ].join('\n')
+  );
+  return spawnSync(process.execPath, [ancestor], { encoding: 'utf8', timeout: 10_000 });
+}
+function runCgroupSignalGuard(directory: string, scenario: 'identity' | 'membership') {
+  const groupDirectory = join(directory, 'group');
+  const procsPath = join(groupDirectory, 'cgroup.procs');
+  const eventsPath = join(groupDirectory, 'cgroup.events');
+  const killPath = join(groupDirectory, 'cgroup.kill');
+  mkdirSync(groupDirectory);
+  writeFileSync(procsPath, '');
+  writeFileSync(eventsPath, 'populated 1\n');
+  writeFileSync(killPath, '');
+  const moduleUrl = new URL('./owned-processes.ts', import.meta.url).href;
+  const script = join(directory, `${scenario}.ts`);
+  writeFileSync(
+    script,
+    [
+      "import { mock, spyOn } from 'bun:test';",
+      "import { spawn } from 'node:child_process';",
+      "import { closeSync, constants, lstatSync, openSync } from 'node:fs';",
+      "import { join, normalize } from 'node:path';",
+      `const groupDirectory = ${JSON.stringify(groupDirectory)};`,
+      "const procsPath = join(groupDirectory, 'cgroup.procs');",
+      `const scenario = ${JSON.stringify(scenario)};`,
+      "const holder = spawn('sh', ['-c', 'sleep 60 & echo $!; wait'], { stdio: ['ignore', 'pipe', 'ignore'] });",
+      'const memberPid = await new Promise<number>((resolve, reject) => {',
+      "  holder.stdout.once('data', chunk => resolve(Number(String(chunk).trim())));",
+      "  holder.once('error', reject);",
+      '});',
+      'console.log(`PIDS ${memberPid} ${holder.pid ?? 0}`);',
+      "const originalFs = await import('node:fs/promises');",
+      'const originalReadFile = originalFs.readFile;',
+      'const realStat = (await originalReadFile(`/proc/${memberPid}/stat`, "utf8")) as string;',
+      'const statPrefix = realStat.slice(0, realStat.lastIndexOf(")") + 2);',
+      'const statFields = realStat.slice(realStat.lastIndexOf(")") + 2).trim().split(/\\s+/);',
+      'let armed = false;',
+      'let statReads = 0;',
+      'let procsReads = 0;',
+      "await mock.module('node:fs/promises', () => ({",
+      '  ...originalFs,',
+      '  readFile: async (file: unknown, options: unknown) => {',
+      '    const target = normalize(String(file));',
+      '    if (target === normalize(procsPath)) {',
+      '      procsReads += 1;',
+      "      if (scenario === 'identity') {",
+      '        if (statReads >= 2) return "";',
+      '        armed = true;',
+      '        return `${memberPid}\\n`;',
+      '      }',
+      '      return procsReads === 1 ? `${memberPid}\\n` : "";',
+      '    }',
+      '    if (target === `/proc/${memberPid}/stat`) {',
+      "      if (scenario === 'identity' && armed) {",
+      '        statReads += 1;',
+      '        const fields = [...statFields];',
+      '        fields[19] = String(Number(fields[19]) + statReads);',
+      '        return statPrefix + fields.join(" ");',
+      '      }',
+      '      return originalReadFile(file, options);',
+      '    }',
+      '    return originalReadFile(file, options);',
+      '  },',
+      '}));',
+      `const { createOwnedProcessScope } = await import(${JSON.stringify(moduleUrl)});`,
+      'const stats = lstatSync(groupDirectory);',
+      'const procs = openSync(procsPath, constants.O_WRONLY);',
+      "const kill = openSync(join(groupDirectory, 'cgroup.kill'), constants.O_WRONLY);",
+      'const originalKill = process.kill.bind(process);',
+      'const memberSignals: (string | number | undefined)[] = [];',
+      "const killSpy = spyOn(process, 'kill').mockImplementation((pid: number, signal?: string | number) => {",
+      '  if (pid === memberPid) {',
+      '    memberSignals.push(signal);',
+      '    return true;',
+      '  }',
+      '  return originalKill(pid, signal);',
+      '});',
+      'const group = {',
+      '  directory: groupDirectory,',
+      '  reference: groupDirectory,',
+      '  dev: stats.dev,',
+      '  ino: stats.ino,',
+      '  descriptors: [procs, kill],',
+      '  procs,',
+      '  procsReference: groupDirectory,',
+      '  kill,',
+      '};',
+      'const scope = createOwnedProcessScope(undefined, { createGroup: () => group });',
+      'let result = false;',
+      'try {',
+      "  if (!(await scope.captureSpawnBaseline())) throw new Error('baseline unavailable');",
+      "  const child = scope.spawn('true', [], {});",
+      "  await new Promise<void>(resolve => child.once('close', () => resolve()));",
+      '  result = await scope.stopSpawned(Date.now() + 5000);',
+      '} finally {',
+      '  killSpy.mockRestore();',
+      '  scope.releaseAbandoned();',
+      '  try { closeSync(procs); } catch {}',
+      '  try { closeSync(kill); } catch {}',
+      "  try { originalKill(memberPid, 'SIGKILL'); } catch {}",
+      "  try { holder.kill('SIGKILL'); } catch {}",
+      '}',
+      'console.log(`RESULT ${result} SIGNALS ${JSON.stringify(memberSignals)} PROCS ${procsReads} STATS ${statReads}`);',
+    ].join('\n')
+  );
+  return spawnSync(process.execPath, [script], { encoding: 'utf8', timeout: 15_000 });
+}
+
+describe('owned process scope stop', () => {
+  it.skipIf(process.platform !== 'linux')(
+    'fails closed without cgroup containment or a child subreaper',
+    () => {
+      const directory = mkdtempSync(join(tmpdir(), 'owned-processes-scope-'));
+      let descendantPid: number | undefined;
+      try {
+        const moduleUrl = new URL('./owned-processes.ts', import.meta.url).href;
+        const script = join(directory, 'builder.ts');
+        const ancestor = join(directory, 'ancestor.ts');
+        writeFileSync(
+          script,
+          [
+            `import { createOwnedProcessScope } from ${JSON.stringify(moduleUrl)};`,
+            "import { readFileSync } from 'node:fs';",
+            "Object.defineProperty(process, 'getBuiltinModule', { value: () => undefined, configurable: true });",
+            'const scope = createOwnedProcessScope(undefined, { createGroup: () => undefined });',
+            "if (!(await scope.captureSpawnBaseline())) throw new Error('baseline unavailable');",
+            "const child = scope.spawn('sh', ['-c', 'sleep 60 & echo $!; wait'], {});",
+            'const descendant = await new Promise<number>(resolve => {',
+            "  child.stdout.once('data', chunk => resolve(Number(String(chunk).trim())));",
+            '});',
+            'const stopped = await scope.stopSpawned(Date.now() + 3000);',
+            'let alive = false;',
+            'try {',
+            '  const stat = readFileSync(`/proc/${descendant}/stat`, "utf8");',
+            '  const state = stat.slice(stat.lastIndexOf(")") + 2).trim()[0];',
+            '  alive = state !== "Z" && state !== "X" && state !== "x";',
+            '} catch {}',
+            'console.log(`RESULT ${stopped} ALIVE ${alive} PID ${descendant}`);',
+          ].join('\n')
+        );
+        writeFileSync(
+          ancestor,
+          [
+            "import { spawnSync } from 'node:child_process';",
+            `const result = spawnSync(process.execPath, [${JSON.stringify(script)}], { stdio: 'inherit' });`,
+            'process.exit(result.status ?? 1);',
+          ].join('\n')
+        );
+        const result = spawnSync(process.execPath, [ancestor], {
+          encoding: 'utf8',
+          timeout: 10_000,
+        });
+        const match = /RESULT (\w+) ALIVE (\w+) PID (\d+)/.exec(result.stdout ?? '');
+        descendantPid = match === null ? undefined : Number(match[3]);
+        expect(result.status).toBe(0);
+        expect(match?.[1]).toBe('false');
+        expect(match?.[2]).toBe('false');
+      } finally {
+        if (descendantPid !== undefined) {
+          try {
+            process.kill(descendantPid, 'SIGKILL');
+          } catch {
+            // The descendant may already have stopped.
+          }
+        }
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    15_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'fails closed without a child subreaper even when a containment group exists',
+    () => {
+      const directory = mkdtempSync(join(tmpdir(), 'owned-processes-fail-closed-'));
+      const groupDirectory = join(directory, 'group');
+      const procsPath = join(groupDirectory, 'cgroup.procs');
+      const eventsPath = join(groupDirectory, 'cgroup.events');
+      mkdirSync(groupDirectory);
+      writeFileSync(procsPath, '');
+      writeFileSync(eventsPath, 'populated 0\n');
+      let descendantPid: number | undefined;
+      try {
+        const moduleUrl = new URL('./owned-processes.ts', import.meta.url).href;
+        const result = runUnderAncestor(
+          directory,
+          [
+            `import { createOwnedProcessScope } from ${JSON.stringify(moduleUrl)};`,
+            "import { constants, lstatSync, openSync, readFileSync } from 'node:fs';",
+            "Object.defineProperty(process, 'getBuiltinModule', { value: () => undefined, configurable: true });",
+            `const directory = ${JSON.stringify(groupDirectory)};`,
+            'const stats = lstatSync(directory);',
+            `const procs = openSync(${JSON.stringify(procsPath)}, constants.O_WRONLY);`,
+            'const group = {',
+            '  directory,',
+            '  reference: directory,',
+            '  dev: stats.dev,',
+            '  ino: stats.ino,',
+            '  descriptors: [procs],',
+            '  procs,',
+            '  procsReference: directory,',
+            '};',
+            'const scope = createOwnedProcessScope(undefined, { createGroup: () => group });',
+            "if (!(await scope.captureSpawnBaseline())) throw new Error('baseline unavailable');",
+            "const child = scope.spawn('sh', ['-c', 'sleep 60 & echo $!; wait'], {});",
+            'const descendant = await new Promise<number>(resolve => {',
+            "  child.stdout.once('data', chunk => resolve(Number(String(chunk).trim())));",
+            '});',
+            'const stopped = await scope.stopSpawned(Date.now() + 3000);',
+            'let alive = false;',
+            'try {',
+            '  const stat = readFileSync(`/proc/${descendant}/stat`, "utf8");',
+            '  const state = stat.slice(stat.lastIndexOf(")") + 2).trim()[0];',
+            '  alive = state !== "Z" && state !== "X" && state !== "x";',
+            '} catch {}',
+            'console.log(`RESULT ${stopped} ALIVE ${alive} PID ${descendant}`);',
+          ].join('\n')
+        );
+        const match = /RESULT (\w+) ALIVE (\w+) PID (\d+)/.exec(result.stdout ?? '');
+        descendantPid = match === null ? undefined : Number(match[3]);
+        expect(result.status).toBe(0);
+        expect(match?.[1]).toBe('false');
+        expect(match?.[2]).toBe('false');
+      } finally {
+        if (descendantPid !== undefined) {
+          try {
+            process.kill(descendantPid, 'SIGKILL');
+          } catch {
+            // The descendant may already have stopped.
+          }
+        }
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    15_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'keeps the child subreaper when dispose fails',
+    () => {
+      const directory = mkdtempSync(join(tmpdir(), 'owned-processes-dispose-'));
+      let descendantPid: number | undefined;
+      try {
+        const moduleUrl = new URL('./owned-processes.ts', import.meta.url).href;
+        const result = runUnderAncestor(
+          directory,
+          [
+            `import { createOwnedProcessScope } from ${JSON.stringify(moduleUrl)};`,
+            "import { readFileSync } from 'node:fs';",
+            'const scope = createOwnedProcessScope(undefined, { createGroup: () => undefined });',
+            "if (!(await scope.captureSpawnBaseline())) throw new Error('baseline unavailable');",
+            "const child = scope.spawn('sh', ['-c', 'sleep 60 & echo $!; wait'], {});",
+            'const descendant = await new Promise<number>(resolve => {',
+            "  child.stdout.once('data', chunk => resolve(Number(String(chunk).trim())));",
+            '});',
+            'const disposed = scope.dispose();',
+            'const stopped = await scope.stopSpawned(Date.now() + 3000);',
+            'let alive = false;',
+            'try {',
+            '  const stat = readFileSync(`/proc/${descendant}/stat`, "utf8");',
+            '  const state = stat.slice(stat.lastIndexOf(")") + 2).trim()[0];',
+            '  alive = state !== "Z" && state !== "X" && state !== "x";',
+            '} catch {}',
+            'console.log(`RESULT ${disposed} ${stopped} ALIVE ${alive} PID ${descendant}`);',
+          ].join('\n')
+        );
+        const match = /RESULT (\w+) (\w+) ALIVE (\w+) PID (\d+)/.exec(result.stdout ?? '');
+        descendantPid = match === null ? undefined : Number(match[4]);
+        expect(result.status).toBe(0);
+        expect(match?.[1]).toBe('false');
+        expect(match?.[2]).toBe('true');
+        expect(match?.[3]).toBe('false');
+      } finally {
+        if (descendantPid !== undefined) {
+          try {
+            process.kill(descendantPid, 'SIGKILL');
+          } catch {
+            // The descendant may already have stopped.
+          }
+        }
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    15_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'deduplicates overlapping pre-spawn baseline captures',
+    async () => {
+      const scope = createOwnedProcessScope(undefined, { createGroup: () => undefined });
+      try {
+        const first = scope.captureSpawnBaseline();
+        const second = scope.captureSpawnBaseline();
+        expect(second).toBe(first);
+        expect(await first).toBe(true);
+      } finally {
+        scope.releaseAbandoned();
+      }
+    }
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'does not signal a cgroup member whose process identity changed before signaling',
+    () => {
+      const directory = mkdtempSync(join(tmpdir(), 'owned-processes-cgroup-identity-'));
+      let pids: number[] = [];
+      try {
+        const result = runCgroupSignalGuard(directory, 'identity');
+        const match = /PIDS (\d+) (\d+)/.exec(result.stdout ?? '');
+        pids = match === null ? [] : [Number(match[1]), Number(match[2])];
+        const output = /SIGNALS (\[[^\]]*\]) PROCS (\d+) STATS (\d+)/.exec(result.stdout ?? '');
+        expect(result.status).toBe(0);
+        expect(result.stderr).toBe('');
+        expect(result.stdout).toContain('RESULT true ');
+        expect(output?.[1]).toBe('[]');
+        expect(Number(output?.[3])).toBeGreaterThanOrEqual(2);
+      } finally {
+        for (const pid of pids) {
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch {
+            // The process may already have stopped.
+          }
+        }
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    15_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'does not signal a cgroup member that left the group before signaling',
+    () => {
+      const directory = mkdtempSync(join(tmpdir(), 'owned-processes-cgroup-member-'));
+      let pids: number[] = [];
+      try {
+        const result = runCgroupSignalGuard(directory, 'membership');
+        const match = /PIDS (\d+) (\d+)/.exec(result.stdout ?? '');
+        pids = match === null ? [] : [Number(match[1]), Number(match[2])];
+        const output = /SIGNALS (\[[^\]]*\]) PROCS (\d+) STATS (\d+)/.exec(result.stdout ?? '');
+        expect(result.status).toBe(0);
+        expect(result.stderr).toBe('');
+        expect(result.stdout).toContain('RESULT true ');
+        expect(output?.[1]).toBe('[]');
+        expect(Number(output?.[2])).toBeGreaterThanOrEqual(2);
+      } finally {
+        for (const pid of pids) {
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch {
+            // The process may already have stopped.
+          }
+        }
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    15_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'signals contained cgroup members and requires empty occupancy before stopping',
+    async () => {
+      const directory = mkdtempSync(join(tmpdir(), 'owned-processes-cgroup-'));
+      const procsPath = join(directory, 'cgroup.procs');
+      const eventsPath = join(directory, 'cgroup.events');
+      const killPath = join(directory, 'cgroup.kill');
+      writeFileSync(procsPath, '');
+      writeFileSync(eventsPath, 'populated 0\n');
+      writeFileSync(killPath, '');
+      const procs = openSync(procsPath, constants.O_WRONLY);
+      const kill = openSync(killPath, constants.O_WRONLY);
+      const member = spawn('sleep', ['60'], { stdio: 'ignore' });
+      await new Promise<void>((resolve, reject) => {
+        member.once('spawn', () => resolve());
+        member.once('error', reject);
+      });
+      const memberPid = member.pid;
+      if (memberPid === undefined) throw new Error('member unavailable');
+      const originalKill = process.kill.bind(process);
+      const memberSignals: (string | number | undefined)[] = [];
+      let memberKills = 0;
+      const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+        if (pid === memberPid) {
+          memberSignals.push(signal);
+          if (signal === 'SIGTERM') return true;
+          if (signal === 'SIGKILL') {
+            memberKills += 1;
+            if (memberKills === 1) return true;
+            writeFileSync(eventsPath, 'populated 0\n');
+            writeFileSync(procsPath, '');
+            return originalKill(pid, 'SIGKILL');
+          }
+        }
+        return originalKill(pid, signal as NodeJS.Signals | number | undefined);
+      });
+      let scope: ReturnType<typeof createOwnedProcessScope> | undefined;
+      try {
+        const stats = lstatSync(directory);
+        const group = {
+          directory,
+          reference: directory,
+          dev: stats.dev,
+          ino: stats.ino,
+          descriptors: [procs, kill],
+          procs,
+          procsReference: directory,
+          kill,
+        };
+        scope = createOwnedProcessScope(undefined, { createGroup: () => group });
+        expect(await scope.captureSpawnBaseline()).toBe(true);
+        const child = scope.spawn('true', [], {});
+        await new Promise<void>(resolve => child.once('close', () => resolve()));
+        writeFileSync(procsPath, `${memberPid}\n`);
+        writeFileSync(eventsPath, 'populated 1\n');
+
+        expect(await scope.stopSpawned(Date.now() + 5_000)).toBe(true);
+
+        expect(memberSignals).toEqual(['SIGTERM', 'SIGKILL', 'SIGKILL']);
+        expect(memberKills).toBe(2);
+        expect(readFileSync(killPath, 'utf8')).toBe('1');
+      } finally {
+        killSpy.mockRestore();
+        scope?.releaseAbandoned();
+        try {
+          closeSync(procs);
+        } catch {
+          // The scope may already have closed the descriptor.
+        }
+        try {
+          closeSync(kill);
+        } catch {
+          // The scope may already have closed the descriptor.
+        }
+        if (member.exitCode === null && member.signalCode === null) {
+          member.kill('SIGKILL');
+          await new Promise<void>(resolve => member.once('exit', () => resolve()));
+        }
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    15_000
+  );
 });
 
 describe('setup descendants', () => {

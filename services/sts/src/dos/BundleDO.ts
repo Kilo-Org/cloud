@@ -1,5 +1,6 @@
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import {
+  AUDIT_BATCH_MAX_EVENTS,
   BundleRequestSchema,
   WorkloadNameSchema,
   type BundleRequest,
@@ -25,6 +26,7 @@ import {
   type DeliveryTail,
 } from '../audit/log';
 import { computeBundleEtagWithKey, importEtagKey } from '../bundle/etag';
+import { isSecretEligible } from '../bundle/resolve';
 import {
   AUDIT_RETRY_AFTER_SECONDS,
   BUNDLE_OBJECT_DEADLINE_MS,
@@ -32,6 +34,7 @@ import {
   DELIVERY_COUNTER_RETENTION_MS,
   MANAGER_RETRY_AFTER_SECONDS,
   REFRESH_INTERVAL_MS,
+  RETAINED_LAST_GOOD_MAX_MS,
   STALE_AFTER_MS,
   REFRESHER_CHECK_INTERVAL_MS,
   RELAY_DELAY_MS,
@@ -59,13 +62,16 @@ import type { Policy } from '../policy/schema';
 import {
   BundleSecretsSchema,
   BundleTargetSchema,
+  RetainedSinceMapSchema,
   VersionedWorkloadBundleSchema,
   type BundleSecrets,
   type PutBundleResult,
+  type RetainedSinceMap,
   type VersionedWorkloadBundle,
 } from '../types';
+import { doCapabilityRefused, mintDoCapability } from './capability-auth';
 import { ensureSchemaVersion, errorName } from './common';
-import { getBundleId, getRefresherStub } from './stubs';
+import { bundleObjectName, getBundleId, getRefresherStub } from './stubs';
 
 type BundleDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type BundleRow = typeof schema.bundle.$inferSelect;
@@ -148,10 +154,50 @@ function deliveredOf(secrets: BundleSecrets): Record<string, BundleSecret> {
   return delivered;
 }
 
+/**
+ * True when a served secret has been a retained last-good copy past `STALE_AFTER_MS`: its
+ * canonical source vanished that long ago, so the (still served, advisory-only) value is
+ * marked stale even though its bundle `fetchedAt` keeps advancing on each manager read.
+ * Stamps live in the `retained_since` KV sidecar beside the sealed bundle, never inside it,
+ * so the sealed secrets stay byte-compatible with a binary that predates retention
+ * tracking when this one rolls back. A secret with no stamp was never retained, or
+ * predates retention tracking.
+ */
+function retainedStale(retainedSince: RetainedSinceMap, names: Iterable<string>): boolean {
+  const now = Date.now();
+  for (const name of names) {
+    const retainedAt = retainedSince[name];
+    if (retainedAt !== undefined && now - retainedAt > STALE_AFTER_MS) return true;
+  }
+  return false;
+}
+
+/**
+ * Names whose retained last-good stamp is past the hard cap: they stop serving and are
+ * served missing instead. A name with no stamp was never retained (or the sidecar was
+ * absent or malformed), so it never expires here and live canonical secrets are safe.
+ */
+function expiredRetainedNames(retainedSince: RetainedSinceMap, nowMs: number): Set<string> {
+  const expired = new Set<string>();
+  for (const [name, retainedAt] of Object.entries(retainedSince)) {
+    if (nowMs - retainedAt > RETAINED_LAST_GOOD_MAX_MS) expired.add(name);
+  }
+  return expired;
+}
+
+/** The pusher-supplied retention stamps, or undefined when absent or malformed. */
+function retainedSinceOf(raw: unknown): RetainedSinceMap | undefined {
+  if (raw === undefined) return undefined;
+  const parsed = RetainedSinceMapSchema.safeParse(raw);
+  return parsed.success ? parsed.data : undefined;
+}
+
 /** KV storage key of the seal and ETag keys (see `crypto/key-store.ts`). */
 const BUNDLE_KEYS_NAME = 'bundle-keys';
 const FILL_ID_KEY = 'bundle-fill-id';
 const BUNDLE_GENERATION_KEY = 'bundle-generation';
+/** KV sidecar of per-secret-name retention stamps, written beside the sealed bundle. */
+const RETAINED_SINCE_KEY = 'retained_since';
 /**
  * Most often a conditional (304) revalidation may add a `bundle.delivered` audit row per
  * ETag: a long-lived client that only ever revalidates stays visible to the secret-CRUD
@@ -173,6 +219,14 @@ const DELIVERED_KEY_BACKFILL_ROWS = 500;
 const DELIVERED_KEY_BACKFILL_KEYS_PER_ALARM = 5_000;
 const DELIVERED_KEY_BACKFILL_RETRY_MS = 1_000;
 const DELIVERED_KEY_BACKFILL_ERROR_RETRY_MS = RELAY_RETRY_MS;
+/**
+ * Bounds cold-backlog relay work per alarm for wide bundle payloads (up to 4 × 500 = 2,000 rows)
+ * so draining a large backlog stays well below Cloudflare's 30 s DO CPU limit while still
+ * clearing the ceiling on the first alarm.
+ */
+const BUNDLE_RELAY_MAX_BATCHES_PER_ALARM = 4;
+/** Pacing between consecutive backlog drain alarms when unrelayed rows remain after a capped run. */
+const BUNDLE_RELAY_DRAIN_DELAY_MS = 5_000;
 const RELAY_NEXT_AT_KEY = 'audit-relay-next-at';
 const BACKFILL_PENDING_KEY = 'delivered-key-backfill-pending';
 
@@ -289,16 +343,26 @@ export class BundleDO extends DurableObject<Env> {
         if (existingCheckpoint === undefined) {
           kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, 0);
         }
+        const unrelayed = this.#audit.unrelayedCount();
         if (pendingKey || rawCheckpoint < this.#producerHighSeq()) {
           this.#backfillPending = true;
           kv.put(BACKFILL_PENDING_KEY, true);
           const now = Date.now();
-          if (this.#audit.unrelayedCount() > 0 && kv.get<number>(RELAY_NEXT_AT_KEY) === undefined) {
+          if (unrelayed >= BundleDO.maxUnrelayedRows) {
+            kv.delete(RELAY_NEXT_AT_KEY);
+          } else if (unrelayed > 0 && kv.get<number>(RELAY_NEXT_AT_KEY) === undefined) {
             kv.put(RELAY_NEXT_AT_KEY, now + RELAY_DELAY_MS);
           }
           await this.#alarm.scheduleAt(now + DELIVERED_KEY_BACKFILL_RETRY_MS);
         } else {
           this.#backfillPending = false;
+          if (unrelayed > 0) {
+            const delay =
+              unrelayed >= BundleDO.maxUnrelayedRows
+                ? DELIVERED_KEY_BACKFILL_RETRY_MS
+                : RELAY_DELAY_MS;
+            await this.#alarm.scheduleAt(Date.now() + delay);
+          }
         }
       } catch (error) {
         this.#backfillPending = true;
@@ -315,11 +379,23 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   /** The secret-CRUD delete gate's local tail for this workload's delivery stream. */
-  secretCrudDeliveryTail(
+  async secretCrudDeliveryTail(
     key: string,
     sinceMs: number,
-    ownFolderOnly = false
-  ): DeliveryTail & { producerLastEventAt: number | null } {
+    ownFolderOnly = false,
+    capability?: string
+  ): Promise<DeliveryTail & { producerLastEventAt: number | null }> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'BundleDO',
+        'secretCrudDeliveryTail',
+        this.ctx.id.name ?? '',
+        capability
+      )
+    ) {
+      throw new Error('sts do capability refused');
+    }
     const kv = this.ctx.storage.kv;
     const tail = this.#audit.deliveryTailIndexed(kv, key, sinceMs, ownFolderOnly);
     // Stamped on every delivery append and never pruned with the audit rows, so an
@@ -344,9 +420,21 @@ export class BundleDO extends DurableObject<Env> {
     environment: string,
     request: BundleRequest,
     run: GithubRun | null = null,
-    identityDigest?: string
+    identityDigest?: string,
+    capability?: string
   ): Promise<BundleResult> {
     const target = BundleTargetSchema.parse({ workload, environment });
+    const ownName = this.ctx.id.name ?? '';
+    if (
+      bundleObjectName(this.#config.environment, target.workload) !== ownName ||
+      (await doCapabilityRefused(this.env, 'BundleDO', 'getBundle', ownName, capability))
+    ) {
+      return {
+        status: 'unavailable',
+        reason: 'internal',
+        retryAfterSeconds: AUDIT_RETRY_AFTER_SECONDS,
+      };
+    }
     const ifNoneMatch = BundleRequestSchema.parse(request).ifNoneMatch;
     // RPC hands over whatever the caller sent; the broker sends a verified token's run, so
     // anything else is a bug, refused before it can reach the delivery row. The common null
@@ -423,7 +511,8 @@ export class BundleDO extends DurableObject<Env> {
       }
     }
 
-    const served = await this.#serve(row, policy);
+    const retainedSince = retainedSinceOf(this.ctx.storage.kv.get(RETAINED_SINCE_KEY)) ?? {};
+    const served = await this.#serve(row, policy, retainedSince);
     if (served === null) {
       return {
         status: 'unavailable',
@@ -434,8 +523,23 @@ export class BundleDO extends DurableObject<Env> {
     const { etag } = served;
     // A copy whose pushes keep failing (or whose timestamp is unreadable) is stale.
     const fetchedAtMs = Date.parse(row.fetchedAt);
-    const stale =
+    let stale =
       row.stale || !Number.isFinite(fetchedAtMs) || Date.now() - fetchedAtMs > STALE_AFTER_MS;
+    if (!stale) {
+      // A secret retained as last-good past the stale window marks the response stale too
+      // (advisory only: the value still serves), judged from the KV sidecar beside the
+      // sealed bundle. A stored bundle opens here, cached for the delivery below; an
+      // unopenable one falls through to the existing refusals.
+      if (served.kind === 'narrowed') {
+        // Missing names count too: an expired retained name was partitioned into
+        // `missing` by `#serve`, and its stamp (past the cap, so past the stale
+        // window) still marks this delivery stale.
+        stale = retainedStale(retainedSince, [...Object.keys(served.secrets), ...served.missing]);
+      } else {
+        const opened = await this.#open(row);
+        if (opened !== null) stale = retainedStale(retainedSince, Object.keys(opened.secrets));
+      }
+    }
     if (ifNoneMatch === etag) {
       const revalidation = await this.#auditRevalidation(
         row,
@@ -494,6 +598,7 @@ export class BundleDO extends DurableObject<Env> {
       console.error('sts: delivery refused; the audit backlog is at its ceiling', {
         workload: target.workload,
       });
+      this.ctx.waitUntil(this.#scheduleRelay(true));
       return {
         status: 'unavailable',
         reason: 'audit_write_failed',
@@ -556,10 +661,25 @@ export class BundleDO extends DurableObject<Env> {
     };
   }
 
-  /** Called by the refresher with the next generation of the workload's bundle. */
-  async putBundleV2(raw: VersionedWorkloadBundle): Promise<PutBundleResult> {
+  /**
+   * Called by the refresher with the next generation of the workload's bundle. The optional
+   * second argument carries the per-secret-name retention stamps for the KV sidecar; an
+   * older pusher omits it and the existing sidecar stands.
+   */
+  async putBundleV2(
+    raw: VersionedWorkloadBundle,
+    retainedSinceRaw?: unknown,
+    capability?: string
+  ): Promise<PutBundleResult> {
     const bundle = VersionedWorkloadBundleSchema.parse(raw);
-    return await this.#putBundle(bundle);
+    const ownName = this.ctx.id.name ?? '';
+    if (
+      bundleObjectName(this.#config.environment, bundle.workload) !== ownName ||
+      (await doCapabilityRefused(this.env, 'BundleDO', 'putBundleV2', ownName, capability))
+    ) {
+      return { status: 'mismatch' };
+    }
+    return await this.#putBundle(bundle, retainedSinceOf(retainedSinceRaw));
   }
 
   /**
@@ -570,8 +690,20 @@ export class BundleDO extends DurableObject<Env> {
    * full bundle instead. A hit transfers no secrets, canonicalizes nothing, and
    * recomputes no HMAC: the sealed content and the opened-delivery cache stay as they are.
    */
-  async touchBundleV2(raw: TouchBundleV2Input): Promise<TouchBundleV2Result> {
+  async touchBundleV2(
+    raw: TouchBundleV2Input,
+    retainedSinceRaw?: unknown,
+    capability?: string
+  ): Promise<TouchBundleV2Result> {
     const input = TouchBundleV2InputSchema.parse(raw);
+    const ownName = this.ctx.id.name ?? '';
+    if (
+      bundleObjectName(this.#config.environment, input.workload) !== ownName ||
+      (await doCapabilityRefused(this.env, 'BundleDO', 'touchBundleV2', ownName, capability))
+    ) {
+      return { status: 'miss' };
+    }
+    const retainedSince = retainedSinceOf(retainedSinceRaw);
     // A touch is proof the refresher's alarm loop is pushing: it stamps the check the
     // same way a full push does, so the periodic `ensureStarted` RPC can stay rare.
     this.#refresherCheckedAt = Date.now();
@@ -596,6 +728,7 @@ export class BundleDO extends DurableObject<Env> {
         .set({ fetchedAt: input.fetchedAt, stale: input.stale })
         .where(eq(schema.bundle.id, 1))
         .run();
+      this.#writeRetainedSince(retainedSince);
       updated = true;
     });
     if (!updated) return { status: 'miss' };
@@ -603,7 +736,18 @@ export class BundleDO extends DurableObject<Env> {
     return { status: 'ok' };
   }
 
-  async #putBundle(bundle: VersionedWorkloadBundle): Promise<PutBundleResult> {
+  /** Replaces the retention sidecar when the pusher supplied stamps; a no-op otherwise. */
+  #writeRetainedSince(retainedSince: RetainedSinceMap | undefined): void {
+    if (retainedSince === undefined) return;
+    const kv = this.ctx.storage.kv;
+    if (Object.keys(retainedSince).length === 0) kv.delete(RETAINED_SINCE_KEY);
+    else kv.put(RETAINED_SINCE_KEY, retainedSince);
+  }
+
+  async #putBundle(
+    bundle: VersionedWorkloadBundle,
+    retainedSince?: RetainedSinceMap
+  ): Promise<PutBundleResult> {
     // A push proves the refresher is alive: stamp the periodic check so reads between
     // pushes do not each pay for an `ensureStarted` RPC.
     this.#refresherCheckedAt = Date.now();
@@ -617,7 +761,7 @@ export class BundleDO extends DurableObject<Env> {
       // rather than store a row an older reader could mistake for its own folder's copy.
       return { status: 'mismatch' };
     }
-    const result = await this.#writeBundle(bundle);
+    const result = await this.#writeBundle(bundle, retainedSince);
     if (result.status === 'superseded') return { status: 'superseded' };
     return { status: 'stored', changed: result.changed, etag: result.row.etag };
   }
@@ -626,15 +770,26 @@ export class BundleDO extends DurableObject<Env> {
     this.#alarm.clear();
     const row = this.#readBundle();
     const startNow = Date.now();
-    const nextRelayAt = this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY);
+    const rawNextRelayAt = this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY);
+    const nextRelayAt =
+      rawNextRelayAt !== undefined && rawNextRelayAt <= startNow + RELAY_RETRY_MS
+        ? rawNextRelayAt
+        : undefined;
+    if (rawNextRelayAt !== undefined && nextRelayAt === undefined) {
+      this.ctx.storage.kv.delete(RELAY_NEXT_AT_KEY);
+    }
     let relayFailed = false;
+    let relayCapped = false;
     let relaySkippedUntil: number | null = null;
     if (row !== null) {
       if (nextRelayAt !== undefined && startNow < nextRelayAt) {
         relaySkippedUntil = nextRelayAt;
       } else {
         try {
-          await this.#audit.relay(this.#stream(row.workload));
+          const relayed = await this.#audit.relay(this.#stream(row.workload), {
+            maxBatches: BUNDLE_RELAY_MAX_BATCHES_PER_ALARM,
+          });
+          relayCapped = relayed >= BUNDLE_RELAY_MAX_BATCHES_PER_ALARM * AUDIT_BATCH_MAX_EVENTS;
           if (nextRelayAt !== undefined) this.ctx.storage.kv.delete(RELAY_NEXT_AT_KEY);
         } catch (error) {
           relayFailed = true;
@@ -693,7 +848,8 @@ export class BundleDO extends DurableObject<Env> {
       relayFailed,
       backfillState,
       relaySkippedUntil,
-      prune.more
+      prune.more,
+      relayCapped
     );
   }
 
@@ -708,11 +864,17 @@ export class BundleDO extends DurableObject<Env> {
     if (now - this.#refresherCheckedAt < REFRESHER_CHECK_INTERVAL_MS) return;
     this.#refresherCheckedAt = now;
     this.ctx.waitUntil(
-      getRefresherStub(this.env, this.#config)
-        .ensureStarted()
-        .catch((error: unknown) => {
-          console.warn('sts: refresher check failed', { reason: errorName(error) });
-        })
+      (async () => {
+        const capability = await mintDoCapability(
+          this.env,
+          'RefresherDO',
+          'ensureStarted',
+          this.#config.environment
+        );
+        await getRefresherStub(this.env, this.#config).ensureStarted(capability);
+      })().catch((error: unknown) => {
+        console.warn('sts: refresher check failed', { reason: errorName(error) });
+      })
     );
   }
 
@@ -735,22 +897,30 @@ export class BundleDO extends DurableObject<Env> {
       const request = { workload, fillId };
       const deadlineAt = now + BUNDLE_OBJECT_DEADLINE_MS;
       const fill = await withCallScope({ deadlineAt }, async () => {
+        const capability = await mintDoCapability(
+          this.env,
+          'RefresherDO',
+          'buildBundleV2',
+          this.#config.environment
+        );
         const result = await plainRpcResult(
           getRefresherStub(this.env, this.#config, {
             retry: stubRetryForDeadline(deadlineAt),
-          }).buildBundleV2(request)
+          }).buildBundleV2(request, capability)
         );
-        return result.status === 'built' ? result.bundle : null;
+        return result.status === 'built'
+          ? { bundle: result.bundle, retainedSince: result.retainedSince }
+          : null;
       });
       if (fill === null) {
         this.#cachedRow = undefined;
         return this.#readBundle();
       }
-      const bundle = VersionedWorkloadBundleSchema.parse(fill);
+      const bundle = VersionedWorkloadBundleSchema.parse(fill.bundle);
       if (this.#groupPayloadInvalid(policy, bundle)) {
         throw new Error('group bundle without its marker');
       }
-      return (await this.#writeBundle(bundle)).row;
+      return (await this.#writeBundle(bundle, fill.retainedSince)).row;
     } catch (error) {
       console.warn('sts: bundle fill failed', { workload, reason: errorName(error) });
       // An interrupted fill is not a manager outage: tell the client to retry the cold fill soon.
@@ -779,32 +949,54 @@ export class BundleDO extends DurableObject<Env> {
    * The current policy and resolver version serve as is. Older copies are projected onto current
    * grants and cannot deliver literal interpolation syntax accepted by an earlier resolver.
    */
-  async #serve(row: BundleRow, policy: Policy): Promise<ServedBundle | null> {
+  async #serve(
+    row: BundleRow,
+    policy: Policy,
+    retainedSince: RetainedSinceMap
+  ): Promise<ServedBundle | null> {
     const { policyHash, groupedHash } = await this.#policyHashes(policy);
-    if (row.policyHash === policyHash || row.policyHash === groupedHash) {
+    const expired = expiredRetainedNames(retainedSince, Date.now());
+    const current = row.policyHash === policyHash || row.policyHash === groupedHash;
+    if (current && expired.size === 0) {
       return { kind: 'stored', etag: row.etag };
     }
     const stored = await this.#open(row);
     if (stored === null) return null;
+    if (current) {
+      // Stored under the current policy, but a retained name is past the cap: partition
+      // it out through the narrowed path. An expired stamp naming no served secret
+      // (a leftover sidecar entry) leaves the stored bundle untouched.
+      const secrets: BundleSecrets = {};
+      const removed: string[] = [];
+      for (const [name, secret] of Object.entries(stored.secrets)) {
+        if (expired.has(name)) removed.push(name);
+        else secrets[name] = secret;
+      }
+      if (removed.length === 0) return { kind: 'stored', etag: row.etag };
+      const missing = [...new Set([...stored.missing, ...removed])].sort();
+      const etag = await computeBundleEtagWithKey(
+        (await this.#bundleKeys()).etagCryptoKey,
+        policyHash,
+        secrets,
+        missing
+      );
+      return { kind: 'narrowed', etag, secrets, missing };
+    }
     const secrets: BundleSecrets = {};
     const groupedPrefix = groupedBundlePolicyHashPrefix(policy);
+    const groupedAllowed = groupedPrefix !== null && row.policyHash.startsWith(groupedPrefix);
     const missing: string[] = [];
     for (const name of policy.secrets) {
       const secret = stored.secrets[name];
-      const required = secret?.aliasTarget ?? secret?.sharedTarget;
       const approved = policy.aliases?.[name];
       if (
+        expired.has(name) ||
         secret === undefined ||
-        secret.value.includes('${') ||
-        (policy.localOnlySecrets?.includes(name) &&
-          (secret.source !== 'own' || secret.sharedTarget !== approved)) ||
-        (approved !== undefined && secret.source !== 'own') ||
-        (secret.source === 'group' &&
-          (groupedPrefix === null ||
-            !row.policyHash.startsWith(groupedPrefix) ||
-            secret.sharedTarget !== undefined ||
-            secret.aliasTarget !== undefined)) ||
-        (required !== undefined && approved !== required)
+        !isSecretEligible(secret, {
+          localOnly: policy.localOnlySecrets?.includes(name) === true,
+          approvedAlias: approved,
+          groupAllowed: groupedAllowed,
+        })
       ) {
         missing.push(name);
       } else {
@@ -914,7 +1106,10 @@ export class BundleDO extends DurableObject<Env> {
     return currentHashes.includes(row.policyHash) || !currentHashes.includes(bundle.policyHash);
   }
 
-  async #writeBundle(bundle: VersionedWorkloadBundle): Promise<BundleWrite> {
+  async #writeBundle(
+    bundle: VersionedWorkloadBundle,
+    retainedSince?: RetainedSinceMap
+  ): Promise<BundleWrite> {
     const keys = await this.#bundleKeys();
     const etag = await computeBundleEtagWithKey(
       keys.etagCryptoKey,
@@ -974,6 +1169,7 @@ export class BundleDO extends DurableObject<Env> {
             .set({ fetchedAt: bundle.fetchedAt, stale: bundle.stale })
             .where(eq(schema.bundle.id, 1))
             .run();
+          this.#writeRetainedSince(retainedSince);
           // An etag-identical refresh changes no delivered content, so the opened cache stays.
           const refreshed: BundleRow = {
             ...existing,
@@ -1005,6 +1201,7 @@ export class BundleDO extends DurableObject<Env> {
           .values(row)
           .onConflictDoUpdate({ target: schema.bundle.id, set: row })
           .run();
+        this.#writeRetainedSince(retainedSince);
         // One throttle marker per ETag ever served would accumulate without bound: a new
         // bundle version retires every earlier version's marker in the same commit.
         for (const [oldKey] of this.ctx.storage.kv.list({
@@ -1179,16 +1376,21 @@ export class BundleDO extends DurableObject<Env> {
     return await pending;
   }
 
-  async #scheduleRelay(): Promise<void> {
+  async #scheduleRelay(urgent = false): Promise<void> {
     try {
       const now = Date.now();
-      if (
-        this.#backfillPending &&
-        this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY) === undefined
-      ) {
+      const existingFence = this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY);
+      const activeFence =
+        existingFence !== undefined && existingFence > now && existingFence <= now + RELAY_RETRY_MS
+          ? existingFence
+          : undefined;
+      if (!urgent && this.#backfillPending && activeFence === undefined) {
         this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, now + RELAY_DELAY_MS);
       }
-      await this.#alarm.scheduleAt(now + RELAY_DELAY_MS);
+      const target = now + (urgent ? DELIVERED_KEY_BACKFILL_RETRY_MS : RELAY_DELAY_MS);
+      await this.#alarm.scheduleAt(
+        activeFence !== undefined ? Math.max(target, activeFence) : target
+      );
     } catch (error) {
       // The row is committed; the next delivery or alarm relays it.
       console.warn('sts: relay alarm could not be set', { reason: errorName(error) });
@@ -1200,7 +1402,8 @@ export class BundleDO extends DurableObject<Env> {
     relayFailed: boolean,
     backfillState: 'done' | 'more' | 'failed' = 'done',
     relaySkippedUntil: number | null = null,
-    pruneMore = false
+    pruneMore = false,
+    relayCapped = false
   ): Promise<void> {
     const counters =
       this.#db
@@ -1217,9 +1420,12 @@ export class BundleDO extends DurableObject<Env> {
     const hasUnrelayed = this.#audit.unrelayedCount() > 0;
     // Never store the 6-hour audit prune deadline in RELAY_NEXT_AT_KEY: only an active relay
     // delay/backoff fence should defer future relay attempts.
-    const relayAt =
-      relaySkippedUntil ??
-      (hasUnrelayed ? now + (relayFailed ? RELAY_RETRY_MS : RELAY_DELAY_MS) : null);
+    const relayDelay = relayFailed
+      ? RELAY_RETRY_MS
+      : relayCapped
+        ? BUNDLE_RELAY_DRAIN_DELAY_MS
+        : RELAY_DELAY_MS;
+    const relayAt = relaySkippedUntil ?? (hasUnrelayed ? now + relayDelay : null);
     const auditPruneAt = !hasUnrelayed ? this.#audit.nextAlarmAt(now, relayFailed) : null;
     const counterPruneAt = counters ? Math.max(now + 1_000, this.#audit.nextPruneAt()) : null;
     // A bounded prune with work left ticks again in a second; that maintenance tick must never

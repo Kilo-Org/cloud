@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BenchmarkModelCatalogSchema,
   benchmarkPairUnavailability,
@@ -9,8 +9,17 @@ import {
   catalogCandidatePrices,
   fetchBenchmarkModelCatalog,
   catalogSupportsBenchmarkPair,
+  invalidateBenchmarkModelCatalogCache,
   platformRegistryEntries,
 } from './platform-models';
+
+beforeEach(() => {
+  invalidateBenchmarkModelCatalogCache();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('catalog candidate pricing', () => {
   it('keeps normal models usable alongside variable-price virtual models', () => {
@@ -410,4 +419,150 @@ describe('platform catalog expansion', () => {
       );
     }
   }, 20_000);
+});
+
+describe('benchmark model catalog cache', () => {
+  const env = { KILO_WEB_API_BASE_URL: 'https://app.test' };
+
+  function countingFetch() {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      return Response.json({ data: [{ id: `vendor/model-${calls}` }] });
+    }) as typeof fetch;
+    return { fetchImpl, calls: () => calls };
+  }
+
+  it('reuses the parsed catalog across sequential callers', async () => {
+    const { fetchImpl, calls } = countingFetch();
+    const parse = vi.spyOn(BenchmarkModelCatalogSchema, 'parse');
+    const first = await fetchBenchmarkModelCatalog(env, fetchImpl);
+    const second = await fetchBenchmarkModelCatalog(env, fetchImpl);
+    expect(calls()).toBe(1);
+    expect(parse).toHaveBeenCalledTimes(1);
+    expect(second).toBe(first);
+  });
+
+  it('expires cached catalogs after the TTL window', async () => {
+    const { fetchImpl, calls } = countingFetch();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    await fetchBenchmarkModelCatalog(env, fetchImpl);
+    expect(calls()).toBe(1);
+    now.mockReturnValue(1_000_000 + 29_999);
+    await fetchBenchmarkModelCatalog(env, fetchImpl);
+    expect(calls()).toBe(1);
+    now.mockReturnValue(1_000_000 + 30_001);
+    await fetchBenchmarkModelCatalog(env, fetchImpl);
+    expect(calls()).toBe(2);
+  });
+
+  it('bounds the cache and evicts the least recently used catalog entry', async () => {
+    const counts = new Map<string, number>();
+    const fetchImpl = (async (input: Parameters<typeof fetch>[0]) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      const host = new URL(url).host;
+      counts.set(host, (counts.get(host) ?? 0) + 1);
+      return Response.json({ data: [{ id: 'vendor/model' }] });
+    }) as typeof fetch;
+    const load = (index: number) =>
+      fetchBenchmarkModelCatalog({ KILO_WEB_API_BASE_URL: `https://app-${index}.test` }, fetchImpl);
+    for (let index = 0; index < 32; index += 1) await load(index);
+    await load(0);
+    expect(counts.get('app-0.test')).toBe(1);
+    for (let index = 32; index < 40; index += 1) await load(index);
+    await load(0);
+    await load(1);
+    expect(counts.get('app-0.test')).toBe(1);
+    expect(counts.get('app-1.test')).toBe(2);
+    expect(counts.get('app-39.test')).toBe(1);
+  });
+
+  it('invalidates cached and in-flight lookups', async () => {
+    const { fetchImpl, calls } = countingFetch();
+    await fetchBenchmarkModelCatalog(env, fetchImpl);
+    expect(calls()).toBe(1);
+    invalidateBenchmarkModelCatalogCache();
+    await fetchBenchmarkModelCatalog(env, fetchImpl);
+    expect(calls()).toBe(2);
+
+    let inFlightCalls = 0;
+    let start!: () => void;
+    const started = new Promise<void>(resolve => {
+      start = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const inFlightFetch = (async () => {
+      inFlightCalls += 1;
+      start();
+      await gate;
+      return Response.json({ data: [{ id: 'vendor/model' }] });
+    }) as typeof fetch;
+    const inFlightEnv = { KILO_WEB_API_BASE_URL: 'https://in-flight.test' };
+    const pending = fetchBenchmarkModelCatalog(inFlightEnv, inFlightFetch);
+    await started;
+    invalidateBenchmarkModelCatalogCache();
+    release();
+    await pending;
+    await fetchBenchmarkModelCatalog(inFlightEnv, inFlightFetch);
+    expect(inFlightCalls).toBe(2);
+  });
+
+  it('bypasses the cache when asked and refreshes it with the live catalog', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    fetchImpl
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'vendor/old' }] }))
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'vendor/new' }] }));
+    expect((await fetchBenchmarkModelCatalog(env, fetchImpl)).data[0]?.id).toBe('vendor/old');
+    const bypassed = await fetchBenchmarkModelCatalog(env, fetchImpl, { bypassCache: true });
+    expect(bypassed.data[0]?.id).toBe('vendor/new');
+    expect((await fetchBenchmarkModelCatalog(env, fetchImpl)).data[0]?.id).toBe('vendor/new');
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('never caches failed fetches or schema parse failures', async () => {
+    let httpCalls = 0;
+    const httpFailure = (async () => {
+      httpCalls += 1;
+      return new Response('unavailable', { status: 503 });
+    }) as typeof fetch;
+    await expect(fetchBenchmarkModelCatalog(env, httpFailure)).rejects.toThrow('HTTP 503');
+    await expect(fetchBenchmarkModelCatalog(env, httpFailure)).rejects.toThrow('HTTP 503');
+    expect(httpCalls).toBe(2);
+
+    let parseCalls = 0;
+    const parseFailure = (async () => {
+      parseCalls += 1;
+      return Response.json({ data: 'not-an-array' });
+    }) as typeof fetch;
+    await expect(fetchBenchmarkModelCatalog(env, parseFailure)).rejects.toThrow();
+    await expect(fetchBenchmarkModelCatalog(env, parseFailure)).rejects.toThrow();
+    expect(parseCalls).toBe(2);
+  });
+
+  it('does not share in-flight catalog fetches across concurrent calls', async () => {
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let bothStarted!: () => void;
+    const bothStartedPromise = new Promise<void>(resolve => {
+      bothStarted = resolve;
+    });
+    const fetchImpl = (async () => {
+      calls += 1;
+      if (calls === 2) bothStarted();
+      await gate;
+      return Response.json({ data: [{ id: 'vendor/model' }] });
+    }) as typeof fetch;
+    const first = fetchBenchmarkModelCatalog(env, fetchImpl);
+    const second = fetchBenchmarkModelCatalog(env, fetchImpl);
+    await bothStartedPromise;
+    release();
+    await Promise.all([first, second]);
+    expect(calls).toBe(2);
+  });
 });

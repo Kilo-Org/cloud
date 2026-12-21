@@ -2,11 +2,11 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
-import { INPUT_DETECTOR_COPY } from '@/components/organization/guardrails-copy';
 import {
-  DetectorCard,
-  PiiEntitiesField,
-} from '@/components/organization/guardrails-detector-editor';
+  INPUT_DETECTOR_LABELS,
+  inputDetectorDescription,
+} from '@/components/organization/guardrails-copy';
+import { DetectorCard, PiiGroupsField } from '@/components/organization/guardrails-detector-editor';
 import {
   SettingsSection,
   SettingsValueRow,
@@ -25,8 +25,8 @@ import {
 
 /**
  * The input guardrail: its master switch, the members it applies to, and the
- * detectors that scan requests on the way in. PII and secrets carries its own
- * entity choice, so the section maps the detector ids to the fields they add.
+ * detectors that scan requests on the way in. The PII detector also lets
+ * admins choose which Enkrypt groups to scan for.
  */
 export function InputGuardrailsSection({
   draft,
@@ -79,40 +79,40 @@ export function InputGuardrailsSection({
       <View className="gap-3">
         <Text variant="caption">{t('organizationGuardrails.detectorsHint')}</Text>
         <View className="gap-6">
-          {INPUT_DETECTOR_IDS.map(id => {
-            const copy = INPUT_DETECTOR_COPY[id];
-            return (
-              <DetectorCard
-                key={id}
-                label={t(copy.label)}
-                description={copy.description.map(key => t(key)).join(' ')}
-                choice={detectorChoice(draft.detectors[id])}
-                disabled={disabled}
-                onChoiceChange={choice => {
-                  onChange(current => ({
-                    ...current,
-                    detectors: withInputDetectorChoice(current.detectors, id, choice),
-                  }));
-                }}
-              >
-                {id === 'pii' ? (
-                  <PiiEntitiesField
-                    entities={draft.detectors.pii.entities}
-                    disabled={disabled}
-                    onChange={entities => {
-                      onChange(current => ({
+          {INPUT_DETECTOR_IDS.map(id => (
+            <DetectorCard
+              key={id}
+              label={t(INPUT_DETECTOR_LABELS[id])}
+              description={inputDetectorDescription(t, id)}
+              choice={detectorChoice(draft.detectors[id])}
+              disabled={disabled}
+              onChoiceChange={choice => {
+                onChange(current => ({
+                  ...current,
+                  detectors: withInputDetectorChoice(current.detectors, id, choice),
+                }));
+              }}
+            >
+              {id === 'pii' ? (
+                <PiiGroupsField
+                  groups={draft.detectors.pii.groups}
+                  disabled={disabled}
+                  onToggle={group => {
+                    onChange(current => {
+                      const { pii } = current.detectors;
+                      const nextGroups = pii.groups.includes(group)
+                        ? pii.groups.filter(value => value !== group)
+                        : [...pii.groups, group];
+                      return {
                         ...current,
-                        detectors: {
-                          ...current.detectors,
-                          pii: { ...current.detectors.pii, entities },
-                        },
-                      }));
-                    }}
-                  />
-                ) : null}
-              </DetectorCard>
-            );
-          })}
+                        detectors: { ...current.detectors, pii: { ...pii, groups: nextGroups } },
+                      };
+                    });
+                  }}
+                />
+              ) : null}
+            </DetectorCard>
+          ))}
         </View>
         {hasBlockingDetector(draft.detectors) ? (
           <Text variant="caption">{t('organizationGuardrails.blockingDelayNotice')}</Text>

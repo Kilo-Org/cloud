@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Ongi etorri",
+    "subtitle": "Hasi saioa Kilon jarraitzeko.",
     "logo": "Kiloren logoa",
-    "openSignInPageInBrowser": "Ireki saioa hasteko orria nabigatzailean",
     "organizationUsesSso": "Zure erakundeak saio-hasiera bakarra erabiltzen du.",
     "continueWithSso": "Jarraitu SSOrekin",
     "useDifferentEmail": "Erabili beste helbide elektroniko bat",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Helbide honek baldintzak betetzen baditu, kodea minutu baten barruan iritsiko da.",
     "verifyCode": "Egiaztatu kodea",
     "resendCode": "Bidali kodea berriro",
-    "termsPrefix": "Jarraitzean, onartzen dituzu gure ",
-    "termsInSentence": "Zerbitzu-baldintzak",
-    "terms": "Baldintzak",
-    "termsConnector": " eta ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Saioa hasteko aukera gehiago",
     "passkeyCancelled": "Sarbide-gakoarekin saioa hasteari utzi zaio. Saiatu berriro.",
     "passkeyNotFound": "Ez dago sarbide-gakorik gordeta gailu honetarako. Hasi saioa Apple, Google edo zure posta elektronikoarekin.",
@@ -258,7 +253,8 @@
     "codeSent": "Kodea bidalita",
     "pleaseEnterEmail": "Sartu zure helbide elektronikoa.",
     "signInCodeField": "Saioa hasteko kodea",
-    "or": "edo"
+    "or": "edo",
+    "termsLeadIn": "Jarraitzean, honako hauek onartzen dituzu:"
   },
   "pendingLink": {
     "description": "Kontu batek {{email}} erabiltzen du dagoeneko. {{provider}} gehitzeko, hasi saioa kontu horren metodoetako batekin.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Saioa hasteko metodoak",
-      "unlink": "Desestekatu",
-      "unlinkProvider": "Desestekatu {{provider}}",
-      "unlinkTitle": "Desestekatu {{provider}}?",
-      "unlinkMessage": "Aurrerantzean ezingo duzu saioa hasi {{provider}} bidez. Beste metodoak bere horretan geratuko dira.",
-      "unlinked": "{{provider}} desestekatu da",
-      "lastMethod": "Ezingo duzu zure saioa hasteko metodo bakarra desestekatu. Estekatu beste metodo bat lehenengo.",
-      "notLinked": "{{provider}} jada ez dago zure kontuarekin estekatuta.",
       "linkAnother": "Estekatu beste hornitzaile bat",
       "linkAnotherSubtitle": "kilo.ai-ko konektatutako kontuen orria irekitzen du",
       "emptyTitle": "Ez dago saioa hasteko metodorik",
@@ -431,7 +420,6 @@
       "testIncomplete": "Hornitzaileak proba amaitu aurretik eten zuen. Saiatu berriro.",
       "testUnsupportedProvider": "Hornitzaile hau jada ez da onartzen. Kendu gakoa.",
       "testUnreadableKey": "Ezin izan da gordetako gakoa irakurri. Saiatu geroago.",
-      "testDeprecatedProvider": "Hornitzaile hau zaharkituta dago, beraz ezin da haren gakoa probatu.",
       "keyManagedByCodingPlan": "Kodetze-plan batek hornitzaile honen gakoa kudeatzen du, eta gakoa irakurtzeko soilik da. Zure gakoa gehitzeko, kodetze-plana bertan behera utzi behar duzu.",
       "providerUnavailable": "Hornitzaile hau oraindik ez dago erabilgarri, beraz, ezin duzu gako bat gehitu.",
       "testFailed": "Gakoaren proba huts egin du. Saiatu berriro.",
@@ -448,7 +436,6 @@
       "privateKeyBlockRequired": "Itsatsi gako-bloke osoa, BEGIN lerrotik END lerroa arte.",
       "privateKeyEncrypted": "Gako-bloke hau pasahitz batekin babestuta dago. Itsatsi pasahitzik ez duen zerbitzu-kontuaren gako bat.",
       "names": {
-        "codestral": "Codestral zaharra soilik",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Hasi saioa ChatGPT-rekin)",
         "xiaomi": "Xiaomi (erabileraren araberako fakturazioa)",
@@ -3337,11 +3324,9 @@
     "aiProvidersTitle": "AI modeloen hornitzaileak",
     "gatewayTitle": "Kilo Gateway (gure zerbitzaria)",
     "crashReportingTitle": "Ustekabeko itxieren txostenak",
-    "crashReportingNote": "Ustekabeko itxieren txostenek ez dute pantaila-argazkirik jasotzen, aukerako partekatzea gaituta ez badago (ikus behean). Ez dugu inoiz pantailako bisten hierarkia jasotzen.",
+    "crashReportingNote": "Ustekabeko itxieren txostenek ez dute inoiz pantaila-argazkirik edo pantailako bisten hierarkiarik jasotzen.",
     "productAnalyticsTitle": "Erabileraren analitika",
     "productAnalyticsNote": "Ez da eskaeren edo elkarrizketen edukirik bidaltzen erabileraren analitikarako.",
-    "errorScreenshotsTitle": "Erroreen pantaila-argazkiak eta saioen erreprodukzioa",
-    "errorScreenshotsNote": "Testua eta irudiak zure gailuan ezkutatzen dira ezer bidali aurretik.",
     "installAttributionTitle": "Instalazioaren jatorria",
     "voiceTranscriptionTitle": "Ahots-transkripzioa",
     "retentionPrefix": "Gordetze-epe guztiak, zure eskubideak eta harremanetarako informazioa politika honetan daude:",
@@ -3379,12 +3364,6 @@
     "productAnalyticsWhat": "Aplikazioko gertaerak (irekitzeak, ikusitako pantailak, funtzioen erabilera), gailu mota eta aplikazioaren bertsioa.",
     "productAnalyticsWhy": "Aplikazioaren errendimendua neurtzeko eta funtzioak nola erabiltzen diren ulertzeko.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Erroreak gertatzean egindako pantaila-argazkiak eta saioen lagin txiki baten grabazioak, testua eta irudiak ezkutatuta.",
-    "errorScreenshotsWhy": "Zerbait gaizki joan denean aplikazioak zer erakutsi duen ikusteko.",
-    "performanceProfilingTitle": "Errendimendu-profilatzea",
-    "performanceProfilingWhat": "Saioen lagin txiki bateko CPU-profilak, funtzio-izenak eta dei-pilak barne.",
-    "performanceProfilingWhy": "Aplikazioa moteltzen duen kodea aurkitu eta konpontzeko.",
-    "performanceProfilingNote": "Profilek funtzio-izenak eta dei-pilak jasotzen dituzte, inoiz ez zure eskaeren edo elkarrizketen edukia.",
     "installAttributionWhat": "Instalazioaren jatorria eta kanpainen identifikatzaileak.",
     "installAttributionWhy": "Erabiltzaile berriak zein kanalen bidez iristen diren ulertzeko.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3876,8 @@
     "signInTimedOut": "Saioa hasteko denbora agortu da. Saiatu berriro.",
     "tooManySignInAttempts": "Saioa hasteko saiakera gehiegi egin dira. Itxaron eta saiatu berriro.",
     "emailLinkSent": "Saioa hasteko esteka bat bidali diogu zure helbide elektronikora. Ireki ezazu saioa hasteko, edo erabili '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Saioa hasteko kodeak aldi baterako ez daude erabilgarri helbide elektroniko honetarako. Erabili sarrera-ontzian duzun saioa hasteko esteka edo '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Saioa hasteko kodeak aldi baterako ez daude erabilgarri helbide elektroniko honetarako. Erabili sarrera-ontzian duzun saioa hasteko esteka edo '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Saio aktibo gehiegi daude. Amaitu saioa gailu batean app.kilo.ai/account/sessions helbidean eta saiatu berriro 20 minutu inguru barru."
   },
   "models": {
     "auto": {
@@ -4978,7 +4958,23 @@
     "historyPartialNotice": "{{date}} baino lehenagoko erabilera ez dago erabilgarri oraindik, beraz total hauek osatu gabe egon daitezke.",
     "historyNotBuiltNotice": "Erabileraren historia ez dago erabilgarri oraindik.",
     "viewDetails": "Ikusi erabileraren xehetasunak",
-    "orgSelfEntryTitle": "Zure erabilera"
+    "orgSelfEntryTitle": "Zure erabilera",
+    "viewPicker": "Erabilera-ikuspegia",
+    "compute": {
+      "title": "Konputazio-gastuak",
+      "groupPicker": "Taldekatu konputazio-gastuak",
+      "byDay": "Egunaren arabera",
+      "bySession": "Saioaren arabera",
+      "payerPersonal": "Kontu pertsonala",
+      "payerNotice": "Ordaindu du: {{payer}}. Eredu-gastuak bereizita zerrendatzen dira. Datak UTC erabiltzen dute.",
+      "emptyTitle": "Ez dago konputazio-gasturik aldi honetan.",
+      "truncated": "Gastu gehiago daude eskuragarri. Aukeratu denbora-tarte laburragoa haiek ikusteko.",
+      "sharedSession": "Partekatutako edo esleitu gabeko konputazioa",
+      "unassignedMember": "Esleitu gabea",
+      "page": "{{page}}. orria · Gehienez 100 errenkada",
+      "previous": "Aurrekoa",
+      "next": "Hurrengoa"
+    }
   },
   "integrations": {
     "title": "Integrazioak",
@@ -5178,17 +5174,20 @@
         "description": "Argibideak gainidazteko edo ereduaren mugak saihesteko (jailbreak) saiakerak detektatzen ditu."
       },
       "pii": {
-        "label": "Datu pertsonalak eta sekretuak"
+        "label": "Datu pertsonalak eta sekretuak",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API gakoak",
+      "contactInformation": "Harremanetarako informazioa",
       "personalData": {
         "label": "Datu pertsonalak",
         "description": "Izenak, helbide elektronikoak, telefono-zenbakiak."
       },
       "secrets": {
         "label": "Sekretuak",
-        "description": "API gakoak, tokenak, pasahitzak."
+        "description": "API gakoak, tokenak."
       }
     }
   },
@@ -5243,5 +5242,24 @@
       "notifications": "alertak|jakinarazpenak|abisuak",
       "privacy": "estatistikak|jarraipena|pribatutasuna"
     }
+  },
+  "codingPlans": {
+    "title": "Kodeketa-planak",
+    "profileSubtitle": "Ikusi zure Kodeketa-planetako harpidetzak",
+    "intro": "Kilo Kreditoekin ordaintzen diren hornitzaileen planak.",
+    "emptyTitle": "Ez dago Kodeketa-planik",
+    "emptyDescription": "Harpidetzen zaren Kodeketa-planak hemen agertuko dira.",
+    "sectionLive": "Plan aktiboak",
+    "sectionEnded": "Amaitutako planak",
+    "statusCanceled": "Ezeztatuta",
+    "priceMonthly": "{{amount}} hilabetean",
+    "priceForDays": "{{amount}} {{days}} egunetik behin",
+    "billingDateEndedAt": "Amaitze-data",
+    "billingDateGraceExpires": "Grazia amaitzen da",
+    "billingDateAccessEnds": "Sarbidea amaitzen da",
+    "billingDateRenewsAt": "Berritzen da",
+    "attentionPastDue": "Ordainketa berreskuratu behar da {{date}} baino lehen.",
+    "attentionPendingCancellation": "Sarbidea aktibo mantenduko da {{date}} arte.",
+    "staleRefresh": "Ezin izan dira zure Kodeketa-planak freskatu."
   }
 }

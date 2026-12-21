@@ -1,4 +1,5 @@
 import 'server-only';
+import { UTS_ANTHROPIC_ISSUER } from '@kilocode/uts-contracts';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { isClaudeFederationConfigured } from './federation-jwt';
 
@@ -10,7 +11,7 @@ import { isClaudeFederationConfigured } from './federation-jwt';
  * for the whole surface. Production leaves them unset.
  */
 
-const DEFAULT_OIDC_ISSUER = 'https://identity.anthropic.com/users';
+const DEFAULT_OIDC_ISSUER = UTS_ANTHROPIC_ISSUER;
 const DEFAULT_AUTH_BASE_URL = 'https://auth.claude.com';
 const DEFAULT_API_BASE_URL = 'https://api.anthropic.com';
 

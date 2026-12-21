@@ -2,6 +2,7 @@ import type {
   ControlPlaneTransferGrantResultFrame,
   ControlPlaneWrapperFrame,
 } from '../../../src/shared/control-plane-protocol.js';
+import { createBoundedRequests } from './bounded-requests.js';
 
 const TRANSFER_GRANT_TIMEOUT_MS = 10_000;
 const MAX_PENDING_TRANSFER_GRANTS = 4;
@@ -21,59 +22,29 @@ export type TransferGrantRequest = {
  * fails every waiting request at once.
  */
 export function createTransferGrantRequests(deps: { send(frame: ControlPlaneWrapperFrame): void }) {
-  const pending = new Map<
-    string,
-    {
-      resolve(grant: RequestedTransferGrant): void;
-      reject(error: Error): void;
-      settle(): void;
-    }
-  >();
-
-  function requestGrant(request: TransferGrantRequest = {}): Promise<RequestedTransferGrant> {
-    if (request.signal?.aborted)
-      return Promise.reject(new Error('Transfer grant renewal was aborted'));
-    if (pending.size >= MAX_PENDING_TRANSFER_GRANTS)
-      return Promise.reject(new Error('Too many transfer grant renewals are waiting'));
-    const requestId = crypto.randomUUID();
-    return new Promise((resolve, reject) => {
-      const onAbort = () => entry.reject(new Error('Transfer grant renewal was aborted'));
-      const timer = setTimeout(
-        () => entry.reject(new Error('Transfer grant renewal timed out')),
-        TRANSFER_GRANT_TIMEOUT_MS
-      );
-      const entry = {
-        settle() {
-          clearTimeout(timer);
-          request.signal?.removeEventListener('abort', onAbort);
-          pending.delete(requestId);
-        },
-        resolve(grant: RequestedTransferGrant) {
-          entry.settle();
-          resolve(grant);
-        },
-        reject(error: Error) {
-          entry.settle();
-          reject(error);
-        },
-      };
-      pending.set(requestId, entry);
-      request.signal?.addEventListener('abort', onAbort, { once: true });
-      deps.send({ type: 'transfer.grant', requestId });
-    });
-  }
+  const bounded = createBoundedRequests<RequestedTransferGrant>({
+    maxPending: MAX_PENDING_TRANSFER_GRANTS,
+    timeoutMs: TRANSFER_GRANT_TIMEOUT_MS,
+    timeoutMessage: 'Transfer grant renewal timed out',
+    tooManyMessage: 'Too many transfer grant renewals are waiting',
+    abortedMessage: 'Transfer grant renewal was aborted',
+    disconnectedMessage: 'Control connection closed during transfer grant renewal',
+  });
 
   return {
-    requestGrant,
+    requestGrant(request: TransferGrantRequest = {}): Promise<RequestedTransferGrant> {
+      return bounded.request(request.signal, requestId =>
+        deps.send({ type: 'transfer.grant', requestId })
+      );
+    },
     handle(frame: ControlPlaneTransferGrantResultFrame): void {
-      const entry = pending.get(frame.requestId);
+      const entry = bounded.get(frame.requestId);
       if (entry === undefined) return;
       if (frame.ok) entry.resolve({ grant: frame.grant, expiresAt: frame.expiresAt });
       else entry.reject(new Error(`Transfer grant renewal failed: ${frame.error.code}`));
     },
     disconnected(): void {
-      for (const entry of [...pending.values()])
-        entry.reject(new Error('Control connection closed during transfer grant renewal'));
+      bounded.disconnected();
     },
   };
 }

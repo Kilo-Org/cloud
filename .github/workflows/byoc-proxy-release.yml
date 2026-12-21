@@ -1,0 +1,122 @@
+name: BYOC proxy release
+
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+    secrets:
+      PROXY_TARGETS:
+        required: false
+  # A separate runner can recover even after hard cancellation or loss of the deploy runner.
+  workflow_run:
+    workflows: [Deploy to Production]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: >-
+      inputs.source_sha != '' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main' &&
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      vars.BYOC_PROXY_RELEASE_ENABLED == 'true'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.bundle.outputs.digest }}
+      sha512: ${{ steps.bundle.outputs.sha512 }}
+      protocol: ${{ steps.bundle.outputs.protocol }}
+    steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - id: bundle
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile --ignore-scripts --filter '@kilocode/sandbox-egress...'
+          pnpm --filter @kilocode/sandbox-egress test --maxWorkers=2
+          pnpm --filter @kilocode/sandbox-egress build
+          file=services/sandbox-egress/dist/stack-proxy.mjs
+          node --check "$file"
+          echo "digest=$(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "sha512=$(sha512sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          protocol=$(pnpm --filter @kilocode/sandbox-egress exec bun -e "import {AWS_STACK_PROXY_PROTOCOL_VERSION} from '@kilocode/worker-utils/aws-stack-proxy';console.log(AWS_STACK_PROXY_PROTOCOL_VERSION)")
+          echo "protocol=$protocol" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: stack-proxy.mjs
+          path: services/sandbox-egress/dist/stack-proxy.mjs
+          archive: false
+          retention-days: 2
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: >-
+      !cancelled() && github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' &&
+      vars.BYOC_PROXY_RELEASE_ENABLED == 'true' &&
+      (needs.build.result == 'success' ||
+       (inputs.source_sha == '' && github.event_name == 'workflow_run' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.conclusion != 'success'))
+    concurrency:
+      group: byoc-proxy-production
+      cancel-in-progress: false
+    environment: byoc-proxy-production
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 50
+    steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.nvmrc
+            /services/cloud-agent-next/deploy/aws/ec2-image/
+            /services/sandbox-egress/package.json
+            /services/sandbox-egress/src/proxy-release.ts
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
+        with:
+          node-version-file: .nvmrc
+      - if: needs.build.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: stack-proxy.mjs
+          path: ${{ runner.temp }}/bundle
+          skip-decompress: true
+      - name: Verify and apply or restore
+        env:
+          MODE: ${{ needs.build.result == 'success' && 'promote' || 'recover' }}
+          BUNDLE: ${{ runner.temp }}/bundle/stack-proxy.mjs
+          DIGEST: ${{ needs.build.outputs.digest }}
+          SHA512: ${{ needs.build.outputs.sha512 }}
+          PROTOCOL: ${{ needs.build.outputs.protocol }}
+          AWS_REGION: us-east-1
+          ROLE: ${{ vars.PROXY_RELEASE_ROLE }}
+          STATE_BUCKET: ${{ vars.PROXY_STATE_BUCKET }}
+          BASELINE_ORIGIN: ${{ vars.PROXY_BASELINE_ORIGIN }}
+          RELEASE_BUCKET: ${{ vars.PROXY_RELEASE_BUCKET }}
+          WORKER_ORIGIN: ${{ vars.PROXY_WORKER_ORIGIN }}
+          SIGNING_KEY: ${{ vars.PROXY_SIGNING_KEY }}
+          KEY_ID: ${{ vars.PROXY_KEY_ID }}
+          TARGETS: ${{ secrets.PROXY_TARGETS }}
+        run: node services/cloud-agent-next/deploy/aws/ec2-image/release-production.mjs "$MODE"

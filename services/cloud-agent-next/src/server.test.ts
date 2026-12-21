@@ -33,6 +33,7 @@ const {
   requireCurrentSessionAccessMock,
   reconcilePersonalSessionDeletesMock,
   resumePendingWorktreeDeletionsMock,
+  fetchAwsByocConnectionMock,
   getPgDbMock,
   loggerInfoMock,
   loggerWarnMock,
@@ -41,6 +42,7 @@ const {
   loggerWithTagsMock,
 } = vi.hoisted(() => ({
   getRunningTerminalClientMock: vi.fn(),
+  fetchAwsByocConnectionMock: vi.fn(),
   consumeCloudAgentReportBatchMock: vi.fn().mockResolvedValue(undefined),
   removeExpiredCloudAgentReportDataMock: vi.fn().mockResolvedValue(undefined),
   runCloudAgentOutcomeCollectionMock: vi.fn().mockResolvedValue(undefined),
@@ -89,14 +91,6 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
-vi.mock('./byoc/vercel-runtime-identity.js', () => ({
-  getVercelRuntimeIdentity: vi.fn().mockResolvedValue({
-    wrapperVersion: 'test-wrapper',
-    releasedAt: '2026-10-24',
-    digest: 'test-runtime-digest',
-  }),
-}));
-
 vi.mock('./router.js', () => ({
   appRouter: {},
 }));
@@ -121,6 +115,11 @@ vi.mock('./telemetry/outcome-aggregate.js', () => ({
 
 vi.mock('./telemetry/open-stock.js', () => ({
   runCloudAgentOpenStockCollection: runCloudAgentOpenStockCollectionMock,
+}));
+
+vi.mock(import('./byoc/aws-credential-resolver.js'), async importOriginal => ({
+  ...(await importOriginal()),
+  fetchAwsByocConnection: fetchAwsByocConnectionMock,
 }));
 
 vi.mock(import('./middleware/auth.js'), async importOriginal => ({
@@ -179,9 +178,10 @@ const {
 const secret = 'test-secret';
 
 type MockEnv = {
-  CONTAINER_USAGE_METER?: { getBillingMode: ReturnType<typeof vi.fn> };
-  BYOC_VERCEL_IDS?: string;
-  VERCEL_SNAPSHOT_BUILD: { getByName: ReturnType<typeof vi.fn> };
+  CONTAINER_USAGE_METER?: {
+    getBillingPolicy: ReturnType<typeof vi.fn>;
+    getBillingMode?: ReturnType<typeof vi.fn>;
+  };
   NEXTAUTH_SECRET: string;
   SandboxContainment: unknown;
   SandboxSmallContainment: unknown;
@@ -203,14 +203,14 @@ type MockEnv = {
     idFromName: ReturnType<typeof vi.fn>;
     get: ReturnType<typeof vi.fn>;
   };
-  INTERNAL_CREDENTIAL_ACCEPT?: Env['INTERNAL_CREDENTIAL_ACCEPT'];
-  INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: Env['INTERNAL_ROUTES_CREDENTIAL_ACCEPT'];
+  ENVIRONMENT?: Env['ENVIRONMENT'];
   STS_ENVIRONMENT?: Env['STS_ENVIRONMENT'];
   STS_ISSUER?: Env['STS_ISSUER'];
   UTS_TICKET_REDEEMER?: Env['UTS_TICKET_REDEEMER'];
 };
 
 type DiscordTestEnv = MockEnv & {
+  STS_BROKER_CALLER_HMAC_KEY: string;
   ENVIRONMENT: string;
   STS: MintBinding;
 };
@@ -218,7 +218,6 @@ type DiscordTestEnv = MockEnv & {
 function createEnv(): MockEnv {
   return {
     NEXTAUTH_SECRET: secret,
-    VERCEL_SNAPSHOT_BUILD: { getByName: vi.fn() },
     SandboxContainment: {},
     SandboxSmallContainment: {},
     HYPERDRIVE: { connectionString: 'postgres://test' },
@@ -371,6 +370,7 @@ describe('server /stream', () => {
     const ticket = `ds1.${'a'.repeat(43)}`;
     const fixture: DiscordTestEnv = {
       ...createEnv(),
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
       ENVIRONMENT: 'development',
       STS: {
         async mintTokens({ tokens }) {
@@ -804,7 +804,7 @@ describe('server runtime credential proxy', () => {
     return issueRuntimeCredentialProxyHandle(
       { NEXTAUTH_SECRET: secret } as never,
       createRuntimeProxyGrant({
-        plane: 'legacy',
+        plane: 'control',
         authorizationId: '11111111-1111-4111-8111-111111111111',
         sessionId,
         kiloSessionId,
@@ -812,7 +812,9 @@ describe('server runtime credential proxy', () => {
         orgId: 'org_proxy',
         mode: 'contained',
         allocationId: 'allocation_proxy',
-        instanceGeneration: 1,
+        providerInstanceId: 'provider_proxy',
+        connectionId: 'connection_proxy',
+        wrapperInstanceId: 'wrapper_proxy',
         leaseExpiresAt: Date.now() + 60_000,
         state: 'active',
       }),
@@ -821,6 +823,122 @@ describe('server runtime credential proxy', () => {
       true
     );
   }
+
+  it('forwards isolated inference only to its pinned Gateway route with the sandbox origin fence', async () => {
+    const localCredentials = await import('./uts-local-credentials.js');
+    const runtimeOrigin = await import('./runtime-credential-proxy-origin.js');
+    const { isolatedRepositoryOutbound } =
+      await import('./sandbox-containers/isolated-repository-outbound.js');
+    const env = {
+      ...createEnv(),
+      ENVIRONMENT: 'development',
+      RUNTIME_HANDLE_ISSUER: 'uts',
+      WORKER_URL: 'https://worker.test',
+    };
+    const now = Math.floor(Date.now() / 1000);
+    const claims = {
+      aud: 'cloud-agent-next:runtime-credential-proxy',
+      grantId: '11111111-1111-4111-8111-111111111111',
+      authorizationId: '22222222-2222-4222-8222-222222222222',
+      sessionId: 'workspace_isolated',
+      kiloSessionId: 'kilo_isolated',
+      userId: 'user_isolated',
+      nonce: 'a'.repeat(43),
+      mode: 'contained',
+      allocationId: 'allocation_isolated',
+      fence: {
+        plane: 'control',
+        connectionOrdinal: 0,
+        connectionId: 'connection_isolated',
+        providerInstanceId: 'provider_isolated',
+        wrapperInstanceId: 'wrapper_isolated',
+      },
+      iat: now - 1,
+      exp: now + 120,
+    };
+    const opaque = `${Buffer.from(JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })).toString('base64url')}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
+    const verification = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValue({ status: 'ok', body: claims });
+    const containerId = 'isolated-container-fixture';
+    const proof = await runtimeOrigin.runtimeProxyOriginProof(env, containerId);
+    if (proof === null) throw new Error('Missing origin proof fixture');
+    const token = jwt.sign(
+      { version: 3, kiloUserId: claims.userId, apiTokenPepper: null, aud: 'kilo-gateway' },
+      secret,
+      { algorithm: 'HS256' }
+    );
+    const resolve = vi.fn().mockResolvedValue({
+      token,
+      organizationId: 'org_isolated',
+      runtimeAuthorization: {
+        userId: claims.userId,
+        authorizationId: claims.authorizationId,
+        resourceId: claims.sessionId,
+      },
+    });
+    env.SANDBOX_SESSION.get.mockReturnValue({ resolveRuntimeCredentialProxyGrant: resolve });
+    const upstream = vi.fn(async (request: Request) => {
+      expect(request.headers.get('Authorization')).toBe(`Bearer ${token}`);
+      expect(request.headers.get('x-kilocode-organizationid')).toBe('org_isolated');
+      expect(request.headers.get(runtimeOrigin.RUNTIME_PROXY_ORIGIN_HEADER)).toBeNull();
+      expect(request.headers.get(RUNTIME_PROXY_ATTESTATION_HEADER)).toBeTruthy();
+      expect(await request.json()).toMatchObject({ model: 'anthropic/claude-sonnet-4.6' });
+      return new Response('ok');
+    });
+    vi.stubGlobal('fetch', (forwarded: Request) =>
+      new URL(forwarded.url).origin === env.WORKER_URL
+        ? fetchWorker(forwarded, env)
+        : upstream(forwarded)
+    );
+    const request = (operation: string, includeProof: boolean, model: string) =>
+      new Request(`${env.WORKER_URL}/api/isolated-repository-inference/${operation}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${opaque}`,
+          'Content-Type': 'application/json',
+          ...(includeProof ? { [runtimeOrigin.RUNTIME_PROXY_ORIGIN_HEADER]: proof } : {}),
+        },
+        body: JSON.stringify({
+          model,
+          ...(operation === 'responses'
+            ? { input: 'Synthetic prompt' }
+            : { messages: [{ role: 'user', content: 'Synthetic prompt' }], max_tokens: 128 }),
+        }),
+      });
+    try {
+      const model = 'anthropic/claude-sonnet-4.6';
+      expect((await fetchWorker(request('messages', false, model), env)).status).toBe(404);
+      expect((await fetchWorker(request('messages', true, 'unsupported/model'), env)).status).toBe(
+        404
+      );
+      expect(resolve).not.toHaveBeenCalled();
+      expect(upstream).not.toHaveBeenCalled();
+      for (const operation of ['chat/completions', 'messages', 'responses']) {
+        const inferred = await isolatedRepositoryOutbound({
+          request: new Request(
+            `${env.WORKER_URL}/api/openrouter/${operation}`,
+            request(operation, false, model)
+          ),
+          env: env as unknown as Parameters<typeof isolatedRepositoryOutbound>[0]['env'],
+          ctx: { waitUntil() {} },
+          containerId,
+          sandboxId: `sbx-${'a'.repeat(48)}`,
+          repository: 'example/source',
+        });
+        expect(inferred.status, operation).toBe(200);
+      }
+      expect(resolve).toHaveBeenCalledWith(opaque, proof, 'kilo-gateway', true);
+      expect(upstream.mock.calls.map(([request]) => request.url)).toEqual([
+        'http://localhost:3010/api/v1/isolated/chat/completions',
+        'http://localhost:3010/api/v1/isolated/messages',
+        'http://localhost:3010/api/v1/isolated/responses',
+      ]);
+    } finally {
+      verification.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it.each(['/api/runtime-credential-proxy/provider/models', '/api/organizations'])(
     'pins the selected verifier to the configured origin on %s',
@@ -881,6 +999,31 @@ describe('server runtime credential proxy', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('denies handles when the deployment runtime handle issuer is invalid', async () => {
+    const env = Object.assign(createEnv(), { RUNTIME_HANDLE_ISSUER: 'invalid' });
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const utsHandle = `${Buffer.from(
+      JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })
+    ).toString('base64url')}.e30.fixture`;
+    try {
+      for (const candidate of [await handle(), utsHandle]) {
+        const response = await fetchWorker(
+          new Request('https://worker.test/api/runtime-credential-proxy/provider/models', {
+            headers: { Authorization: `Bearer ${candidate}` },
+          }),
+          env
+        );
+        expect(response.status).toBe(401);
+        expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+        expect(upstream).not.toHaveBeenCalled();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('restores only the bot lease root through the ingest binding without forwarding the bearer', async () => {
     const root = 'ses_12345678901234567890123456';
     const binding = vi
@@ -1669,6 +1812,53 @@ describe('server runtime credential proxy', () => {
     }
   );
 
+  it('forwards the organization browser policy for the session organization', async () => {
+    const env = createEnv();
+    env.SANDBOX_SESSION.get.mockReturnValue({
+      resolveRuntimeCredentialProxyGrant: vi.fn().mockResolvedValue({
+        token: 'https://api.kilo.ai:backing-token',
+        organizationId: 'org_proxy',
+        runtimeAuthorization: {
+          userId: 'usr_proxy',
+          authorizationId: '11111111-1111-4111-8111-111111111111',
+          resourceId: 'workspace_proxy',
+        },
+      }),
+    });
+    const policy = { browserControl: 'allow', browserAllowedOrigins: [] };
+    const upstream = vi.fn(async (request: Request) => {
+      expect(request.method).toBe('GET');
+      expect(request.url).toBe('https://api.kilo.ai/api/organizations/org_proxy/browser-policy');
+      await expect(
+        verifyRuntimeProxyAttestation({
+          value: request.headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
+          secret,
+          audience: 'kilo-api',
+          userId: 'usr_proxy',
+          authorizationId: '11111111-1111-4111-8111-111111111111',
+          resourceId: 'workspace_proxy',
+          bearer: 'https://api.kilo.ai:backing-token',
+        })
+      ).resolves.toBe(true);
+      return Response.json(policy);
+    });
+    vi.stubGlobal('fetch', upstream);
+    try {
+      const response = await fetchWorker(
+        new Request(
+          'https://worker.test/api/runtime-credential-proxy/backend/api/organizations/org_proxy/browser-policy',
+          { headers: { Authorization: `Bearer ${await handle()}` } }
+        ),
+        env
+      );
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual(policy);
+      expect(upstream).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('forwards allowlisted Exa requests with a kilo-gateway attestation', async () => {
     const env = createEnv();
     const backingToken = jwt.sign({ exp: 4_000_000_000 }, secret);
@@ -2293,11 +2483,6 @@ describe('server /internal/* credential mode', () => {
   const routes: Array<[string, string]> = [
     ['GET', '/internal/code-review/billing/user/usr_1'],
     ['GET', '/internal/containers/billing/user/usr_1/standard-1'],
-    ['GET', '/internal/byoc/vercel-enrollment/123e4567-e89b-12d3-a456-426614174000'],
-    ['GET', '/internal/byoc/vercel-enrollment/user/usr_1'],
-    ['GET', '/internal/byoc/vercel-runtime-identity'],
-    ['POST', '/internal/byoc/vercel-snapshot-build/start'],
-    ['POST', '/internal/byoc/vercel-snapshot-build/cleanup'],
     ['POST', '/internal/streams/close'],
     ['POST', '/internal/widgets/approval-key'],
   ];
@@ -2306,7 +2491,7 @@ describe('server /internal/* credential mode', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const env = {
       ...createEnv(),
-      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
+      ENVIRONMENT: 'production',
       STS_ENVIRONMENT: 'production',
     };
     const response = await fetchWorker(
@@ -2328,7 +2513,6 @@ describe('server /internal/* credential mode', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const env = {
       ...createEnv(),
-      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'production',
     };
     const challenge = await fetchWorker(
@@ -2345,39 +2529,24 @@ describe('server /internal/* credential mode', () => {
       'https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource/internal'
     );
 
-    const routesOnly = await fetchWorker(new Request(metadataUrl ?? ''), env);
-    expect(routesOnly.status).toBe(200);
-    expect(routesOnly.headers.get('cache-control')).toBe('public, max-age=300');
-    await expect(routesOnly.json()).resolves.toEqual({
+    const metadata = await fetchWorker(new Request(metadataUrl ?? ''), env);
+    expect(metadata.status).toBe(200);
+    expect(metadata.headers.get('cache-control')).toBe('public, max-age=300');
+    await expect(metadata.json()).resolves.toEqual({
       resource: 'https://cloud-agent-next.kilosessions.ai/internal',
-      authorization_servers: ['https://sts.kiloapps.io'],
+      authorization_servers: ['https://sts.kilo-sts.dev'],
       scopes_supported: [
         'cloud-agent-next:code-review-billing.read',
         'cloud-agent-next:container-billing.read',
-        'cloud-agent-next:byoc-enrollment.read',
-        'cloud-agent-next:byoc-runtime-identity.read',
-        'cloud-agent-next:byoc-snapshot-build.start',
-        'cloud-agent-next:byoc-snapshot-build.cleanup',
         'cloud-agent-next:byoc.aws-setup',
         'cloud-agent-next:streams.close',
         'cloud-agent-next:widget-approval-key.read',
-      ],
-    });
-
-    const both = await fetchWorker(new Request(metadataUrl ?? ''), {
-      ...env,
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-    });
-    const body = (await both.json()) as { scopes_supported: string[] };
-    expect(body.scopes_supported).toHaveLength(13);
-    expect(body.scopes_supported).toEqual(
-      expect.arrayContaining([
         'cloud-agent-next:session.prepare',
         'cloud-agent-next:session.update',
         'cloud-agent-next:session.cleanup',
         'cloud-agent-next:balance.bypass',
-      ])
-    );
+      ],
+    });
   });
 
   it('serves STS metadata only for a configured environment, and never at the root user-metadata path', async () => {
@@ -2388,7 +2557,7 @@ describe('server /internal/* credential mode', () => {
     // An explicit local issuer opens the loopback resource and names that same issuer.
     const local = await fetchWorker(new Request(`${metadata}/internal`), {
       ...createEnv(),
-      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
+      ENVIRONMENT: 'development',
       STS_ENVIRONMENT: 'development',
       STS_ISSUER: 'http://localhost:8825',
     });
@@ -2399,8 +2568,7 @@ describe('server /internal/* credential mode', () => {
     });
     const root = await fetchWorker(new Request(metadata), {
       ...createEnv(),
-      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
-      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
+      ENVIRONMENT: 'production',
       STS_ENVIRONMENT: 'production',
     });
     expect(root.status).toBe(404);
@@ -2741,7 +2909,7 @@ describe('server /internal/widgets/approval-key', () => {
       const { env, getPendingInteractions } = envWithPending([{ id: 'per_widget_1' }]);
       const response = await worker.fetch(
         approvalKeyRequest(body, null),
-        { ...env, INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts' } as unknown as Env,
+        env as unknown as Env,
         { props } as ExecutionContext
       );
       expect(response.status).toBe(401);
@@ -3101,6 +3269,194 @@ describe('server control log routes', () => {
     expect(loggerErrorMock).not.toHaveBeenCalled();
   });
 
+  it('projects quiet drain inventory records with bounded fields only on a new write', async () => {
+    const sessionId = 'workspace_test';
+    const kiloSessionId = 'ses_test';
+    const messageId = 'message_fixture_1';
+    const records = [
+      {
+        timestamp: 100,
+        event: 'session.execution',
+        fields: {
+          phase: 'background_inventory',
+          status: 'ok',
+          sessionId,
+          kiloSessionId,
+          messageId,
+          attemptId: '11111111-1111-4111-8111-111111111111',
+          observation: 'best_effort',
+          runningJobs: 2,
+          shellJobs: 1,
+          subagentJobs: 1,
+          sessionsInTree: 2,
+          waits: 1,
+          atLimit: true,
+          detail: 'synthetic',
+        },
+      },
+      {
+        timestamp: 100,
+        event: 'session.execution',
+        fields: {
+          phase: 'background_inventory',
+          status: 'timeout',
+          sessionId,
+          kiloSessionId,
+          messageId,
+        },
+      },
+      {
+        timestamp: 100,
+        event: 'session.execution',
+        fields: {
+          phase: 'background_inventory',
+          status: 'error',
+          errorKind: 'rejected',
+          sessionId,
+          kiloSessionId,
+          messageId,
+        },
+      },
+      {
+        timestamp: 100,
+        event: 'session.execution',
+        fields: {
+          phase: 'background_inventory',
+          status: 'unavailable',
+          sessionId,
+          kiloSessionId,
+          messageId,
+        },
+      },
+      {
+        timestamp: 100,
+        event: 'session.execution',
+        fields: { phase: 'session_outcome', status: 'completed', sessionId },
+      },
+    ];
+    const put = vi.fn().mockResolvedValueOnce({}).mockResolvedValueOnce(null);
+
+    expect((await upload(records, put)).status).toBe(204);
+    expect((await upload(records, put)).status).toBe(204);
+    expect(loggerWithFieldsMock.mock.calls).toEqual([
+      [
+        {
+          logTag: 'quiet_drain_inventory',
+          sessionId,
+          kiloSessionId,
+          messageId,
+          status: 'ok',
+          attemptId: '11111111-1111-4111-8111-111111111111',
+          observation: 'best_effort',
+          runningJobs: 2,
+          shellJobs: 1,
+          subagentJobs: 1,
+          sessionsInTree: 2,
+          waits: 1,
+          atLimit: true,
+          sandboxId: identity.sandboxId,
+        },
+      ],
+      [
+        {
+          logTag: 'quiet_drain_inventory',
+          sessionId,
+          kiloSessionId,
+          messageId,
+          status: 'timeout',
+          sandboxId: identity.sandboxId,
+        },
+      ],
+      [
+        {
+          logTag: 'quiet_drain_inventory',
+          sessionId,
+          kiloSessionId,
+          messageId,
+          status: 'error',
+          errorKind: 'rejected',
+          sandboxId: identity.sandboxId,
+        },
+      ],
+      [
+        {
+          logTag: 'quiet_drain_inventory',
+          sessionId,
+          kiloSessionId,
+          messageId,
+          status: 'unavailable',
+          sandboxId: identity.sandboxId,
+        },
+      ],
+    ]);
+    expect(loggerWarnMock.mock.calls).toEqual(
+      Array.from({ length: 4 }, () => ['Quiet drain background inventory'])
+    );
+    expect(loggerErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects inventory records that carry content fields before storage or logging', async () => {
+    const put = vi.fn();
+    const response = await upload(
+      [
+        {
+          timestamp: 100,
+          event: 'session.execution',
+          fields: {
+            phase: 'background_inventory',
+            status: 'ok',
+            sessionId: 'workspace_test',
+            kiloSessionId: 'ses_test',
+            messageId: 'message_fixture_1',
+            observation: 'best_effort',
+            runningJobs: 1,
+            shellJobs: 1,
+            subagentJobs: 0,
+            sessionsInTree: 1,
+            waits: 0,
+            atLimit: false,
+            command: 'synthetic command',
+          },
+        },
+      ],
+      put
+    );
+    expect(response.status).toBe(400);
+    expect(put).not.toHaveBeenCalled();
+    expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects inventory records whose attemptId is free text', async () => {
+    const put = vi.fn();
+    const response = await upload(
+      [
+        {
+          timestamp: 100,
+          event: 'session.execution',
+          fields: {
+            phase: 'background_inventory',
+            status: 'ok',
+            sessionId: 'workspace_test',
+            kiloSessionId: 'ses_test',
+            messageId: 'message_fixture_1',
+            attemptId: 'private attempt text',
+            observation: 'best_effort',
+            runningJobs: 1,
+            shellJobs: 1,
+            subagentJobs: 0,
+            sessionsInTree: 1,
+            waits: 0,
+            atLimit: false,
+          },
+        },
+      ],
+      put
+    );
+    expect(response.status).toBe(400);
+    expect(put).not.toHaveBeenCalled();
+    expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+  });
+
   it('accepts old batches and preserves owned-process projection', async () => {
     const put = vi.fn().mockResolvedValue({});
     expect(
@@ -3137,6 +3493,114 @@ describe('server control log routes', () => {
     expect(loggerInfoMock).not.toHaveBeenCalled();
     expect(loggerWarnMock).not.toHaveBeenCalled();
   });
+
+  it('projects a preparation failure with its step and subtype', async () => {
+    const put = vi.fn().mockResolvedValue({});
+    expect(
+      (
+        await upload(
+          [
+            { timestamp: 100, event: 'wrapper.lifecycle', fields: { phase: 'starting' } },
+            {
+              timestamp: 101,
+              event: 'wrapper.lifecycle',
+              fields: {
+                phase: 'prepare_failed',
+                preparationStep: 'clone',
+                subtype: 'git_authentication_failed',
+              },
+            },
+          ],
+          put
+        )
+      ).status
+    ).toBe(204);
+    expect(loggerWithFieldsMock.mock.calls).toEqual([
+      [
+        {
+          logTag: 'wrapper_prepare_failed',
+          sandboxId: identity.sandboxId,
+          preparationStep: 'clone',
+          subtype: 'git_authentication_failed',
+        },
+      ],
+    ]);
+    expect(loggerWarnMock).toHaveBeenCalledExactlyOnceWith('Wrapper preparation failed');
+  });
+
+  it.each([
+    {
+      outcome: 'recovered',
+      kind: 'http',
+      status: 500,
+      level: 'info',
+    },
+    {
+      outcome: 'cancelled',
+      kind: 'network',
+      status: undefined,
+      level: 'info',
+    },
+    {
+      outcome: 'unresolved',
+      kind: 'http',
+      status: 500,
+      level: 'warn',
+    },
+    {
+      outcome: 'restart_failed',
+      kind: 'network',
+      status: undefined,
+      level: 'warn',
+    },
+    {
+      outcome: 'delivery_failed',
+      kind: 'http',
+      status: 500,
+      level: 'warn',
+    },
+  ] as const)(
+    'projects a catalog recovery outcome with subtype: $outcome',
+    async ({ outcome, kind, status, level }) => {
+      const put = vi.fn().mockResolvedValue({});
+      expect(
+        (
+          await upload(
+            [
+              {
+                timestamp: 100,
+                event: 'wrapper.lifecycle',
+                fields: {
+                  phase: 'catalog_recovery',
+                  catalogRecoveryOutcome: outcome,
+                  catalogFailureKind: kind,
+                  ...(status === undefined ? {} : { catalogFailureStatus: status }),
+                  sessionId: 'workspace_test',
+                  kiloSessionId: 'ses_test',
+                },
+              },
+            ],
+            put
+          )
+        ).status
+      ).toBe(204);
+      expect(loggerWithFieldsMock.mock.calls).toEqual([
+        [
+          {
+            logTag: 'kilo_catalog_recovery',
+            catalogRecoveryOutcome: outcome,
+            catalogFailureKind: kind,
+            ...(status === undefined ? {} : { catalogFailureStatus: status }),
+            sessionId: 'workspace_test',
+            kiloSessionId: 'ses_test',
+            sandboxId: identity.sandboxId,
+          },
+        ],
+      ]);
+      const logger = level === 'info' ? loggerInfoMock : loggerWarnMock;
+      expect(logger).toHaveBeenCalledExactlyOnceWith('Kilo catalog recovery outcome');
+    }
+  );
 
   it.each([
     { phase: 'failed', boardRead: 'unknown' },
@@ -3499,7 +3963,7 @@ describe('server preview host dispatch', () => {
   it('routes a preview hostname away from /health, /trpc and /terminal', async () => {
     const env = previewEnv('preview.test');
     for (const path of ['/health', '/trpc/anything', '/terminal']) {
-      const response = await fetchWorker(new Request(`http://${HOST}${path}`), env);
+      const response = await fetchWorker(new Request(`https://${HOST}${path}`), env);
       expect(response.status).toBe(401);
     }
   });
@@ -3507,7 +3971,7 @@ describe('server preview host dispatch', () => {
   it('serves a preview-host /terminal WebSocket upgrade from the preview path', async () => {
     const env = previewEnv('preview.test');
     const response = await fetchWorker(
-      new Request(`http://${HOST}/terminal`, {
+      new Request(`https://${HOST}/terminal`, {
         headers: { Upgrade: 'websocket', Connection: 'Upgrade' },
       }),
       env
@@ -3519,7 +3983,7 @@ describe('server preview host dispatch', () => {
   it('serves a preview-host /stream request from the preview path', async () => {
     const env = previewEnv('preview.test');
     const response = await fetchWorker(
-      new Request(`http://${HOST}/stream?cloudAgentSessionId=${PREVIEW_SESSION_ID}`),
+      new Request(`https://${HOST}/stream?cloudAgentSessionId=${PREVIEW_SESSION_ID}`),
       env
     );
     expect(response.status).toBe(401);
@@ -3528,7 +3992,7 @@ describe('server preview host dispatch', () => {
 
   it('serves a preview-host tunnel path from the preview route, never from tunnel admission', async () => {
     const env = previewEnv('preview.test');
-    const path = `http://${HOST}/sandbox-preview-tunnel/sbx_test`;
+    const path = `https://${HOST}/sandbox-preview-tunnel/sbx_test`;
     const upgrade = await fetchWorker(
       new Request(path, {
         headers: { Upgrade: 'websocket', Connection: 'Upgrade', Authorization: 'Bearer x' },
@@ -3545,7 +4009,7 @@ describe('server preview host dispatch', () => {
 
   it('serves the preview reserved path from the preview route', async () => {
     const env = previewEnv('preview.test');
-    const response = await fetchWorker(new Request(`http://${HOST}/.kilo-preview/other`), env);
+    const response = await fetchWorker(new Request(`https://${HOST}/.kilo-preview/other`), env);
     expect(response.status).toBe(404);
   });
 
@@ -3567,7 +4031,7 @@ describe('server preview host dispatch', () => {
     expect(workerHost.status).toBe(401);
     expect(workerHost.headers.get('cache-control')).toBe('no-store');
 
-    const previewHost = await fetchWorker(new Request(`http://${HOST}/preview/open`), env);
+    const previewHost = await fetchWorker(new Request(`https://${HOST}/preview/open`), env);
     expect(previewHost.status).toBe(401);
     expect(previewHost.headers.get('cache-control')).toBeNull();
   });
@@ -3580,10 +4044,28 @@ describe('server code-review billing status', () => {
     expect((await fetchWorker(new Request(path), createEnv())).status).toBe(401);
   });
 
-  it.each(['paid', 'shadow'] as const)('uses the meter decision: %s', async mode => {
+  it.each([
+    {
+      policy: 'charged',
+      admitted: true,
+      expected: { enabled: true, policy: 'charged', admitted: true, placement: 'dedicated' },
+    },
+    {
+      policy: 'exempt',
+      admitted: true,
+      expected: { enabled: false, policy: 'exempt', admitted: true, placement: 'dedicated' },
+    },
+    {
+      policy: 'shadow',
+      admitted: false,
+      expected: { enabled: false, policy: 'shadow', admitted: false, placement: 'dedicated' },
+    },
+  ])('uses the meter policy decision: %j', async admission => {
     const env = createEnv();
-    const getBillingMode = vi.fn().mockResolvedValue(mode);
-    env.CONTAINER_USAGE_METER = { getBillingMode };
+    const getBillingPolicy = vi
+      .fn()
+      .mockResolvedValue({ policy: admission.policy, admitted: admission.admitted });
+    env.CONTAINER_USAGE_METER = { getBillingPolicy };
     const response = await fetchWorker(
       new Request(path, {
         headers: { 'x-internal-api-key': 'test-internal-secret' },
@@ -3592,8 +4074,8 @@ describe('server code-review billing status', () => {
     );
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
-    await expect(response.json()).resolves.toEqual({ enabled: mode === 'paid' });
-    expect(getBillingMode).toHaveBeenCalledWith({
+    await expect(response.json()).resolves.toEqual(admission.expected);
+    expect(getBillingPolicy).toHaveBeenCalledWith({
       service: 'cloud-agent-next-sandbox-containers-code-review',
       subject: { type: 'user', id: 'oauth/provider/user' },
     });
@@ -3608,6 +4090,77 @@ describe('server code-review billing status', () => {
     );
     expect(response.status).toBe(400);
   });
+
+  it('rejects an unknown allocation query', async () => {
+    const response = await fetchWorker(
+      new Request(`${path}?allocation=unknown-size`, {
+        headers: { 'x-internal-api-key': 'test-internal-secret' },
+      }),
+      createEnv()
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it('reports eligible BYOC placement without consulting the container policy', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const env = createEnv();
+    const getBillingPolicy = vi.fn();
+    Object.assign(env, {
+      BYOC_AWS_IDS: 'org:*',
+      CONTAINER_USAGE_METER: { getBillingPolicy },
+    });
+    fetchAwsByocConnectionMock.mockResolvedValue({
+      organizationId,
+      credentialId: '22222222-2222-4222-8222-222222222222',
+      setupStatus: 'ready',
+      credentialsEncrypted: {},
+    });
+    const response = await fetchWorker(
+      new Request(
+        `http://worker.test/internal/code-review/billing/org/${organizationId}?allocation=aws-ec2-8g`,
+        { headers: { 'x-internal-api-key': 'test-internal-secret' } }
+      ),
+      env
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      enabled: false,
+      policy: 'exempt',
+      admitted: true,
+      placement: 'byoc',
+    });
+    expect(getBillingPolicy).not.toHaveBeenCalled();
+  });
+
+  it('reports the dedicated container policy when a saved BYOC allocation falls back', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const env = createEnv();
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+    Object.assign(env, {
+      BYOC_AWS_IDS: 'org:*',
+      CONTAINER_USAGE_METER: { getBillingPolicy },
+    });
+    fetchAwsByocConnectionMock.mockRejectedValue(new Error('not ready'));
+    const response = await fetchWorker(
+      new Request(
+        `http://worker.test/internal/code-review/billing/org/${organizationId}?allocation=aws-ec2-8g`,
+        { headers: { 'x-internal-api-key': 'test-internal-secret' } }
+      ),
+      env
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      enabled: true,
+      policy: 'charged',
+      admitted: true,
+      placement: 'dedicated',
+    });
+    expect(getBillingPolicy).toHaveBeenCalledWith({
+      service: 'cloud-agent-next-sandbox-containers-code-review',
+      subject: { type: 'org', id: organizationId },
+    });
+    expect(getBillingPolicy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('server containers billing status', () => {
@@ -3619,347 +4172,47 @@ describe('server containers billing status', () => {
     expect((await fetchWorker(new Request(path), createEnv())).status).toBe(401);
   });
 
-  it.each(['paid', 'shadow'] as const)(
-    'reports the meter decision for the instance service: %s',
-    async mode => {
-      const env = createEnv();
-      const getBillingMode = vi.fn().mockResolvedValue(mode);
-      env.CONTAINER_USAGE_METER = { getBillingMode };
-      const response = await fetchWorker(new Request(path, { headers }), env);
-      expect(response.status).toBe(200);
-      expect(response.headers.get('Cache-Control')).toBe('no-store');
-      await expect(response.json()).resolves.toEqual({ billingMode: mode });
-      expect(getBillingMode).toHaveBeenCalledWith({
-        service: 'cloud-agent-next-sandbox-containers-standard4',
-        subject: { type: 'user', id: 'oauth/provider/user' },
-      });
-    }
-  );
+  it.each([
+    {
+      policy: 'charged',
+      admitted: true,
+      expected: { billingMode: 'paid', policy: 'charged', admitted: true },
+    },
+    {
+      policy: 'exempt',
+      admitted: true,
+      expected: { billingMode: 'shadow', policy: 'exempt', admitted: true },
+    },
+    {
+      policy: 'shadow',
+      admitted: false,
+      expected: { billingMode: 'shadow', policy: 'shadow', admitted: false },
+    },
+  ])('reports the meter policy decision for the instance service: %j', async admission => {
+    const env = createEnv();
+    const getBillingPolicy = vi
+      .fn()
+      .mockResolvedValue({ policy: admission.policy, admitted: admission.admitted });
+    env.CONTAINER_USAGE_METER = { getBillingPolicy };
+    const response = await fetchWorker(new Request(path, { headers }), env);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual(admission.expected);
+    expect(getBillingPolicy).toHaveBeenCalledWith({
+      service: 'cloud-agent-next-sandbox-containers-standard4',
+      subject: { type: 'user', id: 'oauth/provider/user' },
+    });
+  });
 
   it.each([
     ['owner type', path.replace('/user/', '/bot/')],
     ['instance size', path.replace('/standard-4', '/standard-9')],
   ])('rejects an invalid %s', async (_field, url) => {
     const env = createEnv();
-    const getBillingMode = vi.fn();
-    env.CONTAINER_USAGE_METER = { getBillingMode };
+    const getBillingPolicy = vi.fn();
+    env.CONTAINER_USAGE_METER = { getBillingPolicy };
     expect((await fetchWorker(new Request(url, { headers }), env)).status).toBe(400);
-    expect(getBillingMode).not.toHaveBeenCalled();
-  });
-});
-
-describe('server /internal/byoc/vercel-enrollment/:organizationId', () => {
-  const organizationId = '11111111-1111-4111-8111-111111111111';
-
-  it('rejects enrollment requests without the internal API key', async () => {
-    const env = createEnv();
-
-    const response = await fetchWorker(
-      new Request(`http://worker.test/internal/byoc/vercel-enrollment/${organizationId}`),
-      env
-    );
-
-    expect(response.status).toBe(401);
-  });
-
-  it('rejects invalid organization IDs', async () => {
-    const env = createEnv();
-
-    const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-enrollment/not-an-organization-id', {
-        headers: { 'x-internal-api-key': 'test-internal-secret' },
-      }),
-      env
-    );
-
-    expect(response.status).toBe(400);
-  });
-
-  it.each([
-    { enrolledOrganizations: undefined, enrolled: false },
-    { enrolledOrganizations: '22222222-2222-4222-8222-222222222222', enrolled: false },
-    { enrolledOrganizations: organizationId, enrolled: true },
-    { enrolledOrganizations: '*', enrolled: true },
-  ])('returns Worker-configured enrollment for $enrolledOrganizations', async value => {
-    const env = createEnv();
-    env.BYOC_VERCEL_IDS = value.enrolledOrganizations;
-
-    const response = await fetchWorker(
-      new Request(`http://worker.test/internal/byoc/vercel-enrollment/${organizationId}`, {
-        headers: { 'x-internal-api-key': 'test-internal-secret' },
-      }),
-      env
-    );
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get('Cache-Control')).toBe('no-store');
-    await expect(response.json()).resolves.toEqual({ enrolled: value.enrolled });
-  });
-});
-
-describe('server /internal/byoc/vercel-snapshot-build/start', () => {
-  const buildInput = {
-    organizationId: '11111111-1111-4111-8111-111111111111',
-    credentialId: '22222222-2222-4222-8222-222222222222',
-    buildGeneration: '33333333-3333-4333-8333-333333333333',
-  };
-
-  function buildRequest(): Request {
-    return new Request('http://worker.test/internal/byoc/vercel-snapshot-build/start', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-internal-api-key': 'test-internal-secret',
-      },
-      body: JSON.stringify(buildInput),
-    });
-  }
-
-  it('rejects snapshot builds for organizations outside the Worker enrollment list', async () => {
-    const env = createEnv();
-
-    const response = await fetchWorker(buildRequest(), env);
-
-    expect(response.status).toBe(403);
-    expect(env.VERCEL_SNAPSHOT_BUILD.getByName).not.toHaveBeenCalled();
-  });
-
-  it('starts snapshot builds for enrolled organizations', async () => {
-    const env = createEnv();
-    env.BYOC_VERCEL_IDS = buildInput.organizationId;
-    const start = vi.fn().mockResolvedValue(undefined);
-    env.VERCEL_SNAPSHOT_BUILD.getByName.mockReturnValue({ start });
-
-    const response = await fetchWorker(buildRequest(), env);
-
-    expect(response.status).toBe(202);
-    expect(start).toHaveBeenCalledWith(buildInput);
-  });
-
-  it('starts snapshot builds for an enrolled personal owner without inferring UUID ownership', async () => {
-    const env = createEnv();
-    const input = {
-      userId: 'oauth/vercel-user',
-      credentialId: buildInput.credentialId,
-      buildGeneration: buildInput.buildGeneration,
-    };
-    env.BYOC_VERCEL_IDS = input.userId;
-    const start = vi.fn().mockResolvedValue(undefined);
-    env.VERCEL_SNAPSHOT_BUILD.getByName.mockReturnValue({ start });
-
-    const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-snapshot-build/start', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-internal-api-key': 'test-internal-secret',
-        },
-        body: JSON.stringify(input),
-      }),
-      env
-    );
-
-    expect(response.status).toBe(202);
-    expect(env.VERCEL_SNAPSHOT_BUILD.getByName).toHaveBeenCalledWith('user:oauth/vercel-user');
-    expect(start).toHaveBeenCalledWith(input);
-  });
-
-  it('rejects snapshot starts that provide both owner identities', async () => {
-    const env = createEnv();
-    const input = {
-      ...buildInput,
-      userId: 'oauth/vercel-user',
-    };
-
-    const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-snapshot-build/start', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-internal-api-key': 'test-internal-secret',
-        },
-        body: JSON.stringify(input),
-      }),
-      env
-    );
-
-    expect(response.status).toBe(400);
-    expect(env.VERCEL_SNAPSHOT_BUILD.getByName).not.toHaveBeenCalled();
-  });
-});
-
-describe('server /internal/byoc/vercel-snapshot-build/cleanup', () => {
-  const cleanupInput = {
-    organizationId: '11111111-1111-4111-8111-111111111111',
-    credentialId: '22222222-2222-4222-8222-222222222222',
-    buildGeneration: '33333333-3333-4333-8333-333333333333',
-    snapshotId: 'snap_persisted',
-  };
-
-  it('rejects cleanup requests without the internal API key', async () => {
-    const env = createEnv();
-
-    const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-snapshot-build/cleanup', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(cleanupInput),
-      }),
-      env
-    );
-
-    expect(response.status).toBe(401);
-    expect(env.VERCEL_SNAPSHOT_BUILD.getByName).not.toHaveBeenCalled();
-  });
-
-  it('rejects invalid cleanup identity before calling the Durable Object', async () => {
-    const env = createEnv();
-
-    const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-snapshot-build/cleanup', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-internal-api-key': 'test-internal-secret',
-        },
-        body: JSON.stringify({ ...cleanupInput, credentialId: 'invalid' }),
-      }),
-      env
-    );
-
-    expect(response.status).toBe(400);
-    expect(env.VERCEL_SNAPSHOT_BUILD.getByName).not.toHaveBeenCalled();
-  });
-
-  it('passes the persisted runtime snapshot to the organization Durable Object', async () => {
-    const env = createEnv();
-    const cleanup = vi.fn().mockResolvedValue(undefined);
-    env.VERCEL_SNAPSHOT_BUILD.getByName.mockReturnValue({ cleanup });
-
-    const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-snapshot-build/cleanup', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-internal-api-key': 'test-internal-secret',
-        },
-        body: JSON.stringify(cleanupInput),
-      }),
-      env
-    );
-
-    expect(response.status).toBe(204);
-    expect(env.VERCEL_SNAPSHOT_BUILD.getByName).toHaveBeenCalledWith(cleanupInput.organizationId);
-    expect(cleanup).toHaveBeenCalledWith(cleanupInput);
-  });
-
-  it('passes personal cleanup to the user-keyed Durable Object', async () => {
-    const env = createEnv();
-    const input = {
-      userId: 'oauth/vercel-user',
-      credentialId: cleanupInput.credentialId,
-      buildGeneration: cleanupInput.buildGeneration,
-      snapshotId: cleanupInput.snapshotId,
-    };
-    const cleanup = vi.fn().mockResolvedValue(undefined);
-    env.VERCEL_SNAPSHOT_BUILD.getByName.mockReturnValue({ cleanup });
-
-    const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-snapshot-build/cleanup', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-internal-api-key': 'test-internal-secret',
-        },
-        body: JSON.stringify(input),
-      }),
-      env
-    );
-
-    expect(response.status).toBe(204);
-    expect(env.VERCEL_SNAPSHOT_BUILD.getByName).toHaveBeenCalledWith('user:oauth/vercel-user');
-    expect(cleanup).toHaveBeenCalledWith(input);
-  });
-
-  it('rejects snapshot cleanup that provides both owner identities', async () => {
-    const env = createEnv();
-    const input = {
-      ...cleanupInput,
-      userId: 'oauth/vercel-user',
-    };
-
-    const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-snapshot-build/cleanup', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-internal-api-key': 'test-internal-secret',
-        },
-        body: JSON.stringify(input),
-      }),
-      env
-    );
-
-    expect(response.status).toBe(400);
-    expect(env.VERCEL_SNAPSHOT_BUILD.getByName).not.toHaveBeenCalled();
-  });
-
-  it('returns a safe error when cleanup cannot be completed', async () => {
-    const env = createEnv();
-    env.VERCEL_SNAPSHOT_BUILD.getByName.mockReturnValue({
-      cleanup: vi.fn().mockRejectedValue(new Error('provider request details')),
-    });
-
-    const response = await fetchWorker(
-      new Request('http://worker.test/internal/byoc/vercel-snapshot-build/cleanup', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-internal-api-key': 'test-internal-secret',
-        },
-        body: JSON.stringify(cleanupInput),
-      }),
-      env
-    );
-
-    expect(response.status).toBe(502);
-    await expect(response.text()).resolves.toBe('Snapshot build resources could not be cleaned up');
-  });
-});
-
-describe('server /internal/byoc/vercel-enrollment/user/:userId', () => {
-  const userId = 'oauth/vercel-user';
-
-  it('returns Worker-configured enrollment for an encoded personal user id', async () => {
-    const env = createEnv();
-    env.BYOC_VERCEL_IDS = userId;
-
-    const response = await fetchWorker(
-      new Request(
-        `http://worker.test/internal/byoc/vercel-enrollment/user/${encodeURIComponent(userId)}`,
-        { headers: { 'x-internal-api-key': 'test-internal-secret' } }
-      ),
-      env
-    );
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get('Cache-Control')).toBe('no-store');
-    await expect(response.json()).resolves.toEqual({ enrolled: true });
-  });
-
-  it('keeps an empty personal enrollment list disabled', async () => {
-    const env = createEnv();
-
-    const response = await fetchWorker(
-      new Request(
-        `http://worker.test/internal/byoc/vercel-enrollment/user/${encodeURIComponent(userId)}`,
-        { headers: { 'x-internal-api-key': 'test-internal-secret' } }
-      ),
-      env
-    );
-
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ enrolled: false });
+    expect(getBillingPolicy).not.toHaveBeenCalled();
   });
 });
 
@@ -4020,6 +4273,7 @@ describe('server workspace artifact transfer routes', () => {
     expect(reserve).toHaveBeenCalledWith(identity, {
       relativePath: 'reports/report.txt',
       sizeBytes: 4,
+      contentHash,
     });
     expect(commit).toHaveBeenCalledWith(identity, {
       relativePath: 'reports/report.txt',
@@ -4028,6 +4282,42 @@ describe('server workspace artifact transfer routes', () => {
       sizeBytes: 4,
       contentType: 'text/plain',
     });
+    expect(env.WORKSPACE_ARTIFACTS_BUCKET.delete).not.toHaveBeenCalled();
+  });
+
+  it('short-circuits an unchanged upload without streaming or committing', async () => {
+    const env = artifactEnv();
+    const reserve = vi.fn().mockResolvedValue({ status: 'unchanged', revision: 3 });
+    const commit = vi.fn();
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({
+      reserveWorkspaceArtifactUpload: reserve,
+      commitWorkspaceArtifact: commit,
+    });
+
+    const response = await fetchWorker(
+      new Request(url('path=reports%2Freport.txt'), {
+        method: 'PUT',
+        headers: {
+          Authorization: authorization,
+          'Content-Type': 'text/plain',
+          'Content-Length': '4',
+          'X-Content-SHA256': contentHash,
+        },
+        body: 'test',
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ status: 'unchanged', revision: 3 });
+    expect(reserve).toHaveBeenCalledWith(identity, {
+      relativePath: 'reports/report.txt',
+      sizeBytes: 4,
+      contentHash,
+    });
+    expect(env.WORKSPACE_ARTIFACTS_BUCKET.put).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+    expect(env.WORKSPACE_ARTIFACTS_BUCKET.delete).not.toHaveBeenCalled();
   });
 
   it('rejects a stale wrapper, quota, and a bad content hash', async () => {
@@ -4117,6 +4407,7 @@ describe('server workspace artifact transfer routes', () => {
       ['not_connected', 503],
       ['reservation_missing', 503],
       ['reservation_expired', 503],
+      ['busy', 429],
       ['quota_exceeded', 413],
       ['invalid_path', 400],
     ] as const) {
@@ -4140,7 +4431,34 @@ describe('server workspace artifact transfer routes', () => {
         env
       );
       expect(response.status).toBe(expected);
+      expect(env.WORKSPACE_ARTIFACTS_BUCKET.delete).toHaveBeenCalledWith('sandbox_test/object');
     }
+  });
+
+  it('deletes the uploaded object when a commit is unchanged even if R2 delete fails', async () => {
+    const env = artifactEnv();
+    env.WORKSPACE_ARTIFACTS_BUCKET.delete.mockRejectedValue(new Error('R2 unavailable'));
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({
+      reserveWorkspaceArtifactUpload: vi
+        .fn()
+        .mockResolvedValue({ status: 'ok', objectKey: 'sandbox_test/object' }),
+      commitWorkspaceArtifact: vi.fn().mockResolvedValue({ status: 'unchanged' }),
+    });
+    const response = await fetchWorker(
+      new Request(url('path=report.txt'), {
+        method: 'PUT',
+        headers: {
+          Authorization: authorization,
+          'Content-Length': '4',
+          'X-Content-SHA256': contentHash,
+        },
+        body: 'test',
+      }),
+      env
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ status: 'unchanged' });
+    expect(env.WORKSPACE_ARTIFACTS_BUCKET.delete).toHaveBeenCalledWith('sandbox_test/object');
   });
 
   it('requires a content length and enforces the per-file limit', async () => {

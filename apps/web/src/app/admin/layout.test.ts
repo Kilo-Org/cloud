@@ -1,4 +1,36 @@
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
+jest.mock('next/navigation', () => ({
+  redirect: (url: string) => {
+    throw new Error(`NEXT_REDIRECT:${url}`);
+  },
+}));
+jest.mock('react', () => {
+  const actual = jest.requireActual('react') as Record<string, unknown>;
+  let scope: Map<unknown, Map<string, unknown>> | null = null;
+  return {
+    ...actual,
+    cache(fn: (...args: unknown[]) => unknown) {
+      return (...args: unknown[]) => {
+        const activeScope = scope;
+        if (!activeScope) return fn(...args);
+        let entries = activeScope.get(fn);
+        if (!entries) {
+          entries = new Map();
+          activeScope.set(fn, entries);
+        }
+        const key = JSON.stringify(args);
+        if (!entries.has(key)) entries.set(key, fn(...args));
+        return entries.get(key);
+      };
+    },
+    __beginServerRender() {
+      scope = new Map();
+    },
+    __endServerRender() {
+      scope = null;
+    },
+  };
+});
 jest.mock('./unauthorized/page', () => ({ __esModule: true, default: () => null }));
 jest.mock('@/components/ui/sidebar', () => ({
   SidebarProvider: ({ children }: { children: unknown }) => children,
@@ -31,8 +63,24 @@ const mockGetUserFromAuth = (
 ).getUserFromAuth;
 
 import type AdminLayoutDefault from './layout';
+import type { requireAdminPage as requireAdminPageFn } from '@/lib/admin/require-admin-page';
 type Layout = typeof AdminLayoutDefault;
 let AdminLayout!: Layout;
+let requireAdminPage!: typeof requireAdminPageFn;
+
+const mockReact = jest.requireMock('react') as {
+  __beginServerRender: () => void;
+  __endServerRender: () => void;
+};
+
+async function inServerRender<T>(run: () => Promise<T>): Promise<T> {
+  mockReact.__beginServerRender();
+  try {
+    return await run();
+  } finally {
+    mockReact.__endServerRender();
+  }
+}
 
 const user = { id: 'admin-1', is_admin: true };
 
@@ -43,6 +91,7 @@ async function render(children: React.ReactNode): Promise<string> {
 
 beforeAll(async () => {
   ({ default: AdminLayout } = await import('./layout'));
+  ({ requireAdminPage } = await import('@/lib/admin/require-admin-page'));
 });
 
 afterEach(() => {
@@ -109,5 +158,36 @@ describe('AdminLayout admin network refusal', () => {
     expect(html).toContain('ACCESS_DENIED:');
     expect(html).toContain('Cloudflare WARP');
     expect(html).not.toContain('PAGE_CONTENT');
+  });
+});
+
+describe('AdminLayout and requireAdminPage staff admission sharing', () => {
+  it('runs one staff admission per server render across layout and page', async () => {
+    mockGetUserFromAuth.mockResolvedValue({ user, credential: 'session' } as never);
+
+    const access = await inServerRender(async () => {
+      const [layoutElement, pageAccess] = await Promise.all([
+        AdminLayout({ children: React.createElement('div', null, 'PAGE_CONTENT') }),
+        requireAdminPage(),
+      ]);
+      expect(renderToStaticMarkup(layoutElement as React.ReactElement)).toContain('PAGE_CONTENT');
+      return pageAccess;
+    });
+
+    expect(access).toEqual({ user, stepUp: null });
+    expect(mockGetUserFromAuth).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs a fresh staff admission for every new server render', async () => {
+    mockGetUserFromAuth.mockResolvedValue({ user, credential: 'session' } as never);
+
+    for (let renderCount = 0; renderCount < 2; renderCount++) {
+      await inServerRender(async () => {
+        await AdminLayout({ children: React.createElement('div', null, 'PAGE_CONTENT') });
+        await requireAdminPage();
+      });
+    }
+
+    expect(mockGetUserFromAuth).toHaveBeenCalledTimes(2);
   });
 });

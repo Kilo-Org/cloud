@@ -1,6 +1,4 @@
 import {
-  getSandboxAllocation,
-  getSandboxAllocationResources,
   type SandboxDestination,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
@@ -50,33 +48,11 @@ export function formatSandboxProviderName(provider: SandboxDestination['provider
   return providerLabels[provider.id];
 }
 
-/**
- * Formats the Vercel BYOC resources from the shared allocation mapping.
- */
-function formatVercelCapacity(instanceType: 'small' | 'large'): string | null {
-  const resources = getSandboxAllocationResources(
-    getSandboxAllocation({ provider: { id: 'vercel', account: 'byoc' }, instanceType })
-  );
-  return resources
-    ? formatContainerCapacity({
-        vcpu: resources.vcpus,
-        memoryBytes: resources.memory * 1024 ** 2,
-      })
-    : null;
-}
-
 function sandboxDestinationCapacity(destination: SandboxDestination): string | null {
   const service = cloudflareServices[destination.instanceType];
   if (service) {
     const capacity = containerCapacityForService(service);
     return capacity ? formatContainerCapacity(capacity) : null;
-  }
-  const { instanceType } = destination;
-  if (
-    destination.provider.id === 'vercel' &&
-    (instanceType === 'small' || instanceType === 'large')
-  ) {
-    return formatVercelCapacity(instanceType);
   }
   return null;
 }

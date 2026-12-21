@@ -25,6 +25,10 @@ jest.mock('@octokit/auth-app', () => ({
   createAppAuth: jest.fn(() => mockAppAuth),
 }));
 
+jest.mock('./egress', () => ({
+  gitHubEgressFetchForInstallation: jest.fn(async () => null),
+}));
+
 import { updateCheckRun } from './adapter';
 import {
   GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,

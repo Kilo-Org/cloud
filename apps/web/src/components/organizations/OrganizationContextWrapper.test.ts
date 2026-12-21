@@ -9,16 +9,14 @@ import {
   canManageOrganization,
   canManageOrganizationBilling,
 } from '@kilocode/app-shared/organizations';
-import {
-  useIsAutoTopUpEnabled,
-  useIsKiloAdmin,
-  useUserOrganizationRole,
-} from './OrganizationContext';
+import { useLockableContainerContext } from '@/contexts/LockableContainerContext';
+import { useIsKiloAdmin, useUserOrganizationRole } from './OrganizationContext';
 import type { OrganizationAdminContextProvider as OrganizationAdminContextProviderComponent } from './OrganizationContextWrapper';
 import type { OrganizationTrialWrapper as OrganizationTrialWrapperComponent } from './OrganizationTrialWrapper';
 
 jest.mock('@/contexts/RoleTestingContext', () => ({
   useRoleTesting: () => ({ assumedRole: mockAssumedRole }),
+  useRoleTestingSafe: () => ({ assumedRole: mockAssumedRole }),
 }));
 
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
@@ -27,18 +25,49 @@ jest.mock('@/components/auth/UtsSessionProvider', () => ({
 
 jest.mock('@/app/api/organizations/hooks', () => ({
   useOrganizationWithMembers: () => ({ data: mockOrganization }),
-  useOrganizationTrialStatus: () => 'trial_ending_soon',
+  useOrganizationTrial: () => ({
+    data: { ...mockTrial, checkoutOrganization: mockCheckoutOrganization },
+  }),
 }));
 
 jest.mock('next/navigation', () => ({
-  usePathname: () => '/organizations/child',
+  usePathname: () => mockPathname,
 }));
 
-jest.mock('./FreeTrialWarningDialog', () => ({ FreeTrialWarningDialog: () => null }));
+jest.mock('@/components/ui/dialog', () => {
+  const ReactActual = jest.requireActual('react') as typeof React;
+  const Container = ({ children }: { children?: React.ReactNode }) =>
+    ReactActual.createElement('div', null, children);
+  return {
+    Dialog: Container,
+    DialogContent: Container,
+    DialogDescription: Container,
+    DialogFooter: Container,
+    DialogHeader: Container,
+    DialogTitle: Container,
+  };
+});
 jest.mock('./UpgradeTrialDialog', () => ({ UpgradeTrialDialog: () => null }));
 
 let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
 let mockIsKiloAdmin = false;
+let mockPathname = '/organizations/child';
+let mockTrial: {
+  status:
+    | 'trial_active'
+    | 'trial_ending_soon'
+    | 'trial_ending_very_soon'
+    | 'trial_expires_today'
+    | 'trial_expired_soft'
+    | 'trial_expired_hard'
+    | 'subscribed';
+  plan: 'enterprise';
+  trialEndsAt: string;
+  daysRemaining: number;
+  isParentManaged: boolean;
+};
+const authorizedCheckout = { id: 'parent', name: 'Billing parent', plan: 'enterprise' } as const;
+let mockCheckoutOrganization: typeof authorizedCheckout | null = authorizedCheckout;
 
 const mockOrganization = {
   id: 'child',
@@ -84,6 +113,15 @@ afterAll(() => {
 beforeEach(() => {
   mockAssumedRole = null;
   mockIsKiloAdmin = false;
+  mockPathname = '/organizations/child';
+  mockCheckoutOrganization = authorizedCheckout;
+  mockTrial = {
+    status: 'trial_ending_soon',
+    plan: 'enterprise',
+    trialEndsAt: '2026-07-14T12:00:00.000Z',
+    daysRemaining: 5,
+    isParentManaged: true,
+  };
 });
 
 function Permissions() {
@@ -93,26 +131,31 @@ function Permissions() {
     'data-manage-members': canManageOrganization(role),
     'data-manage-billing': canManageOrganizationBilling(role),
     'data-kilo-admin': useIsKiloAdmin(),
-    'data-auto-top-up': useIsAutoTopUpEnabled(),
   });
 }
 
 function renderPermissions(role: OrganizationRole) {
   return renderToStaticMarkup(
-    createElement(OrganizationAdminContextProvider, {
-      role,
-      isAutoTopUpEnabled: true,
-      children: createElement(Permissions),
-    })
+    createElement(OrganizationAdminContextProvider, { role, children: createElement(Permissions) })
   );
 }
 
-function renderTrial(role: OrganizationRole) {
+function LockState() {
+  const { isLocked } = useLockableContainerContext();
+  return createElement('output', { 'data-locked': String(isLocked) });
+}
+
+function renderTrial(role: OrganizationRole, organizationId = mockOrganization.id) {
   return renderToStaticMarkup(
     createElement(OrganizationTrialWrapper, {
-      organizationId: mockOrganization.id,
+      organizationId,
       role,
-      children: createElement('div', null, 'Organization content'),
+      children: createElement(
+        React.Fragment,
+        null,
+        createElement('div', null, 'Organization content'),
+        createElement(LockState)
+      ),
     })
   );
 }
@@ -132,7 +175,6 @@ describe('OrganizationAdminContextProvider effective roles', () => {
       expect(html).toContain(`data-manage-members="${manageMembers}"`);
       expect(html).toContain(`data-manage-billing="${manageBilling}"`);
       expect(html).toContain('data-kilo-admin="false"');
-      expect(html).toContain('data-auto-top-up="true"');
     }
   );
 
@@ -143,6 +185,16 @@ describe('OrganizationAdminContextProvider effective roles', () => {
     expect(html).toContain('data-role="member"');
     expect(html).toContain('data-manage-members="false"');
     expect(html).toContain('data-manage-billing="false"');
+    expect(html).toContain('data-kilo-admin="false"');
+  });
+
+  it('drops platform-admin status while role-testing a non-admin role', () => {
+    mockAssumedRole = 'member';
+    mockIsKiloAdmin = true;
+    const html = renderPermissions('owner');
+
+    expect(html).toContain('data-role="member"');
+    expect(html).toContain('data-kilo-admin="false"');
   });
 
   it('preserves the Kilo admin testing override', () => {
@@ -155,36 +207,149 @@ describe('OrganizationAdminContextProvider effective roles', () => {
 
   it('preserves Kilo staff status from the session', () => {
     mockIsKiloAdmin = true;
+    const html = renderPermissions('member');
 
-    expect(renderPermissions('owner')).toContain('data-kilo-admin="true"');
+    expect(html).toContain('data-role="member"');
+    expect(html).toContain('data-kilo-admin="true"');
   });
 });
 
 describe('OrganizationTrialWrapper effective roles', () => {
-  it.each(['owner', 'admin'] as const)(
-    'offers the upgrade action to an inherited %s without a direct child membership',
+  it.each(['owner', 'admin', 'billing_manager'] as const)(
+    'offers checkout to an authorized parent %s and displays the effective trial',
     role => {
       const html = renderTrial(role);
 
       expect(html).toContain('Checkout Now');
       expect(html).toContain('Organization content');
-      expect(html).not.toContain('Contact an owner');
+      expect(html).toContain('July 14, 2026');
+      expect(html).toContain('Enterprise Trial Ending Soon');
+      expect(html).not.toContain('billing owner');
     }
   );
 
-  it.each(['member', 'billing_manager'] as const)(
-    'does not grant the upgrade action to a %s',
-    role => {
-      const html = renderTrial(role);
+  it('directs a child-only owner to the parent billing owner instead of checkout', () => {
+    mockCheckoutOrganization = null;
+    const html = renderTrial('owner');
 
-      expect(html).not.toContain('Checkout Now');
-      expect(html).toContain('Contact an owner');
-    }
-  );
+    expect(html).not.toContain('Checkout Now');
+    expect(html).toContain('Contact your parent organization');
+    expect(html).toContain('billing owner to subscribe.');
+  });
 
   it('preserves the assumed member role on trial pages', () => {
     mockAssumedRole = 'member';
 
     expect(renderTrial('owner')).not.toContain('Checkout Now');
+  });
+
+  describe('hard-expired trial invoice access', () => {
+    beforeEach(() => {
+      mockTrial = {
+        status: 'trial_expired_hard',
+        plan: 'enterprise',
+        trialEndsAt: '2026-07-09T12:00:00.000Z',
+        daysRemaining: -5,
+        isParentManaged: true,
+      };
+    });
+
+    it.each(['owner', 'admin', 'billing_manager'] as const)(
+      'allows read-only payment details for %s without the blocking dialog',
+      role => {
+        mockPathname = '/organizations/child/payment-details';
+        const html = renderTrial(role);
+
+        expect(html).not.toContain('Access Blocked');
+        expect(html).not.toContain('View Invoices');
+        expect(html).toContain('Organization content');
+        expect(html).toContain('Free Kilo Enterprise Trial Has Ended');
+        expect(html).toContain('Checkout Now');
+        expect(html).toContain('data-locked="true"');
+      }
+    );
+
+    it('allows read-only payment details for a billing role without a checkout organization', () => {
+      mockCheckoutOrganization = null;
+      mockPathname = '/organizations/child/payment-details';
+      const html = renderTrial('billing_manager');
+
+      expect(html).not.toContain('Access Blocked');
+      expect(html).toContain('Organization content');
+      expect(html).toContain('Contact your parent organization');
+      expect(html).not.toContain('Checkout Now');
+      expect(html).toContain('data-locked="true"');
+    });
+
+    it('matches the organization payment-details route case-insensitively and with a trailing slash', () => {
+      mockPathname = '/organizations/CHILD/payment-details/';
+
+      expect(renderTrial('owner')).not.toContain('Access Blocked');
+    });
+
+    it('decodes a URL-encoded organization ID in the payment-details route', () => {
+      mockPathname = '/organizations/child%20org/payment-details';
+
+      expect(renderTrial('owner', 'Child Org')).not.toContain('Access Blocked');
+    });
+
+    it.each([
+      '/organizations/child',
+      '/organizations/child/members',
+      '/organizations/other/payment-details',
+      '/organizations/child/payment-details/history',
+    ])('keeps the blocking dialog on other routes (%s)', pathname => {
+      mockPathname = pathname;
+      const html = renderTrial('owner');
+
+      expect(html).toContain('Access Blocked');
+      expect(html).toContain('View Invoices');
+      expect(html).toContain('href="/organizations/child/payment-details"');
+    });
+
+    it('keeps the non-dismissible dialog for non-billing member roles on payment details', () => {
+      mockPathname = '/organizations/child/payment-details';
+      const html = renderTrial('member');
+
+      expect(html).toContain('Access Blocked');
+      expect(html).not.toContain('View Invoices');
+      expect(html).not.toContain('Checkout Now');
+      expect(html).toContain('data-locked="true"');
+    });
+
+    it('keeps the non-dismissible dialog for an assumed member role on payment details', () => {
+      mockAssumedRole = 'member';
+      mockPathname = '/organizations/child/payment-details';
+      const html = renderTrial('owner');
+
+      expect(html).toContain('Access Blocked');
+      expect(html).not.toContain('View Invoices');
+      expect(html).not.toContain('Checkout Now');
+    });
+
+    it('does not add View Invoices for non-billing roles on other organization routes', () => {
+      mockPathname = '/organizations/child';
+      const html = renderTrial('member');
+
+      expect(html).toContain('Access Blocked');
+      expect(html).not.toContain('View Invoices');
+    });
+  });
+
+  it('keeps soft-expired trial dialogs unchanged on payment details', () => {
+    mockTrial = {
+      status: 'trial_expired_soft',
+      plan: 'enterprise',
+      trialEndsAt: '2026-07-09T12:00:00.000Z',
+      daysRemaining: -5,
+      isParentManaged: true,
+    };
+    mockPathname = '/organizations/child/payment-details';
+    const html = renderTrial('owner');
+
+    expect(html).toContain('Access Blocked');
+    expect(html).toContain('Browse Read-Only');
+    expect(html).not.toContain('View Invoices');
+    expect(html).toContain('data-locked="true"');
   });
 });

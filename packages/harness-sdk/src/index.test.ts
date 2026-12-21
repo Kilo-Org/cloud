@@ -74,6 +74,11 @@ it('exports every layer a consumer wires', () => {
   expect(missing).toStrictEqual([]);
 });
 
+it('exports the canonical API kind tuple from the root and core entry points', () => {
+  expect(sdk.apiKinds).toBe(core.apiKinds);
+  expect(sdk.apiKinds).toStrictEqual(['messages', 'responses', 'chat_completions']);
+});
+
 it('exports every call a consumer makes', () => {
   const missing = [...functions, ...tags].filter(name => !(name in sdk));
 

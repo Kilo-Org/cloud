@@ -9,64 +9,23 @@ import {
   logUnenrolledGitForgeFallback,
   mintGitForgeToken,
 } from '../git-forge-grants';
-import { GITHUB_USER_TOKEN_SCOPE, resolveGitHubForgeGrant } from './forge-grant';
+import { GITHUB_USER_TOKEN_SCOPE } from '@kilocode/uts-contracts';
+import { resolveGitHubForgeGrant } from './forge-grant';
 
-export const GitHubUserAccessTokenOpSchema = z.discriminatedUnion('op', [
-  z.object({ op: z.literal('fetch') }).strict(),
-  z
-    .object({
-      op: z.literal('rotate'),
-      staleAuthorizationId: z.string().min(1),
-      staleCredentialVersion: z.number().int().nonnegative(),
-    })
-    .strict(),
-  z
-    .object({
-      op: z.literal('reportRejected'),
-      authorizationId: z.string().min(1),
-      credentialVersion: z.number().int().nonnegative(),
-    })
-    .strict(),
-]);
-export type GitHubUserAccessTokenOp = z.infer<typeof GitHubUserAccessTokenOpSchema>;
+import {
+  GitHubUserAccessTokenOpSchema,
+  GitHubUserAccessTokenResponseSchema,
+  type GitHubUserAccessTokenConnected,
+  type GitHubUserAccessTokenOp,
+  type GitHubUserAccessTokenResponse,
+} from '@kilocode/worker-utils/github-authorization';
 
-const GitHubUserAccessTokenConnectedSchema = z
-  .object({
-    connected: z.literal(true),
-    token: z.string().min(1),
-    expiresAtEpochMs: z.number().int().positive().nullable(),
-    credentialSource: z.enum(['github_app', 'provided_token']).optional(),
-    refreshSupported: z.boolean().optional(),
-    githubLogin: z.string().min(1),
-    authorizationId: z.string().min(1),
-    credentialVersion: z.number().int().nonnegative(),
-  })
-  .strict()
-  .refine(value => {
-    if (value.credentialSource === undefined && value.refreshSupported === undefined) {
-      return value.expiresAtEpochMs !== null;
-    }
-    return value.credentialSource === 'provided_token'
-      ? value.refreshSupported === false
-      : value.credentialSource === 'github_app' &&
-          value.refreshSupported === true &&
-          value.expiresAtEpochMs !== null;
-  });
-
-const GitHubUserAccessTokenDisconnectedSchema = z
-  .object({
-    connected: z.literal(false),
-    reason: z.enum(['not_connected', 'revoked']),
-  })
-  .strict();
-
-export const GitHubUserAccessTokenResponseSchema = z.union([
-  GitHubUserAccessTokenConnectedSchema,
-  GitHubUserAccessTokenDisconnectedSchema,
-]);
-export type GitHubUserAccessTokenResponse = z.infer<typeof GitHubUserAccessTokenResponseSchema>;
-
-export type GitHubUserAccessTokenConnected = z.infer<typeof GitHubUserAccessTokenConnectedSchema>;
+export { GitHubUserAccessTokenOpSchema, GitHubUserAccessTokenResponseSchema };
+export type {
+  GitHubUserAccessTokenConnected,
+  GitHubUserAccessTokenOp,
+  GitHubUserAccessTokenResponse,
+};
 
 const GitHubTokenRefusalSchema = z.object({ error: z.string() }).loose();
 

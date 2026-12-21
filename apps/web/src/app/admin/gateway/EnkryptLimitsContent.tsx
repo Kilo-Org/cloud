@@ -34,7 +34,7 @@ const FIELDS: readonly {
     min: ENKRYPT_LIMIT_BOUNDS.calls_per_minute.min,
     max: ENKRYPT_LIMIT_BOUNDS.calls_per_minute.max,
     description:
-      'A coarse limit shared by all gateway instances per minute. Calls over it are not made and fail open, like an Enkrypt failure.',
+      'This approximate limit applies across the gateway. Once it’s reached, requests continue without an Enkrypt scan until the next minute.',
   },
   {
     key: 'timeoutSeconds',
@@ -42,8 +42,7 @@ const FIELDS: readonly {
     unit: 'seconds',
     min: ENKRYPT_LIMIT_BOUNDS.timeout_ms.min / 1000,
     max: ENKRYPT_LIMIT_BOUNDS.timeout_ms.max / 1000,
-    description:
-      "The deadline shared by one guardrail's Enkrypt calls in a request. It caps how long a blocking scan can delay the request.",
+    description: 'How long one guardrail can delay a request, including all its Enkrypt calls.',
   },
   {
     key: 'maxScanCharacters',
@@ -52,7 +51,7 @@ const FIELDS: readonly {
     min: ENKRYPT_LIMIT_BOUNDS.max_scan_characters.min,
     max: ENKRYPT_LIMIT_BOUNDS.max_scan_characters.max,
     description:
-      'The most text one Enkrypt call scans. Longer request text is split across calls; longer responses are withheld.',
+      'The gateway splits longer requests across scans. It rejects a request if a single name or label is too long to split.',
   },
 ];
 
@@ -170,8 +169,8 @@ export function EnkryptLimitsContent() {
       <CardHeader>
         <CardTitle>Enkrypt limits</CardTitle>
         <CardDescription>
-          Limits on the gateway&apos;s calls to Enkrypt for input guardrails. Changes reach the
-          gateway within about a minute.
+          Limit how often the gateway calls Enkrypt to scan requests, how long it waits, and how
+          much text it scans per call. Changes take effect within about a minute.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-6">

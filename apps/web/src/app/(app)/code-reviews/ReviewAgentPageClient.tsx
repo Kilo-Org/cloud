@@ -11,7 +11,16 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { SetPageTitle } from '@/components/SetPageTitle';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Brain, ExternalLink, ListChecks, Rocket, Settings2 } from 'lucide-react';
+import {
+  AlertCircle,
+  Brain,
+  ExternalLink,
+  ListChecks,
+  Loader2,
+  RefreshCw,
+  Rocket,
+  Settings2,
+} from 'lucide-react';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
 import { useFeatureFlagEnabled } from 'posthog-js/react';
@@ -23,6 +32,81 @@ import { GitLabLogo } from '@/components/auth/GitLabLogo';
 import { GitHubLogo } from '@/components/auth/GitHubLogo';
 
 type Platform = 'github' | 'gitlab';
+
+const NON_RETRYABLE_ERROR_CODES = new Set([
+  'BAD_REQUEST',
+  'FORBIDDEN',
+  'METHOD_NOT_SUPPORTED',
+  'NOT_FOUND',
+  'UNAUTHORIZED',
+]);
+
+function isRetryableQueryError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return true;
+  const candidate = error as {
+    data?: { code?: unknown };
+    shape?: { data?: { code?: unknown } };
+  };
+  const code = candidate.data?.code ?? candidate.shape?.data?.code;
+  return typeof code !== 'string' || !NON_RETRYABLE_ERROR_CODES.has(code);
+}
+
+function QueryLoadingAlert({ title, description }: { title: string; description: string }) {
+  return (
+    <Alert role="status" aria-live="polite">
+      <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+      <AlertTitle className="line-clamp-none">{title}</AlertTitle>
+      <AlertDescription>{description}</AlertDescription>
+    </Alert>
+  );
+}
+
+function QueryErrorAlert({
+  title,
+  error,
+  onRetry,
+  isRetrying = false,
+}: {
+  title: string;
+  error: unknown;
+  onRetry: () => Promise<unknown> | void;
+  isRetrying?: boolean;
+}) {
+  const retryable = isRetryableQueryError(error);
+  return (
+    <Alert variant="destructive">
+      <AlertCircle className="h-4 w-4" aria-hidden="true" />
+      <AlertTitle className="line-clamp-none">{title}</AlertTitle>
+      <AlertDescription className="space-y-3">
+        <p>
+          {retryable
+            ? 'The request did not finish. Check your connection and try again.'
+            : 'You do not have access to this information. Check your permissions or contact an administrator.'}
+        </p>
+        {error instanceof Error && error.message ? (
+          <p className="text-muted-foreground text-sm">{error.message}</p>
+        ) : null}
+        {retryable ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+            onClick={() => void onRetry()}
+            disabled={isRetrying}
+            aria-busy={isRetrying || undefined}
+          >
+            <RefreshCw
+              className={isRetrying ? 'h-4 w-4 animate-spin motion-reduce:animate-none' : 'h-4 w-4'}
+              aria-hidden="true"
+            />
+            {isRetrying ? 'Retrying...' : 'Try again'}
+          </Button>
+        ) : null}
+      </AlertDescription>
+    </Alert>
+  );
+}
 
 type ReviewAgentPageClientProps = {
   userId: string;
@@ -58,24 +142,29 @@ export function ReviewAgentPageClient({
   };
 
   // Fetch GitHub App installation status
-  const { data: githubStatusData } = useQuery(
-    trpc.personalReviewAgent.getGitHubStatus.queryOptions()
-  );
-
-  // Fetch GitLab OAuth integration status
-  const { data: gitlabStatusData } = useQuery(
-    trpc.personalReviewAgent.getGitLabStatus.queryOptions()
-  );
-
-  const { data: selectedConfigData } = useQuery(
+  const githubStatusQuery = useQuery(trpc.personalReviewAgent.getGitHubStatus.queryOptions());
+  const gitlabStatusQuery = useQuery(trpc.personalReviewAgent.getGitLabStatus.queryOptions());
+  const configQuery = useQuery(
     trpc.personalReviewAgent.getReviewConfig.queryOptions({ platform: selectedPlatform })
   );
+
+  const githubStatusData = githubStatusQuery.data;
+  const gitlabStatusData = gitlabStatusQuery.data;
+  const selectedConfigData = configQuery.data;
   const selectedActionRequired = selectedConfigData?.actionRequired ?? null;
+  const hasConfigError = !selectedConfigData && (configQuery.isError || Boolean(configQuery.error));
 
   const isGitHubAppInstalled = githubStatusData?.connected ?? false;
   const isGitLabConnected = gitlabStatusData?.connected ?? false;
   const canUseGitHubJobs = isGitHubAppInstalled || localCodeReviewDevelopmentEnabled;
   const canUseGitLabJobs = isGitLabConnected || localCodeReviewDevelopmentEnabled;
+  // Only treat the integration as connected once status reports an active connection.
+  // Anything else (loading, error, disconnected) keeps Save Configuration secondary so
+  // the setup CTA remains the single filled primary action.
+  const githubIntegrationConnected =
+    localCodeReviewDevelopmentEnabled || githubStatusData?.connected === true;
+  const gitlabIntegrationConnected =
+    localCodeReviewDevelopmentEnabled || gitlabStatusData?.connected === true;
 
   // Show toast messages from URL params
   useEffect(() => {
@@ -106,10 +195,10 @@ export function ReviewAgentPageClient({
           href="https://kilo.ai/docs/advanced-usage/code-reviews"
           target="_blank"
           rel="noopener noreferrer"
-          className="mt-2 inline-flex items-center gap-1 text-sm text-blue-400 hover:text-blue-300"
+          className="text-link hover:text-link-hover mt-2 inline-flex min-h-11 items-center gap-1 rounded-sm text-sm transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none sm:min-h-9"
         >
           Learn how to use it
-          <ExternalLink className="size-4" />
+          <ExternalLink className="size-4" aria-hidden="true" />
         </a>
       </div>
 
@@ -119,26 +208,32 @@ export function ReviewAgentPageClient({
         onValueChange={v => handlePlatformChange(v as Platform)}
         className="w-full"
       >
-        <TabsList className="grid w-full max-w-md grid-cols-2">
-          <TabsTrigger value="github" className="flex items-center gap-2">
+        <TabsList className="grid h-auto w-full max-w-md grid-cols-2">
+          <TabsTrigger
+            value="github"
+            className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+          >
             <GitHubLogo className="h-4 w-4" />
             GitHub
             {isGitHubAppInstalled && (
               <Badge
                 variant="outline"
-                className="ml-1 border-green-500/30 bg-green-500/10 text-xs text-green-400"
+                className="border-status-success-border bg-status-success-surface text-status-success ml-1 text-xs"
               >
                 Connected
               </Badge>
             )}
           </TabsTrigger>
-          <TabsTrigger value="gitlab" className="flex items-center gap-2">
+          <TabsTrigger
+            value="gitlab"
+            className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+          >
             <GitLabLogo className="h-4 w-4" />
             GitLab
             {isGitLabConnected && (
               <Badge
                 variant="outline"
-                className="ml-1 border-green-500/30 bg-green-500/10 text-xs text-green-400"
+                className="border-status-success-border bg-status-success-surface text-status-success ml-1 text-xs"
               >
                 Connected
               </Badge>
@@ -149,24 +244,44 @@ export function ReviewAgentPageClient({
         {/* GitHub Tab Content */}
         <TabsContent value="github" className="mt-6 space-y-6">
           {/* GitHub App Required Alert */}
-          {!isGitHubAppInstalled && !localCodeReviewDevelopmentEnabled && (
-            <Alert>
-              <Rocket className="h-4 w-4" />
-              <AlertTitle>GitHub App Required</AlertTitle>
-              <AlertDescription className="space-y-3">
-                <p>
-                  The Kilo GitHub App must be installed to use Code Reviewer. The app automatically
-                  manages workflows and triggers reviews on your pull requests.
-                </p>
-                <Link href="/integrations/github">
-                  <Button variant="default" size="sm">
-                    Install GitHub App
-                    <ExternalLink className="ml-2 h-3 w-3" />
-                  </Button>
-                </Link>
-              </AlertDescription>
-            </Alert>
-          )}
+          {!localCodeReviewDevelopmentEnabled &&
+            (githubStatusQuery.isError && !githubStatusData ? (
+              <QueryErrorAlert
+                title="Could not check GitHub connection"
+                error={githubStatusQuery.error}
+                onRetry={() => githubStatusQuery.refetch()}
+                isRetrying={githubStatusQuery.isFetching}
+              />
+            ) : !githubStatusData ? (
+              <QueryLoadingAlert
+                title="Checking GitHub connection"
+                description="Loading your GitHub App installation status..."
+              />
+            ) : (
+              !isGitHubAppInstalled && (
+                <Alert>
+                  <Rocket className="h-4 w-4" aria-hidden="true" />
+                  <AlertTitle className="line-clamp-none">GitHub App Required</AlertTitle>
+                  <AlertDescription className="space-y-3">
+                    <p>
+                      The Kilo GitHub App must be installed to use Code Reviewer. The app
+                      automatically manages workflows and triggers reviews on your pull requests.
+                    </p>
+                    <Button
+                      asChild
+                      variant="default"
+                      size="sm"
+                      className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                    >
+                      <Link href="/integrations/github">
+                        Install GitHub App
+                        <ExternalLink className="ml-2 h-3 w-3" aria-hidden="true" />
+                      </Link>
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              )
+            ))}
 
           {selectedPlatform === 'github' && selectedActionRequired && (
             <CodeReviewActionRequiredAlert actionRequired={selectedActionRequired} />
@@ -174,14 +289,17 @@ export function ReviewAgentPageClient({
 
           {/* GitHub Configuration Tabs */}
           <Tabs defaultValue="config" className="w-full">
-            <TabsList className="grid w-full max-w-2xl grid-cols-3">
-              <TabsTrigger value="config" className="flex items-center gap-2">
+            <TabsList className="grid h-auto w-full max-w-2xl grid-cols-3">
+              <TabsTrigger
+                value="config"
+                className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+              >
                 <Settings2 className="h-4 w-4" />
                 Config
               </TabsTrigger>
               <TabsTrigger
                 value="jobs"
-                className="flex items-center gap-2"
+                className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
                 disabled={!canUseGitHubJobs}
               >
                 <ListChecks className="h-4 w-4" />
@@ -189,7 +307,7 @@ export function ReviewAgentPageClient({
               </TabsTrigger>
               <TabsTrigger
                 value="memory"
-                className="flex items-center gap-2"
+                className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
                 disabled={!isGitHubAppInstalled}
               >
                 <Brain className="h-4 w-4" />
@@ -198,7 +316,21 @@ export function ReviewAgentPageClient({
             </TabsList>
 
             <TabsContent value="config" className="mt-6 space-y-4">
-              <ReviewConfigForm platform="github" conversionUiEnabled={conversionUiEnabled} />
+              {hasConfigError ? (
+                <QueryErrorAlert
+                  title="Could not load review settings"
+                  error={configQuery.error}
+                  onRetry={() => configQuery.refetch()}
+                  isRetrying={configQuery.isFetching}
+                />
+              ) : (
+                <ReviewConfigForm
+                  platform="github"
+                  conversionUiEnabled={conversionUiEnabled}
+                  integrationConnected={githubIntegrationConnected}
+                  localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
+                />
+              )}
             </TabsContent>
 
             <TabsContent value="jobs" className="mt-6 space-y-4">
@@ -211,8 +343,8 @@ export function ReviewAgentPageClient({
                 />
               ) : (
                 <Alert>
-                  <ListChecks className="h-4 w-4" />
-                  <AlertTitle>No Jobs Yet</AlertTitle>
+                  <ListChecks className="h-4 w-4" aria-hidden="true" />
+                  <AlertTitle className="line-clamp-none">No Jobs Yet</AlertTitle>
                   <AlertDescription>
                     Install the GitHub App and configure your review settings to see code review
                     jobs here.
@@ -226,8 +358,8 @@ export function ReviewAgentPageClient({
                 <ReviewMemoryPanel platform="github" />
               ) : (
                 <Alert>
-                  <Brain className="h-4 w-4" />
-                  <AlertTitle>No memory yet</AlertTitle>
+                  <Brain className="h-4 w-4" aria-hidden="true" />
+                  <AlertTitle className="line-clamp-none">No memory yet</AlertTitle>
                   <AlertDescription>
                     Install the GitHub App before enabling review memory.
                   </AlertDescription>
@@ -240,24 +372,44 @@ export function ReviewAgentPageClient({
         {/* GitLab Tab Content */}
         <TabsContent value="gitlab" className="mt-6 space-y-6">
           {/* GitLab Connection Required Alert */}
-          {!isGitLabConnected && !localCodeReviewDevelopmentEnabled && (
-            <Alert>
-              <Rocket className="h-4 w-4" />
-              <AlertTitle>GitLab Connection Required</AlertTitle>
-              <AlertDescription className="space-y-3">
-                <p>
-                  Connect your GitLab account to use Code Reviews for GitLab. You'll also need to
-                  configure a webhook in your GitLab project settings.
-                </p>
-                <Link href="/integrations/gitlab">
-                  <Button variant="default" size="sm">
-                    Connect GitLab
-                    <ExternalLink className="ml-2 h-3 w-3" />
-                  </Button>
-                </Link>
-              </AlertDescription>
-            </Alert>
-          )}
+          {!localCodeReviewDevelopmentEnabled &&
+            (gitlabStatusQuery.isError && !gitlabStatusData ? (
+              <QueryErrorAlert
+                title="Could not check GitLab connection"
+                error={gitlabStatusQuery.error}
+                onRetry={() => gitlabStatusQuery.refetch()}
+                isRetrying={gitlabStatusQuery.isFetching}
+              />
+            ) : !gitlabStatusData ? (
+              <QueryLoadingAlert
+                title="Checking GitLab connection"
+                description="Loading your GitLab integration status..."
+              />
+            ) : (
+              !isGitLabConnected && (
+                <Alert>
+                  <Rocket className="h-4 w-4" aria-hidden="true" />
+                  <AlertTitle className="line-clamp-none">GitLab Connection Required</AlertTitle>
+                  <AlertDescription className="space-y-3">
+                    <p>
+                      Connect your GitLab account to use Code Reviews for GitLab. You'll also need
+                      to configure a webhook in your GitLab project settings.
+                    </p>
+                    <Button
+                      asChild
+                      variant="default"
+                      size="sm"
+                      className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                    >
+                      <Link href="/integrations/gitlab">
+                        Connect GitLab
+                        <ExternalLink className="ml-2 h-3 w-3" aria-hidden="true" />
+                      </Link>
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              )
+            ))}
 
           {selectedPlatform === 'gitlab' && selectedActionRequired && (
             <CodeReviewActionRequiredAlert actionRequired={selectedActionRequired} />
@@ -265,14 +417,17 @@ export function ReviewAgentPageClient({
 
           {/* GitLab Configuration Tabs */}
           <Tabs defaultValue="config" className="w-full">
-            <TabsList className="grid w-full max-w-2xl grid-cols-2">
-              <TabsTrigger value="config" className="flex items-center gap-2">
+            <TabsList className="grid h-auto w-full max-w-2xl grid-cols-2">
+              <TabsTrigger
+                value="config"
+                className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+              >
                 <Settings2 className="h-4 w-4" />
                 Config
               </TabsTrigger>
               <TabsTrigger
                 value="jobs"
-                className="flex items-center gap-2"
+                className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
                 disabled={!canUseGitLabJobs}
               >
                 <ListChecks className="h-4 w-4" />
@@ -281,7 +436,21 @@ export function ReviewAgentPageClient({
             </TabsList>
 
             <TabsContent value="config" className="mt-6 space-y-4">
-              <ReviewConfigForm platform="gitlab" conversionUiEnabled={conversionUiEnabled} />
+              {hasConfigError ? (
+                <QueryErrorAlert
+                  title="Could not load review settings"
+                  error={configQuery.error}
+                  onRetry={() => configQuery.refetch()}
+                  isRetrying={configQuery.isFetching}
+                />
+              ) : (
+                <ReviewConfigForm
+                  platform="gitlab"
+                  conversionUiEnabled={conversionUiEnabled}
+                  integrationConnected={gitlabIntegrationConnected}
+                  localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
+                />
+              )}
             </TabsContent>
 
             <TabsContent value="jobs" className="mt-6 space-y-4">
@@ -294,8 +463,8 @@ export function ReviewAgentPageClient({
                 />
               ) : (
                 <Alert>
-                  <ListChecks className="h-4 w-4" />
-                  <AlertTitle>No Jobs Yet</AlertTitle>
+                  <ListChecks className="h-4 w-4" aria-hidden="true" />
+                  <AlertTitle className="line-clamp-none">No Jobs Yet</AlertTitle>
                   <AlertDescription>
                     Connect GitLab and configure your review settings to see code review jobs here.
                   </AlertDescription>

@@ -293,14 +293,18 @@ export default function AppLayout() {
                 gestureEnabled: false,
               }}
             />
+            {/* Full-screen card, not `modal`: onboarding is the stack's first
+                route and review mode renders a pushed `ScreenHeader`. Marking
+                it `modal` promotes routes pushed above it on iOS regular-width
+                displays (iPad, unfolded iPhone Duo) into floating page sheets. */}
             <Stack.Screen
               name="consent"
               options={{
-                presentation: 'modal',
                 headerShown: false,
                 gestureEnabled: false,
               }}
             />
+
             <Stack.Screen
               name="consent-details"
               options={{

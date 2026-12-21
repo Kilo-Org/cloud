@@ -791,7 +791,8 @@ async function interruptCancelledReviews(
           const response = await codeReviewWorkerClient.cancelReview(
             review.id,
             reason,
-            review.latestActiveAttemptId ?? undefined
+            review.latestActiveAttemptId ?? undefined,
+            'superseded'
           );
 
           if (!response.success) {

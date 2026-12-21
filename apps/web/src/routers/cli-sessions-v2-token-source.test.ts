@@ -1,7 +1,7 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { createCallerForUser } from '@/routers/test-utils';
-import { expectNonExchangeableSystemToken } from '@/tests/helpers/system-token.helper';
+import { expectNonExchangeableCloudAgentToken } from '@/tests/helpers/system-token.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { cli_sessions_v2, type User } from '@kilocode/db/schema';
@@ -97,43 +97,50 @@ describe('cli-sessions-v2 cloud-agent token source', () => {
   });
 
   it('uses non-exchangeable tokens for watermark, runtime, and session deletion', async () => {
-    mockGetSession.mockResolvedValue({
-      sessionId: sessions.runtime.cloudAgentSessionId,
-      userId: user.id,
-      execution: null,
-      timestamp: 1,
-      version: 1,
-    });
+    // Freeze Date.now so authority.expiresAt (from createCallerForUser) and the delegated
+    // token's nowSeconds clamp stay in the same second instead of flaking across a second tick.
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      mockGetSession.mockResolvedValue({
+        sessionId: sessions.runtime.cloudAgentSessionId,
+        userId: user.id,
+        execution: null,
+        timestamp: 1,
+        version: 1,
+      });
 
-    const caller = await createCallerForUser(user.id);
+      const caller = await createCallerForUser(user.id);
 
-    await caller.cliSessionsV2.getSessionMessagesPage({
-      session_id: sessions.page.sessionId,
-    });
-    await caller.cliSessionsV2.getWithRuntimeState({
-      session_id: sessions.runtime.sessionId,
-    });
-    await caller.cliSessionsV2.delete({ session_id: sessions.delete.sessionId });
+      await caller.cliSessionsV2.getSessionMessagesPage({
+        session_id: sessions.page.sessionId,
+      });
+      await caller.cliSessionsV2.getWithRuntimeState({
+        session_id: sessions.runtime.sessionId,
+      });
+      await caller.cliSessionsV2.delete({ session_id: sessions.delete.sessionId });
 
-    expect(mockGetSession).toHaveBeenCalledWith(sessions.page.cloudAgentSessionId);
-    expect(mockGetSession).toHaveBeenCalledWith(sessions.runtime.cloudAgentSessionId);
-    expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(
-      sessions.delete.cloudAgentSessionId,
-      sessions.delete.sessionId
-    );
-    expect(mockFetchSessionMessagesPage).toHaveBeenCalledWith(
-      sessions.page.sessionId,
-      user.id,
-      expect.objectContaining({ limit: 50 })
-    );
-    expect(mockDeleteSessionIngest).toHaveBeenCalledWith(sessions.delete.sessionId, user.id);
-    expect(mockedCreateCloudAgentNextClient).toHaveBeenCalledTimes(3);
+      expect(mockGetSession).toHaveBeenCalledWith(sessions.page.cloudAgentSessionId);
+      expect(mockGetSession).toHaveBeenCalledWith(sessions.runtime.cloudAgentSessionId);
+      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(
+        sessions.delete.cloudAgentSessionId,
+        sessions.delete.sessionId
+      );
+      expect(mockFetchSessionMessagesPage).toHaveBeenCalledWith(
+        sessions.page.sessionId,
+        user.id,
+        expect.objectContaining({ limit: 50 })
+      );
+      expect(mockDeleteSessionIngest).toHaveBeenCalledWith(sessions.delete.sessionId, user.id);
+      expect(mockedCreateCloudAgentNextClient).toHaveBeenCalledTimes(3);
 
-    await Promise.all(
-      mockedCreateCloudAgentNextClient.mock.calls.map(([token]) =>
-        expectNonExchangeableSystemToken(token, user, 'cloud-agent')
-      )
-    );
+      await Promise.all(
+        mockedCreateCloudAgentNextClient.mock.calls.map(([token]) =>
+          expectNonExchangeableCloudAgentToken(token, user)
+        )
+      );
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it('carries the authorized session row organization to the Worker runtime-state read', async () => {

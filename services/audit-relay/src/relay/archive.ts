@@ -264,6 +264,11 @@ export async function readArchivedObjectBounded(
   const object = await bucket.get(key);
   if (!object) return { kind: 'missing' };
   if (object.size > ARCHIVE_READ_MAX_COMPRESSED_BYTES) {
+    try {
+      await object.body.cancel();
+    } catch {
+      // The size already decided; an unread body that cannot be cancelled changes nothing.
+    }
     return { kind: 'corrupt', detail: 'compressed_size' };
   }
   const compressed = await readAtMost(object.body, ARCHIVE_READ_MAX_COMPRESSED_BYTES);

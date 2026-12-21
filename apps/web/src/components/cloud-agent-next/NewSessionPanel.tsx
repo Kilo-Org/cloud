@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { startOfDay, subDays } from 'date-fns';
 import { useTRPC } from '@/lib/trpc/utils';
+import { sidebarUserQueryKey } from './hooks/sidebar-queries';
 import { useStackedWorkspaceSource } from './hooks/useStackedWorkspaceSource';
 import { SetPageTitle } from '@/components/SetPageTitle';
 import { Badge } from '@/components/ui/badge';
@@ -112,15 +113,11 @@ import {
   CLOUD_AGENT_PROMPT_MAX_LENGTH,
 } from '@/lib/cloud-agent/constants';
 import {
-  getLastUsedModel,
   getLastUsedRepo,
-  getLastUsedVariant,
   getPreferredInitialModel,
   getPreferredInitialRepo,
   getPreferredInitialVariant,
-  setLastUsedModel,
   setLastUsedRepo,
-  setLastUsedVariant,
 } from '@/components/cloud-agent-next/model-preferences';
 import { safeLocalStorage } from '@/lib/localStorage';
 import {
@@ -152,6 +149,7 @@ type Repository = {
 
 type NewSessionPanelProps = {
   organizationId?: string;
+  userId?: string;
 };
 
 type ContextualTipProps = {
@@ -161,7 +159,7 @@ type ContextualTipProps = {
   onDismiss: () => void;
 };
 
-export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
+export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps) {
   const router = useRouter();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -211,8 +209,11 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
       gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
     }
   );
-  const { lastSelected: serverLastSelected, setLastSelected: persistServerLastSelected } =
-    useModelPreferences(organizationId);
+  const {
+    lastSelected: serverLastSelected,
+    isLoading: isLoadingModelPreferences,
+    setLastSelected: persistServerLastSelected,
+  } = useModelPreferences(organizationId);
   const { data: defaultsData } = useOrganizationDefaults(organizationId);
 
   const allModels = modelsData?.data || [];
@@ -350,12 +351,13 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
       return;
     }
 
+    if (isLoadingModelPreferences) return;
+
     const isCurrentModelAvailable = modelOptions.some(m => m.id === model);
     if (!isCurrentModelAvailable || !model || !isModelUserSelected) {
-      const serverLastModelId = serverLastSelected?.model;
       const newModel = getPreferredInitialModel({
         modelOptions,
-        lastUsedModel: serverLastModelId ?? getLastUsedModel(organizationId),
+        lastUsedModel: serverLastSelected?.model ?? null,
         defaultModel: defaultsData?.defaultModel,
       });
 
@@ -363,15 +365,14 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
         setModel(newModel);
         setIsModelUserSelected(false);
         // Restore the server-synced variant when seeding the server's model,
-        // then the last-used variant, otherwise fall back to the first
-        // available variant (typically "none").
+        // otherwise fall back to the first available variant (typically "none").
         const serverVariant =
           newModel === serverLastSelected?.model ? serverLastSelected.variant : undefined;
         const newVariants = modelOptions.find(m => m.id === newModel)?.variants ?? [];
         setVariant(
           getPreferredInitialVariant({
             availableVariants: newVariants,
-            lastUsedVariant: serverVariant ?? getLastUsedVariant(newModel, organizationId),
+            lastUsedVariant: serverVariant ?? null,
           })
         );
       }
@@ -381,7 +382,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     modelOptions,
     model,
     isModelUserSelected,
-    organizationId,
+    isLoadingModelPreferences,
     serverLastSelected,
   ]);
 
@@ -389,32 +390,34 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     (newModel: string) => {
       setModel(newModel);
       setIsModelUserSelected(true);
-      setLastUsedModel(newModel, organizationId);
-      persistServerLastSelected({ model: newModel });
+      const serverVariant =
+        newModel === serverLastSelected?.model ? serverLastSelected.variant : undefined;
       const newVariants = modelOptions.find(m => m.id === newModel)?.variants ?? [];
-      setVariant(
-        getPreferredInitialVariant({
-          availableVariants: newVariants,
-          lastUsedVariant: getLastUsedVariant(newModel, organizationId),
-          currentVariant: variant,
-        })
-      );
+      const newVariant = getPreferredInitialVariant({
+        availableVariants: newVariants,
+        lastUsedVariant: serverVariant ?? null,
+        currentVariant: variant,
+      });
+      setVariant(newVariant);
+      persistServerLastSelected({
+        model: newModel,
+        ...(newVariant ? { variant: newVariant } : {}),
+      });
     },
-    [modelOptions, organizationId, variant, persistServerLastSelected]
+    [modelOptions, variant, persistServerLastSelected, serverLastSelected]
   );
 
   const handleVariantChange = useCallback(
     (newVariant: string) => {
       setVariant(newVariant);
       if (model) {
-        setLastUsedVariant(model, newVariant, organizationId);
         persistServerLastSelected({
           model,
           ...(newVariant ? { variant: newVariant } : {}),
         });
       }
     },
-    [model, organizationId, persistServerLastSelected]
+    [model, persistServerLastSelected]
   );
 
   const { data: combinedProfilesData } = useCombinedProfiles({
@@ -500,12 +503,14 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
   });
 
   const repoUpdatedSince = useMemo(() => startOfDay(subDays(new Date(), 5)).toISOString(), []);
-  const { data: recentRepoData } = useQuery(
-    trpc.cliSessionsV2.recentRepositories.queryOptions({
-      organizationId: organizationId ?? null,
-      updatedSince: repoUpdatedSince,
-    })
-  );
+  const recentRepositoriesOptions = trpc.cliSessionsV2.recentRepositories.queryOptions({
+    organizationId: organizationId ?? null,
+    updatedSince: repoUpdatedSince,
+  });
+  const { data: recentRepoData } = useQuery({
+    ...recentRepositoriesOptions,
+    queryKey: sidebarUserQueryKey(recentRepositoriesOptions.queryKey, userId),
+  });
 
   const isLoadingRepos =
     isLoadingGitHubRepos && isLoadingGitLabRepos && (!organizationId || isLoadingBitbucketRepos);
@@ -1164,7 +1169,6 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
         ? { requireEnvironmentChoice: true as const }
         : {}),
       ...(requestedEnvironment ? { requestedEnvironment } : {}),
-      autoCommit: true,
       autoInitiate: true,
       attachments: buildCloudAgentAttachments(attachmentMessageUuid, attachmentUpload.attachments),
       ...(slashCommand
@@ -1307,8 +1311,12 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
                 : { githubRepo: selectedRepo }),
           },
         };
-    if (!hasAgentModelOverride) setLastUsedModel(model, organizationId);
-    if (!hasAgentModelOverride && variant) setLastUsedVariant(model, variant, organizationId);
+    if (!hasAgentModelOverride) {
+      persistServerLastSelected({
+        model,
+        ...(variant ? { variant } : {}),
+      });
+    }
 
     // The chat opens at once from local data; the store owns the request, so it
     // continues after this panel unmounts and the chat page shows its outcome.
@@ -1341,6 +1349,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     hasAgentModelOverride,
     hasPublicRepo,
     model,
+    persistServerLastSelected,
     variant,
     organizationId,
     prompt,
@@ -2026,12 +2035,13 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
                 'This workspace is being deleted or no longer exists. Remove the stack target and start a normal session.'}
             </p>
           )}
-          {!organizationId && (
+          {
             <NewSessionComputePrice
+              organizationId={organizationId ?? undefined}
               repository={environmentRepository}
               environment={repositoryEnvironment}
             />
-          )}
+          }
         </div>
 
         {githubNotices.length > 0 && (

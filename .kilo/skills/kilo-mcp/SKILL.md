@@ -111,6 +111,7 @@ exist as an org-scoped mirror under `organizations`, for example
 - `agentBriefing`
 - `agentProfiles`
 - `appReportedMessages`
+- `autoRouting`
 - `autoRoutingAnalytics`
 - `awsCompute`
 - `byok`
@@ -122,7 +123,6 @@ exist as an org-scoped mirror under `organizations`, for example
 - `cloudAgentNextFeedback`
 - `cloudAgentSettings`
 - `cloudEnvironments`
-- `codeIndexing`
 - `codeReviews`
 - `codingPlans`
 - `computeBilling`
@@ -149,6 +149,7 @@ exist as an org-scoped mirror under `organizations`, for example
 - `personalReviewAgent`
 - `platformIntegrations`
 - `providerReview`
+- `publicReports`
 - `requestLogs`
 - `reviewMemory`
 - `securityAgent`
@@ -162,6 +163,5 @@ exist as an org-scoped mirror under `organizations`, for example
 - `user`
 - `userExports`
 - `userFeedback`
-- `vercelCompute`
 - `webhookTriggers`
 - `workspaceFolders`

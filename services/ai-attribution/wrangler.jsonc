@@ -3,9 +3,10 @@
   "name": "kilo-ai-attribution",
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "workers_dev": false,
+  "preview_urls": false,
   "main": "src/ai-attribution.worker.ts",
   "compatibility_date": "2026-06-03",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "ratelimits": [
     {
       "name": "ATTRIBUTION_TRACK_ORG_RATE_LIMITER",

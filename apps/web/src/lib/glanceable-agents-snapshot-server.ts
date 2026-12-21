@@ -51,48 +51,75 @@ function pickFrontPermissionRow(sessions: readonly ActiveSession[]): ActiveSessi
   return front;
 }
 
+function logApprovalIdentityUnavailable(error: unknown): void {
+  console.warn(
+    '[home-widget] approval identity unavailable:',
+    error instanceof Error ? error.name : 'unknown'
+  );
+}
+
 /**
- * SHA-256 binding of the one approvable permission and its command, both null
- * on any failure. The cloud session lookup is scoped to the same user and
- * organization as the counts, and the Worker re-checks that scope before
+ * The cloud-agent session id bound to one scoped control-plane session. This is
+ * the only front DB lookup in the snapshot; every other followed card reuses
+ * the id from its stored-row projection instead of asking again per card.
+ */
+async function readCloudAgentSessionId(
+  scope: HomeWidgetScope,
+  kiloSessionId: string
+): Promise<string | null> {
+  const [row] = await db
+    .select({ cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id })
+    .from(cli_sessions_v2)
+    .where(
+      and(
+        eq(cli_sessions_v2.session_id, kiloSessionId),
+        eq(cli_sessions_v2.kilo_user_id, scope.userId),
+        scope.organizationId === null
+          ? isNull(cli_sessions_v2.organization_id)
+          : eq(cli_sessions_v2.organization_id, scope.organizationId)
+      )
+    )
+    .limit(1);
+  return row?.cloudAgentSessionId ?? null;
+}
+
+/**
+ * SHA-256 binding of one approvable permission and its command, both null on
+ * any failure. The cloud session id is already scoped (the front lookup or the
+ * followed-session stored row), and the Worker re-checks that scope before
  * reading the Session DO's stored pending set (no sandbox wake). Any failure
  * drops only the identity: counts and titles stay valid and nothing is
  * fabricated. Logs carry no session, permission or user ids.
  */
+async function readApprovalForKey(
+  scope: HomeWidgetScope,
+  kiloSessionId: string,
+  cloudAgentSessionId: string | null | undefined,
+  signal: AbortSignal | undefined
+): Promise<{ approvalKey: string | null; command: string | null }> {
+  // A remote CLI session has no cloud pending set; the app owns its approval.
+  if (!cloudAgentSessionId) return { approvalKey: null, command: null };
+  try {
+    return await readCloudAgentWidgetApprovalKey(
+      { ...scope, kiloSessionId, cloudAgentSessionId },
+      signal
+    );
+  } catch (error) {
+    logApprovalIdentityUnavailable(error);
+    return { approvalKey: null, command: null };
+  }
+}
+
 async function readApproval(
   scope: HomeWidgetScope,
   front: ActiveSession,
   signal: AbortSignal | undefined
 ): Promise<{ approvalKey: string | null; command: string | null }> {
   try {
-    const [row] = await db
-      .select({ cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id })
-      .from(cli_sessions_v2)
-      .where(
-        and(
-          eq(cli_sessions_v2.session_id, front.id),
-          eq(cli_sessions_v2.kilo_user_id, scope.userId),
-          scope.organizationId === null
-            ? isNull(cli_sessions_v2.organization_id)
-            : eq(cli_sessions_v2.organization_id, scope.organizationId)
-        )
-      )
-      .limit(1);
-    // A remote CLI session has no cloud pending set; the app owns its approval.
-    if (!row?.cloudAgentSessionId) return { approvalKey: null, command: null };
-    return await readCloudAgentWidgetApprovalKey(
-      {
-        ...scope,
-        kiloSessionId: front.id,
-        cloudAgentSessionId: row.cloudAgentSessionId,
-      },
-      signal
-    );
+    const cloudAgentSessionId = await readCloudAgentSessionId(scope, front.id);
+    return await readApprovalForKey(scope, front.id, cloudAgentSessionId, signal);
   } catch (error) {
-    console.warn(
-      '[home-widget] approval identity unavailable:',
-      error instanceof Error ? error.name : 'unknown'
-    );
+    logApprovalIdentityUnavailable(error);
     return { approvalKey: null, command: null };
   }
 }
@@ -206,44 +233,66 @@ function liveSummaryOrNull(value: unknown): SessionLiveSummary | null {
   return parsed.success ? parsed.data : null;
 }
 
+type StoredFollowedSession = {
+  sessionId: string;
+  title: string | null;
+  statusUpdatedAt: string | null;
+  updatedAt: string;
+  summary: SessionLiveSummary | null;
+  lastActivityAt: string | null;
+  costMicrodollars: number | null;
+  createdAt: string;
+  prVerifiedAt: string | null;
+  prState: string | null;
+  prFromWorkspace: boolean | null;
+  cloudAgentSessionId: string | null;
+};
+
+async function readStoredFollowedSessions(
+  scope: HomeWidgetScope,
+  ids: readonly string[]
+): Promise<StoredFollowedSession[]> {
+  return await db
+    .select({
+      sessionId: cli_sessions_v2.session_id,
+      title: cli_sessions_v2.title,
+      statusUpdatedAt: cli_sessions_v2.status_updated_at,
+      updatedAt: cli_sessions_v2.updated_at,
+      summary: cli_sessions_v2.live_summary,
+      lastActivityAt: cli_sessions_v2.last_activity_at,
+      costMicrodollars: cli_sessions_v2.total_cost_microdollars,
+      createdAt: cli_sessions_v2.created_at,
+      prVerifiedAt: cli_sessions_v2.pr_link_verified_at,
+      // Null when no verified link joins a cache row, or the cache has
+      // not synced the pull request yet.
+      prState: sessionAssociatedPr.pr_state,
+      prFromWorkspace: sessionAssociatedPr.pr_from_workspace,
+      // Reused for every non-front permission card instead of a per-card
+      // scoped lookup; it never leaves this server module.
+      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+    })
+    .from(cli_sessions_v2)
+    .leftJoinLateral(sessionAssociatedPr, sql`true`)
+    .where(
+      and(
+        inArray(cli_sessions_v2.session_id, ids),
+        eq(cli_sessions_v2.kilo_user_id, scope.userId),
+        scope.organizationId === null
+          ? isNull(cli_sessions_v2.organization_id)
+          : eq(cli_sessions_v2.organization_id, scope.organizationId)
+      )
+    );
+}
+
 async function readSessionCards(
   scope: HomeWidgetScope,
   followed: ReadonlySet<string>,
   read: ScopeRead,
+  stored: readonly StoredFollowedSession[],
   signal: AbortSignal | undefined
 ): Promise<GlanceableSessionCardSource[]> {
   const ids = [...followed];
   const listed = new Map(read.sessions.map(row => [row.id, row]));
-  const stored =
-    ids.length === 0
-      ? []
-      : await db
-          .select({
-            sessionId: cli_sessions_v2.session_id,
-            title: cli_sessions_v2.title,
-            statusUpdatedAt: cli_sessions_v2.status_updated_at,
-            updatedAt: cli_sessions_v2.updated_at,
-            summary: cli_sessions_v2.live_summary,
-            lastActivityAt: cli_sessions_v2.last_activity_at,
-            costMicrodollars: cli_sessions_v2.total_cost_microdollars,
-            createdAt: cli_sessions_v2.created_at,
-            prVerifiedAt: cli_sessions_v2.pr_link_verified_at,
-            // Null when no verified link joins a cache row, or the cache has
-            // not synced the pull request yet.
-            prState: sessionAssociatedPr.pr_state,
-            prFromWorkspace: sessionAssociatedPr.pr_from_workspace,
-          })
-          .from(cli_sessions_v2)
-          .leftJoinLateral(sessionAssociatedPr, sql`true`)
-          .where(
-            and(
-              inArray(cli_sessions_v2.session_id, ids),
-              eq(cli_sessions_v2.kilo_user_id, scope.userId),
-              scope.organizationId === null
-                ? isNull(cli_sessions_v2.organization_id)
-                : eq(cli_sessions_v2.organization_id, scope.organizationId)
-            )
-          );
   const storedById = new Map(stored.map(row => [row.sessionId, row]));
 
   return Promise.all(
@@ -291,7 +340,7 @@ async function readSessionCards(
           ? { approvalKey: null, command: null }
           : row === read.front
             ? read.frontApproval
-            : await readApproval(scope, row, signal);
+            : await readApprovalForKey(scope, row.id, kept?.cloudAgentSessionId, signal);
       return {
         sessionId,
         row: {
@@ -324,9 +373,12 @@ export async function buildGlanceableDeliveryForUser(
   scope: HomeWidgetScope,
   signal?: AbortSignal
 ): Promise<GlanceableDelivery> {
-  const [read, tokens] = await Promise.all([
-    readScope(scope, signal),
-    db
+  // The followed-token read and its scoped stored-row read do not depend on the
+  // front approval HTTP call, so they start alongside `readScope` instead of
+  // queueing behind it.
+  const readPromise = readScope(scope, signal);
+  const followedPromise = (async () => {
+    const tokens = await db
       .select({ sessionId: user_activity_tokens.session_id })
       .from(user_activity_tokens)
       .where(
@@ -352,9 +404,15 @@ export async function buildGlanceableDeliveryForUser(
             eq(user_activity_tokens.kind, 'android_session_ongoing')
           )
         )
-      ),
-  ]);
-  const followed = new Set(tokens.flatMap(row => (row.sessionId === null ? [] : [row.sessionId])));
+      );
+    const followed = new Set(
+      tokens.flatMap(row => (row.sessionId === null ? [] : [row.sessionId]))
+    );
+    const ids = [...followed];
+    const stored = ids.length === 0 ? [] : await readStoredFollowedSessions(scope, ids);
+    return { followed, stored };
+  })();
+  const [read, { followed, stored }] = await Promise.all([readPromise, followedPromise]);
   const response = homeWidgetResponse(scope, read);
   if (followed.size === 0) {
     return { response, liveActivitySnapshot: response.snapshot, sessionCards: [] };
@@ -367,6 +425,6 @@ export async function buildGlanceableDeliveryForUser(
       organizationId: scope.organizationId,
       now: read.now,
     }),
-    sessionCards: await readSessionCards(scope, followed, read, signal),
+    sessionCards: await readSessionCards(scope, followed, read, stored, signal),
   };
 }

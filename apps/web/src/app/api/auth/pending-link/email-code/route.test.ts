@@ -19,6 +19,9 @@ jest.mock('@/lib/auth/email-signin-eligibility', () => ({
   checkEmailSignInEligibility: jest.fn(),
 }));
 
+import { eq } from 'drizzle-orm';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { uts_web_authority_versions } from '@kilocode/db/schema';
 import { POST } from './route';
 import {
   claimEmailCodeSend,
@@ -84,6 +87,34 @@ describe('POST /api/auth/pending-link/email-code', () => {
     expect(mockSend).not.toHaveBeenCalled();
   });
 
+  it('refuses email codes once live quarantine withdraws the verified primary address', async () => {
+    const userId = `pending-email-code-${crypto.randomUUID()}`;
+    mockGetPending.mockResolvedValue({ ...(liveRow as object), kilo_user_id: userId } as never);
+    mockFindUser.mockResolvedValue({
+      id: userId,
+      google_user_email: 'user@example.com',
+      blocked_reason: null,
+    } as never);
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: userId,
+      source_version: 5,
+      mailbox_unconfirmed: true,
+    });
+    try {
+      const response = await POST(codeRequest());
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'EMAIL_CODE_NOT_ALLOWED' });
+      expect(mockCreateCode).not.toHaveBeenCalled();
+      expect(mockSend).not.toHaveBeenCalled();
+    } finally {
+      await db
+        .delete(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, userId));
+    }
+  });
+
   it('refuses an account whose block timestamp is set', async () => {
     mockFindUser.mockResolvedValue({
       id: 'user-1',
@@ -123,8 +154,11 @@ describe('POST /api/auth/pending-link/email-code', () => {
     expect(mockRelease).toHaveBeenCalledWith('secret-1');
   });
 
-  it('refuses a foreign Origin before reading the link', async () => {
-    const response = await POST(codeRequest({ Origin: 'https://evil.example' }));
+  it.each<[string, Record<string, string>]>([
+    ['a foreign Origin', { Origin: 'https://evil.example' }],
+    ['a cross-site Fetch Metadata report', { 'Sec-Fetch-Site': 'cross-site' }],
+  ])('refuses %s before reading the link', async (_label, headers) => {
+    const response = await POST(codeRequest(headers));
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'INVALID_ORIGIN' });

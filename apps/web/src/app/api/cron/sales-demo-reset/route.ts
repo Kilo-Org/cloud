@@ -1,19 +1,16 @@
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { kilocode_users, organizations } from '@kilocode/db/schema';
 import { restoreSalesDemoOrganization } from '@/lib/organizations/sales-demo';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  const authHeader = request.headers.get('authorization');
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
 
   const demoOrgs = await db
     .select({
@@ -51,6 +48,7 @@ export async function GET(request: Request) {
           txn: tx,
         });
       });
+      invalidateOrganizationEntitlementCache(org.id);
       reset++;
     } catch (error) {
       failed++;

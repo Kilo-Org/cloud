@@ -4,11 +4,12 @@
  * must match what the store actually wrote.
  */
 import { DatabaseSync } from 'node:sqlite';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import type { PaidBillingEnv } from './paid-billing';
 import {
   admitPaidModelRequestStatements,
+  paidCoveragePairsCteSql,
   paidModelRequestOutcome,
   selectPaidModelRequestPayerStatements,
   type PaidCaseKey,
@@ -17,7 +18,6 @@ import {
   listPaidBenchmarkAdminRequests,
   pausePaidBenchmarkAdminRequest,
   readPaidBenchmarkAdminProgress,
-  readPaidBenchmarkAdminRequest,
 } from './paid-benchmark-admin';
 
 const ENGINE = 'engine-admin-test';
@@ -210,6 +210,11 @@ beforeEach(() => {
   applyBenchmarkMigrations(sqlite);
   db = sqliteD1(sqlite);
 });
+
+async function readAdminRequest(id: string) {
+  const listed = await listPaidBenchmarkAdminRequests(db, { router: 'efficient' });
+  return listed.requests.find(request => request.id === id);
+}
 
 describe('admin request reads', () => {
   it('reports billed model requests, spend and the payer split from usage receipts', async () => {
@@ -451,9 +456,10 @@ describe('admin request reads', () => {
       kiloCoveredMicrodollars: 1_000,
     });
 
-    // The single-request read agrees with the list read for every one of the three.
+    // The single-request progress read agrees with the list read.
     for (const expected of [a, b, c]) {
-      expect(await readPaidBenchmarkAdminRequest(db, expected.id)).toEqual(expected);
+      const progress = await readPaidBenchmarkAdminProgress(db, { requestId: expected.id });
+      expect(progress.request).toEqual(expected);
     }
   });
 
@@ -472,10 +478,52 @@ describe('admin request reads', () => {
       requestId: '',
     });
 
-    const request = await readPaidBenchmarkAdminRequest(db, REQUEST);
+    const request = await readAdminRequest(REQUEST);
     expect(request?.kiloCoveredModelRequests).toBe(0);
     expect(request?.kiloCoveredMicrodollars).toBe(0);
     expect(request?.chargedMicrodollars).toBe(0);
+  });
+
+  it('shared coverage CTE returns the same live pairs for single and listed filters', async () => {
+    insertRequest();
+    insertRequest({ id: 'request-b', ownerId: 'u2', routerId: 'router-2' });
+    insertCase(REQUEST, 'case-live', 'running', { covered: 1 });
+    insertCase(REQUEST, 'case-reused', 'reused');
+    insertCase('request-b', 'case-live', 'done', { covered: 1 });
+    insertModelRequest('model-request-cov', 'case-live', {
+      platformCovered: true,
+      state: 'completed',
+    });
+    insertUsage('usage-cov', 'model-request-cov', 'case-live', {
+      microdollars: 250,
+      platformCovered: true,
+      requestId: '',
+    });
+
+    const pairs = async (filter: string, ...params: string[]) =>
+      (
+        await db
+          .prepare(
+            `${paidCoveragePairsCteSql(filter)}
+            SELECT request_id, engine_identity, model, variant
+            FROM covered_pairs
+            ORDER BY request_id`
+          )
+          .bind(...params)
+          .all<{ request_id: string; engine_identity: string; model: string; variant: string }>()
+      ).results;
+    expect(await pairs('r.id = ?1', REQUEST)).toEqual([
+      { request_id: REQUEST, engine_identity: ENGINE, model: 'openai/gpt-test', variant: '' },
+    ]);
+    expect(await pairs('r.id IN (?1, ?2)', REQUEST, 'request-b')).toEqual([
+      { request_id: REQUEST, engine_identity: ENGINE, model: 'openai/gpt-test', variant: '' },
+      {
+        request_id: 'request-b',
+        engine_identity: ENGINE,
+        model: 'openai/gpt-test',
+        variant: '',
+      },
+    ]);
   });
 
   it('ties a detach reason to the request that was refused, not the later winner', async () => {
@@ -498,8 +546,8 @@ describe('admin request reads', () => {
       )
       .run('2026-11-20T12:00:00.000Z', '2026-11-20T12:00:00.000Z');
 
-    const a = await readPaidBenchmarkAdminRequest(db, REQUEST);
-    const b = await readPaidBenchmarkAdminRequest(db, 'request-b');
+    const a = await readAdminRequest(REQUEST);
+    const b = await readAdminRequest('request-b');
     // The winner's request shows no detach trail: nothing of its own was refused.
     expect(a?.payers).toEqual([
       expect.objectContaining({ kind: 'user', ownerId: 'u1', chargedMicrodollars: 400 }),
@@ -554,7 +602,7 @@ describe('admin request reads', () => {
       .prepare(`UPDATE paid_attempt_usage SET generation = 2 WHERE usage_id = 'usage-new'`)
       .run();
 
-    const request = await readPaidBenchmarkAdminRequest(db, REQUEST);
+    const request = await readAdminRequest(REQUEST);
     // Only its own generation-2 charge; the cancelled generation's Kilo spend is not cover.
     expect(request?.chargedMicrodollars).toBe(120);
     expect(request?.billedModelRequests).toBe(1);
@@ -585,7 +633,7 @@ describe('admin request reads', () => {
           'refused', 'insufficient_balance', 0, ?, ?)`
       )
       .run('2026-11-20T12:00:00.000Z', '2026-11-20T12:00:00.000Z');
-    const b = await readPaidBenchmarkAdminRequest(db, 'request-b');
+    const b = await readAdminRequest('request-b');
     // The earlier detachment is the only payer evidence for b, and it bills nothing.
     expect(b?.payers).toEqual([
       expect.objectContaining({
@@ -622,8 +670,8 @@ describe('admin request reads', () => {
       .prepare(`UPDATE paid_attempt_usage SET generation = 3 WHERE usage_id = 'usage-cov'`)
       .run();
 
-    const a = await readPaidBenchmarkAdminRequest(db, REQUEST);
-    const b = await readPaidBenchmarkAdminRequest(db, 'request-b');
+    const a = await readAdminRequest(REQUEST);
+    const b = await readAdminRequest('request-b');
     expect(a?.kiloCoveredModelRequests).toBe(0);
     expect(a?.kiloCoveredMicrodollars).toBe(0);
     expect(a?.chargedMicrodollars).toBe(0);
@@ -654,7 +702,7 @@ describe('admin request reads', () => {
       .prepare(`UPDATE paid_attempt_usage SET generation = 1 WHERE usage_id = 'usage-cov'`)
       .run();
 
-    const request = await readPaidBenchmarkAdminRequest(db, REQUEST);
+    const request = await readAdminRequest(REQUEST);
     expect(request?.kiloCoveredModelRequests).toBe(0);
     expect(request?.kiloCoveredMicrodollars).toBe(0);
     // The list read agrees.
@@ -686,7 +734,7 @@ describe('admin request reads', () => {
       .run();
 
     for (const id of [REQUEST, 'request-b']) {
-      const request = await readPaidBenchmarkAdminRequest(db, id);
+      const request = await readAdminRequest(id);
       expect(request?.kiloCoveredModelRequests).toBe(1);
       expect(request?.kiloCoveredMicrodollars).toBe(90);
       expect(request?.chargedMicrodollars).toBe(0);
@@ -825,8 +873,9 @@ describe('admin request reads', () => {
     expect(empty?.kiloCoveredModelRequests).toBe(0);
     expect(empty?.kiloCoveredMicrodollars).toBe(0);
 
-    const single = await readPaidBenchmarkAdminRequest(db, REQUEST);
-    expect(single).toEqual(main);
+    expect((await readPaidBenchmarkAdminProgress(db, { requestId: REQUEST })).request).toEqual(
+      main
+    );
   });
 
   it('rejects a cursor that is not this reader’s keyset', async () => {
@@ -871,16 +920,251 @@ describe('admin progress', () => {
     });
     expect(progress).toEqual({ status: 'empty', request: null, cases: [], nextCursor: null });
   });
+
+  it('derives live running and terminal case status and reason from canonical runs', async () => {
+    insertRequest();
+    insertCase(REQUEST, 'case-1', 'queued');
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET status = 'running'
+        WHERE engine_identity = ? AND case_id = 'case-1'`
+      )
+      .run(ENGINE);
+
+    const listed = await listPaidBenchmarkAdminRequests(db, { router: 'efficient' });
+    const [request] = listed.requests;
+    expect(request.counts).toEqual({
+      queued: 0,
+      running: 1,
+      reused: 0,
+      done: 0,
+      failed: 0,
+      paused: 0,
+    });
+    const running = await readPaidBenchmarkAdminProgress(db, { requestId: REQUEST });
+    expect(running.cases[0]).toMatchObject({ caseId: 'case-1', status: 'running' });
+
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs
+        SET status = 'settled', result_usable = 0, failure_reason = 'no result'
+        WHERE engine_identity = ? AND case_id = 'case-1'`
+      )
+      .run(ENGINE);
+    const failed = await readPaidBenchmarkAdminProgress(db, { requestId: REQUEST });
+    expect(failed.request?.counts).toEqual({
+      queued: 0,
+      running: 0,
+      reused: 0,
+      done: 0,
+      failed: 1,
+      paused: 0,
+    });
+    expect(failed.cases[0]).toMatchObject({
+      caseId: 'case-1',
+      status: 'failed',
+      reason: 'no result',
+    });
+  });
+
+  it('keeps a cancelled canonical failure failed and a closed request on its recorded counts', async () => {
+    insertRequest();
+    insertCase(REQUEST, 'case-1', 'failed');
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs
+        SET status = 'cancelled', failure_reason = 'per-case limit'
+        WHERE engine_identity = ? AND case_id = 'case-1'`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET reason = 'per-case limit'
+        WHERE request_id = ? AND case_id = 'case-1'`
+      )
+      .run(REQUEST);
+    const failed = await readPaidBenchmarkAdminProgress(db, { requestId: REQUEST });
+    expect(failed.request?.counts).toMatchObject({ failed: 1, paused: 0 });
+    expect(failed.cases[0]).toMatchObject({ status: 'failed', reason: 'per-case limit' });
+
+    insertRequest({
+      id: '99999999-9999-4999-8999-999999999999',
+      status: 'completed',
+      routerId: 'router-closed',
+      updatedAt: '2026-11-21T12:00:00.000Z',
+    });
+    insertCase('99999999-9999-4999-8999-999999999999', 'case-1', 'queued');
+    const listed = await listPaidBenchmarkAdminRequests(db, { router: 'efficient' });
+    const closed = listed.requests.find(
+      entry => entry.id === '99999999-9999-4999-8999-999999999999'
+    );
+    expect(closed?.counts).toMatchObject({ queued: 1, running: 0 });
+  });
+
+  it('ignores drifted denormalized spend columns when reporting admin progress', async () => {
+    insertRequest({ charged: 99_999 });
+    insertCase(REQUEST, 'case-1', 'done', { charged: 88_888 });
+    insertModelRequest('model-request-1', 'case-1', { ownerId: 'u1' });
+    insertUsage('usage-1', 'model-request-1', 'case-1', { microdollars: 700 });
+
+    expect((await readAdminRequest(REQUEST))?.chargedMicrodollars).toBe(700);
+    const progress = await readPaidBenchmarkAdminProgress(db, { requestId: REQUEST });
+    expect(progress.request?.chargedMicrodollars).toBe(700);
+    expect(progress.cases[0]?.chargedMicrodollars).toBe(700);
+  });
+
+  it('reads the whole admin progress in one D1 batch of six statements', async () => {
+    insertRequest({ status: 'paused', pauseReason: 'no_funds' });
+    insertCase(REQUEST, 'case-1', 'paused', { covered: 1 });
+    insertCase(REQUEST, 'case-2', 'done');
+    sqlite
+      .prepare(`UPDATE paid_benchmark_request_cases SET reason = ? WHERE case_id = ?`)
+      .run('no_funds', 'case-1');
+    sqlite
+      .prepare(`UPDATE paid_benchmark_request_cases SET reason = ? WHERE case_id = ?`)
+      .run('serving_reuse', 'case-2');
+    insertModelRequest('model-request-1', 'case-1', { ownerId: 'u1' });
+    insertModelRequest('model-request-2', 'case-1', {
+      platformCovered: true,
+      state: 'completed',
+    });
+    insertModelRequest('model-request-3', 'case-2', { ownerId: 'u1' });
+    insertRefusedAttempt('model-request-3', 'assignment-refused-1', {
+      ownerId: 'u9',
+      reason: 'insufficient_balance',
+    });
+    insertUsage('usage-1', 'model-request-1', 'case-1', { microdollars: 500 });
+    insertUsage('usage-2', 'model-request-2', 'case-1', {
+      microdollars: 250,
+      platformCovered: true,
+      requestId: '',
+    });
+    insertUsage('usage-3', 'model-request-3', 'case-2', { microdollars: 700 });
+
+    let roundTrips = 0;
+    let prepared = 0;
+    const base = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    const counted = {
+      prepare(sql: string) {
+        prepared += 1;
+        return base.prepare(sql);
+      },
+      batch(statements: D1PreparedStatement[]) {
+        return base.batch(statements);
+      },
+      exec(sql: string) {
+        return base.exec(sql);
+      },
+    } as unknown as D1Database;
+
+    const first = await readPaidBenchmarkAdminProgress(counted, {
+      requestId: REQUEST,
+      limit: 1,
+    });
+    expect(roundTrips).toBe(1);
+    expect(prepared).toBe(6);
+    expect(first.status).toBe('paused');
+    // Request-level totals cover the whole request regardless of the case page limit.
+    expect(first.request).toMatchObject({
+      id: REQUEST,
+      status: 'paused',
+      billedModelRequests: 2,
+      chargedMicrodollars: 1200,
+      kiloCoveredModelRequests: 1,
+      kiloCoveredMicrodollars: 250,
+      counts: { queued: 0, running: 0, reused: 0, done: 1, failed: 0, paused: 1 },
+    });
+    expect(first.request?.payers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'user',
+          ownerId: 'u1',
+          billedModelRequests: 2,
+          chargedMicrodollars: 1200,
+        }),
+        expect.objectContaining({
+          kind: 'platform',
+          kiloCoveredModelRequests: 1,
+          kiloCoveredMicrodollars: 250,
+        }),
+        expect.objectContaining({
+          kind: 'user',
+          ownerId: 'u9',
+          billedModelRequests: 0,
+          chargedMicrodollars: 0,
+          detachReason: 'insufficient_balance',
+        }),
+      ])
+    );
+    expect(first.cases).toEqual([
+      expect.objectContaining({
+        caseId: 'case-1',
+        status: 'paused',
+        coveredByKilo: true,
+        billedModelRequests: 1,
+        chargedMicrodollars: 500,
+        reason: 'no_funds',
+      }),
+    ]);
+    expect(first.nextCursor).not.toBeNull();
+
+    roundTrips = 0;
+    prepared = 0;
+    const second = await readPaidBenchmarkAdminProgress(counted, {
+      requestId: REQUEST,
+      limit: 1,
+      cursor: first.nextCursor ?? undefined,
+    });
+    expect(roundTrips).toBe(1);
+    expect(prepared).toBe(6);
+    expect(second.request).toMatchObject({
+      billedModelRequests: 2,
+      chargedMicrodollars: 1200,
+      kiloCoveredModelRequests: 1,
+      kiloCoveredMicrodollars: 250,
+    });
+    expect(second.cases).toEqual([
+      expect.objectContaining({
+        caseId: 'case-2',
+        coveredByKilo: false,
+        billedModelRequests: 1,
+        chargedMicrodollars: 700,
+        reason: null,
+      }),
+    ]);
+    expect(second.nextCursor).toBeNull();
+
+    // A malformed cursor on an unknown request still answers empty, while a known request
+    // rejects the cursor as a client error.
+    await expect(
+      readPaidBenchmarkAdminProgress(counted, {
+        requestId: '99999999-9999-4999-8999-999999999999',
+        cursor: 'not-a-cursor',
+      })
+    ).resolves.toEqual({ status: 'empty', request: null, cases: [], nextCursor: null });
+    await expect(
+      readPaidBenchmarkAdminProgress(counted, { requestId: REQUEST, cursor: 'not-a-cursor' })
+    ).rejects.toThrow(/cursor/);
+  });
 });
 
 /** A worker env whose only external call is the billing ledger, answered by the stub. */
-function adminEnv() {
+function adminEnv(options: { cancelFetch?: (request: Request) => Promise<Response> } = {}) {
+  const cancelFetch =
+    options.cancelFetch ??
+    (async () => Response.json({ cancelled: false, state: 'not_running' }, { status: 200 }));
   return {
     env: {
       BENCH_DB: db,
       KILO_WEB_API_BASE_URL: 'https://web.test',
       INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
-    } as unknown as PaidBillingEnv,
+      BENCH_RUNNER: {
+        idFromName: (name: string) => name,
+        get: () => ({ fetch: cancelFetch }),
+      },
+    } as unknown as PaidBillingEnv & Pick<Env, 'BENCH_RUNNER'>,
     fetchImpl: (async () =>
       new Response(
         JSON.stringify({
@@ -1004,10 +1288,9 @@ describe('admin pause', () => {
     const { env, fetchImpl } = adminEnv();
     await pausePaidBenchmarkAdminRequest(env, REQUEST, { fetchImpl });
 
-    // A caller that selects again after the pause finds no active request: the real
-    // selection statements answer refused/no_funded_payer rather than assigning a new
-    // payer, which is the observable future fence.
-    await db.batch(
+    // A caller that selects again after the pause finds no running case: the selection
+    // statements write no selection or refusal for a generation that is no longer live.
+    const pausedSelection = await db.batch(
       selectPaidModelRequestPayerStatements(db, {
         key: caseKey(),
         generation: 1,
@@ -1018,21 +1301,76 @@ describe('admin pause', () => {
         usageId: NEXT_USAGE,
       })
     );
-    const refused = sqlite
-      .prepare('SELECT state, reason, owner_id FROM paid_model_requests WHERE id = ?')
-      .get(NEXT_MODEL_REQUEST) as {
-      state: string;
-      reason: string | null;
-      owner_id: string | null;
-    };
-    expect(refused).toEqual({ state: 'refused', reason: 'no_funded_payer', owner_id: null });
+    expect(paidModelRequestOutcome(pausedSelection)).toBeNull();
+    expect(
+      sqlite
+        .prepare('SELECT state, reason, owner_id FROM paid_model_requests WHERE id = ?')
+        .get(NEXT_MODEL_REQUEST)
+    ).toBeUndefined();
 
     // The admitted call's receipt arrives after the pause; it is still this request's
     // spend, so the console reports it instead of dropping it.
     insertUsage('usage-1', MODEL_REQUEST, 'case-1', { microdollars: 700 });
-    const afterPause = await readPaidBenchmarkAdminRequest(db, REQUEST);
+    const afterPause = await readAdminRequest(REQUEST);
     expect(afterPause?.chargedMicrodollars).toBe(700);
     expect(afterPause?.billedModelRequests).toBe(1);
+  });
+
+  it('signals a running container immediately when pausing', async () => {
+    await seedAdmittingCase();
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs (
+          id, kind, status, started_at, min_accuracy, switch_cost_factor, max_concurrency,
+          engine_identity, repetitions, purpose, measurement_revision
+        ) VALUES ('exec-1', 'decider', 'running', '2026-11-20T12:00:00.000Z', 0.7, 0.5, 4, ?, 1, 'user', 3)`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_chunks (
+          id, run_id, model, variant, providers, rep, chunk, case_ids, status, token, slot,
+          lease_until, available_at, attempts
+        ) VALUES ('chunk-1', 'exec-1', 'openai/gpt-test', '', '[]', 0, 0, '["case-1"]',
+          'active', 'token-1', 7, ?, 0, 0)`
+      )
+      .run(Date.now() + 600_000);
+    const startedAt = Date.parse('2026-11-20T12:01:00.000Z');
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_executions (
+          run_id, model, variant, rep, case_id, token, started_at
+        ) VALUES ('exec-1', 'openai/gpt-test', '', 0, 'case-1', 'token-1', ?)`
+      )
+      .run(startedAt);
+    const cancelFetch = vi.fn(async (_request: Request) =>
+      Response.json({ cancelled: true, state: 'killed' }, { status: 200 })
+    );
+    const { env, fetchImpl } = adminEnv({ cancelFetch });
+
+    expect(await pausePaidBenchmarkAdminRequest(env, REQUEST, { fetchImpl })).toBe('paused');
+
+    expect(cancelFetch).toHaveBeenCalledTimes(1);
+    const request = cancelFetch.mock.calls[0]?.[0];
+    if (!request) throw new Error('no cancel request');
+    expect(request.method).toBe('POST');
+    expect(request.url).toBe('http://container/cancel');
+    expect(await request.json()).toEqual({
+      execution: {
+        runId: 'exec-1',
+        model: 'openai/gpt-test',
+        variant: '',
+        rep: 0,
+        caseId: 'case-1',
+        token: 'token-1',
+        attemptStartedAt: startedAt,
+      },
+    });
+    expect(
+      sqlite
+        .prepare('SELECT status FROM paid_benchmark_cancellations WHERE case_id = ?')
+        .get('case-1')
+    ).toEqual({ status: 'delivered' });
   });
 
   it('is idempotent and refuses to pause a closed request', async () => {

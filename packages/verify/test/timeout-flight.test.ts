@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BOOTSTRAP_FETCH_TIMEOUT_MS, createBootstrap } from '../src/bootstrap';
-import { POLL_MS, liveness, newCallScope, sleep, startOwned } from '../src/flight';
+import { MAX_POLL_MS, POLL_MS, liveness, newCallScope, sleep, startOwned } from '../src/flight';
 import {
   JWKS_FETCH_TIMEOUT_MS,
+  JWKS_RETRY_MS,
   createKeySetCache,
   httpJwksSource,
   importKeySet,
@@ -192,6 +193,82 @@ describe('the key-set fetch timeout', () => {
   });
 });
 
+describe('the key-set fetch failure log', () => {
+  const FAILED = 'verify: key set fetch failed';
+
+  it.each([
+    [
+      'a non-200 answer',
+      () => new Response('upstream detail', { status: 503 }),
+      { failure: 'http_status', status: 503 },
+    ],
+    [
+      'a body that is not JSON',
+      () => new Response('{', { status: 200 }),
+      { failure: 'malformed', status: null },
+    ],
+    [
+      'a malformed Age header',
+      () => new Response('{"keys":[]}', { status: 200, headers: { age: 'soon' } }),
+      { failure: 'malformed', status: null },
+    ],
+    [
+      'a refused connection',
+      () => {
+        throw new TypeError('connect ECONNREFUSED');
+      },
+      { failure: 'network', status: null },
+    ],
+  ] as const)('names only the failure class of %s', async (_name, answer, expected) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cache = createKeySetCache(
+      httpJwksSource('https://sts.test', async () => answer()),
+      'sts'
+    );
+    await expect(cache.ready(newCallScope())).resolves.toMatchObject({ status: 'unavailable' });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(FAILED, { kind: 'sts', ...expected, consecutive: 1 });
+  });
+
+  it('names a fetch that outlasts the key-set timeout', async () => {
+    fakeAllTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cache = createKeySetCache(signal => hanging(signal), 'uts');
+    const pending = cache.ready(newCallScope());
+    await vi.advanceTimersByTimeAsync(JWKS_FETCH_TIMEOUT_MS);
+    await expect(pending).resolves.toMatchObject({ status: 'unavailable' });
+    await flush();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(FAILED, {
+      kind: 'uts',
+      failure: 'timeout',
+      status: null,
+      consecutive: 1,
+    });
+  });
+
+  it('logs the 1st, 2nd, 4th and 8th consecutive failure only', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cache = createKeySetCache(async () => {
+      throw new TypeError('fetch failed');
+    }, 'sts');
+    for (let attempt = 0; attempt < 8; attempt++) {
+      await expect(cache.ready(newCallScope())).resolves.toMatchObject({ status: 'unavailable' });
+      // Past the cold cache's jittered retry wait.
+      vi.setSystemTime(Date.now() + 2 * JWKS_RETRY_MS);
+    }
+    expect(warn.mock.calls.map(([, fields]) => fields)).toEqual(
+      [1, 2, 4, 8].map(consecutive => ({
+        kind: 'sts',
+        failure: 'network',
+        status: null,
+        consecutive,
+      }))
+    );
+  });
+});
+
 describe('the revocation feed timeouts', () => {
   async function successFeed() {
     const tokenSigner = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
@@ -217,6 +294,7 @@ describe('the revocation feed timeouts', () => {
           throw new Error('feed unreachable');
         },
         list: async () => new Uint8Array(),
+        lists: async hashes => hashes.map(() => new Uint8Array()),
       },
       () => null
     );
@@ -230,7 +308,11 @@ describe('the revocation feed timeouts', () => {
   it('aborts a slow head at the feed timeout', async () => {
     fakeAllTimers();
     const revocation = createRevocationFeed(
-      { head: signal => hanging(signal), list: async () => new Uint8Array() },
+      {
+        head: signal => hanging(signal),
+        list: async () => new Uint8Array(),
+        lists: async hashes => hashes.map(() => new Uint8Array()),
+      },
       () => null
     );
     let settled = false;
@@ -261,6 +343,7 @@ describe('the revocation feed timeouts', () => {
           listStarted = true;
           return hanging(signal);
         },
+        lists: async hashes => hashes.map(() => new Uint8Array()),
       },
       kid => keys.feedKeys.get(kid) ?? null
     );
@@ -425,6 +508,76 @@ describe('flight sleep cleanup', () => {
     expect(setSpy.mock.calls.map(callArgs => callArgs[1])).toEqual([POLL_MS]);
     await vi.advanceTimersByTimeAsync(POLL_MS);
     await sleeping;
+    expectNoTimersLeft();
+  });
+
+  /** Starts one `sleep` and advances the fake clock by the delay it scheduled. */
+  async function pollOnce(
+    setSpy: { mock: { calls: readonly unknown[][] } },
+    scope: ReturnType<typeof newCallScope>,
+    deadline: number
+  ): Promise<number> {
+    const pending = sleep(scope, deadline);
+    const delay = Number(setSpy.mock.calls[setSpy.mock.calls.length - 1]?.[1] ?? -1);
+    await vi.advanceTimersByTimeAsync(delay);
+    await pending;
+    return delay;
+  }
+
+  it('backs off exponentially up to MAX_POLL_MS for consecutive polls of the same deadline', async () => {
+    fakeAllTimers();
+    const scope = newCallScope();
+    const deadline = Date.now() + 1_000;
+    const setSpy = vi.spyOn(globalThis, 'setTimeout');
+    const delays: number[] = [];
+    for (let i = 0; i < 7; i++) delays.push(await pollOnce(setSpy, scope, deadline));
+    expect(delays).toEqual([
+      POLL_MS,
+      POLL_MS * 2,
+      POLL_MS * 4,
+      POLL_MS * 8,
+      POLL_MS * 16,
+      MAX_POLL_MS,
+      MAX_POLL_MS,
+    ]);
+    expectNoTimersLeft();
+  });
+
+  it('resets the poll interval when the deadline changes', async () => {
+    fakeAllTimers();
+    const scope = newCallScope();
+    const now = Date.now();
+    const setSpy = vi.spyOn(globalThis, 'setTimeout');
+    const first = await pollOnce(setSpy, scope, now + 1_000);
+    const second = await pollOnce(setSpy, scope, now + 1_000);
+    const reset = await pollOnce(setSpy, scope, now + 2_000);
+    expect([first, second, reset]).toEqual([POLL_MS, POLL_MS * 2, POLL_MS]);
+    expectNoTimersLeft();
+  });
+
+  it('returns immediately without a timer when the deadline has passed', async () => {
+    fakeAllTimers();
+    const scope = newCallScope();
+    const setSpy = vi.spyOn(globalThis, 'setTimeout');
+    await sleep(scope, Date.now());
+    await sleep(scope, Date.now() - 100);
+    expect(setSpy).not.toHaveBeenCalled();
+    expectNoTimersLeft();
+  });
+
+  it('bounds the number of polls over a slow dependency wait', async () => {
+    fakeAllTimers();
+    const scope = newCallScope();
+    const setSpy = vi.spyOn(globalThis, 'setTimeout');
+    const deadline = Date.now() + 400;
+    let polls = 0;
+    while (Date.now() < deadline) {
+      await pollOnce(setSpy, scope, deadline);
+      polls++;
+    }
+    expect(polls).toBeGreaterThan(0);
+    expect(polls).toBeLessThan(15);
+    expect(setSpy.mock.calls.length).toBe(polls);
     expectNoTimersLeft();
   });
 });

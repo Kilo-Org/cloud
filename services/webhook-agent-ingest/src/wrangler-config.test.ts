@@ -18,11 +18,9 @@ describe('webhook-agent-ingest wrangler.jsonc secrets', () => {
       ENVIRONMENT: 'production',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: 'https://hooks.kilosessions.ai',
-      EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'sts-only',
       KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
       WEBHOOK_AGENT_URL: 'https://hooks.kilosessions.ai',
       KILOCLAW_API_URL: 'https://claw.kilosessions.ai',
-      SHARED_RESOURCE_TOKENS_ENABLED: 'true',
     });
     expect(production.services).toEqual([
       { binding: 'CLOUD_AGENT', service: 'cloud-agent-next' },
@@ -46,7 +44,6 @@ describe('webhook-agent-ingest wrangler.jsonc secrets', () => {
       KILOCODE_BACKEND_BASE_URL: 'http://localhost:3000',
       KILOCLAW_API_URL: 'http://localhost:8795',
       WEBHOOK_AGENT_URL: 'http://localhost:8793',
-      SHARED_RESOURCE_TOKENS_ENABLED: 'true',
     });
     expect(dev.services).toEqual([
       { binding: 'CLOUD_AGENT', service: 'cloud-agent-next-dev' },

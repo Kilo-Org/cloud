@@ -20,6 +20,7 @@ import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   CONTROL_PLANE_PROTOCOL_VERSION,
   controlPlaneWrapperFrameSchema,
@@ -30,6 +31,8 @@ import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
 import {
   REVIEW_PUBLICATION_HEADER,
   REVIEW_PUBLICATION_VERSION,
+  REVIEW_EXPECTED_HEAD_HEADER,
+  REVIEW_EXPECTED_HEAD_VERSION,
   WORKTREE_RUNTIME_HEADER,
   WORKTREE_RUNTIME_VERSION,
 } from '../../src/shared/control-plane-runtime-contract.js';
@@ -40,7 +43,7 @@ import { startMockGitHub, type MockGitHub } from './mock-github.js';
 
 const PORT = Number(process.env.QA_FIXTURE_PORT ?? (await freePort()));
 const BASE = `http://127.0.0.1:${PORT}`;
-const SERVICE_DIR = path.resolve(import.meta.dir, '../..');
+const SERVICE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const WRAPPER_MCP = path.join(SERVICE_DIR, 'wrapper/src/github-review-publish-mcp.ts');
 const REVIEW_TARGET = {
   repo: 'acme/widgets',
@@ -143,6 +146,16 @@ function stopWorker(
   }
 }
 
+async function cleanupWorker(
+  child: ChildProcessWithoutNullStreams,
+  persist: string
+): Promise<void> {
+  stopWorker(child);
+  await wait(500);
+  stopWorker(child, 'SIGKILL');
+  rmSync(persist, { recursive: true, force: true });
+}
+
 async function startWorker(): Promise<{
   child: ChildProcessWithoutNullStreams;
   logs: string[];
@@ -167,17 +180,22 @@ async function startWorker(): Promise<{
   const logs: string[] = [];
   child.stdout.on('data', chunk => logs.push(String(chunk)));
   child.stderr.on('data', chunk => logs.push(String(chunk)));
-  for (let attempt = 0; attempt < 120; attempt += 1) {
-    try {
-      const response = await fetch(`${BASE}/qa/health`);
-      const health = (await response.json()) as { fixture?: string };
-      if (health.fixture === 't230-publication-replay') return { child, logs, persist };
-    } catch {
-      // Not ready.
+  try {
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      try {
+        const response = await fetch(`${BASE}/qa/health`);
+        const health = (await response.json()) as { fixture?: string };
+        if (health.fixture === 't230-publication-replay') return { child, logs, persist };
+      } catch {
+        // Not ready.
+      }
+      await wait(500);
     }
-    await wait(500);
+    throw new Error(`QA Worker did not start:\n${logs.join('')}`);
+  } catch (error) {
+    await cleanupWorker(child, persist);
+    throw error;
   }
-  throw new Error(`QA Worker did not start:\n${logs.join('')}`);
 }
 
 async function prepareRun(run: RunCase): Promise<{ credential: string; allocationId: string }> {
@@ -212,6 +230,7 @@ async function connectWrapper(
         Authorization: `Bearer ${credential}`,
         [WORKTREE_RUNTIME_HEADER]: WORKTREE_RUNTIME_VERSION,
         [REVIEW_PUBLICATION_HEADER]: REVIEW_PUBLICATION_VERSION,
+        [REVIEW_EXPECTED_HEAD_HEADER]: REVIEW_EXPECTED_HEAD_VERSION,
       },
     }
   );
@@ -505,8 +524,9 @@ const masked = (sessionId: string): string => `${sessionId.slice(0, 11)}…${ses
 
 async function main(): Promise<void> {
   const { child, logs, persist } = await startWorker();
-  const mock = await startMockGitHub({ botUserId: Number(REVIEW_TARGET.botUserId) });
+  let mock: MockGitHub | undefined;
   try {
+    mock = await startMockGitHub({ botUserId: Number(REVIEW_TARGET.botUserId) });
     const verifiedRun = makeCase('verified');
     const verifiedOutput = await runCase(verifiedRun, mock);
     const noCallRun = makeCase('nocall');
@@ -564,11 +584,11 @@ async function main(): Promise<void> {
       ].join('\n') + '\n'
     );
   } finally {
-    await mock.close();
-    stopWorker(child);
-    await wait(500);
-    stopWorker(child, 'SIGKILL');
-    rmSync(persist, { recursive: true, force: true });
+    try {
+      await mock?.close();
+    } finally {
+      await cleanupWorker(child, persist);
+    }
   }
 }
 

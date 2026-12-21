@@ -1,7 +1,30 @@
-import type { EnvironmentSetupRunData } from './environment-setup-run-data';
+import {
+  ENVIRONMENT_SETUP_RUN_STATUSES,
+  OPEN_SETUP_RUN_STATUSES,
+  TERMINAL_SETUP_RUN_STATUSES,
+  ABANDONABLE_SETUP_RUN_STATUSES,
+  STALE_DRAFT_SETUP_RUN_STATUSES,
+  type EnvironmentSetupRunData,
+  type EnvironmentSetupRunStatus,
+} from './environment-setup-run-data';
 export {
   environmentSetupRunDataSchema,
+  ENVIRONMENT_SETUP_RUN_STATUSES,
+  ENVIRONMENT_SETUP_RUN_STATUS_METADATA,
+  OPEN_SETUP_RUN_STATUSES,
+  TERMINAL_SETUP_RUN_STATUSES,
+  ABANDONABLE_SETUP_RUN_STATUSES,
+  AGENT_WRITABLE_SETUP_RUN_STATUSES,
+  RESUMABLE_SETUP_RUN_STATUSES,
+  STALE_DRAFT_SETUP_RUN_STATUSES,
+  isOpenSetupRunStatus,
+  isTerminalSetupRunStatus,
+  isAgentWritableSetupRunStatus,
+  isResumableSetupRunStatus,
+  isStaleDraftSetupRunStatus,
   type EnvironmentSetupRunData,
+  type EnvironmentSetupRunStatus,
+  type EnvironmentSetupRunStatusMetadata,
   type EnvironmentSetupTargetSettings,
   type EnvironmentSetupSecretRequest,
   type EnvironmentSetupNetworkRequest,
@@ -11,6 +34,7 @@ export {
   type EnvironmentSetupPreviousConfiguration,
 } from './environment-setup-run-data';
 import {
+  customType,
   pgTable,
   pgSchema,
   pgView,
@@ -37,12 +61,16 @@ import {
   vector,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
-import { isNotNull, isNull, sql } from 'drizzle-orm';
+import { isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import * as z from 'zod';
 import type {
+  RuntimeHarness,
   SessionLiveSummary,
   WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
+import type { CloudAgentFailureResponsibility } from '@kilocode/app-shared/cloud-agent';
+
+export type { CloudAgentFailureResponsibility };
 import {
   KiloPassTier,
   KiloPassCadence,
@@ -140,6 +168,7 @@ import type {
   WatchPrStatus,
   EnkryptFailureCategory,
   EnkryptSyncCounts,
+  EnkryptSyncOutcome,
   EnkryptVerifications,
   UserDeletionTaskProgress,
   UserDeletionManualEvidence,
@@ -217,7 +246,7 @@ import type {
 } from './schema-types';
 import type { GatewayApiKind, RoutingCandidate } from '@kilocode/usage-contracts';
 import type { CodeReviewThreadResolutionBinding } from './schema-types';
-import type { AuditDetail } from '@kilocode/app-shared/organizations';
+import type { AuditDetail, SpendAlertRuleKind } from '@kilocode/app-shared/organizations';
 import type { AnyPgColumn as DrizzleAnyPgColumn } from 'drizzle-orm/pg-core';
 import { INSTANCE_TYPE_VALUES } from '@kilocode/kiloclaw-instance-tiers';
 
@@ -456,6 +485,38 @@ export const credit_transactions = pgTable(
     uniqueIndex('IDX_credit_transactions_unique_category')
       .on(table.kilo_user_id, table.credit_category)
       .where(sql`${table.check_category_uniqueness} = TRUE`),
+    index('IDX_credit_transactions_user_refund_principal')
+      .on(table.kilo_user_id, table.created_at, table.id)
+      .where(
+        sql`${table.organization_id} IS NULL AND ${table.refund_principal_microdollars} IS NOT NULL`
+      )
+      .concurrently(),
+    index('IDX_credit_transactions_org_refund_principal')
+      .on(table.organization_id, table.created_at, table.id)
+      .where(
+        sql`${table.organization_id} IS NOT NULL AND ${table.refund_principal_microdollars} IS NOT NULL`
+      )
+      .concurrently(),
+    index('IDX_credit_transactions_user_kiloclaw_hosting_created')
+      .on(table.kilo_user_id, table.created_at, table.amount_microdollars)
+      .where(
+        sql`${table.organization_id} IS NULL AND ${table.amount_microdollars} < 0 AND ${table.credit_category} LIKE 'kiloclaw-subscription%'`
+      )
+      .concurrently(),
+    index('IDX_credit_transactions_org_paid_positive')
+      .on(table.organization_id)
+      .where(
+        sql`${table.organization_id} IS NOT NULL AND ${table.is_free} = false AND ${table.amount_microdollars} > 0`
+      )
+      .concurrently(),
+    index('IDX_credit_transactions_user_positive_expiry')
+      .on(table.kilo_user_id, table.expiry_date)
+      .where(sql`${table.organization_id} IS NULL AND ${table.amount_microdollars} > 0`)
+      .concurrently(),
+    index('IDX_credit_transactions_org_positive_expiry')
+      .on(table.organization_id, table.expiry_date)
+      .where(sql`${table.organization_id} IS NOT NULL AND ${table.amount_microdollars} > 0`)
+      .concurrently(),
   ]
 );
 
@@ -629,10 +690,25 @@ export const kilocode_users = pgTable(
      * usage": accounts that predate the column start false even when they have usage.
      */
     has_usage: boolean().default(false).notNull(),
+
+    /**
+     * Set when the user explicitly edits their display name via profile settings. Null means
+     * interactive WorkOS SSO sign-ins may keep `google_user_name` synced with IdP renames.
+     */
+    display_name_edited_at: timestamp({ withTimezone: true, mode: 'string' }),
+
+    /**
+     * Set when the user uploads a custom avatar via profile settings. Null means
+     * OAuth/SSO sign-ins may sync `google_user_image_url` from the identity provider.
+     */
+    avatar_edited_at: timestamp({ withTimezone: true, mode: 'string' }),
   },
   table => [
     unique('UQ_b1afacbcf43f2c7c4cb9f7e7faa').on(table.google_user_email),
     uniqueIndex('UQ_kilocode_users_user_numeric_id').on(table.user_numeric_id).concurrently(),
+    index('IDX_kilocode_users_user_numeric_id_id')
+      .on(table.user_numeric_id, table.id)
+      .concurrently(),
     index('IDX_kilocode_users_anthropic_user_profile_id')
       .on(table.anthropic_user_profile_id)
       .where(sql`${table.anthropic_user_profile_id} IS NOT NULL`)
@@ -676,15 +752,44 @@ export const kilocode_users = pgTable(
     uniqueIndex('UQ_kilocode_users_vercel_downstream_safety_identifier')
       .on(table.vercel_downstream_safety_identifier)
       .where(sql`${table.vercel_downstream_safety_identifier} IS NOT NULL`),
+    index('IDX_kilocode_users_missing_safety_identifiers')
+      .on(table.id)
+      .concurrently()
+      .where(
+        sql`${table.openrouter_upstream_safety_identifier} IS NULL OR ${table.openrouter_downstream_safety_identifier} IS NULL OR ${table.vercel_downstream_safety_identifier} IS NULL`
+      ),
     index('IDX_kilocode_users_normalized_email').on(table.normalized_email),
     index('IDX_kilocode_users_lower_google_user_email')
       .on(sql`lower(${table.google_user_email})`)
       .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
+    index('IDX_kilocode_users_stripe_customer_id').on(table.stripe_customer_id).concurrently(),
   ]
 );
 
 export type User = typeof kilocode_users.$inferSelect;
+
+/**
+ * Self-serve custom profile avatars uploaded on `/profile`, served publicly at
+ * `/api/avatars/[id]`. Each user keeps at most one active row; uploading replaces
+ * prior rows and account erasure removes them.
+ */
+export const user_avatars = pgTable(
+  'user_avatars',
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    user_id: text()
+      .notNull()
+      .references(() => kilocode_users.id, { onDelete: 'cascade' }),
+    content_type: text().notNull(),
+    data_base64: text().notNull(),
+    size_bytes: integer().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [uniqueIndex('UQ_user_avatars_user_id').on(table.user_id)]
+);
+
+export type UserAvatar = typeof user_avatars.$inferSelect;
 
 /**
  * One row per web sign-out confirmation that rotated `web_session_pepper`. The receipt makes a
@@ -705,8 +810,40 @@ export const web_session_signout_attempts = pgTable(
       .defaultNow()
       .notNull(),
   },
-  table => [primaryKey({ columns: [table.kilo_user_id, table.attempt_key] })]
+  table => [
+    primaryKey({ columns: [table.kilo_user_id, table.attempt_key] }),
+    index('IDX_web_session_signout_attempts_created_at').on(table.created_at).concurrently(),
+  ]
 );
+
+/**
+ * One row per legacy web session a local sign-out revoked. The row names the
+ * session by its SHA-256 hash (never the raw session id), so a copied legacy
+ * JWT replayed after local sign-out is refused at legacy session resolution
+ * while the account's other sessions stay live. `expires_at` bounds the row:
+ * a legacy JWT cannot outlive it, and the cleanup cron deletes expired rows.
+ *
+ * No foreign key to `kilocode_users`, matching `web_session_signout_attempts`:
+ * anonymization deletes the account's rows in `anonymizeCloudUserData`.
+ */
+export const web_session_revoked_sessions = pgTable(
+  'web_session_revoked_sessions',
+  {
+    session_id_hash: text('session_id_hash').primaryKey().notNull(),
+    kilo_user_id: text('kilo_user_id').notNull(),
+    expires_at: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+    created_at: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+  },
+  table => [
+    index('IDX_web_session_revoked_sessions_expires_at').on(table.expires_at),
+    index('IDX_web_session_revoked_sessions_kilo_user_id').on(table.kilo_user_id).concurrently(),
+  ]
+);
+
+export type WebSessionRevokedSession = typeof web_session_revoked_sessions.$inferSelect;
+export type NewWebSessionRevokedSession = typeof web_session_revoked_sessions.$inferInsert;
 
 /**
  * Outbox of internal read proxy revocations. Revoking platform admin access or the read proxy
@@ -776,6 +913,18 @@ export const uts_web_authority_outbox = web_uts_authority_schema.table(
     index('uts_web_authority_outbox_due_idx')
       .on(table.due_at, table.operation_id)
       .where(sql`${table.dead_reason} IS NULL`),
+    index('uts_web_authority_outbox_retired_idx')
+      .on(table.operation_id)
+      .where(
+        sql`${table.stream} = 'organization' OR ${table.kind} IN ('membership', 'sso-organization')`
+      )
+      .concurrently(),
+    index('uts_web_authority_outbox_readiness_blocking_idx')
+      .on(table.operation_id)
+      .where(
+        sql`NOT (${table.stream} = 'organization' OR ${table.kind} IN ('membership', 'sso-organization')) AND ${table.dead_reason} IS DISTINCT FROM 'credential_recovery_required'`
+      )
+      .concurrently(),
   ]
 );
 
@@ -1692,6 +1841,14 @@ export const deleted_user_email_tombstones = pgTable('deleted_user_email_tombsto
 });
 
 export type DeletedUserEmailTombstone = typeof deleted_user_email_tombstones.$inferSelect;
+
+// Survives erasure of a previously blocked account. No user reference, email or raw subject.
+export const blocked_openai_identities = pgTable('blocked_openai_identities', {
+  provider_account_hmac: text().primaryKey(),
+  // A fresh reference on each reservation keeps old log entries from releasing a later block.
+  reservation_id: uuid().defaultRandom().notNull().unique(),
+  created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+});
 
 export const impact_attribution_touches = pgTable(
   'impact_attribution_touches',
@@ -2953,14 +3110,15 @@ export const payment_methods = pgTable(
     index('IDX_e1feb919d0ab8a36381d5d5138').on(table.stripe_fingerprint),
     unique('UQ_29df1b0403df5792c96bbbfdbe6').on(table.user_id, table.stripe_id),
     index('IDX_payment_methods_organization_id').on(table.organization_id),
+    index('IDX_payment_methods_stripe_id').on(table.stripe_id).concurrently(),
   ]
 );
 export type MicrodollarUsage = typeof microdollar_usage.$inferSelect;
 // Storage parameters that Drizzle cannot declare: migration 0384 sets
 // `autovacuum_vacuum_insert_scale_factor = 0` and
 // `autovacuum_vacuum_insert_threshold = 500000`, so insert-triggered vacuum
-// keeps the newest pages all-visible for index-only scans such as the
-// spend-alert hourly rollup. Migration 0436 adds `autovacuum_freeze_min_age = 0`
+// keeps the newest pages all-visible for index-only scans.
+// Migration 0436 adds `autovacuum_freeze_min_age = 0`
 // and `autovacuum_vacuum_cost_delay = 20` so those vacuums also freeze, in
 // throttled steps. `schema.test.ts` asserts them.
 export const microdollar_usage = pgTable(
@@ -2993,18 +3151,6 @@ export const microdollar_usage = pgTable(
   },
   table => [
     index('idx_created_at').on(table.created_at),
-    // Covering index for the spend-alert hourly rollup: it scans
-    // `created_at >= $from AND created_at <= $now` and reads exactly
-    // `kilo_user_id`, `organization_id` and `cost`, so leading with
-    // `created_at` and carrying those three payload columns lets Postgres
-    // satisfy the scan index-only. Drizzle 0.45's PgIndexBuilder cannot
-    // declare `INCLUDE`, and this composite is size-equivalent to one (both
-    // store the payload columns per entry). Built CONCURRENTLY because
-    // `microdollar_usage` is ~1.6B rows; `idx_created_at` stays in place so
-    // the table is never left without a `created_at` index during the build.
-    index('idx_microdollar_usage_created_at_rollup')
-      .on(table.created_at, table.kilo_user_id, table.organization_id, table.cost)
-      .concurrently(),
     // Also serves the usage writer's first-usage probe index-only (`created_at` is in the key).
     index('idx_kilo_user_id_created_at2').on(table.kilo_user_id, table.created_at),
     index('idx_microdollar_usage_organization_id')
@@ -3090,6 +3236,17 @@ export const usage_hourly_hours = pgTable('usage_hourly_hours', {
   built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 });
 
+// Independent inserts keep billing transactions from contending on a shared hour.
+// A successful build deletes only the signals it claimed before scanning.
+export const usage_hourly_late_arrivals = pgTable(
+  'usage_hourly_late_arrivals',
+  {
+    hour: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    claim_id: uuid(),
+  },
+  table => [index('IDX_usage_hourly_late_arrivals_hour').on(table.hour)]
+);
+
 // Auto-routing usage with task labels, which have their own grain and rebuild lifecycle.
 export const auto_routing_usage_hourly = pgTable(
   'auto_routing_usage_hourly',
@@ -3105,6 +3262,7 @@ export const auto_routing_usage_hourly = pgTable(
   },
   table => [
     index('IDX_auto_routing_usage_hourly_hour').using('brin', table.hour),
+    index('IDX_auto_routing_usage_hourly_hour_btree').using('btree', table.hour).concurrently(),
     index('IDX_auto_routing_usage_hourly_user_hour').on(table.user_numeric_id, table.hour),
     index('IDX_auto_routing_usage_hourly_org_hour')
       .on(table.organization_numeric_id, table.hour)
@@ -3123,6 +3281,103 @@ export const auto_routing_usage_hourly_hours = pgTable('auto_routing_usage_hourl
   // hours at or above the minimum version it needs.
   build_version: integer().notNull().default(1),
 });
+
+// Persisted codes: append values; never renumber or reuse a retired code.
+export const MANUAL_REQUEST_LABEL_STEP_KIND_CODES = { first_step: 1, tool_follow_up: 2 } as const;
+export const MANUAL_REQUEST_LABEL_STATUS_CODES = { claimed: 1, labelled: 2, failed: 3 } as const;
+
+const requestClaim = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
+
+// PostgreSQL 15 has no uuid_extract_timestamp. The first 48 bits hold Unix milliseconds.
+// Each id must route to exactly one month, even if a writer supplies the wrong timestamp.
+function matchesUsageIdTime(id: AnyPgColumn, createdAt: AnyPgColumn) {
+  return sql`substr(${id}::text, 15, 1) = '7'
+    AND ${createdAt} = to_timestamp(('x' || replace(left(${id}::text, 13), '-', ''))::bit(48)::bigint / 1000.0)`;
+}
+
+const LABELLED_STATUS = sql.raw(String(MANUAL_REQUEST_LABEL_STATUS_CODES.labelled));
+
+function codeList(codes: Record<string, number>) {
+  return sql.raw(Object.values(codes).join(', '));
+}
+
+// Monthly UTC ranges bootstrapped by the migration and extended by usage-partition-maintenance.
+// The key only prevents duplicate claims at the same instant. Across timestamps the writer must
+// serialize on the claim and look up an existing label before inserting, including failed claims.
+// User, session and model ids are logical references as in enkrypt_usage_v2.
+export const manual_request_labels = pgTable(
+  'manual_request_labels',
+  {
+    // An HMAC over the user, session and request anchor, so it is unique across users.
+    request_claim: requestClaim().notNull(),
+    user_numeric_id: integer().notNull(),
+    // Null when the request's session id is empty after the `usage_session` length cap.
+    session_numeric_id: bigint({ mode: 'number' }),
+    step_kind: smallint().notNull(),
+    first_usage_id: uuid().notNull(),
+    // UUIDv7 mint time of first_usage_id, independent of insertion or classification time.
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    task_type: smallint(),
+    subtask_type: smallint(),
+    context_complexity: smallint(),
+    reasoning_complexity: smallint(),
+    risk_level: smallint(),
+    execution_mode: smallint(),
+    requires_tools: boolean(),
+    confidence: real(),
+    requested_model_id: integer().notNull(),
+    classifier_model_id: integer(),
+    status: smallint().notNull(),
+    labelled_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    primaryKey({ columns: [table.request_claim, table.created_at] }),
+    index('IDX_manual_request_labels_user_numeric_id').on(table.user_numeric_id),
+    check(
+      'manual_request_labels_time_check',
+      matchesUsageIdTime(table.first_usage_id, table.created_at)
+    ),
+    check('manual_request_labels_claim_check', sql`octet_length(${table.request_claim}) = 32`),
+    check(
+      'manual_request_labels_step_kind_check',
+      sql`${table.step_kind} IN (${codeList(MANUAL_REQUEST_LABEL_STEP_KIND_CODES)})`
+    ),
+    // Labelled exactly when the label is set: any other status has no task type or label time.
+    check(
+      'manual_request_labels_status_check',
+      sql`${table.status} IN (${codeList(MANUAL_REQUEST_LABEL_STATUS_CODES)})
+        AND ((${table.status} = ${LABELLED_STATUS} AND ${table.labelled_at} IS NOT NULL AND ${table.task_type} IS NOT NULL)
+          OR (${table.status} <> ${LABELLED_STATUS} AND ${table.labelled_at} IS NULL AND ${table.task_type} IS NULL))`
+    ),
+  ]
+);
+
+// One row per gateway attempt. The time check makes usage_id unique even across partitions.
+export const manual_request_label_attempts = pgTable(
+  'manual_request_label_attempts',
+  {
+    usage_id: uuid().notNull(),
+    // UUIDv7 mint time of usage_id, which can be in a different month from the label.
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    // The writer copies the winning label's key. No FK: a missing label month means unknown,
+    // never a new match to a later label with the same claim.
+    label_created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    user_numeric_id: integer().notNull(),
+    request_claim: requestClaim().notNull(),
+  },
+  table => [
+    primaryKey({ columns: [table.usage_id, table.created_at] }),
+    index('IDX_manual_request_label_attempts_user_numeric_id').on(table.user_numeric_id),
+    check(
+      'manual_request_label_attempts_time_check',
+      matchesUsageIdTime(table.usage_id, table.created_at)
+    ),
+    check(
+      'manual_request_label_attempts_claim_check',
+      sql`octet_length(${table.request_claim}) = 32`
+    ),
+  ]
+);
 
 // `usage_hourly` summed per UTC day, with the same dimensions and measures. Built from
 // `usage_hourly` once all 24 hours of a day are recorded in `usage_hourly_hours`, and rebuilt
@@ -3230,10 +3485,6 @@ export const microdollar_usage_metadata = pgTable(
     vercel_ip_city_id: integer().references(() => vercel_ip_city.vercel_ip_city_id),
     vercel_ip_country_id: integer().references(() => vercel_ip_country.vercel_ip_country_id),
     ja4_digest_id: integer().references(() => ja4_digest.ja4_digest_id),
-    /** OBSOLETE: null on new rows. Drop with the view column after the writers deploy. */
-    system_prompt_length: integer(),
-    /** OBSOLETE: new requests archive the limit as `kilo.max_tokens` in provider metadata. */
-    max_tokens: bigint({ mode: 'number' }),
     status_code: smallint(),
     finish_reason_id: integer(),
     latency: real(),
@@ -3320,6 +3571,23 @@ export const http_ip = pgTable(
   },
   table => [
     uniqueIndex('UQ_http_ip').on(table.http_ip), // TODO include columns in migration!
+  ]
+);
+
+export const anonymous_safety_identifiers = pgTable(
+  'anonymous_safety_identifiers',
+  {
+    http_ip_id: integer()
+      .primaryKey()
+      .references(() => http_ip.http_ip_id, { onDelete: 'cascade' }),
+    openrouter_upstream_safety_identifier: text().notNull(),
+    openrouter_downstream_safety_identifier: text().notNull(),
+    vercel_downstream_safety_identifier: text().notNull(),
+  },
+  table => [
+    uniqueIndex('UQ_anon_openrouter_upstream').on(table.openrouter_upstream_safety_identifier),
+    uniqueIndex('UQ_anon_openrouter_downstream').on(table.openrouter_downstream_safety_identifier),
+    uniqueIndex('UQ_anon_vercel_downstream').on(table.vercel_downstream_safety_identifier),
   ]
 );
 
@@ -3520,13 +3788,9 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   provider: text(),
   model: text(),
   requested_model: text(),
-  /** OBSOLETE: null on new rows. */
-  system_prompt_length: integer(),
   http_user_agent: text(),
   /** OBSOLETE: null on new rows; see `microdollar_usage.cache_discount`. */
   cache_discount: bigint({ mode: 'number' }),
-  /** OBSOLETE: see `microdollar_usage_metadata.max_tokens`. */
-  max_tokens: bigint({ mode: 'number' }),
   has_error: boolean().notNull(),
   organization_id: uuid(),
   inference_provider: text(),
@@ -3569,10 +3833,8 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
     mu.provider,
     mu.model,
     mu.requested_model,
-    meta.system_prompt_length,
     ua.http_user_agent,
     mu.cache_discount,
-    meta.max_tokens,
     mu.has_error,
     mu.organization_id,
     mu.inference_provider,
@@ -3919,6 +4181,16 @@ export const organizations = pgTable(
       .on(table.directory_id)
       .where(sql`${table.directory_id} IS NOT NULL`)
       .concurrently(),
+    index('IDX_organizations_stripe_customer_id')
+      .on(table.stripe_customer_id)
+      .where(sql`${table.stripe_customer_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_organizations_active_oss_sponsorship_name')
+      .on(table.name)
+      .where(
+        sql`${table.settings}->>'oss_sponsorship_tier' IS NOT NULL AND ${table.deleted_at} IS NULL`
+      )
+      .concurrently(),
   ]
 );
 
@@ -3926,8 +4198,10 @@ export type Organization = typeof organizations.$inferSelect;
 
 /**
  * The session-sync reader must never have access to the full organization settings document.
- * Migration 0474 grants `session_sync_reader` SELECT on this view. A migration that drops and
- * recreates the view must grant it again in the same migration.
+ * Migration 0474 grants `session_sync_reader` SELECT on this view and migration 0523 revokes
+ * privileges from PUBLIC and Supabase API roles. A migration that drops and recreates the view
+ * must revoke PUBLIC / Supabase API roles and grant `session_sync_reader` again in the same
+ * migration.
  */
 export const organization_local_session_sync_policy = pgView(
   'organization_local_session_sync_policy',
@@ -4070,6 +4344,9 @@ export const kilo_pass_org_agreements = pgTable(
       .on(table.activation_provider_event_id)
       .where(sql`${table.activation_provider_event_id} IS NOT NULL`),
     index('IDX_kilo_pass_org_agreements_processing').on(table.processing_condition),
+    index('IDX_kilo_pass_org_agreements_parent_created')
+      .on(table.parent_organization_id, table.created_at.desc().nullsFirst())
+      .concurrently(),
     check(
       'kilo_pass_org_agreements_purchased_capacity_non_negative_check',
       sql`${table.purchased_pass_capacity} >= 0`
@@ -4319,6 +4596,19 @@ export const kilo_pass_org_issuance_snapshots = pgTable(
       .on(table.bonus_credit_transaction_id)
       .where(sql`${table.bonus_credit_transaction_id} IS NOT NULL`),
     index('IDX_kilo_pass_org_issuance_snapshots_window').on(table.agreement_id, table.window_start),
+    index('IDX_kilo_pass_org_issuance_snapshots_container_window')
+      .on(
+        table.allocation_container_organization_id,
+        table.window_end,
+        table.qualifying_spend_starts_at
+      )
+      .concurrently(),
+    index('IDX_kilo_pass_org_issuance_snapshots_pending_repair')
+      .on(table.window_end)
+      .concurrently()
+      .where(
+        sql`${table.bonus_mode} = 'after_base' AND ${table.bonus_unlocked_at} IS NULL AND ${table.repair_completed_at} IS NULL`
+      ),
     check(
       'kilo_pass_org_issuance_snapshots_window_check',
       sql`${table.window_start} < ${table.window_end}`
@@ -4873,13 +5163,59 @@ export const organization_invitations = pgTable(
     index('IDX_organization_invitations_org_id').on(table.organization_id),
     index('IDX_organization_invitations_email').on(table.email),
     index('IDX_organization_invitations_expires_at').on(table.expires_at),
+    index('IDX_organization_invitations_pending_org_expires_role')
+      .on(table.organization_id, table.expires_at, table.role)
+      .concurrently()
+      .where(sql`${table.accepted_at} IS NULL`),
   ]
 );
 
 export type OrganizationInvitation = typeof organization_invitations.$inferSelect;
 
-// potentially have more usage type limits in the future
-export type OrganizationUserLimitType = 'daily';
+export type OrganizationUserLimitType = 'daily' | 'monthly';
+
+export type OrganizationServiceAccountStatus = 'active' | 'suspended';
+
+export const organization_service_accounts = pgTable(
+  'organization_service_accounts',
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    organization_id: uuid()
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    kilo_user_id: text()
+      .notNull()
+      .references(() => kilocode_users.id, { onDelete: 'restrict' }),
+    name: text().notNull(),
+    description: text(),
+    status: text().$type<OrganizationServiceAccountStatus>().notNull().default('active'),
+    created_by_user_id: text(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    updated_at: timestamp({ withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull()
+      .$onUpdateFn(() => sql`now()`),
+    deleted_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    unique('UQ_organization_service_accounts_kilo_user_id').on(table.kilo_user_id),
+    index('IDX_organization_service_accounts_org_id').on(table.organization_id),
+    index('IDX_organization_service_accounts_org_active')
+      .on(table.organization_id)
+      .where(sql`${table.deleted_at} IS NULL`),
+    check(
+      'CHK_organization_service_accounts_status',
+      sql`${table.status} IN ('active', 'suspended')`
+    ),
+    check(
+      'CHK_organization_service_accounts_name_len',
+      sql`char_length(${table.name}) BETWEEN 1 AND 100`
+    ),
+  ]
+);
+
+export type OrganizationServiceAccount = typeof organization_service_accounts.$inferSelect;
+export type NewOrganizationServiceAccount = typeof organization_service_accounts.$inferInsert;
 
 export const organization_user_limits = pgTable(
   'organization_user_limits',
@@ -4980,10 +5316,63 @@ export const organization_seats_purchases = pgTable(
     index('IDX_organization_seats_updated_at').on(table.updated_at),
     unique('UQ_organization_seats_idempotency_key').on(table.idempotency_key),
     index('IDX_organization_seats_starts_at').on(table.starts_at),
+    index('IDX_organization_seats_org_created_status')
+      .on(table.organization_id, table.created_at.desc().nullsFirst(), table.subscription_status)
+      .concurrently(),
   ]
 );
 
 export type OrganizationSeatsPurchase = typeof organization_seats_purchases.$inferSelect;
+
+export type PaidSeatCoverageStatus = 'active' | 'revoked';
+
+export const organization_paid_seat_coverage = pgTable(
+  'organization_paid_seat_coverage',
+  {
+    id: idPrimaryKeyColumn,
+    organization_id: uuid()
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    subscription_stripe_id: text().notNull(),
+    invoice_stripe_id: text().notNull(),
+    period_start: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    period_end: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    paid_seat_quantity: integer().notNull(),
+    net_paid_amount_cents: integer().notNull(),
+    subscription_status: text().notNull(),
+    status: text().$type<PaidSeatCoverageStatus>().notNull(),
+    stripe_event_version: bigint({ mode: 'number' }).notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    updated_at: timestamp({ withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull()
+      .$onUpdateFn(() => sql`now()`),
+  },
+  table => [
+    unique('UQ_organization_paid_seat_coverage_invoice').on(table.invoice_stripe_id),
+    index('IDX_organization_paid_seat_coverage_org_subscription').on(
+      table.organization_id,
+      table.subscription_stripe_id
+    ),
+    index('IDX_organization_paid_seat_coverage_subscription_version').on(
+      table.subscription_stripe_id,
+      table.stripe_event_version
+    ),
+    index('IDX_organization_paid_seat_coverage_lookup').on(
+      table.organization_id,
+      table.status,
+      table.period_start,
+      table.period_end
+    ),
+    check(
+      'CHK_organization_paid_seat_coverage_status',
+      sql`${table.status} IN ('active', 'revoked')`
+    ),
+  ]
+);
+
+export type OrganizationPaidSeatCoverage = typeof organization_paid_seat_coverage.$inferSelect;
+export type NewOrganizationPaidSeatCoverage = typeof organization_paid_seat_coverage.$inferInsert;
 
 export const organization_audit_logs = pgTable(
   'organization_audit_logs',
@@ -5010,6 +5399,14 @@ export const organization_audit_logs = pgTable(
     index('IDX_organization_audit_logs_action').on(table.action),
     index('IDX_organization_audit_logs_actor_id').on(table.actor_id),
     index('IDX_organization_audit_logs_created_at').on(table.created_at),
+    index('IDX_organization_audit_logs_details_email')
+      .on(sql`("details"->>'email')`)
+      .where(sql`${table.details}->>'email' IS NOT NULL`)
+      .concurrently(),
+    index('IDX_organization_audit_logs_details_emails')
+      .using('gin', sql`("details"->'emails')`)
+      .where(sql`jsonb_typeof(${table.details}->'emails') = 'array'`)
+      .concurrently(),
   ]
 );
 
@@ -5287,7 +5684,23 @@ export const platform_integrations = pgTable(
     index('IDX_platform_integrations_owned_by_org_id').on(table.owned_by_organization_id),
     index('IDX_platform_integrations_owned_by_user_id').on(table.owned_by_user_id),
     index('IDX_platform_integrations_platform_inst_id').on(table.platform_installation_id),
+    index('IDX_platform_integrations_discord_legacy_account_id')
+      .on(table.platform_account_id, table.id)
+      .concurrently()
+      .where(
+        sql`${table.platform} = 'discord' AND ${table.platform_installation_id} IS NULL AND ${table.platform_account_id} IS NOT NULL`
+      ),
     index('IDX_platform_integrations_platform').on(table.platform),
+    index('IDX_platform_integrations_github_installation_id')
+      .on(table.github_installation_id)
+      .concurrently()
+      .where(isNotNull(table.github_installation_id)),
+    index('IDX_platform_integrations_gitlab_webhook_secret')
+      .on(sql`("metadata"->>'webhook_secret')`, table.id)
+      .concurrently()
+      .where(
+        sql`${table.platform} = 'gitlab' AND ${table.metadata}->>'webhook_secret' IS NOT NULL`
+      ),
     index('IDX_platform_integrations_owned_by_org_platform').on(
       table.owned_by_organization_id,
       table.platform
@@ -5535,9 +5948,12 @@ export const user_github_app_tokens = pgTable(
     revoked_at: timestamp({ withTimezone: true, mode: 'string' }),
     revocation_reason: text(),
     last_used_at: timestamp({ withTimezone: true, mode: 'string' }),
-    // Optional personal SSH commit signing key, encrypted only for git-token-service. The
-    // private key never leaves Web's write path and the token service's read path.
+    // Legacy personal SSH commit signing key uploaded by a user, encrypted only for
+    // git-token-service. New and replacement keys use signing_key_kms_key_arn instead.
     signing_key_encrypted: text(),
+    // Exact Kilo-managed AWS KMS key ARN. The private key never leaves KMS; this reference is
+    // resolved only from trusted authorization rows by git-token-service.
+    signing_key_kms_key_arn: text(),
     signing_public_key: text(),
     signing_key_updated_at: timestamp({ withTimezone: true, mode: 'string' }),
     // Optimistic-lock and grant-binding revision for signing-key writes. It is deliberately
@@ -5574,19 +5990,39 @@ export const user_github_app_tokens = pgTable(
     check(
       'user_github_app_tokens_signing_key_check',
       sql`(${table.signing_key_encrypted} IS NULL
+        AND ${table.signing_key_kms_key_arn} IS NULL
         AND ${table.signing_public_key} IS NULL
         AND ${table.signing_key_updated_at} IS NULL)
         OR (${table.github_app_type} = 'standard'
-        AND ${table.signing_key_encrypted} IS NOT NULL
         AND ${table.signing_public_key} IS NOT NULL
         AND ${table.signing_key_updated_at} IS NOT NULL
-        AND ${table.signing_key_version} > 0)`
+        AND ${table.signing_key_version} > 0
+        AND ((${table.signing_key_encrypted} IS NOT NULL
+          AND ${table.signing_key_kms_key_arn} IS NULL)
+          OR (${table.signing_key_encrypted} IS NULL
+          AND ${table.signing_key_kms_key_arn} IS NOT NULL)))`
     ),
   ]
 );
 
 export type UserGitHubAppToken = typeof user_github_app_tokens.$inferSelect;
 export type NewUserGitHubAppToken = typeof user_github_app_tokens.$inferInsert;
+
+// Retired Kilo-managed signing keys awaiting AWS KMS deletion. Deliberately holds no user
+// identity: deletion needs only the exact key ARN, and rows must outlive account deletion.
+export const github_signing_key_cleanups = pgTable(
+  'github_signing_key_cleanups',
+  {
+    kms_key_arn: text().primaryKey(),
+    reason: text()
+      .$type<'replaced' | 'removed' | 'revoked' | 'disconnected' | 'user_deleted' | 'abandoned'>()
+      .notNull(),
+    attempts: integer().notNull().default(0),
+    next_attempt_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [index('IDX_github_signing_key_cleanups_next_attempt_at').on(table.next_attempt_at)]
+);
 
 // Keep retired bindings until UTS acknowledges revocation. A reconnect always advances the
 // connection generation; an OAuth refresh changes only credential_version.
@@ -5803,6 +6239,9 @@ export const bitbucket_code_review_grants = pgTable(
     uniqueIndex('UQ_bitbucket_code_review_grants_live_integration')
       .on(table.platform_integration_id)
       .where(isNull(table.revoked_at)),
+    index('IDX_bitbucket_code_review_grants_platform_integration')
+      .on(table.platform_integration_id)
+      .concurrently(),
     index('IDX_bitbucket_code_review_grants_organization').on(table.organization_id),
     index('IDX_bitbucket_code_review_grants_user').on(table.kilo_user_id),
   ]
@@ -6457,6 +6896,10 @@ export const web_browser_continuations = pgTable(
     index('idx_web_browser_continuations_expires_at').on(table.expires_at),
     index('idx_web_browser_continuations_user_id').on(table.user_id),
     index('idx_web_browser_continuations_captcha_guid').on(table.captcha_guid),
+    index('idx_web_browser_continuations_retirement_due')
+      .on(sql`("facts"->>'environment')`, sql`("facts"->>'retryAt')`, table.expires_at)
+      .where(sql`starts_with(${table.proof_hash}, 'uts-session-retirement:')`)
+      .concurrently(),
   ]
 );
 
@@ -6709,7 +7152,7 @@ export const modelStats = pgTable(
 export type ModelStats = typeof modelStats.$inferSelect;
 export type NewModelStats = typeof modelStats.$inferInsert;
 
-export type EnkryptSyncOutcome = 'running' | 'succeeded' | 'failed';
+export type { EnkryptSyncOutcome };
 
 export const enkrypt_sync_state = pgTable(
   'enkrypt_sync_state',
@@ -7193,6 +7636,22 @@ export const cloud_agent_code_reviews = pgTable(
     // Indexes for ownership lookups
     index('idx_cloud_agent_code_reviews_owned_by_org_id').on(table.owned_by_organization_id),
     index('idx_cloud_agent_code_reviews_owned_by_user_id').on(table.owned_by_user_id),
+    // Partial in-flight owner indexes: review dispatch counts active work and
+    // selects reconsiderable candidates per owner while holding an advisory
+    // lock, so scan only the owner's pending/queued/running rows instead of
+    // its full review history.
+    index('idx_cloud_agent_code_reviews_org_in_flight')
+      .on(table.owned_by_organization_id, table.status, table.created_at)
+      .concurrently()
+      .where(
+        sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.status} IN ('pending', 'queued', 'running')`
+      ),
+    index('idx_cloud_agent_code_reviews_user_in_flight')
+      .on(table.owned_by_user_id, table.status, table.created_at)
+      .concurrently()
+      .where(
+        sql`${table.owned_by_user_id} IS NOT NULL AND ${table.status} IN ('pending', 'queued', 'running')`
+      ),
     // Indexes for session and status lookups
     index('idx_cloud_agent_code_reviews_session_id').on(table.session_id),
     index('idx_cloud_agent_code_reviews_cli_session_id').on(table.cli_session_id),
@@ -7727,6 +8186,40 @@ export const cloud_agent_worktrees = pgTable(
   },
   table => [
     index('IDX_cloud_agent_worktrees_owner_scope').on(table.kilo_user_id, table.organization_id),
+    // Supports live-workspace lookups for environment secret pin collection, which filters by
+    // owner and tenant while excluding started/completed deletions. Partial indexes keep
+    // tombstoned workspaces out of the scan. Built concurrently because the table is large.
+    index('IDX_cloud_agent_worktrees_live_organization')
+      .on(table.organization_id)
+      .where(sql`${table.deletion_started_at} IS NULL AND ${table.deletion_completed_at} IS NULL`)
+      .concurrently(),
+    index('IDX_cloud_agent_worktrees_live_user')
+      .on(table.kilo_user_id, table.organization_id)
+      .where(sql`${table.deletion_started_at} IS NULL AND ${table.deletion_completed_at} IS NULL`)
+      .concurrently(),
+    // Supports the recurring in-flight deletion sweep and hot active owner reads.
+    index('IDX_cloud_agent_worktrees_deletion_in_flight')
+      .on(table.deletion_started_at)
+      .where(
+        sql`${table.deletion_started_at} IS NOT NULL AND ${table.deletion_completed_at} IS NULL`
+      )
+      .concurrently(),
+    index('IDX_cloud_agent_worktrees_active_owner_created')
+      .on(
+        table.kilo_user_id,
+        table.organization_id,
+        table.created_at.desc().nullsFirst(),
+        table.worktree_id.desc().nullsFirst()
+      )
+      .where(sql`${table.deletion_completed_at} IS NULL`)
+      .concurrently(),
+    // Supports share and hosted-session lookups that probe session_manifest with JSONB
+    // containment. The partial predicate keeps deleting and tombstoned workspaces out of the
+    // index; jsonb_path_ops serves the `@>` operator.
+    index('IDX_cloud_agent_worktrees_session_manifest_gin')
+      .using('gin', table.session_manifest.op('jsonb_path_ops'))
+      .where(sql`${table.deletion_started_at} IS NULL`)
+      .concurrently(),
     index('IDX_cloud_agent_worktrees_folder_id')
       .on(table.folder_id)
       .where(isNotNull(table.folder_id)),
@@ -7877,6 +8370,15 @@ export const cli_sessions_v2 = pgTable(
     // concurrently — `cli_sessions_v2` is large, so a plain build blocks writes
     // for the whole scan, the same reason the `user_*` indexes below do.
     index('IDX_cli_sessions_v2_profile_id').on(table.profile_id).concurrently(),
+    // Supports `getProfile`'s last-activity aggregation by profile. Leading
+    // with `profile_id` and the coalesced activity expression lets the max
+    // resolve with one index seek instead of scanning and heap-fetching every
+    // historical session for the profile. Built concurrently —
+    // `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_profile_activity')
+      .on(table.profile_id, sql`coalesce(${table.last_activity_at}, ${table.created_at}) DESC`)
+      .where(sql`${table.profile_id} IS NOT NULL`)
+      .concurrently(),
     uniqueIndex('UQ_cli_sessions_v2_public_id')
       .on(table.public_id)
       .where(isNotNull(table.public_id)),
@@ -7885,6 +8387,15 @@ export const cli_sessions_v2 = pgTable(
       .where(isNotNull(table.cloud_agent_session_id)),
     index('IDX_cli_sessions_v2_organization_id').on(table.organization_id),
     index('IDX_cli_sessions_v2_user_updated').on(table.kilo_user_id, table.updated_at),
+    // Supports the user deletion leaf-session batch query
+    // (`loadLeafSessions`), which filters by `kilo_user_id`, excludes child
+    // sessions, and orders by `session_id` with `LIMIT`. The primary key leads
+    // with `session_id`, so without this index PostgreSQL scans, heap-fetches,
+    // and sorts all of a user's remaining sessions on every batch. Built
+    // concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_session')
+      .on(table.kilo_user_id, table.session_id)
+      .concurrently(),
     index('IDX_cli_sessions_v2_user_activity')
       .on(table.kilo_user_id, sql`coalesce(${table.last_activity_at}, ${table.created_at})`)
       .concurrently(),
@@ -7936,11 +8447,106 @@ export const cli_sessions_v2 = pgTable(
     index('IDX_cli_sessions_v2_git_url_pr_number')
       .on(table.git_url, table.pr_number)
       .concurrently(),
+    // Supports the live-roster reads (`readLiveRoster`) and organization claim
+    // invalidation (`clearLiveRosterOrganizationClaims`). Both filter claimed
+    // rows (`live_roster_claim_incarnation IS NOT NULL`) by owner and tenant,
+    // and the roster read also requires an unexpired lease, so the partial
+    // index keeps unclaimed session history out and skips expired claims in
+    // the B-tree. Built concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_live_roster_active')
+      .on(table.kilo_user_id, table.organization_id, table.live_roster_lease_expires_at)
+      .where(sql`${table.live_roster_claim_incarnation} is not null`)
+      .concurrently(),
+    // Supports standalone-session existence checks during environment secret pin collection,
+    // which filter by owner and tenant over rows without a worktree or parent but with a Cloud
+    // Agent session. Partial indexes keep the rest of the session history out. Built
+    // concurrently because `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_standalone_organization')
+      .on(table.organization_id)
+      .where(
+        sql`${table.cloud_agent_worktree_id} IS NULL AND ${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
+      )
+      .concurrently(),
+    index('IDX_cli_sessions_v2_standalone_user')
+      .on(table.kilo_user_id, table.organization_id)
+      .where(
+        sql`${table.cloud_agent_worktree_id} IS NULL AND ${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
+      )
+      .concurrently(),
+    // Supports the active-sessions cloud-agent candidate query
+    // (`listActiveSessions`), which filters top-level cloud-agent rows for one
+    // user and orders by `created_at DESC` with a limit of 500. The existing
+    // `IDX_cli_sessions_v2_user_created` index also includes CLI and subagent
+    // rows, so when live candidates are well below the limit PostgreSQL walks
+    // and heap-fetches the user's whole session history. Built concurrently —
+    // `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_cloud_agent_created')
+      .on(table.kilo_user_id, table.created_at.desc().nullsFirst())
+      .where(
+        sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
+      )
+      .concurrently(),
   ]
 );
 
 export type CliSessionV2 = typeof cli_sessions_v2.$inferSelect;
 export type NewCliSessionV2 = typeof cli_sessions_v2.$inferInsert;
+
+export const SESSION_CLOSED_TURN_REASONS = [
+  'completed',
+  'error',
+  'interrupted',
+  'superseded',
+] as const;
+export type SessionClosedTurnReason = (typeof SESSION_CLOSED_TURN_REASONS)[number];
+
+export type SessionClosedTurnRequestedModel = {
+  providerID: string;
+  modelID: string;
+  variant?: string;
+};
+
+// One row per turn a client closed, keyed by the user message that started the
+// turn. Session ingest writes it from `session_close` items that name the turn;
+// a replayed close keeps the first row. `organization_id` is the session's
+// organization when the close was recorded, not the producer's claim.
+export const session_closed_turns = pgTable(
+  'session_closed_turns',
+  {
+    session_id: text().notNull(),
+    kilo_user_id: text().notNull(),
+    turn_message_id: text().notNull(),
+    organization_id: uuid().references(() => organizations.id, { onDelete: 'set null' }),
+    closed_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    reason: text().$type<SessionClosedTurnReason>().notNull(),
+    // Null when the producer did not report it.
+    requested_model: jsonb().$type<SessionClosedTurnRequestedModel>(),
+    auto: boolean(),
+    // Later user message IDs the turn continued under (compaction, subtask
+    // continuations), so their usage can be matched to this turn.
+    continuation_message_ids: text()
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+  },
+  table => [
+    // Leads with the user, so account erasure deletes by key.
+    primaryKey({ columns: [table.kilo_user_id, table.session_id, table.turn_message_id] }),
+    foreignKey({
+      columns: [table.session_id, table.kilo_user_id],
+      foreignColumns: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
+      name: 'session_closed_turns_session_fk',
+    }).onDelete('cascade'),
+    index('IDX_session_closed_turns_org_closed_at').on(table.organization_id, table.closed_at),
+    check(
+      'session_closed_turns_reason_check',
+      sql`${table.reason} IN ('completed', 'error', 'interrupted', 'superseded')`
+    ),
+  ]
+);
+
+export type SessionClosedTurn = typeof session_closed_turns.$inferSelect;
+export type NewSessionClosedTurn = typeof session_closed_turns.$inferInsert;
 
 export const cli_session_retirements = pgTable(
   'cli_session_retirements',
@@ -7959,6 +8565,10 @@ export const cli_session_retirements = pgTable(
     index('cli_session_retirements_pending_due')
       .on(table.erase_after, table.kilo_user_id, table.session_id)
       .where(sql`${table.erase_after} IS NOT NULL`),
+    index('cli_session_retirements_erase_null_tree')
+      .on(table.kilo_user_id, table.erase_root_session_id)
+      .where(sql`${table.erase_after} IS NULL`)
+      .concurrently(),
   ]
 );
 
@@ -8071,6 +8681,12 @@ export const cloud_agent_pr_watch_activity = pgTable(
     ),
     index('IDX_cloud_agent_pr_watch_activity_watch').on(table.watch_id, table.created_at),
     index('IDX_cloud_agent_pr_watch_activity_created').on(table.created_at),
+    // Webhook deduplication looks up a watch's deliveries across generations
+    // under a FOR UPDATE lock on the watch row.
+    index('IDX_cloud_agent_pr_watch_activity_watch_delivery')
+      .on(table.watch_id, table.delivery_id)
+      .where(sql`${table.delivery_id} IS NOT NULL`)
+      .concurrently(),
   ]
 );
 
@@ -8185,7 +8801,6 @@ export type CloudAgentSessionFailureCode =
   | 'initial_queue_full'
   | 'invalid_initial_intent'
   | 'do_rpc_outcome_unknown';
-export type CloudAgentFailureResponsibility = 'platform' | 'provider' | 'user' | 'unknown';
 export type CloudAgentFailureReason =
   | 'insufficient_credits'
   | 'rate_limited'
@@ -8234,6 +8849,7 @@ export type CloudAgentFailureReason =
   | 'session_import_failed'
   | 'setup_command_timeout'
   | 'container_limit_reached'
+  | 'compute_account_limit_reached'
   | 'account_blocked'
   | 'admission_capacity'
   | 'admission_not_found'
@@ -8351,6 +8967,14 @@ export const cloud_agent_pending_uploads = pgTable(
       .on(table.expires_at)
       .concurrently()
       .where(sql`${table.status} IN ('pending', 'released')`),
+    // Account-wide pending counts under the per-user advisory lock filter on
+    // `kilo_user_id` and `status = 'pending'`. The composite user index above
+    // orders `message_uuid` ahead of `status`, and historical non-pending rows
+    // are retained indefinitely, so index only active pending rows per user.
+    index('IDX_cloud_agent_pending_uploads_user_pending')
+      .on(table.kilo_user_id)
+      .concurrently()
+      .where(sql`${table.status} = 'pending'`),
     check(
       'cloud_agent_pending_uploads_status_check',
       sql`${table.status} IN ('pending', 'linked', 'released', 'reaped')`
@@ -8376,6 +9000,7 @@ export type CloudAgentSessionRunFailureStage =
 export type CloudAgentSessionRunFailureCode =
   | 'sandbox_connect_failed'
   | 'container_limit_reached'
+  | 'compute_account_limit_reached'
   | 'account_blocked'
   | 'admission_billing_unavailable'
   | 'workspace_setup_failed'
@@ -8413,7 +9038,7 @@ export type CloudAgentRunContainer = {
   snapshotId?: string;
   runtimeBuildId?: string;
   startSource?: 'image' | 'snapshot';
-  runtimeHarness?: 'kilo' | 'kilo2';
+  runtimeHarness?: RuntimeHarness;
 };
 
 export const cloud_agent_session_runs = pgTable(
@@ -8460,6 +9085,10 @@ export const cloud_agent_session_runs = pgTable(
         table.message_id.desc()
       )
       .where(sql`${table.status} IN ('queued', 'accepted')`)
+      .concurrently(),
+    index('IDX_cloud_agent_session_runs_session_active')
+      .on(table.cloud_agent_session_id)
+      .where(sql`${table.terminal_at} IS NULL`)
       .concurrently(),
     index('IDX_cloud_agent_session_runs_queued_at').on(table.queued_at),
     index('IDX_cloud_agent_session_runs_terminal_at').on(table.terminal_at),
@@ -8564,6 +9193,33 @@ export const github_branch_pull_requests = pgTable(
       .on(table.git_url, table.git_branch)
       .where(isNotNull(table.pr_number))
       .concurrently(),
+    // Tenant-scoped workspace branch lookups avoid scanning shared (git_url, git_branch) entries.
+    index('IDX_github_branch_prs_org_url_branch')
+      .on(table.owned_by_organization_id, table.git_url, table.git_branch)
+      .where(sql`${table.pr_number} IS NOT NULL AND ${table.owned_by_organization_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_github_branch_prs_user_url_branch')
+      .on(table.owned_by_user_id, table.git_url, table.git_branch)
+      .where(sql`${table.pr_number} IS NOT NULL AND ${table.owned_by_user_id} IS NOT NULL`)
+      .concurrently(),
+    // GitHub check_run/status webhooks match a cached PR by repository head SHA
+    // under FOR UPDATE without scanning every PR cached for the repository.
+    index('IDX_github_branch_prs_url_head_sha')
+      .on(table.git_url, table.pr_head_sha)
+      .where(sql`${table.pr_number} IS NOT NULL AND ${table.pr_head_sha} IS NOT NULL`)
+      .concurrently(),
+    // Claiming pending review-decision rows is scoped to one tenant and reads
+    // only rows with review_decision_pending = true, avoiding a cross-tenant scan.
+    index('IDX_github_branch_prs_pending_review_org')
+      .on(table.owned_by_organization_id, table.review_decision_fetching_at)
+      .where(
+        sql`${table.review_decision_pending} = true AND ${table.owned_by_organization_id} IS NOT NULL`
+      )
+      .concurrently(),
+    index('IDX_github_branch_prs_pending_review_user')
+      .on(table.owned_by_user_id, table.review_decision_fetching_at)
+      .where(sql`${table.review_decision_pending} = true AND ${table.owned_by_user_id} IS NOT NULL`)
+      .concurrently(),
     check(
       'github_branch_pull_requests_owner_check',
       sql`(
@@ -8642,6 +9298,10 @@ export const device_auth_requests = pgTable(
       .on(table.user_code)
       .concurrently()
       .where(sql`${table.user_code} IS NOT NULL`),
+    index('IDX_device_auth_requests_pending_ip_expires_at')
+      .on(table.ip_address, table.expires_at)
+      .concurrently()
+      .where(sql`${table.status} = 'pending' AND ${table.ip_address} IS NOT NULL`),
   ]
 );
 
@@ -9043,6 +9703,12 @@ export const claude_billing_connections = pgTable(
         sql`${table.organization_id} IS NOT NULL AND ${table.kilo_user_id} IS NULL AND ${table.status} <> 'removed'`
       )
       .concurrently(),
+    index('IDX_claude_billing_connections_kilo_user_org')
+      .on(table.kilo_user_id, table.organization_id)
+      .concurrently(),
+    index('IDX_claude_billing_connections_org_kilo_user')
+      .on(table.organization_id, table.kilo_user_id)
+      .concurrently(),
     enumCheck(
       'claude_billing_connections_status_check',
       table.status,
@@ -9286,6 +9952,10 @@ export const security_finding_notifications = pgTable(
       .where(sql`${table.status} = 'staged'`),
     index('idx_security_finding_notifications_finding_id').on(table.finding_id),
     index('idx_security_finding_notifications_recipient_user_id').on(table.recipient_user_id),
+    index('idx_security_finding_notifications_sending_claimed_at')
+      .on(table.claimed_at)
+      .where(sql`${table.status} = 'sending'`)
+      .concurrently(),
     enumCheck(
       'security_finding_notifications_kind_check',
       table.kind,
@@ -9421,6 +10091,19 @@ export const security_analysis_queue = pgTable(
         table.id
       )
       .where(sql`${table.queue_status} = 'queued'`),
+    index('idx_security_analysis_queue_due_owners_org')
+      .on(
+        table.owned_by_organization_id,
+        sql`coalesce(${table.next_retry_at}, '-infinity'::timestamptz)`
+      )
+      .where(
+        sql`${table.queue_status} = 'queued' AND ${table.owned_by_organization_id} IS NOT NULL`
+      )
+      .concurrently(),
+    index('idx_security_analysis_queue_due_owners_user')
+      .on(table.owned_by_user_id, sql`coalesce(${table.next_retry_at}, '-infinity'::timestamptz)`)
+      .where(sql`${table.queue_status} = 'queued' AND ${table.owned_by_user_id} IS NOT NULL`)
+      .concurrently(),
     index('idx_security_analysis_queue_in_flight_org')
       .on(table.owned_by_organization_id, table.queue_status, table.claimed_at, table.id)
       .where(sql`${table.queue_status} IN ('pending', 'running')`),
@@ -9790,6 +10473,18 @@ export const security_agent_commands = pgTable(
       table.finding_id,
       table.created_at.desc()
     ),
+    index('idx_security_agent_commands_org_active_created')
+      .on(table.owned_by_organization_id, table.created_at.desc().nullsFirst())
+      .concurrently()
+      .where(
+        sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.status} IN ('accepted', 'running')`
+      ),
+    index('idx_security_agent_commands_user_active_created')
+      .on(table.owned_by_user_id, table.created_at.desc().nullsFirst())
+      .concurrently()
+      .where(
+        sql`${table.owned_by_user_id} IS NOT NULL AND ${table.status} IN ('accepted', 'running')`
+      ),
     // Retry identity, one index per owner branch: an operation key is unique
     // per owner only, and the owner column of the other branch is NULL, which
     // a single composite unique index would treat as distinct and never
@@ -9918,6 +10613,10 @@ export const security_audit_log = pgTable(
     index('IDX_security_audit_log_user_occurred')
       .on(table.owned_by_user_id, table.occurred_at, table.id)
       .where(sql`${table.owned_by_user_id} IS NOT NULL AND ${table.occurred_at} IS NOT NULL`),
+    index('IDX_security_audit_log_finding_occurred')
+      .on(table.finding_id, sql`COALESCE(${table.occurred_at}, ${table.created_at})`)
+      .where(sql`${table.finding_id} IS NOT NULL`)
+      .concurrently(),
   ]
 );
 
@@ -10320,19 +11019,39 @@ export type CloudAgentEnvironmentVar = typeof cloud_agent_environment_vars.$infe
 // row owns the draft environment, the requests the agent made to the user, the
 // verification evidence, and the publish/revert state in a validated JSON payload.
 
-export const ENVIRONMENT_SETUP_RUN_STATUSES = [
-  'starting',
-  'running',
-  'needs_input',
-  'verifying',
-  'publish_conflict',
-  'failed',
-  'published',
-  'reverted',
-  'cancelled',
-] as const;
+const SETUP_RUN_STATUS_SET: ReadonlySet<EnvironmentSetupRunStatus> = new Set(
+  ENVIRONMENT_SETUP_RUN_STATUSES
+);
 
-export type EnvironmentSetupRunStatus = (typeof ENVIRONMENT_SETUP_RUN_STATUSES)[number];
+function setupRunStatusLiterals(statuses: readonly EnvironmentSetupRunStatus[]): string {
+  if (statuses.length === 0) {
+    throw new Error('Environment setup run status list must not be empty');
+  }
+  return statuses
+    .map(status => {
+      if (!SETUP_RUN_STATUS_SET.has(status)) {
+        throw new Error(`Unknown environment setup run status: ${String(status)}`);
+      }
+      return `'${status.replaceAll("'", "''")}'`;
+    })
+    .join(', ');
+}
+
+/** Emits a validated literal IN predicate so PostgreSQL can match partial indexes. */
+export function setupRunStatusInSql(
+  column: AnyPgColumn,
+  statuses: readonly EnvironmentSetupRunStatus[]
+): SQL {
+  return sql`${column} IN (${sql.raw(setupRunStatusLiterals(statuses))})`;
+}
+
+/** Emits a validated literal NOT IN predicate so PostgreSQL can match partial indexes. */
+export function setupRunStatusNotInSql(
+  column: AnyPgColumn,
+  statuses: readonly EnvironmentSetupRunStatus[]
+): SQL {
+  return sql`${column} NOT IN (${sql.raw(setupRunStatusLiterals(statuses))})`;
+}
 
 export const cloud_agent_environment_setup_runs = pgTable(
   'cloud_agent_environment_setup_runs',
@@ -10381,8 +11100,31 @@ export const cloud_agent_environment_setup_runs = pgTable(
     uniqueIndex('UQ_env_setup_runs_open_target')
       .on(table.target_environment_id)
       .where(
-        sql`${table.target_environment_id} IS NOT NULL AND ${table.status} NOT IN ('published', 'reverted', 'cancelled')`
+        sql`${table.target_environment_id} IS NOT NULL AND ${setupRunStatusNotInSql(table.status, TERMINAL_SETUP_RUN_STATUSES)}`
       ),
+    // Partial indexes backing the daily cleanupSetupRuns retention sweeps.
+    index('IDX_env_setup_runs_abandon_due')
+      .on(table.updated_at)
+      .where(setupRunStatusInSql(table.status, ABANDONABLE_SETUP_RUN_STATUSES))
+      .concurrently(),
+    index('IDX_env_setup_runs_open_without_draft')
+      .on(table.id)
+      .where(
+        sql`${setupRunStatusInSql(table.status, OPEN_SETUP_RUN_STATUSES)} AND ${table.draft_environment_id} IS NULL`
+      )
+      .concurrently(),
+    index('IDX_env_setup_runs_stale_draft_due')
+      .on(table.updated_at)
+      .where(
+        sql`${setupRunStatusInSql(table.status, STALE_DRAFT_SETUP_RUN_STATUSES)} AND ${table.draft_environment_id} IS NOT NULL`
+      )
+      .concurrently(),
+    index('IDX_env_setup_runs_previous_config_due')
+      .on(table.completed_at)
+      .where(
+        sql`${table.status} = 'published' AND ${table.data}->>'previous_configuration' IS NOT NULL`
+      )
+      .concurrently(),
     check(
       'env_setup_runs_owner_check',
       sql`(
@@ -10391,7 +11133,7 @@ export const cloud_agent_environment_setup_runs = pgTable(
     ),
     check(
       'env_setup_runs_status_check',
-      sql`${table.status} IN ('starting', 'running', 'needs_input', 'verifying', 'publish_conflict', 'failed', 'published', 'reverted', 'cancelled')`
+      setupRunStatusInSql(table.status, ENVIRONMENT_SETUP_RUN_STATUSES)
     ),
     check(
       'env_setup_runs_verification_check',
@@ -10433,6 +11175,19 @@ export const agent_environment_profile_repo_bindings = pgTable(
     uniqueIndex('UQ_agent_env_profile_repo_bindings_org')
       .on(table.repo_full_name, table.platform, table.owned_by_organization_id)
       .where(isNotNull(table.owned_by_organization_id)),
+    // Supports owner-scoped binding listings (`selectBindingsWithProfiles`)
+    // and owner+repo deletes. Existing unique indexes lead with repo, so these
+    // owner-leading indexes avoid cross-tenant scans. Built concurrently.
+    index('IDX_agent_env_profile_repo_bindings_user_repo')
+      .on(table.owned_by_user_id, table.repo_full_name)
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_agent_env_profile_repo_bindings_org_repo')
+      .on(table.owned_by_organization_id, table.repo_full_name)
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`)
+      .concurrently(),
+    // Supports the profile -> binding ON DELETE CASCADE scan.
+    index('IDX_agent_env_profile_repo_bindings_profile_id').on(table.profile_id).concurrently(),
     // Owner check constraint (exactly one must be set)
     check(
       'agent_env_profile_repo_bindings_owner_check',
@@ -10540,6 +11295,8 @@ export const cloud_agent_user_settings = pgTable(
     model_context_limits: jsonb().$type<CloudAgentModelContextLimits>().notNull().default({}),
     web_search_enabled: boolean().notNull().default(true),
     web_search_provider: text(),
+    auto_commit: boolean().notNull().default(true),
+    auto_branch: boolean().notNull().default(true),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
@@ -12186,6 +12943,21 @@ export const coding_plan_subscriptions = pgTable(
     index('IDX_coding_plan_sub_status').on(table.status),
     index('IDX_coding_plan_sub_renewal').on(table.credit_renewal_at),
     index('IDX_coding_plan_sub_inventory').on(table.key_inventory_id),
+    index('IDX_coding_plan_sub_user_id').on(table.user_id).concurrently(),
+    index('IDX_coding_plan_sub_installed_byok_key_id')
+      .on(table.installed_byok_key_id)
+      .where(sql`${table.installed_byok_key_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_coding_plan_sub_renewal_due')
+      .on(table.credit_renewal_at, table.id)
+      .where(
+        sql`${table.status} IN ('active', 'past_due') AND ${table.cancel_at_period_end} = false`
+      )
+      .concurrently(),
+    index('IDX_coding_plan_sub_cancel_due')
+      .on(table.current_period_end, table.id)
+      .where(sql`${table.status} = 'active' AND ${table.cancel_at_period_end} = true`)
+      .concurrently(),
     enumCheck('coding_plan_subscriptions_status_check', table.status, CodingPlanSubscriptionStatus),
     check(
       'coding_plan_subscriptions_live_access_check',
@@ -12507,8 +13279,8 @@ export type UserNotificationHistory = typeof user_notification_history.$inferSel
 export type NewUserNotificationHistory = typeof user_notification_history.$inferInsert;
 
 // ─── Spend Alerts ─────────────────────────────────────────────────────
-// Owner-scoped spend alert configuration, the hourly counter the sweep rolls
-// up, and the durable delivery outbox. `scope_key` is `user:<kilocode_users.id>`
+// Owner-scoped spend alert configuration, rule state, and the durable delivery
+// outbox. `scope_key` is `user:<kilocode_users.id>`
 // or `org:<organizations.id>`; a settings row sets exactly one of the two
 // scope foreign keys. Push delivery reuses the existing mobile push
 // infrastructure, and `user_notification_preferences.spend_alerts_enabled` is
@@ -12554,7 +13326,7 @@ export const spend_alert_rules = pgTable(
     settings_id: uuid()
       .notNull()
       .references(() => spend_alert_settings.id, { onDelete: 'cascade' }),
-    kind: text().$type<'threshold' | 'anomaly'>().notNull(),
+    kind: text().$type<SpendAlertRuleKind>().notNull(),
     enabled: boolean().default(true).notNull(),
     threshold_microdollars: bigint({ mode: 'number' }),
     window_hours: integer(),
@@ -12592,27 +13364,6 @@ export const spend_alert_rule_state = pgTable('spend_alert_rule_state', {
 export type SpendAlertRuleState = typeof spend_alert_rule_state.$inferSelect;
 export type NewSpendAlertRuleState = typeof spend_alert_rule_state.$inferInsert;
 
-// Per-hour rollup of an owner's spend, maintained by the sweep. The unique
-// (scope_key, hour_start) index is the conflict target the sweep upserts on.
-export const spend_alert_hourly = pgTable(
-  'spend_alert_hourly',
-  {
-    scope_key: text().notNull(),
-    hour_start: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
-    cost_microdollars: bigint({ mode: 'number' }).default(0).notNull(),
-    updated_at: timestamp({ withTimezone: true, mode: 'string' })
-      .defaultNow()
-      .notNull()
-      .$onUpdateFn(() => sql`now()`),
-  },
-  table => [
-    uniqueIndex('uq_spend_alert_hourly_scope_hour').on(table.scope_key, table.hour_start),
-    index('IDX_spend_alert_hourly_hour_start').on(table.hour_start),
-  ]
-);
-
-export type SpendAlertHourly = typeof spend_alert_hourly.$inferSelect;
-
 // Durable outbox for alerts handed to the existing email and push senders.
 // `dedupe_key` makes a replayed sweep a no-op, and the pending index is the
 // claim order for the delivery worker.
@@ -12626,7 +13377,7 @@ export const spend_alert_deliveries = pgTable(
     dedupe_key: text().notNull(),
     scope_key: text().notNull(),
     rule_id: uuid().references(() => spend_alert_rules.id, { onDelete: 'set null' }),
-    kind: text(),
+    kind: text().$type<SpendAlertRuleKind>(),
     channel: text().$type<'email' | 'push'>(),
     fired_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     recipients: jsonb(),
@@ -12683,6 +13434,9 @@ export const exa_monthly_usage = pgTable(
     uniqueIndex('idx_exa_monthly_usage_org')
       .on(table.kilo_user_id, table.organization_id, table.month)
       .where(isNotNull(table.organization_id)),
+    // Monthly allowance lookups aggregate across personal and org rows, so the
+    // query does not constrain organization_id and cannot use the partial indexes.
+    index('idx_exa_monthly_usage_user_month').on(table.kilo_user_id, table.month).concurrently(),
   ]
 );
 
@@ -13028,6 +13782,9 @@ export const container_usage_interval = pgTable(
   },
   table => [
     index('IDX_container_usage_interval_sweep').on(table.status, table.last_seen_at),
+    index('IDX_container_usage_interval_instance_started')
+      .on(table.instance_id, table.started_at.desc().nullsFirst())
+      .concurrently(),
     index('IDX_container_usage_interval_session')
       .on(table.session_id)
       .concurrently()
@@ -13041,6 +13798,10 @@ export const container_usage_interval = pgTable(
       .on(table.subject_type, table.subject_id)
       .concurrently()
       .where(sql`${table.status} = 'open'`),
+    index('IDX_container_usage_interval_open_actor_last_seen')
+      .on(table.actor_type, table.actor_id, table.last_seen_at)
+      .where(sql`${table.status} = 'open'`)
+      .concurrently(),
     uniqueIndex('UQ_container_usage_interval_single_open')
       .on(table.service, table.instance_id)
       .where(sql`${table.status} = 'open'`),
@@ -13187,6 +13948,24 @@ export const native_attested_keys = pgTable(
 export type NativeAttestedKey = typeof native_attested_keys.$inferSelect;
 
 /**
+ * Durable per-Pacific-day budget for web Play Integrity decodes. One row per
+ * budget day (`America/Los_Angeles`), incremented atomically before Google
+ * decodes a token and never refunded, so every isolate shares one count
+ * against Google's daily decode quota.
+ */
+export const play_integrity_decode_budget = pgTable(
+  'play_integrity_decode_budget',
+  {
+    budget_day: date('budget_day', { mode: 'string' }).primaryKey().notNull(),
+    decodes: integer('decodes').notNull(),
+  },
+  table => [check('play_integrity_decode_budget_decodes_positive', sql`${table.decodes} >= 1`)]
+);
+
+export type PlayIntegrityDecodeBudget = typeof play_integrity_decode_budget.$inferSelect;
+export type NewPlayIntegrityDecodeBudget = typeof play_integrity_decode_budget.$inferInsert;
+
+/**
  * The devices and networks a user has signed in from, so a sign-in from an
  * unseen device on an unseen network can be noticed. Holds only HMAC-SHA-256
  * hex digests of the keys, under a key the database does not hold, never a
@@ -13283,6 +14062,21 @@ export const operation_ledgers = pgTable(
     index('IDX_operation_ledgers_provider_ref')
       .on(table.provider_ref)
       .where(sql`${table.provider_ref} IS NOT NULL`),
+    // Partial: code-review settlement and the stale-review reaper look up
+    // rows by operation key without a kilo_user_id predicate; this index keeps
+    // those lookups scoped to the code_review domain.
+    index('IDX_operation_ledgers_code_review_operation_key')
+      .on(table.operation_key)
+      .concurrently()
+      .where(sql`${table.domain} = 'code_review'`),
+    // Partial covering: hosted-delete replay scans due session deletes in
+    // lease_expires_at order, projecting only kilo_user_id and operation_key.
+    index('IDX_operation_ledgers_hosted_delete_due')
+      .on(table.lease_expires_at, table.kilo_user_id, table.operation_key)
+      .concurrently()
+      .where(
+        sql`${table.domain} = 'session' AND ${table.intent} = 'delete_hosted_session' AND ${table.status} IN ('admitted', 'reconcile_pending')`
+      ),
   ]
 );
 
@@ -13325,11 +14119,118 @@ export const analytics_event_outbox = pgTable(
       table.status,
       table.next_attempt_at
     ),
+    // Terminal purge reads delivered and failed rows past retention in
+    // timestamp order without touching active rows.
+    index('IDX_analytics_event_outbox_delivered_purge')
+      .on(table.delivered_at)
+      .where(sql`${table.status} = 'delivered'`)
+      .concurrently(),
+    index('IDX_analytics_event_outbox_failed_purge')
+      .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
   ]
 );
 
 export type AnalyticsEventOutboxRow = typeof analytics_event_outbox.$inferSelect;
 export type NewAnalyticsEventOutboxRow = typeof analytics_event_outbox.$inferInsert;
+
+/**
+ * Durable outbox for device-session realtime socket closes (T4-4). A row is
+ * enqueued whenever a device session is revoked (single-session, user-wide
+ * block, or recovery revoke) before or alongside the best-effort immediate
+ * close; the cron drainer then retries unconfirmed closes until `delivered`
+ * or `failed` after the attempt cap. `device_session_id` is null for
+ * user-wide closes. The partial unique index dedupes active retries per
+ * `(receiver, kilo_user_id, coalesce(device_session_id, zero uuid))`, so a
+ * repeated revocation never stacks duplicate pending rows, while a fresh
+ * enqueue after a terminal row is allowed. `last_error` stores only a fixed
+ * reason enum from `device-session-realtime-outbox.ts`, never an upstream
+ * response body.
+ */
+export const device_session_realtime_closes = pgTable(
+  'device_session_realtime_closes',
+  {
+    id: uuid()
+      .default(sql`pg_catalog.gen_random_uuid()`)
+      .primaryKey()
+      .notNull(),
+    kilo_user_id: text().notNull(),
+    device_session_id: uuid(),
+    receiver: text().notNull(),
+    status: text().notNull().default('pending'),
+    attempts: integer().notNull().default(0),
+    next_attempt_at: timestamp({ withTimezone: true, mode: 'string' }),
+    claimed_at: timestamp({ withTimezone: true, mode: 'string' }),
+    last_error: text(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    delivered_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    uniqueIndex('UQ_device_session_realtime_closes_active_close')
+      .on(
+        table.receiver,
+        table.kilo_user_id,
+        sql`coalesce(${table.device_session_id}, '00000000-0000-0000-0000-000000000000'::uuid)`
+      )
+      .where(sql`${table.status} IN ('pending', 'sending')`),
+    index('IDX_device_session_realtime_closes_status_next_attempt_at').on(
+      table.status,
+      table.next_attempt_at
+    ),
+    // Claiming due pending rows orders by the coalesced due time before
+    // creation order, without reading terminal or in-flight rows.
+    index('IDX_device_session_realtime_closes_pending_due')
+      .on(
+        sql`coalesce(${table.next_attempt_at}, '-infinity'::timestamptz)`,
+        table.created_at,
+        table.id
+      )
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
+    // Stale-claim reclaim scans active sending rows by claim time.
+    index('IDX_device_session_realtime_closes_sending_claimed_at')
+      .on(table.claimed_at)
+      .where(sql`${table.status} = 'sending'`)
+      .concurrently(),
+    // Terminal purge reads delivered and failed rows past retention in
+    // timestamp order without touching active rows.
+    index('IDX_device_session_realtime_closes_delivered_purge')
+      .on(table.delivered_at)
+      .where(sql`${table.status} = 'delivered'`)
+      .concurrently(),
+    index('IDX_device_session_realtime_closes_failed_purge')
+      .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
+    // Account erasure deletes rows by user while holding the global erasure
+    // advisory lock, so it must not scan the table.
+    index('IDX_device_session_realtime_closes_kilo_user_id').on(table.kilo_user_id).concurrently(),
+    // Latest-status lookup filters by session and takes the newest row per
+    // (device_session_id, receiver); user-wide rows have no session and are
+    // excluded from this index.
+    index('IDX_device_session_realtime_closes_device_session_latest')
+      .on(
+        table.device_session_id,
+        table.receiver,
+        table.created_at.desc().nullsFirst(),
+        table.id.desc().nullsFirst()
+      )
+      .where(sql`${table.device_session_id} IS NOT NULL`)
+      .concurrently(),
+    check(
+      'device_session_realtime_closes_receiver_check',
+      sql`${table.receiver} IN ('session-ingest', 'event-service')`
+    ),
+    check(
+      'device_session_realtime_closes_status_check',
+      sql`${table.status} IN ('pending', 'sending', 'delivered', 'failed')`
+    ),
+  ]
+);
+
+export type DeviceSessionRealtimeCloseRow = typeof device_session_realtime_closes.$inferSelect;
+export type NewDeviceSessionRealtimeCloseRow = typeof device_session_realtime_closes.$inferInsert;
 
 /**
  * Durable outbox for live side effects that must be written atomically with
@@ -13441,6 +14342,16 @@ export const bouncer_credit_event_outbox = pgTable(
       table.next_attempt_at
     ),
     index('IDX_bouncer_credit_event_outbox_user_id').on(table.user_id),
+    // Terminal purge reads delivered and failed rows past retention in
+    // timestamp order without touching active rows.
+    index('IDX_bouncer_credit_event_outbox_delivered_purge')
+      .on(table.delivered_at)
+      .where(sql`${table.status} = 'delivered'`)
+      .concurrently(),
+    index('IDX_bouncer_credit_event_outbox_failed_purge')
+      .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
   ]
 );
 
@@ -13490,6 +14401,24 @@ export const bouncer_usage_event_outbox = pgTable(
       table.next_attempt_at
     ),
     index('IDX_bouncer_usage_event_outbox_user_id').on(table.user_id),
+    index('IDX_bouncer_usage_event_outbox_delivered_purge')
+      .on(table.delivered_at)
+      .where(sql`${table.status} = 'delivered'`)
+      .concurrently(),
+    index('IDX_bouncer_usage_event_outbox_failed_purge')
+      .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
+    // Claiming due pending rows orders by the coalesced due time before
+    // creation order, without reading terminal or in-flight rows.
+    index('IDX_bouncer_usage_event_outbox_pending_due')
+      .on(
+        sql`coalesce(${table.next_attempt_at}, '-infinity'::timestamptz)`,
+        table.created_at,
+        table.id
+      )
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
   ]
 );
 

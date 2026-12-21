@@ -16,8 +16,14 @@ import { authorizeCloudAgentUpload } from './cloud-agent-upload';
 import { uploadBlob } from './blob-upload';
 import { getSessionSyncDOStub, type SessionSyncDO } from './dos/SessionSyncDO';
 import type { Env } from './env';
-import { internal, internalReceiver } from './internal';
-import { isOverloaded, overloaded } from './overload';
+import { internal } from './internal';
+import { internalReceiver } from './internal-receiver';
+import {
+  failureCause,
+  isOverloaded,
+  isRetryableDurableObjectFailure,
+  overloaded,
+} from './overload';
 import {
   ERROR_STATUS,
   LIMITS,
@@ -73,6 +79,11 @@ function invalid(error: z.ZodError): SyncError {
   return { code: 'invalid_request', message: z.prettifyError(error).slice(0, 2000) };
 }
 
+/** Fixed log label: an overload cause, or the transient reset/transport class. */
+function durableObjectFailureOutcome(error: unknown): string {
+  return isOverloaded(error) ? failureCause(error) : 'transient_failure';
+}
+
 /** Calls the session object of the authenticated tenant once; the runtime owns retrying. */
 async function call<T>(
   c: C,
@@ -87,14 +98,30 @@ async function call<T>(
       stub = getSessionSyncDOStub(c.env, { tenant, sessionID });
     } catch (error) {
       diagnostic(c.env, { operation: name, stage: 'rpc_lookup', tenant: tenant.type, error });
-      if (isOverloaded(error)) return overloaded();
+      if (isRetryableDurableObjectFailure(error)) {
+        console.warn({
+          event: 'session_sync_do_unavailable',
+          operation: name,
+          stage: 'rpc_lookup',
+          outcome: durableObjectFailureOutcome(error),
+        });
+        return overloaded();
+      }
       throw error;
     }
     let result: Result<T>;
     try {
       result = await phase(c.env, name, 'rpc', () => operation(stub), tenant.type);
     } catch (error) {
-      if (isOverloaded(error)) return overloaded();
+      if (isRetryableDurableObjectFailure(error)) {
+        console.warn({
+          event: 'session_sync_do_unavailable',
+          operation: name,
+          stage: 'rpc',
+          outcome: durableObjectFailureOutcome(error),
+        });
+        return overloaded();
+      }
       throw error;
     }
     if (!result.ok) {
@@ -458,11 +485,13 @@ app.use('/v1/sessions/*', sessionRead);
 app.notFound(() => failure({ code: 'not_found', message: 'Route not found' }));
 
 app.onError((error, c) => {
-  if (isOverloaded(error)) {
-    return failure({
-      code: 'service_overloaded',
-      message: 'The service is temporarily overloaded',
+  if (isRetryableDurableObjectFailure(error)) {
+    console.warn({
+      event: 'session_sync_do_unavailable',
+      path: requestRoute(c.req.raw),
+      outcome: durableObjectFailureOutcome(error),
     });
+    return failure(overloaded().error);
   }
   if (error instanceof LiveTicketError) {
     return json({ error: { code: error.code, message: error.message } }, error.status);

@@ -1,4 +1,5 @@
 import { enrollBotGrant } from '@/lib/bot-grants';
+import { isSameOriginBotConsentPost } from '@/lib/bot/same-origin-consent';
 import {
   DISCORD_BOT_CONSENT_PATH,
   readDiscordBotConsent,
@@ -41,8 +42,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (request.headers.get('origin') !== new URL(APP_URL).origin)
-    return new Response(null, { status: 403, headers });
+  if (!isSameOriginBotConsentPost(request)) return new Response(null, { status: 403, headers });
+
   const form = await request.formData().catch(() => null);
   const value = form?.get('state');
   const token = typeof value === 'string' ? value : null;

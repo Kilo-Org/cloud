@@ -24,15 +24,19 @@ export { DenialDO, SignerDO, TokenKeySetDO, TokenSignerDO } from '../../../src/i
 const E2E_PINS: CloudflareDeployPins = {
   forbiddenGroupIds: ['e2e0000000000000000000000000f001'],
   allowedGroups: [
-    { id: 'e2e0000000000000000000000000a001', scope: 'account' },
-    { id: 'e2e0000000000000000000000000a002', scope: 'account' },
-    { id: 'e2e0000000000000000000000000a003', scope: 'zone' },
+    { id: 'e2e0000000000000000000000000a001', name: 'D1 Write', scope: 'account' },
+    { id: 'e2e0000000000000000000000000a002', name: 'Containers Write', scope: 'account' },
+    { id: 'e2e0000000000000000000000000a003', name: 'Workers Routes Write', scope: 'zone' },
   ],
   allowedZones: { development: ['e2e0000000000000000000000000c001'], production: [] },
+  namedZones: { 'kilo-sts.dev': 'e2e0000000000000000000000000c002' },
   scriptsWriteGroupId: 'e2e0000000000000000000000000a008',
   perWorkerScriptsGroup: {
     id: 'e2e0000000000000000000000000a009',
     name: 'Individual Workers Editor',
+  },
+  reservedScriptTags: {
+    e2e0000000000000000000000000b001: { script: 'sts', ownerWorkload: 'ci-deploy-sts' },
   },
 };
 

@@ -228,8 +228,8 @@
   },
   "login": {
     "welcome": "Сардэчна запрашаем",
+    "subtitle": "Увайдзіце, каб працягнуць у Kilo.",
     "logo": "Лагатып Kilo",
-    "openSignInPageInBrowser": "Адкрыць старонку ўваходу ў браўзеры",
     "organizationUsesSso": "Ваша арганізацыя выкарыстоўвае адзіны ўваход.",
     "continueWithSso": "Працягнуць праз SSO",
     "useDifferentEmail": "Выкарыстаць іншы адрас пошты",
@@ -243,16 +243,11 @@
     "codeArrivalHint": "Калі гэты адрас адпавядае ўмовам, код прыйдзе на працягу хвіліны.",
     "verifyCode": "Праверыць код",
     "resendCode": "Даслаць код яшчэ раз",
-    "termsPrefix": "Працягваючы, вы згаджаецеся з нашымі ",
-    "termsInSentence": "Умовамі абслугоўвання",
-    "terms": "Умовамі",
-    "termsConnector": " і ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Іншыя спосабы ўваходу",
     "passkeyCancelled": "Уваход з ключом доступу скасаваны. Паспрабуйце яшчэ раз.",
     "passkeyNotFound": "Для гэтай прылады не захаваны ніводны ключ доступу. Увайдзіце праз Apple, Google або сваю электронную пошту.",
     "passkeyUnsupported": "Ключы доступу недаступныя на гэтай прыладзе. Увайдзіце праз Apple, Google або сваю электронную пошту.",
-    "passkeyFailed": "Не ўдалося ўвайсці з ключом доступу. Паспрабуйце яшчэ раз.",
+    "passkeyFailed": "Не ўдалося ўвайсці з дапамогай гэтага ключа доступу. Увайдзіце праз Apple, Google або сваю электронную пошту.",
     "couldNotCompleteSignIn": "Не атрымалася завяршыць уваход. Паспрабуйце яшчэ раз.",
     "sessionEnded": "Ваш сеанс скончыўся. Увайдзіце яшчэ раз.",
     "signInCodeExpired": "Тэрмін дзеяння кода ўваходу скончыўся. Паспрабуйце яшчэ раз.",
@@ -260,7 +255,8 @@
     "codeSent": "Код дасланы",
     "pleaseEnterEmail": "Увядзіце свой адрас электроннай пошты.",
     "signInCodeField": "Код уваходу",
-    "or": "або"
+    "or": "або",
+    "termsLeadIn": "Працягваючы, вы згаджаецеся з:"
   },
   "pendingLink": {
     "description": "Уліковы запіс з {{email}} ужо існуе. Увайдзіце адным з яго спосабаў, каб дадаць {{provider}}.",
@@ -379,13 +375,6 @@
     },
     "signInMethods": {
       "title": "Спосабы ўваходу",
-      "unlink": "Адвязаць",
-      "unlinkProvider": "Адвязаць {{provider}}",
-      "unlinkTitle": "Адвязаць {{provider}}?",
-      "unlinkMessage": "Вы больш не зможаце ўваходзіць праз {{provider}}. Іншыя спосабы застануцца без змен.",
-      "unlinked": "Уліковы запіс {{provider}} адвязаны",
-      "lastMethod": "Вы не можаце адвязаць ваш адзіны спосаб уваходу. Спачатку прывяжыце іншы спосаб.",
-      "notLinked": "{{provider}} больш не прывязаны да вашага ўліковага запісу.",
       "linkAnother": "Прывязаць іншага пастаўшчыка",
       "linkAnotherSubtitle": "Адкрывае старонку звязаных уліковых запісаў на kilo.ai",
       "emptyTitle": "Няма спосабаў уваходу",
@@ -433,7 +422,6 @@
       "testIncomplete": "Пастаўшчык спыніў праверку, перш чым яна завяршылася. Паспрабуйце яшчэ раз.",
       "testUnsupportedProvider": "Гэты пастаўшчык больш не падтрымліваецца. Выдаліце ключ.",
       "testUnreadableKey": "Не ўдалося прачытаць захаваны ключ. Паспрабуйце пазней.",
-      "testDeprecatedProvider": "Гэты пастаўшчык састарэлы, таму яго ключ нельга праверыць.",
       "keyManagedByCodingPlan": "Ключом гэтага пастаўшчыка кіруе тарыф для праграмавання, а сам ключ даступны толькі для чытання. Каб дадаць уласны ключ, адмяніце тарыф для праграмавання.",
       "providerUnavailable": "Гэты пастаўшчык яшчэ недаступны, таму дадаць для яго ключ немагчыма.",
       "testFailed": "Праверка ключа не ўдалася. Паспрабуйце яшчэ раз.",
@@ -450,7 +438,6 @@
       "privateKeyBlockRequired": "Устаўце ўвесь блок ключа, ад радка BEGIN да радка END.",
       "privateKeyEncrypted": "Гэты блок ключа абаронены парольнай фразай. Устаўце ключ сэрвіснага ўліковага запісу без парольнай фразы.",
       "names": {
-        "codestral": "Толькі састарэлы Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Увайсці праз ChatGPT)",
         "xiaomi": "Xiaomi (аплата па меры выкарыстання)",
@@ -604,7 +591,7 @@
   "prReview": {
     "pullRequestUnavailable": "Запыт на зліццё недаступны",
     "pullRequestUnavailableDescription": "Немагчыма адкрыць гэты PR. Магчыма, яго выдалілі, рэпазіторый прыватны або ў ім не ўсталявана праграма Kilo для GitHub.",
-    "pullRequestDiscussionUnavailableMessage": "Магчыма, не ўдалося ўсталяваць злучэнне, а запыт на зліццё быў выдалены.",
+    "pullRequestDiscussionUnavailableMessage": "Магчыма, не ўдалося ўсталяваць злучэнне або запыт на зліццё быў выдалены.",
     "accessDeniedDescription": "У цябе няма дазволу праглядаць гэты запыт на зліццё.",
     "noFilesChanged": "Няма змен у файлах",
     "noFilesChangedDescription": "У гэтым запыце на зліццё няма змен у файлах.",
@@ -797,7 +784,7 @@
         "approvalsRequired_other": "Патрабуецца {{displayCount}} зацвярджэнняў",
         "pipelineMustSucceed": "Перад зліццём канвеер павінен завяршыцца паспяхова.",
         "approvalsRequired_many": "Патрабуецца {{displayCount}} зацвярджэнняў",
-        "approvalsRequired_few": "Патрабуецца {{displayCount}} зацвярджэння"
+        "approvalsRequired_few": "Патрабуецца {{displayCount}} зацвярджэнні"
       },
       "providerBlocked": {
         "failingPipeline": "Канвеер завяршаецца памылкай на апошнім каміце.",
@@ -830,11 +817,11 @@
       "couldNotLoadMore": "Не атрымалася загрузіць астатнія каментары.",
       "retryLoadingMore": "Паўтарыць загрузку астатніх каментароў",
       "loadMoreComments": "Загрузіць яшчэ каментары",
-      "conversationTruncated": "Паказаны толькі першыя {{displayCount}} каментары.",
-      "conversationTruncated_one": "Паказаны толькі першыя {{displayCount}} каментары.",
+      "conversationTruncated": "Паказаны толькі першыя {{displayCount}} каментароў.",
+      "conversationTruncated_one": "Паказаны толькі першы {{displayCount}} каментар.",
       "conversationTruncated_few": "Паказаны толькі першыя {{displayCount}} каментары.",
-      "conversationTruncated_many": "Паказаны толькі першыя {{displayCount}} каментары.",
-      "conversationTruncated_other": "Паказаны толькі першыя {{displayCount}} каментары.",
+      "conversationTruncated_many": "Паказаны толькі першыя {{displayCount}} каментароў.",
+      "conversationTruncated_other": "Паказаны толькі першыя {{displayCount}} каментароў.",
       "addReaction": "Дадаць рэакцыю",
       "reactionPill": "рэакцыя {{emoji}}, {{displayCount}} {{countLabel}}",
       "reaction_one": "рэакцыя",
@@ -1206,11 +1193,11 @@
       "shareMergeRequest": "Падзяліцца merge-запытам",
       "viewOnProvider": "Адкрыць у {{provider}}",
       "mergeRequestUnavailable": "Merge-запыт недаступны",
-      "unavailableDescription": "Магчыма, не ўдалося ўсталяваць злучэнне, а элемент быў выдалены або недаступны.",
+      "unavailableDescription": "Магчыма, не ўдалося ўсталяваць злучэнне або элемент быў выдалены ці недаступны.",
       "accessDeniedMergeRequest": "У вас няма правоў на прагляд гэтага merge-запыту.",
       "couldNotLoadMergeRequest": "Не ўдалося загрузіць merge-запыт",
       "discussionAccessDenied": "У вас няма правоў на прагляд абмеркавання гэтага merge-запыту.",
-      "discussionUnavailableMessage": "Магчыма, не ўдалося ўсталяваць злучэнне, а Merge-запыт быў выдалены.",
+      "discussionUnavailableMessage": "Магчыма, не ўдалося ўсталяваць злучэнне або merge-запыт быў выдалены.",
       "noDiscussionDescription": "У гэтым merge-запыце няма галін агляду ці каментароў размовы.",
       "noFilesChangedDescription": "У гэтым merge-запыце няма змен файлаў."
     }
@@ -1390,7 +1377,7 @@
       "noFindings": "Праблем не выяўлена.",
       "findingsUnavailable": "Вынікі недаступныя.",
       "findingsInProgress": "Гэтая праверка яшчэ працягваецца. Вынікі з’явяцца тут пасля яе завяршэння.",
-      "findingsEndedWithoutResults": "Гэтая праверка завяршылася, не давесучы ніякіх вынікаў.",
+      "findingsEndedWithoutResults": "Гэтая праверка завяршылася, так і не выявіўшы ніякіх праблем.",
       "serviceUnavailable": "Не атрымалася злучыцца з сэрвісам праверкі кода. Паўтарыце праверку, калі сэрвіс будзе даступны.",
       "reviewFailed": "Праверка завяршылася няўдала.",
       "showMore": "Паказаць больш",
@@ -1478,7 +1465,7 @@
       }
     },
     "manualReview": {
-      "invalidMergeRequestUrl": "Увайдзіце карэктны URL merge-запыту.",
+      "invalidMergeRequestUrl": "Увядзіце карэктны URL merge-запыту.",
       "mergeRequestUrl": "URL merge-запыту",
       "instructionsAtLimit": "Інструкцыі абмежаваны {{max}} сімваламі",
       "title": "Ручная праверка",
@@ -2130,18 +2117,18 @@
       "syncNoRepositories": "У межах сінхранізацыі няма ніводнага рэпазітарыя. Выберыце рэпазітарыі, якія адсочвае «Агент бяспекі», потым сінхранізуйце зноў.",
       "syncNoRepositoriesNoManage": "У межах сінхранізацыі няма ніводнага рэпазітарыя. Уладальнік, адміністратар або кіраўнік плацяжоў арганізацыі павінен падключыць рэпазітарыі, перш чым можна будзе сінхранізаваць.",
       "syncIntegrationInactive": "Злучэнне GitHub для «Агента бяспекі» не актыўнае. Падключыце Kilo GitHub App зноў, потым сінхранізуйце яшчэ раз.",
-      "syncMissingPermission": "Kilo GitHub App не можа чытаць vulnerability alerts. Дайце гэты дазвол у GitHub і паўтарыце сінхранізацыю.",
+      "syncMissingPermission": "Праграма Kilo для GitHub не можа чытаць апавяшчэнні пра ўразлівасці. Дайце гэты дазвол у GitHub і паўтарыце сінхранізацыю.",
       "configConflict": "Налады Агента бяспекі зменены ў іншым месцы. Праверце апошнія налады і захавайце зноў."
     },
     "analysisState": {
       "queued": "Аналіз у чарзе",
       "queuedDescription": "Аналіз чакае, пакуль вызваліцца месца для запуску.",
       "analyzing": "Аналіз",
-      "analyzingDescription": "Правяраецца, ці можа код праграмы выклікаць уразлівую функцыю.",
+      "analyzingDescription": "Правяраецца, ці дасягальная ўразлівая функцыя з кода праграмы.",
       "failed": "Памылка аналізу",
       "failedDescription": "Агент бяспекі не змог завяршыць аналіз.",
       "extractionFailedDescription": "Тэхнічную справаздачу не атрымалася пераўтварыць у структураваны вынік.",
-      "exploitableDescription": "Код праграмы можа выклікаць уразлівую функцыю.",
+      "exploitableDescription": "Уразлівая функцыя дасягальная з кода праграмы.",
       "notExploitable": "Недасягальны шлях",
       "notExploitableDescription": "У гэтым рэпазіторыі не знойдзены шлях выканання да ўразлівай функцыі.",
       "unknown": "Патрабуе праверкі",
@@ -2397,8 +2384,8 @@
     },
     "tasks": {
       "progress": "{{completed}}/{{total}}",
-      "progressAccessibility": "Мэты, {{completed}} з {{total}} выканана",
-      "rowAccessibility": "Мэты, {{completed}} з {{total}} выканана. Бягучая мэта: {{task}}"
+      "progressAccessibility": "Задачы, {{completed}} з {{total}} выканана",
+      "rowAccessibility": "Задачы, {{completed}} з {{total}} выканана. Бягучая задача: {{task}}"
     },
     "newSession": {
       "recentlyUsed": "Нядаўна выкарыстаныя",
@@ -2613,7 +2600,7 @@
       "toolRecall": "чытанне памяці",
       "toolRepoClone": "кланаванне рэпазіто́рыя",
       "toolRepoOverview": "агляд рэпазіто́рыя",
-      "toolSemanticSearch": "смантычны пошук",
+      "toolSemanticSearch": "семантычны пошук",
       "toolSendFile": "Дасланы файл",
       "toolSendFileAction": "Дасыланне файла",
       "readTodos": "Прачытаць план",
@@ -2862,10 +2849,10 @@
     "permissionCard": {
       "title": "Патрабуецца дазвол",
       "allowQuestion": "Дазволіць {{permission}}?",
-      "subjectExternalDirectory": "каталог па-за праектам",
-      "subjectDoomLoop": "паўтор той самай каманды",
+      "subjectExternalDirectory": "доступ да знешняга каталога",
+      "subjectDoomLoop": "паўторныя выклікі інструментаў",
       "subjectAgentManager": "кіраванне падагентамі",
-      "subjectSandboxEscalation": "запуск каманды па-за песочніцай",
+      "subjectSandboxEscalation": "доступ да хоста",
       "appliesTo": "Дзейнічае для:",
       "denyPermission": "Адмовіць у дазволе",
       "deny": "Адмовіць",
@@ -3082,7 +3069,7 @@
       "exitSession": "Выйсці з сеанса",
       "clearSession": "Скончыць гэты сеанс і пачаць новы",
       "compactDescription": "сціснуць кантэкст бягучага сеансу",
-      "goalDescription": "Працягвайце працу над мэтай сеансу. /goal <objective> або pause, resume, clear",
+      "goalDescription": "Працягвайце працу над мэтай сеансу. /goal <objective> або pause, resume, clear. Мэта можа чакаць запланаванага абуджэння, задачы cron або фонавага працэсу: чаканне прыпыняе мэту, пакуль яно не спрацуе, і тады мэта аднаўляецца сама; /goal pause і /goal clear скасоўваюць яе ўсталяваныя таймеры. Калі мэта — чакаць разгортвання, зборкі або задання CI, заплануйце гэтае чаканне адразу; не даследуйце спачатку рэпазіторый.",
       "initDescription": "кіраваная налада AGENTS.md",
       "resumeClaudeDescription": "імпартаваць транскрыпт сеансу Claude Code",
       "resumeCodexDescription": "імпартаваць транскрыпт сеансу OpenAI Codex",
@@ -3161,7 +3148,7 @@
       "reviewHint": "Будзе адпраўлена агенту адным паведамленнем.",
       "sendReview": "Адправіць агляд",
       "reviewSent": "Агляд адпраўлены агенту.",
-      "discardReviewTitle": "Адхіліць гэты агляд?",
+      "discardReviewTitle": "Адкінуць гэты агляд?",
       "discardReviewMessage": "Вашы каментарыі будуць страчаны.",
       "readOnlyReason": "У гэтага сеанса няма Cloud Agent, таму каментарыі агляду адключаны.",
       "noAgentModelReason": "У гэтага сеанса няма агента і мадэлі, каб атрымаць агляд."
@@ -3184,7 +3171,7 @@
       "loadWithHost": "Загрузіць выяву з {{host}}",
       "httpsOnly": "Толькі выявы праз HTTPS",
       "trustTitle": "Загрузіць выяву з {{host}}?",
-      "trustMessage": "Калі даверыцца {{host}}, яго выявы будуць загружацца без штогадовага пытання. Пазней вы можаце адклікаць давер у раздзеле Давераныя сайты.",
+      "trustMessage": "Калі даверыцца {{host}}, яго выявы будуць загружацца без пытання кожны раз. Пазней вы можаце адклікаць давер у раздзеле Давераныя сайты.",
       "loadOnce": "Загрузіць адзін раз"
     },
     "markdownLink": {
@@ -3463,11 +3450,9 @@
     "aiProvidersTitle": "Пастаўшчыкі мадэляў AI",
     "gatewayTitle": "Kilo Gateway (наш сервер)",
     "crashReportingTitle": "Справаздачы аб збоях",
-    "crashReportingNote": "Справаздачы аб збоях не змяшчаюць здымкаў экрана, калі дадатковая перадача даных выключаная (гл. ніжэй). Мы ніколі не запісваем іерархію элементаў вашага экрана.",
+    "crashReportingNote": "Справаздачы аб збоях ніколі не змяшчаюць здымкаў экрана або іерархіі элементаў вашага экрана.",
     "productAnalyticsTitle": "Аналітыка выкарыстання праграмы",
     "productAnalyticsNote": "Змесціва запытаў і размоў не перадаецца ў аналітыку выкарыстання праграмы.",
-    "errorScreenshotsTitle": "Здымкі экрана пры памылках і запісы сеансаў",
-    "errorScreenshotsNote": "Перад адпраўкай тэкст і выявы хаваюцца на вашай прыладзе.",
     "installAttributionTitle": "Вызначэнне крыніцы ўсталявання",
     "voiceTranscriptionTitle": "Распазнаванне маўлення",
     "retentionPrefix": "Падрабязнасці пра тэрміны захоўвання, вашы правы і кантактныя звесткі прыведзены ў",
@@ -3505,12 +3490,6 @@
     "productAnalyticsWhat": "Падзеі ў праграме (запускі, прагляды экранаў, выкарыстанне функцый), тып прылады, версія праграмы.",
     "productAnalyticsWhy": "Каб ацэньваць прадукцыйнасць праграмы і разумець, як выкарыстоўваюцца яе функцыі.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Здымкі экрана пры памылках і запісы невялікай выбаркі сеансаў, у якіх тэкст і выявы схаваныя.",
-    "errorScreenshotsWhy": "Каб убачыць, што праграма паказвала падчас збою.",
-    "performanceProfilingTitle": "Прафіляванне прадукцыйнасці",
-    "performanceProfilingWhat": "Прафілі CPU з невялікай выбаркі сеансаў, у тым ліку імёны функцый і стэкі выклікаў.",
-    "performanceProfilingWhy": "Знайсці і выпраўвіць код, які запавольвае праграму.",
-    "performanceProfilingNote": "Профілі захоўваюць імёны функцый і стэкі выклікаў, але ніколі — вашы запыты або змест размоў.",
     "installAttributionWhat": "Крыніца ўсталявання і ідэнтыфікатары рэкламных кампаній.",
     "installAttributionWhy": "Каб зразумець, з якіх каналаў прыходзяць новыя карыстальнікі.",
     "installAttributionWho": "AppsFlyer.",
@@ -3768,7 +3747,7 @@
       "noOrganization": "Няма арганізацыі",
       "noOrganizationDescription": "Гэты ўліковы запіс не ўваходзіць ні ў адну арганізацыю. Стварыце арганізацыю, каб карыстацца такімі функцыямі, як запрашэнні ўдзельнікаў і апавяшчэнні пра нізкі баланс, або прыняць запрашэнне з ліста, які даслала вам арганізацыя.",
       "organizationUnavailable": "Арганізацыя недаступная.",
-      "selectDescriptionWithOrganizations": "Вы належыце да адной або некалькіх арганізацый. Выберыце ўліковы запіс, які павінен выкарыстоўваць гэты экран.",
+      "selectDescriptionWithOrganizations": "Вы належыце да адной або некалькіх арганізацый. Выберыце ўліковы запіс, які гэты экран павінен выкарыстоўваць.",
       "selectOrganization": "Выберыце арганізацыю",
       "unavailableDescription": "Гэтая арганізацыя больш недаступная. Каб працягнуць, выберыце іншую ў сваім профілі.",
       "unavailableSessionsDescription": "Гэтая арганізацыя больш недаступная. Загрузіць сесіі для яе немагчыма.",
@@ -4037,7 +4016,8 @@
     "signInTimedOut": "Час чакання ўваходу скончыўся. Паспрабуй яшчэ раз.",
     "tooManySignInAttempts": "Занадта шмат спроб уваходу. Пачакай і паспрабуй яшчэ раз.",
     "emailLinkSent": "Мы адправілі спасылку для ўваходу на тваю пошту. Адкрый яе, каб увайсці, або выкарыстай «$t(login.moreSignInOptions)».",
-    "emailCodesStopped": "Коды для ўваходу часова недаступныя для гэтай пошты. Выкарыстай спасылку для ўваходу ў сваёй скрыні або «$t(login.moreSignInOptions)»."
+    "emailCodesStopped": "Коды для ўваходу часова недаступныя для гэтай пошты. Выкарыстай спасылку для ўваходу ў сваёй скрыні або «$t(login.moreSignInOptions)».",
+    "grantLimit": "Занадта шмат актыўных уваходаў. Выйдзі з прылады на app.kilo.ai/account/sessions і паспрабуй яшчэ раз прыкладна праз 20 хвілін."
   },
   "models": {
     "auto": {
@@ -4451,7 +4431,7 @@
       "loadingModel": "Загрузка звестак пра мадэль",
       "couldNotLoadModel": "Не ўдалося загрузіць гэту мадэль",
       "noFiles": "Няма файлаў, якія можа запусціць гэта праграма",
-      "noFilesDescription": "Гэта праграма запускае мадэлі, якія складаюцца з аднаго файла GGUF.",
+      "noFilesDescription": "Гэта праграма запускае мадэлі, якія складаюцца з аднаго поўнага файла GGUF, а гэты рэпазіторый не прапануе ніводнага.",
       "tooLargeTitle": "Гэта мадэль можа не запусціцца",
       "tooLargeMessage": "Мадэлі {{name}}, верагодна, патрэбна больш памяці, чым ёсць на гэтай прыладзе. Праграма можа закрыцца, пакуль мадэль адказвае. Усё роўна спампаваць?",
       "downloadAnyway": "Усё роўна спампаваць"
@@ -4598,7 +4578,7 @@
     "settingsSectionTitle": "Канфігурацыя",
     "defaultSectionTitle": "Стандартны профіль",
     "personalDefaultDescription": "Аўтаматычна загружаецца, калі ні ў адным сховішчы няма замацаванага профілю.",
-    "organizationDefaultDescription": "Аўтаматычна загружаецца для ўдзельнікаў, якія не маюць асабістых значэнняў па змаўчанні.",
+    "organizationDefaultDescription": "Аўтаматычна загружаецца для ўдзельнікаў, якія не маюць асабістага профілю па змаўчанні.",
     "setAsDefault": "Усталяваць па змаўчанні",
     "saveFailed": "Не ўдалося захаваць профіль. Паспрабуйце зноў.",
     "organizationRoleRequired": "Толькі ўладальнікі і адміністратары арганізацыі могуць змяніць профілі арганізацыі.",
@@ -4640,7 +4620,7 @@
     "moveCommandUp": "Перамясціць каманду {{position}} уверх",
     "moveCommandDown": "Перамясціць каманду {{position}} уніз",
     "skillsTitle": "Навыкі",
-    "addSkill": "Дадаць майстэрства",
+    "addSkill": "Дадаць навык",
     "skillNameLabel": "Назва навыку",
     "skillMarkdownLabel": "Змест навыкаў",
     "skillsEmpty": "Пакуль няма навыкаў",
@@ -4656,7 +4636,7 @@
     "skillSourceCustom": "Карыстацкі",
     "skillSourceMarketplace": "Маркетплэйс",
     "skillSourceSkillsSh": "skills.sh",
-    "skillsHint": "Устаўце SKILL.md і запоўніце яго імя; дадаць навык са свайго тэлефона без перацягвання.",
+    "skillsHint": "Устаўце SKILL.md, і яго імя запоўніцца; дадайце навык са свайго тэлефона без перацягвання.",
     "skillEditTitle": "Рэдагаваць навык",
     "skillEdit": "Рэдагаваць навык {{name}}",
     "skillDelete": "Выдаліць навык {{name}}",
@@ -4739,7 +4719,7 @@
       "slug": "Слаг агента",
       "description": "Апісанне агента",
       "model": "Перавызначэнне мадэлі",
-      "modelPlaceholder": "Выкарыстоўваць сеанс па змаўчанні",
+      "modelPlaceholder": "Выкарыстоўваць наладу сеанса па змаўчанні",
       "prompt": "Сістэмная падказка",
       "steps": "Макс. крокаў",
       "stepsPlaceholder": "напр. 50",
@@ -4804,11 +4784,11 @@
       "title": "Профілі па змаўчанні для рэпазітараў",
       "entryLabel": "Профілі па змаўчанні",
       "add": "Дадаць па змаўчанні",
-      "empty": "Стандартныя параметры не настроены",
+      "empty": "Профілі па змаўчанні не настроены",
       "emptyDescription": "Дадайце стандартнае для аўтаматычнага прымянення профілю пры запуску сеансаў для рэпазітара.",
       "repo": "Выберыце сховішча…",
       "profile": "Выберыце профіль",
-      "removeForRepo": "Развязаць {{repo}}",
+      "removeForRepo": "Адвязаць {{repo}}",
       "search": "Пошук у сховішчах…",
       "addedToast": "Стандартны профіль усталяваны для \"{{repo}}\"",
       "addFailed": "Немагчыма ўсталяваць профіль па змаўчанні",
@@ -4820,7 +4800,7 @@
       "pinnedDescription": "Аўтаматычна загружаецца кожны раз, калі сеанс накіраваны на адно з гэтых сховішчаў.",
       "pinnedToast": "Замацавана на \"{{repo}}\"",
       "pinFailed": "Не ўдалося замацаваць рэпазітар",
-      "unboundToast": "РЭПО без прывязкі",
+      "unboundToast": "Рэпазіторый адвязаны",
       "unbindFailed": "Не ўдалося адвязаць рэпазітар",
       "repoValue": "Сховішча: {{name}}",
       "profileValue": "Профіль: {{name}}",
@@ -4857,11 +4837,11 @@
   },
   "credits": {
     "history": {
-      "activityUnavailable": "Не ўдалося загрузіць крэдытную актыўнасць.",
-      "appStoreReceipt": "Чэк у App Store",
+      "activityUnavailable": "Не ўдалося загрузіць гісторыю крэдытаў.",
+      "appStoreReceipt": "Чэк з App Store",
       "deduction": {
         "adminCancel": "Баланс закрыты адміністратарам",
-        "adminDebit": "Крэдыты выдалены адміністратарам",
+        "adminDebit": "Крэдыты спісаны адміністратарам",
         "codingPlan": "План праграмавання: {{plan}}",
         "correction": "Карэкціроўка балансу",
         "dispute": "Спрэчка аб плацяжы",
@@ -4873,13 +4853,13 @@
       "emptyTitle": "Гісторыі крэдытаў няма",
       "expiredGrant": "Тэрмін дзеяння скончыўся: {{description}}",
       "expiredStatus": "Тэрмін дзеяння скончыўся",
-      "googlePlayReceipt": "Чэк у Google Play",
+      "googlePlayReceipt": "Чэк з Google Play",
       "kind": {
         "adjustment": "Карэкціроўка",
         "balanceNeutral": "Без змены балансу",
         "deduction": "Спісанне",
         "grant": "Начысленне крэдытаў",
-        "promotionalCredits": "Прэміяльныя крэдыты",
+        "promotionalCredits": "Прамацыйныя крэдыты",
         "welcomeCredits": "Вітальныя крэдыты",
         "purchase": "Пакупка"
       },
@@ -4888,7 +4868,7 @@
         "contributorChampion": "Крэдыт чэмпіёна сярод удзельнікаў",
         "feedback": "Крэдыт за водгук",
         "influencer": "Крэдыт інфлюэнсера",
-        "ossMonthlyReset": "Штомесячнае абнаўленне OSS",
+        "ossMonthlyReset": "Скід спонсарства OSS",
         "ossSponsorship": "Крэдыт спонсарства OSS",
         "pullRequest": "Крэдыт за запыт на зліццё",
         "usageIssue": "Крэдыт за праблему з выкарыстаннем",
@@ -4929,7 +4909,7 @@
     "buyAgain": "Купіць зноў",
     "checkPurchase": "Праверыць пакупку",
     "purchaseOwnedByAnotherAccount": "Крэдыты на гэтым Apple Account належаць іншаму ўліковаму запісу Kilo. Увайдзіце ў той уліковы запіс Kilo, каб імі карыстацца.",
-    "purchaseOwnedByAnotherAccountPlay": "Крэдыты на гэтым Google Play належаць іншаму ўліковаму запісу Kilo. Увайдзіце ў той уліковы запіс Kilo, каб імі карыстацца."
+    "purchaseOwnedByAnotherAccountPlay": "Крэдыты на гэтым уліковым запісе Google Play належаць іншаму ўліковаму запісу Kilo. Увайдзіце ў той уліковы запіс Kilo, каб імі карыстацца."
   },
   "todos": {
     "saveAsTodo": "Захаваць як задачу",
@@ -4944,7 +4924,7 @@
       "couldNotLoad": "Не атрымалася загрузіць спісы",
       "noRepository": "Няма рэпазіторыя",
       "rowA11y": "{{name}}, {{openCount}}",
-      "openCount_one": "{{count}} адкрытых",
+      "openCount_one": "{{count}} адкрытая",
       "openCount_other": "{{count}} адкрытых",
       "openCount_few": "{{count}} адкрытыя",
       "openCount_many": "{{count}} адкрытых",
@@ -5166,7 +5146,23 @@
     "historyPartialNotice": "Выкарыстанне да {{date}} пакуль недаступнае, таму гэтыя вынікі могуць быць няпоўнымі.",
     "historyNotBuiltNotice": "Гісторыя выкарыстання пакуль недаступная.",
     "viewDetails": "Падрабязнасці выкарыстання",
-    "orgSelfEntryTitle": "Ваша выкарыстанне"
+    "orgSelfEntryTitle": "Ваша выкарыстанне",
+    "viewPicker": "Прагляд выкарыстання",
+    "compute": {
+      "title": "Выдаткі за вылічэнні",
+      "groupPicker": "Групаваць выдаткі за вылічэнні",
+      "byDay": "Па днях",
+      "bySession": "Па сесіях",
+      "payerPersonal": "Асабісты акаўнт",
+      "payerNotice": "Аплачана: {{payer}}. Выдаткі на мадэлі паказаны асобна. Даты падаюцца ў UTC.",
+      "emptyTitle": "Няма выдаткаў за вылічэнні за гэты перыяд.",
+      "truncated": "Даступныя яшчэ выдаткі. Выберыце карацейшы перыяд дат, каб прагледзець іх.",
+      "sharedSession": "Агульныя або непрызначаныя вылічэнні",
+      "unassignedMember": "Не прызначана",
+      "page": "Старонка {{page}} · Да 100 радкоў",
+      "previous": "Папярэдняя",
+      "next": "Наступная"
+    }
   },
   "integrations": {
     "title": "Інтэграцыі",
@@ -5190,7 +5186,7 @@
     "connectFailed": "Не ўдалося адкрыць старонку падключэння"
   },
   "invoices": {
-    "personalEmptyDescription": "Рахункі за вашы асабістыя пакупкі з'яўляюцца тут пасля першага спісання аплаты. Чэкі ў App Store і Google Play знаходзяцца ў Гісторыі крэдытаў.",
+    "personalEmptyDescription": "Рахункі за вашы асабістыя пакупкі з'яўляюцца тут пасля першага спісання аплаты. Чэкі з App Store і Google Play знаходзяцца ў Гісторыі крэдытаў.",
     "personalPeriod": "Апошнія 12 месяцаў"
   },
   "cloudAgent": {
@@ -5349,7 +5345,7 @@
     "statusSaved": "Захавана",
     "statusFailed": "Не ўдалося захаваць.",
     "inputTitle": "Абмежаванні для ўваходных даных",
-    "inputDescription": "Правярае ўсе ўваходныя даныя праз Enkrypt AI, уключаючы вынікі інструментаў. Калі Enkrypt недаступны, запыты адпраўляюцца без праверкі, а не адхіляюцца.",
+    "inputDescription": "Правярае ўсе ўваходныя даныя праз Enkrypt AI, уключаючы такія вынікі інструментаў, як чытанне файлаў і вывад каманд. Калі Enkrypt недаступны, запыты адпраўляюцца без праверкі, а не адхіляюцца.",
     "detectorsHint": "«Блакаваць» адхіляе пазначаны запыт. «Толькі журнал» запісвае яго, не затрымліваючы запыт.",
     "blockingDelayNotice": "Enkrypt мае абмежаванні хуткасці і прапускной здольнасці, таму праверкі з блакаваннем могуць затрымліваць вялікія запыты або запыты, адпраўленыя ў час пікавай нагрузкі.",
     "choiceLog": "Толькі журнал",
@@ -5366,17 +5362,20 @@
         "description": "Выяўляе спробы перавызначыць інструкцыі або зрабіць джэйлбрэйк мадэлі."
       },
       "pii": {
-        "label": "Асабістыя даныя і сакрэты"
+        "label": "Асабістыя даныя і сакрэты",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-ключы",
+      "contactInformation": "Кантактныя звесткі",
       "personalData": {
         "label": "Асабістыя даныя",
         "description": "Імёны, адрасы электроннай пошты, нумары тэлефонаў."
       },
       "secrets": {
         "label": "Сакрэты",
-        "description": "API-ключы, токены, паролі."
+        "description": "API-ключы, токены."
       }
     }
   },
@@ -5431,5 +5430,24 @@
       "notifications": "абвесткі|апавяшчэнні|пуш-апавяшчэнні",
       "privacy": "аналітыка|адсочванне"
     }
+  },
+  "codingPlans": {
+    "title": "Планы праграмавання",
+    "profileSubtitle": "Праглядзіце свае падпіскі на планы праграмавання",
+    "intro": "Планы правайдэраў, аплачаныя Kilo Credits.",
+    "emptyTitle": "Няма планаў праграмавання",
+    "emptyDescription": "Планы праграмавання, на якія вы падпісаны, з'явяцца тут.",
+    "sectionLive": "Актыўныя планы",
+    "sectionEnded": "Завершаныя планы",
+    "statusCanceled": "Скасаваны",
+    "priceMonthly": "{{amount}} у месяц",
+    "priceForDays": "{{amount}} кожныя {{days}} дзён",
+    "billingDateEndedAt": "Скончыўся",
+    "billingDateGraceExpires": "Пільготны перыяд сканчаецца",
+    "billingDateAccessEnds": "Доступ сканчаецца",
+    "billingDateRenewsAt": "Аднаўляецца",
+    "attentionPastDue": "Неабходна аднавіць плацёж да {{date}}.",
+    "attentionPendingCancellation": "Доступ застаецца актыўным да {{date}}.",
+    "staleRefresh": "Не ўдалося абнавіць вашы планы праграмавання."
   }
 }

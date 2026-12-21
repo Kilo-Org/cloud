@@ -2,7 +2,7 @@ import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
 import type * as KiloPassPriceIds from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { describe, expect, it, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { cleanupDbForTest, db, Client } from '@kilocode/web-shared/lib/drizzle';
 import {
   cloud_billing_sku,
   compute_usage_charge,
@@ -320,6 +320,19 @@ function freezeKiloPassClock(nowIso: string): void {
   mockKiloPassNowIso = nowIso;
 }
 
+async function measureQueryCount<T>(
+  action: () => Promise<T>
+): Promise<{ result: T; queryCount: number }> {
+  const querySpy = jest.spyOn(Client.prototype, 'query');
+  try {
+    querySpy.mockClear();
+    const result = await action();
+    return { result, queryCount: querySpy.mock.calls.length };
+  } finally {
+    querySpy.mockRestore();
+  }
+}
+
 function createMemoryAssessmentStore(): ServiceFeeAssessmentStore {
   const rows = new Map<string, ServiceFeeAssessmentRecord>();
   const store: ServiceFeeAssessmentStore = {
@@ -356,6 +369,24 @@ function createMemoryAssessmentStore(): ServiceFeeAssessmentStore {
 type PersonalKiloPassCheckoutTestDeps = ServiceFeeCheckoutDependencies & {
   createSession?: (params: Stripe.Checkout.SessionCreateParams) => Promise<CheckoutSessionLike>;
 };
+
+function checkoutFeeLine(assessmentKey: string): Stripe.LineItem {
+  return {
+    id: 'li_kilo_pass_fee',
+    price: {
+      id: 'price_kilo_pass_fee',
+      product: {
+        id: 'prod_kilo_pass_fee',
+        metadata: {
+          type: SERVICE_FEE_METADATA_TYPE,
+          serviceFeeVersion: SERVICE_FEE_VERSION,
+          serviceFeeAssessmentKey: assessmentKey,
+          serviceFeeRateBasisPoints: String(SERVICE_FEE_RATE_BASIS_POINTS),
+        },
+      },
+    },
+  } as unknown as Stripe.LineItem;
+}
 
 function kiloPassCheckoutDeps(
   store: ServiceFeeAssessmentStore,
@@ -2607,6 +2638,137 @@ describe('kiloPassRouter', () => {
         });
       }
     );
+
+    it('reads the current bonus in one issuance query window', async () => {
+      freezeKiloPassClock('2026-06-15T12:00:00.000Z');
+      const stripeMock = getStripeMock();
+      const periodStartSeconds = Date.parse('2026-06-01T00:00:00.000Z') / 1000;
+      const periodEndSeconds = Date.parse('2026-07-01T00:00:00.000Z') / 1000;
+      const withIssuanceProviderId = 'sub_test_bonus_window_with_issuance';
+      const withoutIssuanceProviderId = 'sub_test_bonus_window_without_issuance';
+
+      const stripeSubscription = (id: string) => ({
+        id,
+        status: 'active',
+        items: {
+          data: [
+            {
+              current_period_start: periodStartSeconds,
+              current_period_end: periodEndSeconds,
+            },
+          ],
+        },
+      });
+
+      const withIssuanceUser = await insertTestUser({
+        google_user_email: 'kilo-pass-get-state-bonus-window-with-issuance@example.com',
+        kilo_pass_threshold: 19_000_000,
+      });
+      const { id: withIssuanceSubscriptionId } = await insertSubscription({
+        kiloUserId: withIssuanceUser.id,
+        stripeSubscriptionId: withIssuanceProviderId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        currentStreakMonths: 1,
+        startedAt: '2026-01-01T00:00:00.000Z',
+      });
+      await insertBaseCreditsIssuance({
+        subscriptionId: withIssuanceSubscriptionId,
+        kiloUserId: withIssuanceUser.id,
+        issueMonth: '2026-05-01',
+        stripeInvoiceId: 'in_test_bonus_window_older',
+        createdAt: '2026-05-01T00:00:00.000Z',
+        bonusKind: KiloPassIssuanceItemKind.Bonus,
+        bonusAmountUsd: 5,
+        bonusCreatedAt: '2026-05-02T00:00:00.000Z',
+      });
+      await insertBaseCreditsIssuance({
+        subscriptionId: withIssuanceSubscriptionId,
+        kiloUserId: withIssuanceUser.id,
+        issueMonth: '2026-06-01',
+        stripeInvoiceId: 'in_test_bonus_window_newer',
+        createdAt: '2026-06-02T00:00:00.000Z',
+        bonusKind: KiloPassIssuanceItemKind.PromoFirstMonth50Pct,
+        bonusAmountUsd: 9.5,
+        bonusCreatedAt: '2026-06-03T00:00:00.000Z',
+      });
+      await db.insert(microdollar_usage).values([
+        {
+          kilo_user_id: withIssuanceUser.id,
+          organization_id: null,
+          cost: 4_000_000,
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_write_tokens: 0,
+          cache_hit_tokens: 0,
+          created_at: '2026-06-01T12:00:00.000Z',
+        },
+        {
+          kilo_user_id: withIssuanceUser.id,
+          organization_id: null,
+          cost: 2_000_000,
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_write_tokens: 0,
+          cache_hit_tokens: 0,
+          created_at: '2026-06-10T12:00:00.000Z',
+        },
+      ]);
+
+      const withoutIssuanceUser = await insertTestUser({
+        google_user_email: 'kilo-pass-get-state-bonus-window-without-issuance@example.com',
+        kilo_pass_threshold: 19_000_000,
+      });
+      await insertSubscription({
+        kiloUserId: withoutIssuanceUser.id,
+        stripeSubscriptionId: withoutIssuanceProviderId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        currentStreakMonths: 1,
+        startedAt: '2026-01-01T00:00:00.000Z',
+      });
+
+      const withIssuanceCaller = await createCallerForUser(withIssuanceUser.id);
+      const withoutIssuanceCaller = await createCallerForUser(withoutIssuanceUser.id);
+
+      stripeMock.subscriptions.retrieve.mockImplementation(async (id: string) =>
+        stripeSubscription(id)
+      );
+
+      const { result: withIssuanceResult, queryCount: withIssuanceQueryCount } =
+        await measureQueryCount(() => withIssuanceCaller.kiloPass.getState());
+      const { result: withoutIssuanceResult, queryCount: withoutIssuanceQueryCount } =
+        await measureQueryCount(() => withoutIssuanceCaller.kiloPass.getState());
+
+      expect(withIssuanceResult.subscription).toEqual(
+        expect.objectContaining({
+          currentPeriodBonus: {
+            status: 'issued',
+            kind: KiloPassIssuanceItemKind.PromoFirstMonth50Pct,
+            actualAmountUsd: 9.5,
+            projectedAmountUsd: expect.any(Number),
+          },
+          isBonusUnlocked: true,
+          isBonusAvailableToUnlock: false,
+          currentPeriodUsageUsd: 2,
+        })
+      );
+      expect(withoutIssuanceResult.subscription).toEqual(
+        expect.objectContaining({
+          currentPeriodBonus: {
+            status: 'available',
+            kind: null,
+            actualAmountUsd: null,
+            projectedAmountUsd: expect.any(Number),
+          },
+          isBonusUnlocked: false,
+          isBonusAvailableToUnlock: true,
+        })
+      );
+      expect(withIssuanceQueryCount).toBe(withoutIssuanceQueryCount);
+    });
   });
 
   describe('isEligibleForFirstMonthPromo in getState', () => {
@@ -5571,7 +5733,7 @@ describe('kiloPassRouter', () => {
           kiloUserId: user.id,
           tier: KiloPassTier.Tier19,
           cadence: KiloPassCadence.Monthly,
-          paid_credit_policy: 'legacy',
+          paid_credit_policy: 'one_year',
         },
       };
       stripeMock.checkout.sessions.create.mockResolvedValue(session);
@@ -5650,7 +5812,7 @@ describe('kiloPassRouter', () => {
               kiloUserId: user.id,
               tier: KiloPassTier.Tier19,
               cadence: KiloPassCadence.Monthly,
-              paid_credit_policy: 'legacy',
+              paid_credit_policy: 'one_year',
             },
           },
         ],
@@ -5691,7 +5853,7 @@ describe('kiloPassRouter', () => {
                 kiloUserId: user.id,
                 tier: KiloPassTier.Tier19,
                 cadence: KiloPassCadence.Monthly,
-                paid_credit_policy: 'legacy',
+                paid_credit_policy: 'one_year',
               },
               status: 'open',
               url: 'https://stripe.example.test/checkout/existing',
@@ -5848,6 +6010,7 @@ describe('kiloPassRouter', () => {
 
       expect(result).toEqual({ url: 'https://stripe.example.test/checkout' });
       expect(stripeMock.prices.retrieve).toHaveBeenCalledWith('price_test_kilo_pass');
+      expect(stripeMock.prices.retrieve).toHaveBeenCalledTimes(1);
       expect(stripeMock.checkout.sessions.create).toHaveBeenCalledWith(
         expect.objectContaining({
           mode: 'subscription',
@@ -5862,7 +6025,7 @@ describe('kiloPassRouter', () => {
               tier: 'tier_49',
               cadence: 'yearly',
               affiliateTrackingId: '',
-              paid_credit_policy: 'legacy',
+              paid_credit_policy: 'one_year',
             },
           },
           metadata: expect.objectContaining({
@@ -5913,7 +6076,7 @@ describe('kiloPassRouter', () => {
               tier: 'tier_49',
               cadence: 'yearly',
               affiliateTrackingId: 'impact-click-123',
-              paid_credit_policy: 'legacy',
+              paid_credit_policy: 'one_year',
             },
           },
           metadata: expect.objectContaining({
@@ -5947,8 +6110,8 @@ describe('kiloPassRouter', () => {
       });
       stripeMock.checkout.sessions.list.mockResolvedValue({
         data: [
-          openSession('cs_one_year_terms', 'one_year'),
           openSession('cs_legacy_terms', 'legacy'),
+          openSession('cs_one_year_terms', 'one_year'),
         ],
         has_more: false,
       });
@@ -5959,8 +6122,8 @@ describe('kiloPassRouter', () => {
         cadence: KiloPassCadence.Yearly,
       });
 
-      expect(result).toEqual({ url: 'https://stripe.example.test/cs_legacy_terms' });
-      expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledWith('cs_one_year_terms', {
+      expect(result).toEqual({ url: 'https://stripe.example.test/cs_one_year_terms' });
+      expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledWith('cs_legacy_terms', {
         timeout: 10_000,
       });
       expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
@@ -6040,24 +6203,72 @@ describe('kiloPassRouter', () => {
       expect(sendAlert).toHaveBeenCalled();
     });
 
+    it.each([
+      { index: 1, taxBehavior: 'exclusive' },
+      { index: 2, taxBehavior: 'inclusive' },
+    ] as const)(
+      'propagates Kilo Pass Price tax_behavior ($taxBehavior) to the fee line with one Price retrieval',
+      async ({ index, taxBehavior }) => {
+        const store = createMemoryAssessmentStore();
+        const assessmentKey = `checkout:22222222-2222-4222-8222-00000000000${index}`;
+        const retrieve = jest.fn(async (id: string) => ({
+          id,
+          currency: 'usd',
+          unit_amount: 4900,
+          tax_behavior: taxBehavior,
+        }));
+        const createSession = jest.fn(
+          async (_params: Stripe.Checkout.SessionCreateParams): Promise<CheckoutSessionLike> => ({
+            id: `cs_tax_${taxBehavior}`,
+            created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+            url: `https://stripe.example.test/${taxBehavior}`,
+            line_items: { data: [checkoutFeeLine(assessmentKey)], has_more: false },
+          })
+        );
+
+        const session = await createPersonalKiloPassCheckoutSession({
+          kiloUserId: 'user_kilo_pass',
+          stripeCustomerId: 'cus_kilo_pass',
+          tier: KiloPassTier.Tier49,
+          cadence: KiloPassCadence.Monthly,
+          affiliateTrackingId: '',
+          priceId: 'price_test_kilo_pass',
+          deps: kiloPassCheckoutDeps(store, {
+            createAssessmentKey: () => assessmentKey,
+            stripe: { prices: { retrieve } },
+            createSession,
+          }),
+        });
+
+        expect(session.id).toBe(`cs_tax_${taxBehavior}`);
+        expect(retrieve).toHaveBeenCalledTimes(1);
+        expect(retrieve).toHaveBeenCalledWith('price_test_kilo_pass');
+        const createParams = createSession.mock.calls[0]?.[0];
+        expect(createParams?.line_items).toHaveLength(2);
+        expect(createParams?.line_items?.[1]).toEqual({
+          quantity: 1,
+          price_data: {
+            currency: 'usd',
+            unit_amount: 245,
+            product_data: {
+              name: SERVICE_FEE_DESCRIPTION,
+              metadata: {
+                type: SERVICE_FEE_METADATA_TYPE,
+                serviceFeeVersion: SERVICE_FEE_VERSION,
+                serviceFeeAssessmentKey: assessmentKey,
+                serviceFeeRateBasisPoints: String(SERVICE_FEE_RATE_BASIS_POINTS),
+              },
+            },
+            tax_behavior: taxBehavior,
+          },
+        });
+      }
+    );
+
     it('adds a separate discountable one-time 5% fee line when tax input is injected', async () => {
       const store = createMemoryAssessmentStore();
       const assessmentKey = 'checkout:11111111-1111-4111-8111-111111111111';
-      const feeLine = {
-        id: 'li_kilo_pass_fee',
-        price: {
-          id: 'price_kilo_pass_fee',
-          product: {
-            id: 'prod_kilo_pass_fee',
-            metadata: {
-              type: SERVICE_FEE_METADATA_TYPE,
-              serviceFeeVersion: SERVICE_FEE_VERSION,
-              serviceFeeAssessmentKey: assessmentKey,
-              serviceFeeRateBasisPoints: String(SERVICE_FEE_RATE_BASIS_POINTS),
-            },
-          },
-        },
-      } as unknown as Stripe.LineItem;
+      const feeLine = checkoutFeeLine(assessmentKey);
       const createSession = jest.fn(
         async (_params: Stripe.Checkout.SessionCreateParams): Promise<CheckoutSessionLike> => ({
           id: 'cs_with_fee',
@@ -6125,7 +6336,7 @@ describe('kiloPassRouter', () => {
         tier: KiloPassTier.Tier49,
         cadence: KiloPassCadence.Monthly,
         affiliateTrackingId: 'impact-click-123',
-        paid_credit_policy: 'legacy',
+        paid_credit_policy: 'one_year',
       });
 
       const record = await store.findByAssessmentKey(assessmentKey);

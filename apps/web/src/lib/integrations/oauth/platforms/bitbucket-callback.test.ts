@@ -36,6 +36,7 @@ const mockBitbucketCredentialEncryptionConfig = {
 };
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  isConfirmedProductionRuntime: () => false,
   get BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID() {
     return mockBitbucketCredentialEncryptionConfig.keyId;
   },
@@ -117,9 +118,8 @@ async function adminAuditRows(actorId: string) {
 
 beforeEach(async () => {
   jest.clearAllMocks();
-  process.env.SUPPORT_ACCESS_ENABLED = 'false';
-
   owner = await insertTestUser();
+
   adminWithoutRole = await insertTestUser({ is_admin: true });
   adminWithOwnerRole = await insertTestUser({ is_admin: true });
   nonMember = await insertTestUser();
@@ -155,9 +155,9 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  delete process.env.SUPPORT_ACCESS_ENABLED;
   await db
     .delete(admin_action_audit_logs)
+
     .where(
       inArray(admin_action_audit_logs.actor_id, [
         owner.id,

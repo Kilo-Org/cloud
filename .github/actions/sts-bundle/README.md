@@ -61,7 +61,7 @@ the rewrite script cannot mint a GitHub App token.
 
 ## What it does
 
-1. Requests a GitHub OIDC token with the audience `sts-url` (`https://sts.kiloapps.io`).
+1. Requests a GitHub OIDC token with the audience `sts-url` (`https://sts.kilo-sts.dev`).
 2. Sends it as the bearer token in `POST <sts-url>/v1/bundle` with the body `{}`. STS picks the
    policy from the token's claims and returns that policy's bundle.
 3. Masks every value in the bundle with `::add-mask::`, including keys the job did not request:
@@ -95,7 +95,7 @@ takes about a second.
 |---|---|---|
 | `workload` | yes | The STS policy name of the job |
 | `secrets` | yes | One bundle key per line, declared under `outputs` in `action.yml`. A key missing from the bundle fails the job |
-| `sts-url` | no | The STS origin, `https://sts.kiloapps.io` (default). Any other value fails the job, because that origin would receive the OIDC token |
+| `sts-url` | no | The STS origin, `https://sts.kilo-sts.dev` (default). Any other value fails the job, because that origin would receive the OIDC token |
 
 ## Outputs
 

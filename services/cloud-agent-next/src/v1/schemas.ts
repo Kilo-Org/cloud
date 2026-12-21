@@ -11,10 +11,20 @@ import {
   SANDBOX_FILE_MODE_MAX,
   sandboxCommandFields,
 } from '../shared/control-plane-protocol.js';
+import { sandboxTerminalSizeSchema } from '../shared/sandbox-terminal-protocol.js';
+import { isolatedRepositoryPolicy } from '../shared/isolated-repository.js';
+import { ISOLATED_REPOSITORY_MODEL } from '../kilo/isolated-repository-gateway.js';
+import {
+  PUBLIC_SANDBOX_PROVIDERS,
+  SANDBOX_SIZES,
+  STORED_SANDBOX_PROVIDERS,
+} from '../sandbox-v1-catalog.js';
 
 /** The clean public vocabulary of the `/v1` API. No internal provider or harness names leak. */
-export const sandboxProviderSchema = z.enum(['aws-ec2', 'vercel', 'kilo-managed']);
-export const sandboxSizeSchema = z.enum(['small', 'medium', 'large']);
+export const sandboxProviderSchema = z.enum(PUBLIC_SANDBOX_PROVIDERS);
+/** A sandbox read can still report a workspace placed on the retired Vercel compute. */
+const storedSandboxProviderSchema = z.enum(STORED_SANDBOX_PROVIDERS);
+export const sandboxSizeSchema = z.enum(SANDBOX_SIZES);
 export const sandboxStatusSchema = z.enum([
   'starting',
   'running',
@@ -49,6 +59,7 @@ export const createSandboxSchema = z
   .strictObject({
     provider: sandboxProviderSchema.optional(),
     size: sandboxSizeSchema.optional(),
+    repositoryPolicy: isolatedRepositoryPolicy.optional(),
     /**
      * Without an environment: the one repository the sandbox clones. With an
      * environment: branch overrides for repositories the environment already
@@ -61,6 +72,14 @@ export const createSandboxSchema = z
     label: z.string().min(1).max(200).optional(),
   })
   .describe('Create a blank, repository-, environment- or profile-backed sandbox');
+
+export const sandboxPreflightSchema = z.strictObject({
+  repositoryPolicy: isolatedRepositoryPolicy,
+  provider: z.literal('kilo-managed'),
+  organizationId: z.string(),
+  repository: z.string(),
+  model: z.literal(ISOLATED_REPOSITORY_MODEL),
+});
 
 export const patchSandboxSchema = z
   .strictObject({
@@ -170,6 +189,20 @@ export const processStartSchema = z.strictObject({
   replayed: z.boolean(),
 });
 
+export const terminalCreateSchema = z
+  .strictObject({
+    cols: sandboxTerminalSizeSchema.shape.cols,
+    rows: sandboxTerminalSizeSchema.shape.rows,
+    cwd: sandboxCommandFields.cwd,
+  })
+  .describe('Open one interactive login shell on a pseudo-terminal');
+
+export const terminalInfoSchema = z.strictObject({
+  terminalId: z.uuid(),
+  /** The WebSocket path that attaches a client; it carries the same credential. */
+  connectPath: z.string(),
+});
+
 export const processOutputQuerySchema = z.strictObject({
   from: z.coerce.number().int().nonnegative().default(0),
 });
@@ -250,18 +283,25 @@ export const SANDBOX_ERROR_CODES = [
   'workspace_setup_failed',
   'connection_changed',
   'invalid_prepare_result',
+  'repository_access_denied',
   'prepare_failed',
 ] as const;
 export type SandboxErrorCode = (typeof SANDBOX_ERROR_CODES)[number];
+
+/** Failure reasons a new start cannot clear: the caller must change something first. */
+export const FINAL_SANDBOX_ERROR_CODES: ReadonlySet<SandboxErrorCode> = new Set([
+  'repository_access_denied',
+]);
 
 export const sandboxInfoSchema = z
   .strictObject({
     id: z.string().min(1),
     status: sandboxStatusSchema,
-    provider: sandboxProviderSchema.nullable(),
+    provider: storedSandboxProviderSchema.nullable(),
     size: sandboxSizeSchema.nullable(),
     persistence: z.enum(['durable', 'ephemeral']).nullable(),
     workspaceMode: z.enum(['blank', 'repository', 'environment']).nullable(),
+    repositoryPolicy: isolatedRepositoryPolicy.optional(),
     repositories: z.array(
       z.strictObject({ platform: z.string(), fullName: z.string(), branch: z.string().nullable() })
     ),
@@ -330,6 +370,35 @@ export const createChatResponseSchema = z.strictObject({
   initialTurn: z.strictObject({ messageId: z.string().nullable() }),
 });
 
+/** The response of queueing one user turn on an existing chat. */
+export const sendMessageResponseSchema = z.strictObject({
+  messageId: z.string().nullable(),
+  delivery: z.string(),
+});
+
+/** A Factory question that was accepted for settlement; the runtime confirms it later. */
+export const factoryQuestionAcceptedSchema = z.strictObject({
+  interactionId: z.string(),
+  status: z.literal('accepted'),
+});
+
+const factoryQuestionSettledSchema = z.strictObject({
+  interactionId: z.string(),
+  status: z.literal('settled'),
+});
+
+/** The response of replying to a pending interaction, including a settled Factory question. */
+export const replyInteractionResponseSchema = z.union([
+  z.strictObject({ replied: z.literal(true) }),
+  factoryQuestionSettledSchema.extend({ replied: z.literal(true) }),
+]);
+
+/** The response of rejecting a pending interaction, including a settled Factory question. */
+export const rejectInteractionResponseSchema = z.union([
+  z.strictObject({ rejected: z.literal(true) }),
+  factoryQuestionSettledSchema.extend({ rejected: z.literal(true) }),
+]);
+
 export const turnSchema = z
   .strictObject({
     messageId: z.string().min(1),
@@ -394,3 +463,7 @@ export const optionsSchema = z
 export type SandboxInfo = z.infer<typeof sandboxInfoSchema>;
 export type ProcessInfo = z.infer<typeof processInfoSchema>;
 export type ChatInfo = z.infer<typeof chatInfoSchema>;
+export type SendMessageResponse = z.infer<typeof sendMessageResponseSchema>;
+export type FactoryQuestionAccepted = z.infer<typeof factoryQuestionAcceptedSchema>;
+export type ReplyInteractionResponse = z.infer<typeof replyInteractionResponseSchema>;
+export type RejectInteractionResponse = z.infer<typeof rejectInteractionResponseSchema>;

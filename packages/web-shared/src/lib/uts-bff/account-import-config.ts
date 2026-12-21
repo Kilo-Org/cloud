@@ -1,13 +1,19 @@
 import { AccountCheckRequestSchema } from '@kilocode/uts-contracts';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import { utsBrowserSessionEnvironment } from './browser-session-config';
+import {
+  utsBrowserSessionEnvironment,
+  utsBrowserSessionServingEnvironment,
+} from './browser-session-config';
 
 export type UtsImportScope = { mode: 'all' } | { mode: 'canary'; userId: string };
 
 export function webAccountCopyEnabled(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): boolean {
-  return env.UTS_WEB_ACCOUNT_COPY === 'on' || utsBrowserSessionEnvironment(env) !== null;
+  return (
+    utsBrowserSessionServingEnvironment(env) === 'production' ||
+    utsBrowserSessionEnvironment(env) !== null
+  );
 }
 
 export function getWebCopyRpId(): string {
@@ -17,7 +23,7 @@ export function getWebCopyRpId(): string {
 export function isUtsAccountImportScrubEnabled(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): boolean {
-  return webAccountCopyEnabled(env) || env.UTS_ACCOUNT_IMPORT_SCRUB === 'on';
+  return webAccountCopyEnabled(env);
 }
 
 /** The live outbox drain scope, or null when the scheduled drain is off or misconfigured. */

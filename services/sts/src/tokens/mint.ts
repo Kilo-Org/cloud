@@ -1,7 +1,7 @@
 import {
-  MAX_AUDIENCES_PER_MINT,
   MintRequestSchema,
   STS_SCOPE_REGISTRY,
+  TOKEN_SIGNER_DEADLINE_MS,
   isRegisteredStsScope,
   type IssuedToken,
   type MintDeniedReason,
@@ -9,14 +9,14 @@ import {
   type MintResult,
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
-import { DENIAL_FIELD_MAX_LENGTH, recordDenial, type TokenDenial } from '../audit/denials';
+import { recordDenial, type TokenDenial } from '../audit/denials';
 import {
   MIN_TOKEN_LIFETIME_SECONDS,
-  TOKEN_SIGNER_DEADLINE_MS,
   TOKEN_SIGNER_RETRY_AFTER_SECONDS,
   TOKEN_SIGNER_SLOW_MS,
 } from '../constants';
-import { getTokenSignerStub, pickTokenSignerShard } from '../dos/stubs';
+import { mintDoCapability } from '../dos/capability-auth';
+import { getTokenSignerStub, pickTokenSignerShard, tokenSignerObjectName } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { policyIndex } from '../policy';
 import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
@@ -117,28 +117,6 @@ export async function serveMint(
   }
 ): Promise<MintResult> {
   const { caller, request, waitUntil, authority } = input;
-  if (typeof request !== 'object' || request === null || !('tokens' in request)) {
-    return { status: 'invalid_request' };
-  }
-  const { tokens: entries } = request;
-  if (!Array.isArray(entries) || entries.length === 0 || entries.length > MAX_AUDIENCES_PER_MINT) {
-    return { status: 'invalid_request' };
-  }
-  const boundedEntries: readonly unknown[] = entries;
-  for (const entry of boundedEntries) {
-    if (
-      typeof entry !== 'object' ||
-      entry === null ||
-      !('audience' in entry) ||
-      typeof entry.audience !== 'string' ||
-      entry.audience.length > DENIAL_FIELD_MAX_LENGTH ||
-      !('scope' in entry) ||
-      typeof entry.scope !== 'string' ||
-      entry.scope.length > DENIAL_FIELD_MAX_LENGTH
-    ) {
-      return { status: 'invalid_request' };
-    }
-  }
   const parsed = MintRequestSchema.safeParse(request);
   if (!parsed.success) return { status: 'invalid_request' };
 
@@ -175,14 +153,17 @@ export async function serveMint(
     const identityDigest = await policyIdentityDigest(policy);
     const outcome = await callWithDeadline(
       async () =>
-        await getTokenSignerStub(env, config, shard).mint({
-          environment: config.environment,
-          workload: caller.workload,
-          identity: caller.identity,
-          attestationExp: caller.attestationExp,
-          request: { tokens: allowed.map(({ audience, scope }) => ({ audience, scope })) },
-          policyIdentityDigest: identityDigest,
-        }),
+        await getTokenSignerStub(env, config, shard).mint(
+          {
+            environment: config.environment,
+            workload: caller.workload,
+            identity: caller.identity,
+            attestationExp: caller.attestationExp,
+            request: { tokens: allowed.map(({ audience, scope }) => ({ audience, scope })) },
+            policyIdentityDigest: identityDigest,
+          },
+          await mintDoCapability(env, 'TokenSignerDO', 'mint', tokenSignerObjectName(config, shard))
+        ),
       TOKEN_SIGNER_DEADLINE_MS
     );
     signerElapsedMs = Math.round(performance.now() - started);

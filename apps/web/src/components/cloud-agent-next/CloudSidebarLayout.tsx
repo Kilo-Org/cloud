@@ -74,7 +74,7 @@ import { useSidebarPreferences } from './hooks/useSidebarPreferences';
 import type { SidebarPreferences } from './sidebar-preferences';
 import { useClosedWorktreeChatTabs } from './hooks/useClosedWorktreeChatTabs';
 import { useWorkspaceFolders } from './hooks/useWorkspaceFolders';
-import { createdOnPlatformForFilter } from './hooks/sidebar-queries';
+import { createdOnPlatformForFilter, sidebarUserQueryKey } from './hooks/sidebar-queries';
 import { sidebarQueryInput } from './hooks/sidebar-query-scope';
 import {
   arriveAtChatAddress,
@@ -202,7 +202,6 @@ export function useWorktreeChatTabs(): WorktreeChatTabs {
 
 type CloudSidebarLayoutProps = {
   currentUserId: string;
-  tenantRosterEnabled?: boolean;
   organizationId?: string;
   /** Computed on the server, so the sidebar list matches its server prefetch. */
   sidebarUpdatedSince?: string;
@@ -233,7 +232,9 @@ export function CloudSidebarLayout(props: CloudSidebarLayoutProps) {
             predicate: query => {
               const input = sidebarQueryInput(query.queryKey);
               return (
-                input?.organizationId === session.organizationId &&
+                !!input &&
+                input.organizationId === session.organizationId &&
+                input.userId === currentUserId &&
                 input.worktreeId === worktreeId.data
               );
             },
@@ -243,7 +244,7 @@ export function CloudSidebarLayout(props: CloudSidebarLayoutProps) {
       }
       return serverId;
     },
-    [queryClient, trpc, trpcClient]
+    [currentUserId, queryClient, trpc, trpcClient]
   );
   const followServerSession = useCallback(
     (localId: string, serverId: string) => {
@@ -275,7 +276,6 @@ export function CloudSidebarLayout(props: CloudSidebarLayoutProps) {
 function CloudSidebarLayoutContent({
   currentUserId,
   organizationId,
-  tenantRosterEnabled = false,
   sidebarUpdatedSince,
   sidebarPreferences,
   children,
@@ -383,6 +383,7 @@ function CloudSidebarLayoutContent({
     refetchSessions,
   } = useSidebarSessions({
     organizationId: organizationId ?? null,
+    userId: currentUserId,
     updatedSince: sidebarUpdatedSince,
     searchQuery,
     createdOnPlatform,
@@ -480,8 +481,7 @@ function CloudSidebarLayoutContent({
     );
   }, [currentSessionId, foregroundSessionStatus, sessions]);
   const browserFamily = useActiveSessionsBrowserFamily();
-  const rosterTenant =
-    tenantRosterEnabled && browserFamily === 'uts' ? (organizationId ?? null) : undefined;
+  const rosterTenant = browserFamily === 'uts' ? (organizationId ?? null) : undefined;
   const tenant = browserFamily === null ? undefined : (organizationId ?? rosterTenant);
   const {
     activeSessions,
@@ -491,8 +491,9 @@ function CloudSidebarLayoutContent({
   } = useActiveSessions({
     organizationId,
     tenant,
+    userId: currentUserId,
     scoped: browserFamily === 'uts' && tenant !== undefined,
-    paused: tenantRosterEnabled && browserFamily === null,
+    paused: browserFamily === null,
   });
   const { mutate: interruptRosterSession, isPending: interruptingRosterSession } = useMutation(
     useTRPC().activeSessions.interruptScopedSession.mutationOptions({
@@ -555,6 +556,7 @@ function CloudSidebarLayoutContent({
   );
   const { workspaces: loadedWorkspaceSummaries } = useWorkspaceSummaryLookup({
     organizationId: organizationId ?? null,
+    userId: currentUserId,
     worktreeIds: selectedWorkspaceIds,
   });
   const selectedWorkspace = loadedWorkspaceSummaries.find(
@@ -570,6 +572,7 @@ function CloudSidebarLayoutContent({
     requestClosedHistory,
   } = useWorkspaceChats({
     organizationId: organizationId ?? null,
+    userId: currentUserId,
     worktreeId: selectedWorktreeId,
     workspace: selectedWorkspace,
     currentSessionId: currentSessionId ?? null,
@@ -611,6 +614,7 @@ function CloudSidebarLayoutContent({
     getClosedWorktreeChatTabsStorageKey(currentUserId, organizationId),
     {
       organizationId: organizationId ?? null,
+      userId: currentUserId,
       workspaces: tabWorkspaces,
       syncedWorktreeBySessionId,
     }
@@ -703,11 +707,13 @@ function CloudSidebarLayoutContent({
   // The project filter offers the repositories of the sessions this view lists,
   // so it reads the same scope those sessions are listed under: `null` is the
   // personal scope, and an id is that organization's scope.
+  const recentRepositoriesOptions = trpc.cliSessionsV2.recentRepositories.queryOptions({
+    organizationId: organizationId ?? null,
+    updatedSince: repoUpdatedSince,
+  });
   const { data: recentReposData } = useQuery({
-    ...trpc.cliSessionsV2.recentRepositories.queryOptions({
-      organizationId: organizationId ?? null,
-      updatedSince: repoUpdatedSince,
-    }),
+    ...recentRepositoriesOptions,
+    queryKey: sidebarUserQueryKey(recentRepositoriesOptions.queryKey, currentUserId),
     staleTime: 60_000,
   });
 
@@ -1136,17 +1142,41 @@ function CloudSidebarLayoutContent({
     [deletableSessionsById, deleteSession]
   );
 
+  const matchesSidebarScope = useCallback(
+    (queryKey: readonly unknown[]) => {
+      const input = sidebarQueryInput(queryKey);
+      return (
+        !!input &&
+        input.organizationId === (organizationId ?? null) &&
+        input.userId === currentUserId
+      );
+    },
+    [currentUserId, organizationId]
+  );
+
   const handleRenameSession = useCallback(
     async (sessionId: string, title: string) => {
       await renameCliSessionV2({ session_id: sessionId, title });
       void queryClient.invalidateQueries(trpc.cliSessionsV2.worktreeParent.pathFilter());
-      void queryClient.invalidateQueries(trpc.cliSessionsV2.workspaceSummaries.pathFilter());
-      void queryClient.invalidateQueries(trpc.cliSessionsV2.workspaceChats.pathFilter());
-      void queryClient.invalidateQueries(trpc.cliSessionsV2.list.pathFilter());
-      void queryClient.invalidateQueries(trpc.cliSessionsV2.search.pathFilter());
+      void queryClient.invalidateQueries({
+        ...trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
+        predicate: query => matchesSidebarScope(query.queryKey),
+      });
+      void queryClient.invalidateQueries({
+        ...trpc.cliSessionsV2.workspaceChats.pathFilter(),
+        predicate: query => matchesSidebarScope(query.queryKey),
+      });
+      void queryClient.invalidateQueries({
+        ...trpc.cliSessionsV2.list.pathFilter(),
+        predicate: query => matchesSidebarScope(query.queryKey),
+      });
+      void queryClient.invalidateQueries({
+        ...trpc.cliSessionsV2.search.pathFilter(),
+        predicate: query => matchesSidebarScope(query.queryKey),
+      });
       refetchSessions();
     },
-    [renameCliSessionV2, queryClient, trpc, refetchSessions]
+    [matchesSidebarScope, renameCliSessionV2, queryClient, trpc, refetchSessions]
   );
 
   const handleRenameWorktree = useCallback(
@@ -1158,12 +1188,21 @@ function CloudSidebarLayoutContent({
       });
       await Promise.all([
         queryClient.invalidateQueries(trpc.cliSessionsV2.worktreeParent.pathFilter()),
-        queryClient.invalidateQueries(trpc.cliSessionsV2.workspaceSummaries.pathFilter()),
-        queryClient.invalidateQueries(trpc.cliSessionsV2.search.pathFilter()),
-        queryClient.invalidateQueries(trpc.cliSessionsV2.listWorkspaces.pathFilter()),
+        queryClient.invalidateQueries({
+          ...trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
+          predicate: query => matchesSidebarScope(query.queryKey),
+        }),
+        queryClient.invalidateQueries({
+          ...trpc.cliSessionsV2.search.pathFilter(),
+          predicate: query => matchesSidebarScope(query.queryKey),
+        }),
+        queryClient.invalidateQueries({
+          ...trpc.cliSessionsV2.listWorkspaces.pathFilter(),
+          predicate: query => matchesSidebarScope(query.queryKey),
+        }),
       ]);
     },
-    [organizationId, queryClient, renameWorktree, trpc]
+    [matchesSidebarScope, organizationId, queryClient, renameWorktree, trpc]
   );
 
   const handleRequestWorktreeDelete = useCallback((worktreeId: string, name: string) => {

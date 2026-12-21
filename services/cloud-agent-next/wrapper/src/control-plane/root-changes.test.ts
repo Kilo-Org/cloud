@@ -3,7 +3,10 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MAX_WORKTREE_SNAPSHOT_BYTES } from '../../../src/shared/worktree-changes-wire.js';
+import {
+  MAX_WORKTREE_SNAPSHOT_BYTES,
+  jsonUtf8ByteLength,
+} from '../../../src/shared/worktree-changes-wire.js';
 import type { WorktreeSnapshotCapture } from '../../../src/shared/worktree-changes-wire.js';
 import type {
   ControlPlaneKiloRequestFrame,
@@ -353,6 +356,124 @@ describe('the snapshot budget of a multi-repository route', () => {
       })),
     };
     expect(fitSnapshotBudget(grouped)).toBe(grouped);
+  });
+
+  it('evicts earlier records when a later root overhead pushes the snapshot past the budget', async () => {
+    const largeFileCount = 20;
+    const largePaths = Array.from({ length: largeFileCount }, (_, index) => `big-${index}.txt`);
+    const makeLargeCapture = (lastPatchChars: number): WorktreeSnapshotCapture => ({
+      summary: {
+        revision: 7,
+        comparison: { baseRef: 'refs/remotes/origin/main', mergeBase: sha('a'), head: sha('b') },
+        files: largePaths.map(path => ({
+          path,
+          status: 'modified' as const,
+          additions: 1,
+          deletions: 1,
+          tracked: true,
+          binary: false,
+          countsComplete: true,
+        })),
+        truncated: false,
+      },
+      files: largePaths.map((path, index) => ({
+        schemaVersion: 1 as const,
+        revision: 7,
+        path,
+        diff: {
+          status: 'available' as const,
+          patch: `diff --git a/${path} b/${path}\n+${'x'.repeat(
+            index === largeFileCount - 1 ? lastPatchChars : 523_000
+          )}\n`,
+        },
+        content: { status: 'unavailable' as const, reason: 'too_large' as const },
+      })),
+    });
+    const targetHeadroom = 30_000;
+    const firstGroup = {
+      directory: roots[0]!.directory,
+      repoFullName: roots[0]!.repoFullName,
+      capture: makeLargeCapture(523_000),
+    };
+    const excess =
+      jsonUtf8ByteLength({ repositories: [firstGroup] }) -
+      (MAX_WORKTREE_SNAPSHOT_BYTES - targetHeadroom);
+    const firstCapture = makeLargeCapture(523_000 - excess);
+    const binaryPaths = Array.from({ length: 400 }, (_, index) => `binary-${index}.txt`);
+    const secondCapture: WorktreeSnapshotCapture = {
+      summary: {
+        revision: 7,
+        comparison: { baseRef: 'refs/remotes/origin/main', mergeBase: sha('a'), head: sha('b') },
+        files: binaryPaths.map(path => ({
+          path,
+          status: 'modified' as const,
+          additions: 0,
+          deletions: 0,
+          tracked: true,
+          binary: true,
+          countsComplete: true,
+        })),
+        truncated: false,
+      },
+      files: binaryPaths.map(path => ({
+        schemaVersion: 1 as const,
+        revision: 7,
+        path,
+        diff: { status: 'omitted' as const, reason: 'binary' as const },
+        content: { status: 'unavailable' as const, reason: 'binary' as const },
+      })),
+    };
+    const captures = [firstCapture, secondCapture];
+    const grouped = await captureRootSnapshots({
+      roots,
+      revision: 7,
+      capture: async () => captures.shift()!,
+    });
+
+    expect(jsonUtf8ByteLength(grouped)).toBeLessThanOrEqual(MAX_WORKTREE_SNAPSHOT_BYTES);
+    expect(groupedWorktreeSnapshotSchema.safeParse(grouped).success).toBe(true);
+    expect(
+      grouped.repositories[0]!.capture.files.some(
+        file => file.diff.status === 'omitted' && file.diff.reason === 'budget_exhausted'
+      )
+    ).toBe(true);
+    expect(firstCapture.files.every(file => file.diff.status === 'available')).toBe(true);
+    expect(
+      secondCapture.files.every(
+        file => file.diff.status === 'omitted' && file.diff.reason === 'binary'
+      )
+    ).toBe(true);
+  });
+
+  it('fits grouped snapshots without JSON.stringify', async () => {
+    const overBudget = {
+      repositories: roots.map(root => ({
+        directory: root.directory,
+        repoFullName: root.repoFullName!,
+        capture: bigCapture(3, 5),
+      })),
+    };
+    const originalStringify = JSON.stringify;
+    let stringifyCalls = 0;
+    JSON.stringify = ((...args: unknown[]) => {
+      stringifyCalls += 1;
+      return originalStringify(...(args as Parameters<typeof JSON.stringify>));
+    }) as typeof JSON.stringify;
+    let fitted: ReturnType<typeof fitSnapshotBudget>;
+    try {
+      fitted = fitSnapshotBudget(overBudget, 20_000);
+      await captureRootSnapshots({
+        roots,
+        revision: 5,
+        capture: async () => bigCapture(2, 5),
+      });
+    } finally {
+      JSON.stringify = originalStringify;
+    }
+
+    expect(stringifyCalls).toBe(0);
+    expect(jsonUtf8ByteLength(fitted)).toBeLessThanOrEqual(20_000);
+    expect(groupedWorktreeSnapshotSchema.safeParse(fitted).success).toBe(true);
   });
 
   it('captures one root at a time and retains only budgeted content across many roots', async () => {

@@ -55,6 +55,8 @@ export type MailgunConfig = {
   apiKey: string;
 };
 
+export type MailgunEmailResult = { outcome: ChannelOutcome; reason?: string };
+
 /**
  * Email through Mailgun's messages API, as a plain-text part and an HTML part in Web's email
  * layout. Tracking is off, so Mailgun rewrites no link and adds no pixel. `recipient-variables`
@@ -62,9 +64,13 @@ export type MailgunConfig = {
  * recipient that is not a plain addr-spec in any letter case (`isMailAddress`) is dropped before
  * the call (a display name or a comma could otherwise reach another mailbox), as `guardedEmail`
  * drops an address the recipient rule refuses; a message left with no address is `no_target`.
- * `fetcher` is the global `fetch` in a Worker and a fake in tests.
+ * `fetcher` is the global `fetch` in a Worker and a fake in tests. The safe failure reason is kept
+ * beside the outcome; a caller that only needs the outcome uses `mailgunEmail`.
  */
-export function mailgunEmail(config: MailgunConfig, fetcher: typeof fetch): EmailTransport {
+export function mailgunEmailDetailed(
+  config: MailgunConfig,
+  fetcher: typeof fetch
+): (message: EmailMessage) => Promise<MailgunEmailResult> {
   const url = `${config.baseUrl}/v3/${encodeURIComponent(config.domain)}/messages`;
   const authorization = `Basic ${btoa(`api:${config.apiKey}`)}`;
   return async message => {
@@ -77,7 +83,7 @@ export function mailgunEmail(config: MailgunConfig, fetcher: typeof fetch): Emai
         })
       );
     }
-    if (to.length === 0) return 'no_target';
+    if (to.length === 0) return { outcome: 'no_target', reason: 'recipient_invalid' };
     const form = new FormData();
     form.set('from', config.from);
     for (const address of to) form.append('to', address);
@@ -102,12 +108,22 @@ export function mailgunEmail(config: MailgunConfig, fetcher: typeof fetch): Emai
         PROVIDER_TIMEOUT_MS
       );
     } catch {
-      return 'retryable_failure';
+      return { outcome: 'retryable_failure', reason: 'unreachable' };
     }
     await response.body?.cancel().catch(() => undefined);
-    if (response.ok) return 'sent';
-    return response.status === 429 || response.status >= 500
-      ? 'retryable_failure'
-      : 'permanent_failure';
+    if (response.ok) return { outcome: 'sent' };
+    return {
+      outcome:
+        response.status === 429 || response.status >= 500
+          ? 'retryable_failure'
+          : 'permanent_failure',
+      reason: `http_${response.status}`,
+    };
   };
+}
+
+/** The Mailgun email transport, without the detailed failure reason. */
+export function mailgunEmail(config: MailgunConfig, fetcher: typeof fetch): EmailTransport {
+  const send = mailgunEmailDetailed(config, fetcher);
+  return async message => (await send(message)).outcome;
 }

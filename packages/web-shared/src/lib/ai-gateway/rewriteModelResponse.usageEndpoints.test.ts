@@ -16,7 +16,7 @@ const context = {
   api_kind: 'embeddings',
   is_free: false,
   user_byok: false,
-  custom_llm_pricing: null,
+  pricing: null,
 } satisfies ResponseUsageContext;
 
 const upstreamIds: string[] = [];
@@ -344,15 +344,11 @@ describe('rewriteUsageEndpointBody', () => {
       {
         ...context,
         api_kind: 'audio_transcriptions',
-        custom_llm_pricing: [
+        pricing: [
           {
             start_context_length: 0,
-            pricing: {
-              prompt_per_million: 2,
-              completion_per_million: 3,
-              input_cache_read_per_million: null,
-              input_cache_write_per_million: null,
-            },
+            input: 2,
+            output: 3,
           },
         ],
       },
@@ -387,15 +383,11 @@ describe('rewriteUsageEndpointBody', () => {
       body,
       {
         ...context,
-        custom_llm_pricing: [
+        pricing: [
           {
             start_context_length: 0,
-            pricing: {
-              prompt_per_million: 2,
-              completion_per_million: 3,
-              input_cache_read_per_million: null,
-              input_cache_write_per_million: null,
-            },
+            input: 2,
+            output: 3,
           },
         ],
       },
@@ -665,7 +657,7 @@ describe('responseUsageContext', () => {
       requested_model: 'typesafe/jev-1.13',
       is_free: false,
       user_byok: false,
-      custom_llm_pricing: null,
+      pricing: null,
       kiloUserId: 'user-1',
     } as MicrodollarUsageContext;
 
@@ -675,7 +667,7 @@ describe('responseUsageContext', () => {
       requested_model: 'typesafe/jev-1.13',
       is_free: false,
       user_byok: false,
-      custom_llm_pricing: null,
+      pricing: null,
     });
   });
 });

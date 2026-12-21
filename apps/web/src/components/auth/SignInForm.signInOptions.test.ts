@@ -13,13 +13,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 let mockFlowEmail = '';
 let mockHintEmail = '';
-let mockClaudeConfigured = true;
 let mockReturning = false;
 let mockProviderSelect = false;
-
-jest.mock('@/lib/auth/claude/use-claude-sign-in-configured', () => ({
-  useClaudeSignInConfigured: () => mockClaudeConfigured,
-}));
 
 jest.mock('@/components/AnimatedLogoMark', () => ({
   AnimatedLogoMark: () => null,
@@ -101,13 +96,13 @@ const { SignInForm } = require('./SignInForm') as {
     searchParams: Record<string, string>;
     isSignUp?: boolean;
     title?: string;
+    claudeSignInConfigured?: boolean;
   }) => ReactElement;
 };
 
 beforeEach(() => {
   mockFlowEmail = '';
   mockHintEmail = '';
-  mockClaudeConfigured = true;
   mockReturning = false;
   mockProviderSelect = false;
 });
@@ -156,8 +151,9 @@ describe('SignInForm sign-in options', () => {
   it.each([true, false])(
     'offers Claude on the landing view only when its provider is configured (%s)',
     configured => {
-      mockClaudeConfigured = configured;
-      const html = renderToStaticMarkup(createElement(SignInForm, { searchParams: {} }));
+      const html = renderToStaticMarkup(
+        createElement(SignInForm, { searchParams: {}, claudeSignInConfigured: configured })
+      );
       expect(html.includes('Continue with Claude')).toBe(configured);
       expect(html).toContain('Continue with Google');
     }
@@ -166,10 +162,11 @@ describe('SignInForm sign-in options', () => {
   it.each([true, false])(
     'offers a remembered Claude method only when its provider is configured (%s)',
     configured => {
-      mockClaudeConfigured = configured;
       mockReturning = true;
       mockHintEmail = 'remembered@example.com';
-      const html = renderToStaticMarkup(createElement(SignInForm, { searchParams: {} }));
+      const html = renderToStaticMarkup(
+        createElement(SignInForm, { searchParams: {}, claudeSignInConfigured: configured })
+      );
       expect(html.includes('Continue with Claude')).toBe(configured);
       expect(html).toContain('or see other sign-in methods');
     }

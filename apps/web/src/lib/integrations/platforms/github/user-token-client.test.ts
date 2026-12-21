@@ -1,8 +1,19 @@
 import {
+  GitHubUserAccessTokenOpSchema,
   GitHubUserAccessTokenResponseSchema,
   getGitHubUserAccessToken,
   __resetGitHubUserAccessTokenClientForTests,
 } from './user-token-client';
+
+describe('shared request contract', () => {
+  it('strips unknown fields while rejecting malformed ops', () => {
+    expect(GitHubUserAccessTokenOpSchema.parse({ op: 'fetch', userId: 'user_2' })).toEqual({
+      op: 'fetch',
+    });
+    expect(GitHubUserAccessTokenOpSchema.safeParse({ op: 'rotate' }).success).toBe(false);
+    expect(GitHubUserAccessTokenOpSchema.safeParse({ op: 'unknown' }).success).toBe(false);
+  });
+});
 
 describe('provided credential contract', () => {
   const provided = () => ({
@@ -56,7 +67,6 @@ const mockMintGitForgeToken = jest.fn();
 const mockFallbackEnabled = { value: true };
 const mockLogFallback = jest.fn();
 jest.mock('./forge-grant', () => ({
-  GITHUB_USER_TOKEN_SCOPE: 'git-token-service:github-user-authorizations.read',
   resolveGitHubForgeGrant: (...args: unknown[]) => mockResolveGrant(...args),
 }));
 

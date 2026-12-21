@@ -1,4 +1,11 @@
 import {
+  modelAllowListChanges,
+  type ModelSelection,
+  modelSelectionFromSettings,
+  normalizeModelId,
+  setModelsAllowed as setModelIdsAllowed,
+} from '@kilocode/app-shared/organizations/model-access';
+import {
   normalizeInferenceProviderId,
   normalizeInferenceProviderIds,
 } from '@kilocode/app-shared/organizations/model-access-providers';
@@ -6,7 +13,6 @@ import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobil
 import { i18n } from '@/i18n';
 import { formatDate } from '@/lib/format';
 import { type TFunction } from 'i18next';
-import * as z from 'zod';
 
 import { foldForSearch } from '@/i18n/fold-for-search';
 
@@ -16,52 +22,24 @@ type RouterOutputs = inferRouterOutputs<MobileRouter>;
 export type AvailableModel =
   RouterOutputs['organizations']['settings']['listAvailableModels']['data'][number];
 
-/**
- * What the allow and deny lists need from a catalog entry. The catalog entry
- * carries the rest of the gateway's model descriptor, which these helpers never
- * read.
- */
-export type CatalogModel = Readonly<{
-  id: string;
-  name: string;
-  inference_provider_ids?: readonly string[];
-  /** The `yyyy-MM-dd` the model retires, when the catalog entry dates it. */
-  retires_on?: string;
-}>;
+/** The fields shared by the gateway and organization catalog entries. */
+export type CatalogModel = Readonly<
+  Pick<AvailableModel, 'id' | 'name' | 'retires_on' | 'isCustomLlm' | 'hasUserByokAvailable'> & {
+    inference_provider_ids?: readonly string[];
+  }
+>;
 
-export type ModelAccessDraft = {
+export type ModelAccessDraft = ModelSelection & {
   /** Every provider that may serve the organization; the server stores it sorted. */
   providerAllowList: readonly string[];
-  /** Models no member may use, whichever provider serves them. */
-  modelDenyList: readonly string[];
 };
-
-const modelAccessDraftSchema = z.object({
-  providerAllowList: z.array(z.string()),
-  modelDenyList: z.array(z.string()),
-});
-
-/**
- * Runtime shape guard for a stored model-access draft: two lists of model and
- * provider ids. It checks the shape only — which providers a catalog holds, and
- * whether a list leaves a route open, is the form's own question.
- */
-export function isModelAccessFormDraft(value: unknown): value is ModelAccessDraft {
-  return modelAccessDraftSchema.safeParse(value).success;
-}
-
-/**
- * The gateway's own normalisation (`normalizeModelId` in web-shared): a variant
- * suffix such as `:free` names the same model. The allow and deny lists are
- * stored against the bare id, so a toggle has to compare the same value.
- */
-export function normalizeModelId(modelId: string): string {
-  const colonIndex = modelId.indexOf(':');
-  return colonIndex === -1 ? modelId : modelId.slice(0, colonIndex);
-}
 
 function sortedUnique(values: readonly string[]): string[] {
   return [...new Set(values)].sort((a, b) => a.localeCompare(b));
+}
+
+export function canonicalProviders(ids: readonly string[]): string[] {
+  return sortedUnique(normalizeInferenceProviderIds(ids));
 }
 
 /**
@@ -72,7 +50,7 @@ function sortedUnique(values: readonly string[]): string[] {
  */
 export function catalogProviderSlugs(models: readonly CatalogModel[]): string[] {
   const slugs = models.flatMap(model => model.inference_provider_ids ?? []);
-  return sortedUnique(normalizeInferenceProviderIds(slugs));
+  return canonicalProviders(slugs);
 }
 
 /**
@@ -98,15 +76,18 @@ export function providerRows(params: {
   );
 }
 
-/** One row of the deny list: a model an admin may allow or deny, by its bare id. */
-export type DenyListModel = Readonly<{ id: string; name: string; retiresOn?: string }>;
+export type ModelRow = Readonly<{ id: string; name: string; retiresOn?: string; exempt?: boolean }>;
+
+function isVirtualRouter(id: string): boolean {
+  return /^kilo-auto\//i.test(id.trim());
+}
 
 /**
  * The row's localized retirement note — `Retires Nov 20` alone, worded in the
  * app language from `retires_on` — and absent when the entry carries no date.
  * It renders on its own line under the model name, never inside it.
  */
-export function denyListRowNote(item: DenyListModel, t: TFunction): string | undefined {
+export function modelRowNote(item: ModelRow, t: TFunction): string | undefined {
   if (!item.retiresOn) {
     return undefined;
   }
@@ -119,45 +100,41 @@ export function denyListRowNote(item: DenyListModel, t: TFunction): string | und
 }
 
 /**
- * The two entry shapes the lists read: a `CatalogModel` (whose date is
- * `retires_on`) and a built row.
+ * Keep a row for each configured id even if the catalogs omit it. The gateway
+ * catalog takes precedence: a public custom model or one with an optional BYOK
+ * route still follows policy, unlike a dedicated organization-only entry.
  */
-type DenyListEntry = Pick<CatalogModel, 'id' | 'name'> &
-  Partial<Pick<CatalogModel, 'retires_on' | 'inference_provider_ids'>>;
-
-/** The row a deny list renders from a catalog or available entry. */
-function denyRow(model: DenyListEntry): DenyListModel {
-  return {
-    id: normalizeModelId(model.id),
-    name: model.name,
-    ...(model.retires_on ? { retiresOn: model.retires_on } : {}),
-  };
-}
-
-/**
- * Every model the deny list can show, one row per bare id — the same list the
- * web editor's Models tab shows. The organization's own catalog omits the
- * models its policy denies, so the gateway's whole catalog supplies them; the
- * organization's list adds the entries only it serves (custom LLMs, BYOK, the
- * auto model); and an id the saved deny list names that neither carries still
- * gets a row, so a stale entry can be allowed again.
- */
-export function denyListModels(params: {
-  catalog: readonly DenyListEntry[];
-  available: readonly DenyListEntry[] | undefined;
-  denyList: readonly string[];
-}): DenyListModel[] {
-  const rowById = new Map<string, DenyListModel>();
-  for (const model of [...params.catalog, ...(params.available ?? [])]) {
-    const row = denyRow(model);
-    if (!rowById.has(row.id)) {
-      rowById.set(row.id, row);
+export function modelRows(params: {
+  catalog: readonly CatalogModel[];
+  available: readonly CatalogModel[];
+  configuredIds: readonly string[];
+}): ModelRow[] {
+  const rowById = new Map<string, ModelRow>();
+  function add(model: CatalogModel, organizationOnly: boolean) {
+    const id = normalizeModelId(model.id);
+    if (rowById.has(id)) {
+      return;
     }
+    const exempt =
+      isVirtualRouter(id) ||
+      (organizationOnly && (model.isCustomLlm === true || model.hasUserByokAvailable === true));
+    rowById.set(id, {
+      id,
+      name: model.name,
+      ...(model.retires_on ? { retiresOn: model.retires_on } : {}),
+      ...(exempt ? { exempt: true } : {}),
+    });
   }
-  for (const id of params.denyList) {
-    if (!rowById.has(normalizeModelId(id))) {
-      rowById.set(normalizeModelId(id), { id: normalizeModelId(id), name: id });
-    }
+  for (const model of params.catalog) {
+    add(model, false);
+  }
+  for (const model of params.available) {
+    // A matching public row already won by bare id. A catalog outage must
+    // not turn dedicated routes into editable policy entries.
+    add(model, true);
+  }
+  for (const id of params.configuredIds) {
+    add({ id, name: normalizeModelId(id) }, false);
   }
   return [...rowById.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
@@ -167,37 +144,22 @@ export function denyListModels(params: {
  * means every provider is allowed, so it starts from the provider rows the
  * admin can name. Those rows cannot hold a BYOK-only provider the organization
  * reads from the web snapshot, so this draft's list is a view of the policy, not
- * the list a save writes: see `modelAccessSave`.
+ * the list a save writes: see `modelAccessSave`. Only a missing model allow
+ * list falls back to the catalog minus the legacy deny list; [] allows none.
  */
 export function initialDraft(
   settings: {
     provider_allow_list?: readonly string[];
+    model_allow_list?: readonly string[];
     model_deny_list?: readonly string[];
+    disable_new_models?: boolean;
   },
-  catalogProviders: readonly string[]
+  catalogProviders: readonly string[],
+  catalogModelIds: readonly string[]
 ): ModelAccessDraft {
-  const denied = (settings.model_deny_list ?? []).map(modelId => normalizeModelId(modelId));
   return {
-    providerAllowList: sortedUnique(
-      normalizeInferenceProviderIds(settings.provider_allow_list ?? catalogProviders)
-    ),
-    modelDenyList: sortedUnique(denied),
-  };
-}
-
-/**
- * The draft with every provider slug in the gateway's canonical form. A draft
- * the encrypted form store persisted was written by an earlier build, and
- * `isModelAccessFormDraft` checks the shape only, so it can hold a slug the
- * current writers no longer store. The rows the Providers tab renders are
- * canonical, so restoring that draft verbatim would leave its provider off and
- * its models unusable. The deny list is unaffected: `normalizeModelId` already
- * ran when the draft was written.
- */
-export function canonicalDraft(draft: ModelAccessDraft): ModelAccessDraft {
-  return {
-    providerAllowList: sortedUnique(normalizeInferenceProviderIds(draft.providerAllowList)),
-    modelDenyList: sortedUnique(draft.modelDenyList.map(modelId => normalizeModelId(modelId))),
+    providerAllowList: canonicalProviders(settings.provider_allow_list ?? catalogProviders),
+    ...modelSelectionFromSettings(settings, catalogModelIds),
   };
 }
 
@@ -221,13 +183,7 @@ export function toggleModel(
   modelId: string,
   nextAllowed: boolean
 ): ModelAccessDraft {
-  const denied = new Set(draft.modelDenyList);
-  if (nextAllowed) {
-    denied.delete(normalizeModelId(modelId));
-  } else {
-    denied.add(normalizeModelId(modelId));
-  }
-  return { ...draft, modelDenyList: sortedUnique([...denied]) };
+  return setModelsAllowed(draft, [modelId], nextAllowed);
 }
 
 /** Applies one decision to every listed provider, as the web's bulk action does. */
@@ -253,48 +209,40 @@ export function setModelsAllowed(
   modelIds: readonly string[],
   nextAllowed: boolean
 ): ModelAccessDraft {
-  const denied = new Set(draft.modelDenyList);
-  for (const modelId of modelIds) {
-    const normalized = normalizeModelId(modelId);
-    if (nextAllowed) {
-      denied.delete(normalized);
-    } else {
-      denied.add(normalized);
-    }
-  }
-  return { ...draft, modelDenyList: sortedUnique([...denied]) };
+  return {
+    providerAllowList: draft.providerAllowList,
+    ...setModelIdsAllowed(draft, modelIds, nextAllowed),
+  };
 }
 
 export function draftsEqual(a: ModelAccessDraft, b: ModelAccessDraft): boolean {
   return (
     a.providerAllowList.join('\n') === b.providerAllowList.join('\n') &&
-    a.modelDenyList.join('\n') === b.modelDenyList.join('\n')
+    a.modelAllowList.join('\n') === b.modelAllowList.join('\n') &&
+    (a.pendingAutoEnable ?? []).join('\n') === (b.pendingAutoEnable ?? []).join('\n')
   );
 }
 
 /**
- * The models a draft leaves a member able to use: every model the editor knows
- * whose id the deny list does not name, and that a permitted provider serves. A
- * model that names no inference provider is not gated by the provider allow
- * list, so only a denial removes it.
+ * Dedicated routes bypass both policy lists. A virtual router still needs a
+ * target, so it cannot keep a route open by itself, even when explicitly listed.
  */
 export function usableModelIds(params: {
   models: readonly CatalogModel[];
   draft: ModelAccessDraft;
+  exemptModelIds?: ReadonlySet<string>;
 }): string[] {
-  // A draft restored from the form's encrypted store was written before writers
-  // stored the canonical form, and `isModelAccessFormDraft` checks the shape
-  // only, so the comparison set is built from the same canonical form as the
-  // catalog's slugs.
   const allowedProviders = new Set(normalizeInferenceProviderIds(params.draft.providerAllowList));
-  const denied = new Set(params.draft.modelDenyList);
+  const allowed = new Set(params.draft.modelAllowList.map(normalizeModelId));
   const usable = new Set<string>();
   for (const model of params.models) {
     const id = normalizeModelId(model.id);
     const providers = normalizeInferenceProviderIds(model.inference_provider_ids ?? []);
     const servedByAllowedProvider =
       providers.length === 0 || providers.some(slug => allowedProviders.has(slug));
-    if (!denied.has(id) && servedByAllowedProvider) {
+    const permitted =
+      params.exemptModelIds?.has(id) === true || (allowed.has(id) && servedByAllowedProvider);
+    if (permitted && !isVirtualRouter(id)) {
       usable.add(id);
     }
   }
@@ -349,7 +297,7 @@ export type ModelAccessSave =
  *
  * An empty provider list is refused unless the organization's saved list was
  * already empty: it stops every Kilo route, which no toggle on this form should
- * do by accident. A deny list that covers every model is refused the same way:
+ * do by accident. Disabling every model is refused the same way:
  * the members would have a permitted provider and nothing to route to.
  */
 export function modelAccessSave(params: {
@@ -361,24 +309,17 @@ export function modelAccessSave(params: {
    * are a policy-filtered subset, so no save may write them.
    */
   providerCatalogLoaded: boolean;
-  /**
-   * Whether the draft's provider list is the admin's own choice, away from the
-   * baseline it started from, rather than the server's list as it arrived.
-   */
-  providerListEdited: boolean;
-  /**
-   * Every model the form knows: the gateway catalog plus the organization's own
-   * list. Empty while the catalog is unavailable, which leaves the model guard
-   * inert instead of refusing a save it cannot judge.
-   */
+  /** The gateway catalog plus the organization's available models. */
   models: readonly CatalogModel[];
+  /** Bare ids classified by modelRows, where public catalog rows take precedence. */
+  exemptModelIds: ReadonlySet<string>;
 }): ModelAccessSave {
   const providersChanged =
     params.draft.providerAllowList.join('\n') !== params.baseline.providerAllowList.join('\n');
   // An unloaded catalog cannot judge or reproduce the edit: the rows behind it
   // are a policy-filtered subset, so writing them would narrow the policy and
   // dropping the edit would report it as saved. Refuse instead.
-  if (!params.providerCatalogLoaded && providersChanged && params.providerListEdited) {
+  if (!params.providerCatalogLoaded && providersChanged) {
     return { kind: 'provider-catalog-unavailable' };
   }
   const providerAllowList =
@@ -389,28 +330,16 @@ export function modelAccessSave(params: {
     return { kind: 'empty-provider-list' };
   }
   if (
-    usableModelIds({ models: params.models, draft: params.draft }).length === 0 &&
-    usableModelIds({ models: params.models, draft: params.baseline }).length > 0
+    usableModelIds(params).length === 0 &&
+    usableModelIds({ ...params, draft: params.baseline }).length > 0
   ) {
     return { kind: 'empty-model-list' };
   }
   return {
     kind: 'ready',
     providerAllowList,
-    modelChanges: modelChanges(params.baseline, params.draft),
+    modelChanges: modelAllowListChanges(params.baseline, params.draft),
   };
-}
-
-/** The models the draft denies that the baseline did not, and the reverse. */
-function modelChanges(
-  baseline: ModelAccessDraft,
-  draft: ModelAccessDraft
-): { enable: string[]; disable: string[] } | undefined {
-  const before = new Set(baseline.modelDenyList.map(modelId => normalizeModelId(modelId)));
-  const after = new Set(draft.modelDenyList.map(modelId => normalizeModelId(modelId)));
-  const enable = sortedUnique([...before].filter(id => !after.has(id)));
-  const disable = sortedUnique([...after].filter(id => !before.has(id)));
-  return enable.length === 0 && disable.length === 0 ? undefined : { enable, disable };
 }
 
 /** Whether any of a row's searchable fields contains the query, case-insensitively. */

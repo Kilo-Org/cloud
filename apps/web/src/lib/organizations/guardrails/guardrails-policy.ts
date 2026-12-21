@@ -1,3 +1,4 @@
+import { isKiloEncryptEnabled } from '@kilocode/app-shared/organizations';
 import type {
   OrganizationGuardrailConfig,
   OrganizationGuardrailEnforcement,
@@ -11,7 +12,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, asc, eq } from 'drizzle-orm';
-import { isKiloEncryptEnabled } from '../kilo-encrypt';
 import {
   mcpIdentityKey,
   normalizePackageIdentifier,

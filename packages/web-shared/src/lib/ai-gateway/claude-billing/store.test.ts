@@ -2,7 +2,7 @@ import { describe, expect, it } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { claude_billing_connections } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   clearClaudeBillingRefusal,
   getClaudeBillingConnection,
@@ -80,6 +80,42 @@ describe('Claude billing refusal transitions', () => {
         last_refusal_code: 'user_profile_not_billable',
       }),
     ]);
+  });
+
+  it('leaves an already-null refusal row untouched and still clears a recorded refusal', async () => {
+    const user = await insertTestUser();
+    const profileId = `uprof_${user.id}`;
+    const connectedAt = '2026-06-01T00:00:00Z';
+    await db.insert(claude_billing_connections).values({
+      kilo_user_id: user.id,
+      user_profile_id: profileId,
+      created_by: user.id,
+      status: 'connected',
+      connected_at: connectedAt,
+    });
+    const rowVersion = async () => {
+      const { rows } = await db.execute<{ xmin: string }>(sql`
+        SELECT xmin::text AS xmin
+        FROM claude_billing_connections
+        WHERE user_profile_id = ${profileId}
+      `);
+      return rows[0]?.xmin;
+    };
+
+    const beforeNoop = await rowVersion();
+    await clearClaudeBillingRefusal(profileId, connectedAt);
+    expect(await rowVersion()).toBe(beforeNoop);
+
+    await db
+      .update(claude_billing_connections)
+      .set({ last_refusal_at: new Date().toISOString() })
+      .where(eq(claude_billing_connections.user_profile_id, profileId));
+    const beforeClear = await rowVersion();
+    await clearClaudeBillingRefusal(profileId, connectedAt);
+    expect(await rowVersion()).not.toBe(beforeClear);
+    expect(
+      await getClaudeBillingConnection({ kind: 'personal', kiloUserId: user.id })
+    ).toMatchObject({ last_refusal_code: null, last_refusal_at: null });
   });
 
   it('keeps updated_at on refusal bookkeeping so an approval in flight stays valid', async () => {

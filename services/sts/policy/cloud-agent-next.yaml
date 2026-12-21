@@ -1,16 +1,16 @@
 # The production Cloud Agent Next Worker uses STS for runtime inference delegation and renewal.
-# NEXTAUTH_SECRET resolves from /shared; the rest live in /workloads/cloud-agent-next.
+# NEXTAUTH_SECRET and CLOUD_AGENT_STREAM_TICKET_SECRET resolve from /shared; the rest live in
+# /workloads/cloud-agent-next.
 # Only names the Worker reads are granted: its deployment still holds GITHUB_APP_PRIVATE_KEY,
 # GITHUB_LITE_APP_PRIVATE_KEY, SSEC_KEY and R2_SECRET_ACCESS_KEY as unused plain secrets, which are
 # deleted rather than copied (src/secrets.ts).
 # Production pins every shared-key arm to STS: INTERNAL_CREDENTIAL_ACCEPT is `sts-only`, the
-# /internal/* routes take only STS, SESSION_INGEST_CALLER_AUTH is `binding`, and both web senders
+# /internal/* routes take only STS, Session Ingest uses binding identity, and both web senders
 # (BYOC_LOOKUP_SENDER_AUTH, PR_REFRESH_SENDER_AUTH) are `sts`, so no production path reads
 # INTERNAL_API_SECRET. Local `pnpm dev` and the e2e profiles keep their shared-key arms. A rollback
 # that re-admits the shared key must restore this grant first, because production reads every
 # secret over STS and the retained plain Worker secret and Secrets Store binding are no runtime
-# fallback. That includes a `SESSION_INGEST_CALLER_AUTH=legacy` rollback: without the grant the
-# scoped proxy's secret read answers `not_granted` and the proxy returns 502.
+# fallback.
 # Over the same binding it reads and writes BYOC credentials and refreshes hosted workspace pull
 # requests at the web app, and sends its callbacks: bot session, security analysis and code review
 # agent status to the web app, and execution to Webhook Agent Ingest, one scope each.
@@ -25,6 +25,13 @@ identity:
   kind: worker-binding
 secrets:
   - NEXTAUTH_SECRET
+  - CLOUD_AGENT_STREAM_TICKET_SECRET
+  - CLOUD_AGENT_PREVIEW_SESSION_SECRET
+  # Retained temporarily as an explicit workload-bundle exception solely for already-persisted
+  # pre-cutover SandboxDO / SessionDO snapshots (`cloud-agent-env`). Fresh session admission and
+  # fresh Postgres reads (`byoc-credentials`, `cloud-agent-env`) reject legacy RSA when KMS_GCP
+  # is bound. Retire after explicit DO snapshot inventory/rewrap or an enforced expiry cutoff
+  # (with `[cloud-agent-kms] legacy_rsa_decrypt_used` telemetry as supporting evidence only).
   - AGENT_ENV_VARS_PRIVATE_KEY
   - R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID
   - R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY
@@ -50,9 +57,9 @@ scopes:
   - github-egress-rest:cloud-agent-next
   - uts:runtime-handle.issue
   - uts:runtime-handle.verify
-  # The `/v1` Sandbox API resolves a sandbox PAT at UTS over its own lookup route: the three
-  # `cloud-agent-next:sandboxes.v1.*` targets only. The gateway's inference lookup stays its own.
-  - uts:sandbox-pats.lookup
+  # Unified STS-authenticated PAT lookup (`POST /internal/pats/lookup`); UTS scopes the answer to
+  # `cloud-agent-next:sandboxes.v1.*` by caller workload.
+  - uts:pats.lookup
   - uts:preview-session.issue
   - uts:preview-session.verify
   - uts:token-exchange
@@ -60,3 +67,9 @@ scopes:
   - uts:work-grant.runtime
   - uts:discord-stream.register
   - uts:discord-stream.redeem
+  - uts-feed:revocation.read
+  - git-token-service:rpc.tokens.read
+  - git-token-service:rpc.cloud-agent
+  - session-ingest:rpc.cloud-agent
+  - uts:tickets.redeem
+  - webhook-agent-ingest:runtime-admission.authorize

@@ -1,7 +1,11 @@
 import { Context, Data, type Effect } from 'effect';
 
-/** The three shapes the gateway speaks. A model does not always speak all three. */
-type ApiKind = 'messages' | 'responses' | 'chat_completions';
+/**
+ * The three shapes the gateway speaks, best first. A model does not always
+ * speak all three. This is the single source for membership and precedence.
+ */
+const apiKinds = ['messages', 'responses', 'chat_completions'] as const;
+type ApiKind = (typeof apiKinds)[number];
 
 /** What the package needs to know about a model before it calls one. */
 interface ModelFacts {
@@ -46,4 +50,4 @@ class ModelCatalog extends Context.Service<ModelCatalog, ModelCatalogService>()(
 ) {}
 
 export type { ApiKind, ModelCatalogService, ModelFacts };
-export { CatalogError, ModelCatalog };
+export { apiKinds, CatalogError, ModelCatalog };

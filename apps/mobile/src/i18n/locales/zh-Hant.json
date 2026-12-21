@@ -225,8 +225,8 @@
   },
   "login": {
     "welcome": "歡迎",
+    "subtitle": "登入以繼續使用 Kilo。",
     "logo": "Kilo 標誌",
-    "openSignInPageInBrowser": "在瀏覽器中開啟登入頁面",
     "organizationUsesSso": "你的組織使用單一登入。",
     "continueWithSso": "透過 SSO 繼續登入",
     "useDifferentEmail": "改用其他電子郵件地址",
@@ -240,11 +240,6 @@
     "codeArrivalHint": "如果此電子郵件地址符合資格，驗證碼會在一分鐘內送達。",
     "verifyCode": "驗證",
     "resendCode": "重新傳送驗證碼",
-    "termsPrefix": "繼續即表示你同意我們的",
-    "termsInSentence": "服務條款",
-    "terms": "條款",
-    "termsConnector": "和",
-    "termsSuffix": "。",
     "moreSignInOptions": "更多登入選項",
     "passkeyCancelled": "通行密鑰登入已取消。請重試。",
     "passkeyNotFound": "此裝置未儲存通行密鑰。請改用 Apple、Google 或電子郵件登入。",
@@ -257,7 +252,8 @@
     "codeSent": "驗證碼已傳送",
     "signInCodeField": "登入驗證碼",
     "pleaseEnterEmail": "請輸入你的電子郵件地址。",
-    "or": "或"
+    "or": "或",
+    "termsLeadIn": "繼續即表示你同意："
   },
   "pendingLink": {
     "description": "已有帳戶使用 {{email}}。請使用該帳戶的其中一種方式登入，以新增 {{provider}}。",
@@ -376,13 +372,6 @@
     },
     "signInMethods": {
       "title": "登入方式",
-      "unlink": "移除連結",
-      "unlinkProvider": "取消連結 {{provider}}",
-      "unlinkTitle": "取消連結 {{provider}}？",
-      "unlinkMessage": "你將無法再使用 {{provider}} 登入。其他登入方式不受影響。",
-      "unlinked": "已取消連結 {{provider}}",
-      "lastMethod": "你無法取消連結唯一的登入方式。請先連結其他登入方式。",
-      "notLinked": "{{provider}} 已不再與你的帳號連結。",
       "linkAnother": "連結其他供應商",
       "linkAnotherSubtitle": "開啟 kilo.ai 上的已連結帳戶頁面",
       "emptyTitle": "沒有登入方式",
@@ -430,7 +419,6 @@
       "testIncomplete": "供應商在測試完成前就結束了。請再試一次。",
       "testUnsupportedProvider": "此供應商已不再支援。請移除此金鑰。",
       "testUnreadableKey": "無法讀取已儲存的金鑰。請稍後再試一次。",
-      "testDeprecatedProvider": "此供應商已棄用，因此無法測試其金鑰。",
       "keyManagedByCodingPlan": "程式設計方案會管理此供應商的金鑰，且該金鑰為唯讀。若要新增自己的金鑰，請取消程式設計方案。",
       "providerUnavailable": "此供應商尚未上線，因此無法為其新增金鑰。",
       "testFailed": "金鑰測試失敗。請再試一次。",
@@ -447,7 +435,6 @@
       "privateKeyBlockRequired": "貼上完整金鑰區塊，從 BEGIN 行到 END 行。",
       "privateKeyEncrypted": "此金鑰區塊受密碼短語保護。請貼上沒有密碼短語的服務帳戶金鑰。",
       "names": {
-        "codestral": "舊版僅限 Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI（使用 ChatGPT 登入）",
         "xiaomi": "Xiaomi（按用量付費）",
@@ -2741,11 +2728,9 @@
     "aiProvidersTitle": "AI 模型供應商",
     "gatewayTitle": "Kilo Gateway（我們的後端）",
     "crashReportingTitle": "當機報告",
-    "crashReportingNote": "除非開啟下方的選用分享項目，否則當機報告不會包含螢幕截圖。我們絕不擷取畫面的檢視階層。",
+    "crashReportingNote": "當機報告絕不會包含螢幕截圖或畫面的檢視階層。",
     "productAnalyticsTitle": "產品分析",
     "productAnalyticsNote": "產品分析不會接收任何提示詞或對話內容。",
-    "errorScreenshotsTitle": "錯誤螢幕截圖與工作階段重播",
-    "errorScreenshotsNote": "傳送任何資料前，都會先在你的裝置上遮蔽文字與圖片。",
     "installAttributionTitle": "安裝來源追蹤",
     "voiceTranscriptionTitle": "語音轉文字",
     "retentionPrefix": "完整的資料保留期限、你的權利與聯絡資訊，請參閱",
@@ -2783,12 +2768,6 @@
     "productAnalyticsWhat": "應用程式事件（開啟、檢視的畫面、功能使用）、裝置類型、應用程式版本。",
     "productAnalyticsWhy": "衡量應用程式效能並了解功能的使用方式。",
     "productAnalyticsWho": "PostHog。",
-    "errorScreenshotsWhat": "發生錯誤時的螢幕截圖，以及少量抽樣工作階段的操作錄影，均經過遮蔽處理。",
-    "errorScreenshotsWhy": "查看應用程式在發生問題時顯示的內容。",
-    "performanceProfilingTitle": "效能剖析",
-    "performanceProfilingWhat": "從少量抽樣工作階段取得的 CPU 剖析資料，包括函式名稱與呼叫堆疊。",
-    "performanceProfilingWhy": "找出並修正讓應用程式變慢的程式碼。",
-    "performanceProfilingNote": "剖析資料僅記錄函式名稱與呼叫堆疊，絕不會記錄你的提示詞或對話內容。",
     "installAttributionWhat": "安裝來源與行銷活動識別碼。",
     "installAttributionWhy": "了解哪些管道帶來新使用者。",
     "installAttributionWho": "AppsFlyer。",
@@ -3834,7 +3813,8 @@
     "signInTimedOut": "登入逾時。請再試一次。",
     "tooManySignInAttempts": "登入嘗試次數過多。請稍候再試。",
     "emailLinkSent": "我們已將登入連結寄到你的電子郵件。開啟連結即可登入，或使用「$t(login.moreSignInOptions)」。",
-    "emailCodesStopped": "此電子郵件地址暫時無法使用驗證碼登入。請使用收件匣中的登入連結，或使用「$t(login.moreSignInOptions)」。"
+    "emailCodesStopped": "此電子郵件地址暫時無法使用驗證碼登入。請使用收件匣中的登入連結，或使用「$t(login.moreSignInOptions)」。",
+    "grantLimit": "有效登入次數過多。請前往 app.kilo.ai/account/sessions 登出一部裝置，並在約 20 分鐘後再試。"
   },
   "models": {
     "auto": {
@@ -4891,7 +4871,23 @@
     "historyPartialNotice": "{{date}}之前的用量暫時無法使用，因此這些總計可能不完整。",
     "historyNotBuiltNotice": "用量記錄暫時無法使用。",
     "viewDetails": "查看用量詳情",
-    "orgSelfEntryTitle": "你的用量"
+    "orgSelfEntryTitle": "你的用量",
+    "viewPicker": "用量檢視",
+    "compute": {
+      "title": "運算費用",
+      "groupPicker": "運算費用分組",
+      "byDay": "依日期",
+      "bySession": "依工作階段",
+      "payerPersonal": "個人帳戶",
+      "payerNotice": "付款人：{{payer}}。模型費用另行列出。日期使用 UTC。",
+      "emptyTitle": "此期間沒有運算費用。",
+      "truncated": "還有更多費用可查看。請選擇較短的日期範圍以檢視。",
+      "sharedSession": "共用或未指派運算",
+      "unassignedMember": "未指派",
+      "page": "第 {{page}} 頁 · 最多 100 列",
+      "previous": "上一頁",
+      "next": "下一頁"
+    }
   },
   "integrations": {
     "title": "整合",
@@ -5091,17 +5087,20 @@
         "description": "偵測嘗試覆寫指示或越獄模型的行為。"
       },
       "pii": {
-        "label": "PII 與機密"
+        "label": "PII 與機密",
+        "description": "{{personalExamples}}{{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API 金鑰",
+      "contactInformation": "聯絡資訊",
       "personalData": {
         "label": "個人資料",
         "description": "姓名、電子郵件地址、電話號碼。"
       },
       "secrets": {
         "label": "機密",
-        "description": "API 金鑰、權杖、密碼。"
+        "description": "API 金鑰、權杖。"
       }
     }
   },
@@ -5156,5 +5155,24 @@
       "notifications": "提醒|推播|通知",
       "privacy": "分析|追蹤|隱私"
     }
+  },
+  "codingPlans": {
+    "title": "Coding 方案",
+    "profileSubtitle": "查看你的 Coding 方案訂閱",
+    "intro": "以 Kilo Credits 付款的供應商方案。",
+    "emptyTitle": "沒有 Coding 方案",
+    "emptyDescription": "你訂閱的 Coding 方案會顯示在這裡。",
+    "sectionLive": "啟用中的方案",
+    "sectionEnded": "已結束的方案",
+    "statusCanceled": "已取消",
+    "priceMonthly": "每月 {{amount}}",
+    "priceForDays": "每 {{days}} 天 {{amount}}",
+    "billingDateEndedAt": "結束於",
+    "billingDateGraceExpires": "寬限期到期",
+    "billingDateAccessEnds": "使用權限結束",
+    "billingDateRenewsAt": "續訂於",
+    "attentionPastDue": "必須在 {{date}} 前恢復付款。",
+    "attentionPendingCancellation": "使用權限會持續有效至 {{date}}。",
+    "staleRefresh": "無法重新整理你的 Coding 方案。"
   }
 }

@@ -2,6 +2,7 @@ import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 import { createHash } from 'node:crypto';
 import * as z from 'zod';
+import { classifyGitHubRateLimitPhrase } from '@kilocode/worker-utils';
 import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS,
   type GitHubBrokerRejectionProvenance,
@@ -15,6 +16,12 @@ type Token = z.infer<typeof Token>;
 const Token = z.object({
   token: z.string(),
   expiresAt: z.number(),
+});
+const READ_ONLY_REPOSITORY_PERMISSIONS = { contents: 'read', metadata: 'read' } as const;
+const readOnlyRepositoryTokenScope = z.object({
+  permissions: z.strictObject({ contents: z.literal('read'), metadata: z.literal('read') }),
+  repositorySelection: z.literal('selected'),
+  repositoryIds: z.tuple([z.number().int().positive().safe()]),
 });
 
 type GitHubAppCredentials = {
@@ -144,13 +151,14 @@ function classifyGitHubTokenFailure(
 ): GitHubTokenFailureCause {
   if (status !== 403 && status !== 429) return 'other';
   const text = message?.toLowerCase() ?? '';
-  if (text.includes('secondary rate limit') || text.includes('abuse detection')) {
+  const signal = classifyGitHubRateLimitPhrase(text);
+  if (signal === 'secondary_limit' || signal === 'abuse_detection') {
     return 'secondary_rate_limit';
   }
   if (status === 429) return 'rate_limit';
   if (text.includes('installation has been suspended')) return 'installation_suspended';
   if (text.includes('ip allow list')) return 'ip_allow_list';
-  if (text.includes('rate limit exceeded')) return 'rate_limit';
+  if (signal === 'primary_limit') return 'rate_limit';
   return 'forbidden';
 }
 
@@ -195,12 +203,23 @@ export class GitHubTokenService {
    */
   private octokitRequest(
     githubFetch: GitHubEgressFetch | null,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    requireNoRedirect?: true
   ): InstanceType<typeof Octokit>['request'] | undefined {
-    if (githubFetch === null && signal === undefined) return undefined;
+    if (githubFetch === null && signal === undefined && !requireNoRedirect) return undefined;
+    const transport: GitHubEgressFetch | null = requireNoRedirect
+      ? async (input, init) => {
+          const response = await (githubFetch ?? fetch)(input, { ...init, redirect: 'manual' });
+          if (response.redirected || (response.status >= 300 && response.status < 400)) {
+            await response.body?.cancel();
+            throw new Error('Unexpected installation token redirect');
+          }
+          return response;
+        }
+      : githubFetch;
     return new Octokit({
       request: {
-        ...(githubFetch === null ? {} : { fetch: githubFetch }),
+        ...(transport === null ? {} : { fetch: transport }),
         ...(signal === undefined ? {} : { signal }),
       },
     }).request;
@@ -267,6 +286,41 @@ export class GitHubTokenService {
       { repositoryIds: ids },
       `repository-ids:${ids.join(',')}`
     );
+  }
+
+  async getReadOnlyRepositoryToken(
+    installationId: string,
+    appType: GitHubAppType,
+    repository: { name: string; id?: number }
+  ): Promise<{ token: string; repositoryId: number }> {
+    const numericId = this.validateInstallationId(installationId);
+    const cacheKey = (id: number) =>
+      `${installationId}:${appType}:repository-id:${id}:read-only:v1`;
+    if (repository.id !== undefined) {
+      if (!Number.isSafeInteger(repository.id) || repository.id <= 0)
+        throw new GitHubTokenGenerationError(undefined);
+      const token = await this.getCachedToken(cacheKey(repository.id));
+      if (token) return { token, repositoryId: repository.id };
+    }
+    const { token, expiresAt, repositoryId } = await this.generateToken(
+      numericId,
+      await this.getCredentials(appType),
+      {
+        ...(repository.id === undefined
+          ? { repositoryNames: [repository.name] }
+          : { repositoryIds: [repository.id] }),
+        readOnly: true,
+        refresh: true,
+      }
+    );
+    if (
+      repositoryId === undefined ||
+      (repository.id !== undefined && repository.id !== repositoryId)
+    ) {
+      throw new GitHubRepositoryPermissionsUnavailableError();
+    }
+    await this.cacheToken(cacheKey(repositoryId), token, expiresAt);
+    return { token, repositoryId };
   }
 
   async resolveSessionRepositoryPermissions(
@@ -544,6 +598,7 @@ export class GitHubTokenService {
       repositoryIds,
       signal,
       refresh,
+      readOnly,
       allowAuthenticationRecovery = false,
     }: {
       repositoryNames?: string[];
@@ -551,15 +606,16 @@ export class GitHubTokenService {
       repositoryIds?: number[];
       signal?: AbortSignal;
       refresh?: true;
+      readOnly?: true;
       allowAuthenticationRecovery?: boolean;
     }
-  ): Promise<Token> {
+  ): Promise<Token & { repositoryId?: number }> {
     try {
       const githubFetch = await this.egress.forInstallation(String(installationId), {
         allowAuthenticationRecovery,
         ...(signal === undefined ? {} : { signal }),
       });
-      const request = this.octokitRequest(githubFetch, signal);
+      const request = this.octokitRequest(githubFetch, signal, readOnly);
       const auth = createAppAuth({
         appId: credentials.appId,
         privateKey: credentials.privateKey,
@@ -570,15 +626,25 @@ export class GitHubTokenService {
       const result = await auth({
         type: 'installation',
         repositoryNames,
-        ...(permissions ? { permissions } : {}),
+        ...(readOnly
+          ? { permissions: READ_ONLY_REPOSITORY_PERMISSIONS }
+          : permissions
+            ? { permissions }
+            : {}),
         ...(repositoryIds ? { repositoryIds } : {}),
         ...(refresh ? { refresh } : {}),
       });
-      return {
+      const token = {
         token: result.token,
         expiresAt: new Date(result.expiresAt).getTime(),
       };
+      if (!readOnly) return token;
+      const scoped = readOnlyRepositoryTokenScope.safeParse(result);
+      if (!scoped.success || !token.token || !(token.expiresAt > Date.now()))
+        throw new GitHubRepositoryPermissionsUnavailableError();
+      return { ...token, repositoryId: scoped.data.repositoryIds[0] };
     } catch (error) {
+      if (error instanceof GitHubRepositoryPermissionsUnavailableError) throw error;
       const parsed = GitHubTokenErrorSchema.safeParse(error);
       const status = parsed.success ? parsed.data.status : undefined;
       const message = parsed.success ? parsed.data.response?.data.message : undefined;
@@ -592,7 +658,12 @@ export class GitHubTokenService {
                   'There is at least one repository that does not exist or is not accessible to the parent installation.')
             ? 'repository_not_installed'
             : undefined;
-      console.error(
+      const classifiedDenial =
+        reason !== undefined ||
+        causeCode === 'ip_allow_list' ||
+        causeCode === 'installation_suspended';
+      const log = classifiedDenial ? console.warn : console.error;
+      log(
         JSON.stringify({
           message: 'Failed to generate GitHub installation token',
           status,

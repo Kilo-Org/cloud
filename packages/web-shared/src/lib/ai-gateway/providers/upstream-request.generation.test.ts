@@ -1,5 +1,6 @@
 import { fetchWithBackoff } from '../../fetchWithBackoff';
 import { captureException, captureMessage } from '@sentry/nextjs';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { createUserOpenRouterProvider, OPENROUTER } from './definitions/openrouter';
 import { fetchGeneration } from './upstream-request';
@@ -9,6 +10,11 @@ import { VERCEL_AI_GATEWAY } from './definitions/vercel';
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
   captureMessage: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  errorExceptInTest: jest.fn(),
+  warnExceptInTest: jest.fn(),
 }));
 
 jest.mock('../../fetchWithBackoff', () => ({
@@ -38,6 +44,7 @@ describe('fetchGeneration', () => {
     mockFetchWithBackoff.mockReset();
     jest.mocked(captureException).mockClear();
     jest.mocked(captureMessage).mockClear();
+    jest.mocked(warnExceptInTest).mockClear();
   });
 
   afterEach(() => {
@@ -72,8 +79,12 @@ describe('fetchGeneration', () => {
     );
 
     const retryResponse = mockFetchWithBackoff.mock.calls[0]?.[2]?.retryResponse;
-    expect(retryResponse?.(new Response(null, { status: 404 }))).toBe(true);
-    expect(retryResponse?.(new Response(null, { status: 200 }))).toBe(false);
+    for (const status of [404, 408, 429, 500, 502, 503]) {
+      expect(retryResponse?.(new Response(null, { status }))).toBe(true);
+    }
+    for (const status of [200, 400, 401, 403, 405, 422]) {
+      expect(retryResponse?.(new Response(null, { status }))).toBe(false);
+    }
   });
 
   it('encodes the message id in the query string', async () => {
@@ -164,7 +175,7 @@ describe('fetchGeneration', () => {
     expect(captureMessage).not.toHaveBeenCalled();
   });
 
-  it('reports only the HTTP status for an unsuccessful lookup', async () => {
+  it('logs only the HTTP status for an unsuccessful lookup without sending a Sentry event', async () => {
     const cancel = jest.fn();
     const response = new Response(new ReadableStream({ cancel }), {
       status: 429,
@@ -178,11 +189,11 @@ describe('fetchGeneration', () => {
     await expect(result).resolves.toBeUndefined();
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(captureException).not.toHaveBeenCalled();
-    expect(captureMessage).toHaveBeenCalledTimes(1);
-    expect(captureMessage).toHaveBeenCalledWith('Timed out fetching openrouter generation', {
-      level: 'info',
-      tags: { source: 'openrouter_generation_fetch' },
-      extra: { status: 429 },
+    expect(captureMessage).not.toHaveBeenCalled();
+    expect(warnExceptInTest).toHaveBeenCalledTimes(1);
+    expect(warnExceptInTest).toHaveBeenCalledWith('Timed out fetching openrouter generation', {
+      source: 'openrouter_generation_fetch',
+      status: 429,
     });
   });
 

@@ -22,6 +22,17 @@ export type BillingSubject = z.infer<typeof billingSubjectSchema>;
 export const billingModeSchema = z.enum(['shadow', 'paid']);
 export type BillingMode = z.infer<typeof billingModeSchema>;
 
+export const computeBillingPolicySchema = z.enum(['charged', 'exempt', 'shadow']);
+export type ComputeBillingPolicy = z.infer<typeof computeBillingPolicySchema>;
+
+export const billingPolicyAdmissionSchema = z
+  .object({
+    policy: computeBillingPolicySchema,
+    admitted: z.boolean(),
+  })
+  .strict();
+export type BillingPolicyAdmission = z.infer<typeof billingPolicyAdmissionSchema>;
+
 export const billingActorSchema = z
   .object({
     type: z.enum(['user', 'bot']),
@@ -155,6 +166,7 @@ export const nonRetryableSkuAdmissionCodes = [
 export const nonRetryableAdmissionCodes = [
   ...nonRetryableSkuAdmissionCodes,
   'invalid_billing_attribution',
+  'shadow_not_admitted',
 ] as const;
 
 export const recordStartFailureCodeSchema = z.enum([
@@ -240,6 +252,9 @@ export type ContainerBillingStatusRpcMethods = {
   getBillingMode: (
     input: z.infer<typeof containerBillingStatusInputSchema>
   ) => Promise<'shadow' | 'paid'>;
+  getBillingPolicy: (
+    input: z.infer<typeof containerBillingStatusInputSchema>
+  ) => Promise<BillingPolicyAdmission>;
 };
 
 export function intervalId(service: string, instanceId: string, startEpochMs: number): string {

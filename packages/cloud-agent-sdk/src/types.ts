@@ -24,6 +24,7 @@ export type {
 } from '@kilocode/app-shared/opencode';
 
 import type { UserMessage, AssistantMessage, Part } from '@kilocode/app-shared/opencode';
+import type { AssociatedPrBackwardCompat } from '@kilocode/app-shared/cloud-agent';
 import type * as z from 'zod';
 import type { cloudSessionMetadataSchema } from './schemas';
 
@@ -223,34 +224,7 @@ export type SuggestionState = {
   callId?: string | undefined;
 };
 
-/**
- * Slash command catalog item from kilo. Mirrors the wire shape sent over
- * `commands.available` events — `template` is intentionally omitted because
- * kilo handles `$1`/`$2`/`$ARGUMENTS` substitution server-side.
- */
-export type SlashCommandInfo = {
-  name: string;
-  description?: string | undefined;
-  agent?: string | undefined;
-  model?: string | undefined;
-  source?: 'command' | 'mcp' | 'skill' | undefined;
-  hints: string[];
-  subtask?: boolean | undefined;
-};
-
-/**
- * Bound status the wrapper reports beside a `commands.available` catalog.
- *
- * Present only when the wrapper bounded the catalog to the shared 256-command
- * and 512 KiB limits: `dropped` counts the non-skill rows it removed, and
- * `overLimit` means the rows it kept still exceed a bound because the skill
- * rows alone are over it (a skill row is never truncated). A consumer shows a
- * notice for it, so a catalog that is missing rows is never silent.
- */
-export type SlashCommandCatalogStatus = {
-  dropped: number;
-  overLimit: boolean;
-};
+export type { SlashCommandInfo, SlashCommandCatalogStatus } from '@kilocode/app-shared/cloud-agent';
 
 /** Per-user-message delivery state, tracked via server-emitted cloud.message.* events. */
 export type MessageDeliveryState =
@@ -437,18 +411,8 @@ export type SessionConfig = {
     | undefined;
 };
 
-export type AssociatedPrData = {
-  url: string;
-  number: number;
-  state: string;
-  title: string | null;
-  headSha: string | null;
-  lastSyncedAt: string;
-  /** PR host (`github`, `gitlab`, …). Populated from `cli_sessions_v2.platform`. */
-  platform?: string | undefined;
-  reviewDecision: 'approved' | 'changes_requested' | 'review_required' | null;
-  reviewDecisionPending: boolean;
-};
+/** Derived from the shared PR contract; older payloads omit the added fields. */
+export type AssociatedPrData = AssociatedPrBackwardCompat;
 
 export type FetchedSessionData = {
   kiloSessionId: KiloSessionId;

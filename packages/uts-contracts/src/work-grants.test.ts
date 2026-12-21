@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { WebWorkGrantRevokeSchema, WorkGrantDeriveSchema } from './work-grants';
+import { UTS_EXCHANGE_POLICY, UTS_SCOPE_REGISTRY } from './scopes';
+import {
+  BOT_LAUNCH_PURPOSES,
+  BOT_RUNTIME_PROVIDER_BY_PURPOSE,
+  BOT_SESSION_APPLICATIONS,
+  BOT_SESSION_SCOPES,
+  BotRuntimePurposeSchema,
+  isBotSessionScope,
+  parseBotSessionScope,
+  UtsInstallationTargetSchema,
+  WebWorkGrantRevokeSchema,
+  WorkGrantDeriveSchema,
+} from './work-grants';
 
 const uuid = (suffix: number) => `4b1d2c3e-5f6a-4b7c-8d9e-${String(suffix).padStart(12, '0')}`;
 
@@ -22,6 +34,82 @@ describe('WebWorkGrantRevokeSchema', () => {
         grant_id,
         target: `gitlab-credential:${uuid(6)}`,
       }).success
+    ).toBe(false);
+  });
+});
+
+describe('bot work-grant canonical contract', () => {
+  const expected = [
+    { application: 'slack', platform: 'slack', purpose: 'slack-bot' },
+    { application: 'github-bot', platform: 'github', purpose: 'github-bot' },
+    { application: 'discord', platform: 'discord', purpose: 'discord-bot' },
+  ] as const;
+  const scopes = expected.flatMap(({ application }) =>
+    ['session.launch', 'session.continue'].map(
+      operation => `cloud-agent-next:${application}.${operation}`
+    )
+  );
+
+  it('keeps the application, provider, and purpose mapping canonical', () => {
+    expect(BOT_SESSION_APPLICATIONS).toEqual(
+      Object.fromEntries(
+        expected.map(({ application, platform, purpose }) => [application, { platform, purpose }])
+      )
+    );
+    expect(BOT_RUNTIME_PROVIDER_BY_PURPOSE).toEqual(
+      Object.fromEntries(expected.map(({ platform, purpose }) => [purpose, platform]))
+    );
+    for (const { purpose } of expected) {
+      expect(BotRuntimePurposeSchema.safeParse(purpose).success).toBe(true);
+    }
+  });
+
+  it('derives accepted scopes, parsing, registry entries, and launch purposes', () => {
+    expect(BOT_SESSION_SCOPES.map(entry => entry.scope)).toEqual(scopes);
+    for (const expectedEntry of expected) {
+      for (const operation of ['session.launch', 'session.continue'] as const) {
+        const scope = `cloud-agent-next:${expectedEntry.application}.${operation}`;
+        expect(isBotSessionScope(scope)).toBe(true);
+        expect(parseBotSessionScope(scope)).toEqual({ ...expectedEntry, operation });
+        expect(UTS_SCOPE_REGISTRY[scope]).toBeDefined();
+      }
+    }
+    expect(isBotSessionScope('cloud-agent-next:slack.session.other')).toBe(false);
+    expect(BOT_LAUNCH_PURPOSES).toEqual({
+      'cloud-agent-next:slack.session.launch': 'slack-bot',
+      'cloud-agent-next:github-bot.session.launch': 'github-bot',
+      'cloud-agent-next:discord.session.launch': 'discord-bot',
+    });
+    const webRules = UTS_EXCHANGE_POLICY.web ?? [];
+    for (const { purpose } of expected) {
+      const inferenceScopes =
+        purpose === 'slack-bot'
+          ? ['kilo-gateway:slack.inference']
+          : purpose === 'github-bot'
+            ? ['kilo-gateway:github-bot.inference']
+            : [];
+      expect(
+        webRules
+          .filter(rule => 'purpose' in rule && rule.purpose === purpose)
+          .map(rule => rule.targetScope)
+      ).toEqual([
+        ...inferenceScopes,
+        ...scopes.filter(scope =>
+          expected.some(
+            entry =>
+              entry.purpose === purpose &&
+              scope.startsWith(`cloud-agent-next:${entry.application}.`)
+          )
+        ),
+      ]);
+    }
+  });
+
+  it('validates installation targets with the canonical lowercase schema', () => {
+    const target = `installation:${uuid(4)}`;
+    expect(UtsInstallationTargetSchema.safeParse(target).success).toBe(true);
+    expect(
+      UtsInstallationTargetSchema.safeParse(target.replace('4b1d2c3e', '4B1D2C3E')).success
     ).toBe(false);
   });
 });

@@ -459,6 +459,102 @@ describe('shouldRouteToVercel', () => {
     );
   });
 
+  describe('Chat Completions media input', () => {
+    const model = 'google/gemini-3.5-flash-lite';
+    const audio = { type: 'input_audio', input_audio: { data: 'AAAA', format: 'wav' } };
+    const video = { type: 'video_url', video_url: { url: 'data:video/webm;base64,AAAA' } };
+    const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } };
+
+    function routingWith(part: typeof audio | typeof video | typeof image) {
+      const request = {
+        kind: 'chat_completions',
+        body: {
+          model,
+          messages: [
+            { role: 'user', content: [{ type: 'text', text: 'Describe this' }, part] },
+            { role: 'assistant', content: 'Done' },
+            { role: 'user', content: 'What about the input_audio and video_url fields?' },
+          ],
+        },
+      } as GatewayRequest;
+      return { requestedModel: model, boundedSpending: false, request };
+    }
+
+    it.each([audio, video])('prefers OpenRouter for $type in an earlier turn', async part => {
+      const shouldRouteToVercel = await loadShouldRouteToVercel({ model });
+      await expect(shouldRouteToVercel(routingWith(part), async () => undefined)).resolves.toBe(
+        false
+      );
+    });
+
+    it('keeps images and text mentioning media fields on Vercel', async () => {
+      const shouldRouteToVercel = await loadShouldRouteToVercel({ model });
+      await expect(shouldRouteToVercel(routingWith(image), async () => undefined)).resolves.toBe(
+        true
+      );
+    });
+
+    it('respects an organization that disables OpenRouter', async () => {
+      const shouldRouteToVercel = await loadShouldRouteToVercel({ model });
+      await expect(
+        shouldRouteToVercel(
+          { ...routingWith(audio), openRouterDisabled: true },
+          async () => undefined
+        )
+      ).resolves.toBe(true);
+    });
+
+    it('keeps a provider available only through Vercel when pinned', async () => {
+      const shouldRouteToVercel = await loadShouldRouteToVercel({
+        model,
+        openRouterEndpointTags: ['google-ai-studio'],
+        vercelInferenceProviders: ['vertex'],
+      });
+      await expect(
+        shouldRouteToVercel(routingWith(video), async () => ({ only: ['google-vertex'] }))
+      ).resolves.toBe(true);
+    });
+  });
+
+  describe('Responses media input', () => {
+    const model = 'google/gemini-3.5-flash-lite';
+    const audio = { type: 'input_audio', input_audio: { data: 'AAAA', format: 'wav' } };
+
+    async function routesToVercel(input: unknown) {
+      const shouldRouteToVercel = await loadShouldRouteToVercel({ model });
+      const request = { kind: 'responses', body: { model, input } } as GatewayRequest;
+      return shouldRouteToVercel(
+        { requestedModel: model, boundedSpending: false, request },
+        async () => undefined
+      );
+    }
+
+    it.each([undefined, 'message'])(
+      'prefers OpenRouter for input_audio with type %s',
+      async type => {
+        await expect(
+          routesToVercel([
+            { type, role: 'user', content: [audio] },
+            { role: 'user', content: 'Transcribe that again' },
+          ])
+        ).resolves.toBe(false);
+      }
+    );
+
+    it('keeps native video and audio file attachments on Vercel', async () => {
+      const content = [
+        { type: 'input_video', video_url: 'data:video/webm;base64,AAAA' },
+        { type: 'input_file', filename: 'clip.wav', file_data: 'data:audio/wav;base64,AAAA' },
+      ];
+      await expect(routesToVercel([{ role: 'user', content }])).resolves.toBe(true);
+    });
+
+    it('ignores media markers in plain text and non-message items', async () => {
+      await expect(routesToVercel('Describe input_audio')).resolves.toBe(true);
+      await expect(routesToVercel([{ type: 'reasoning', content: [audio] }])).resolves.toBe(true);
+    });
+  });
+
   it('stays on OpenRouter when data_collection is deny and no Vercel endpoint guarantees no training', async () => {
     const shouldRouteToVercel = await loadShouldRouteToVercel({
       model: 'minimax/minimax-m4',

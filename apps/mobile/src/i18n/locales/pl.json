@@ -228,8 +228,8 @@
   },
   "login": {
     "welcome": "Witamy",
+    "subtitle": "Zaloguj się, aby kontynuować w Kilo.",
     "logo": "Logo Kilo",
-    "openSignInPageInBrowser": "Otwórz stronę logowania w przeglądarce",
     "organizationUsesSso": "Twoja organizacja korzysta z logowania jednokrotnego.",
     "continueWithSso": "Kontynuuj przez SSO",
     "useDifferentEmail": "Użyj innego adresu e-mail",
@@ -243,11 +243,6 @@
     "codeArrivalHint": "Jeśli ten adres spełnia warunki logowania, kod dotrze w ciągu minuty.",
     "verifyCode": "Zweryfikuj kod",
     "resendCode": "Wyślij kod ponownie",
-    "termsPrefix": "Kontynuując, akceptujesz nasze ",
-    "termsInSentence": "Warunki świadczenia usług",
-    "terms": "Warunki",
-    "termsConnector": " i ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Więcej opcji logowania",
     "passkeyCancelled": "Logowanie kluczem dostępu zostało anulowane. Spróbuj ponownie.",
     "passkeyNotFound": "Dla tego urządzenia nie zapisano żadnego klucza dostępu. Zaloguj się zamiast tego przez Apple, Google lub swój adres e-mail.",
@@ -260,7 +255,8 @@
     "codeSent": "Kod wysłany",
     "signInCodeField": "Kod logowania",
     "pleaseEnterEmail": "Wpisz swój adres e-mail.",
-    "or": "lub"
+    "or": "lub",
+    "termsLeadIn": "Kontynuując, akceptujesz:"
   },
   "pendingLink": {
     "description": "Konto z adresem {{email}} już istnieje. Zaloguj się jedną z jego metod, aby dodać {{provider}}.",
@@ -379,13 +375,6 @@
     },
     "signInMethods": {
       "title": "Metody logowania",
-      "unlink": "Odłącz",
-      "unlinkProvider": "Odłącz {{provider}}",
-      "unlinkTitle": "Odłączyć {{provider}}?",
-      "unlinkMessage": "Nie będzie już można logować się przez {{provider}}. Pozostałe metody pozostaną bez zmian.",
-      "unlinked": "Odłączono {{provider}}",
-      "lastMethod": "Nie można odłączyć jedynej metody logowania. Najpierw połącz inną metodę.",
-      "notLinked": "{{provider}} nie jest już połączony z Twoim kontem.",
       "linkAnother": "Połącz innego dostawcę",
       "linkAnotherSubtitle": "Otwiera stronę połączonych kont w kilo.ai",
       "emptyTitle": "Brak metod logowania",
@@ -433,7 +422,6 @@
       "testIncomplete": "Dostawca zakończył test przed jego ukończeniem. Spróbuj ponownie.",
       "testUnsupportedProvider": "Ten dostawca nie jest już obsługiwany. Usuń klucz.",
       "testUnreadableKey": "Nie udało się odczytać zapisanego klucza. Spróbuj ponownie później.",
-      "testDeprecatedProvider": "Ten dostawca jest przestarzały, więc nie można przetestować jego klucza.",
       "keyManagedByCodingPlan": "Klucz tego dostawcy jest zarządzany przez plan kodowania i jest tylko do odczytu. Anuluj plan kodowania, aby dodać własny klucz.",
       "providerUnavailable": "Ten dostawca nie jest jeszcze dostępny, więc nie można dodać dla niego klucza.",
       "testFailed": "Test klucza nie powiódł się. Spróbuj ponownie.",
@@ -450,7 +438,6 @@
       "privateKeyBlockRequired": "Wklej cały blok klucza, od wiersza BEGIN do wiersza END.",
       "privateKeyEncrypted": "Ten blok klucza jest chroniony frazą hasłową. Wklej klucz konta usługi, który nie ma frazy hasłowej.",
       "names": {
-        "codestral": "Starsza wersja tylko dla Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Zaloguj się przez ChatGPT)",
         "xiaomi": "Xiaomi (płatność za użycie)",
@@ -2849,11 +2836,9 @@
     "aiProvidersTitle": "Dostawcy modeli AI",
     "gatewayTitle": "Kilo Gateway (nasz backend)",
     "crashReportingTitle": "Raportowanie awarii",
-    "crashReportingNote": "Raporty o awariach nie zawierają zrzutów ekranu, chyba że opcjonalne udostępnianie jest włączone (patrz poniżej). Nigdy nie rejestrujemy hierarchii widoków twojego ekranu.",
+    "crashReportingNote": "Raporty o awariach nigdy nie zawierają zrzutów ekranu ani hierarchii widoków twojego ekranu.",
     "productAnalyticsTitle": "Analiza korzystania z aplikacji",
     "productAnalyticsNote": "Nie wysyłamy treści poleceń ani rozmów do narzędzi analizujących korzystanie z aplikacji.",
-    "errorScreenshotsTitle": "Zrzuty ekranu błędów i nagrania sesji",
-    "errorScreenshotsNote": "Tekst i obrazy są maskowane na twoim urządzeniu, zanim cokolwiek zostanie wysłane.",
     "installAttributionTitle": "Ustalanie źródła instalacji",
     "voiceTranscriptionTitle": "Transkrypcja mowy",
     "retentionPrefix": "Informacje o okresach przechowywania danych, twoich prawach i sposobach kontaktu znajdują się w",
@@ -2891,12 +2876,6 @@
     "productAnalyticsWhat": "Zdarzenia w aplikacji (uruchomienia, wyświetlane ekrany, korzystanie z funkcji), typ urządzenia i wersja aplikacji.",
     "productAnalyticsWhy": "Aby mierzyć wydajność aplikacji i poznawać sposób korzystania z jej funkcji.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Zrzuty ekranu wykonane po wystąpieniu błędu oraz nagrania niewielkiej części sesji, z zamaskowanymi treściami.",
-    "errorScreenshotsWhy": "Aby sprawdzić, co aplikacja wyświetlała w chwili wystąpienia błędu.",
-    "performanceProfilingTitle": "Profilowanie wydajności",
-    "performanceProfilingWhat": "Profile CPU z niewielkiej części sesji, z nazwami funkcji i stosami wywołań.",
-    "performanceProfilingWhy": "Znaleźć i naprawić kod, który spowalnia aplikację.",
-    "performanceProfilingNote": "Profile obejmują nazwy funkcji i stosy wywołań, nigdy treści poleceń ani rozmów.",
     "installAttributionWhat": "Źródło instalacji i identyfikatory kampanii.",
     "installAttributionWhy": "Aby ustalić, skąd trafiają do nas nowi użytkownicy.",
     "installAttributionWho": "AppsFlyer.",
@@ -4037,7 +4016,8 @@
     "signInTimedOut": "Upłynął limit czasu logowania. Spróbuj ponownie.",
     "tooManySignInAttempts": "Zbyt wiele prób logowania. Poczekaj i spróbuj ponownie.",
     "emailLinkSent": "Wysłaliśmy link do logowania na Twój adres e-mail. Otwórz go, aby się zalogować, lub użyj opcji „$t(login.moreSignInOptions)”.",
-    "emailCodesStopped": "Kody logowania są tymczasowo niedostępne dla tego adresu e-mail. Użyj linku do logowania w swojej skrzynce odbiorczej lub opcji „$t(login.moreSignInOptions)”."
+    "emailCodesStopped": "Kody logowania są tymczasowo niedostępne dla tego adresu e-mail. Użyj linku do logowania w swojej skrzynce odbiorczej lub opcji „$t(login.moreSignInOptions)”.",
+    "grantLimit": "Zbyt wiele aktywnych logowań. Wyloguj się z urządzenia na app.kilo.ai/account/sessions i spróbuj ponownie za około 20 minut."
   },
   "models": {
     "auto": {
@@ -5166,7 +5146,23 @@
     "historyPartialNotice": "Użycie sprzed {{date}} nie jest jeszcze dostępne, więc te sumy mogą być niepełne.",
     "historyNotBuiltNotice": "Historia użycia nie jest jeszcze dostępna.",
     "viewDetails": "Wyświetl szczegóły użycia",
-    "orgSelfEntryTitle": "Twoje użycie"
+    "orgSelfEntryTitle": "Twoje użycie",
+    "viewPicker": "Widok użycia",
+    "compute": {
+      "title": "Opłaty za obliczenia",
+      "groupPicker": "Grupuj opłaty za obliczenia",
+      "byDay": "Według dnia",
+      "bySession": "Według sesji",
+      "payerPersonal": "Konto osobiste",
+      "payerNotice": "Płatnik: {{payer}}. Opłaty za modele są wymienione osobno. Daty są w UTC.",
+      "emptyTitle": "Brak opłat za obliczenia w tym okresie.",
+      "truncated": "Dostępnych jest więcej opłat. Wybierz krótszy zakres dat, aby je wyświetlić.",
+      "sharedSession": "Wspólne lub nieprzypisane obliczenia",
+      "unassignedMember": "Nieprzypisany",
+      "page": "Strona {{page}} · Do 100 wierszy",
+      "previous": "Poprzednia",
+      "next": "Następna"
+    }
   },
   "integrations": {
     "title": "Integracje",
@@ -5366,17 +5362,20 @@
         "description": "Wykrywa próby nadpisania instrukcji lub złamania zabezpieczeń modelu."
       },
       "pii": {
-        "label": "PII i sekrety"
+        "label": "PII i sekrety",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Klucze API",
+      "contactInformation": "Dane kontaktowe",
       "personalData": {
         "label": "Dane osobowe",
         "description": "Imiona i nazwiska, adresy e-mail, numery telefonów."
       },
       "secrets": {
         "label": "Sekrety",
-        "description": "Klucze API, tokeny, hasła."
+        "description": "Klucze API, tokeny."
       }
     }
   },
@@ -5431,5 +5430,24 @@
       "notifications": "alerty|powiadomienia",
       "privacy": "analityka|śledzenie|prywatność"
     }
+  },
+  "codingPlans": {
+    "title": "Plany kodowania",
+    "profileSubtitle": "Zobacz swoje subskrypcje planów kodowania",
+    "intro": "Plany dostawców opłacane za pomocą Kilo Credits.",
+    "emptyTitle": "Brak planów kodowania",
+    "emptyDescription": "Subskrybowane plany kodowania pojawią się tutaj.",
+    "sectionLive": "Aktywne plany",
+    "sectionEnded": "Zakończone plany",
+    "statusCanceled": "Anulowano",
+    "priceMonthly": "{{amount}} miesięcznie",
+    "priceForDays": "{{amount}} co {{days}} dni",
+    "billingDateEndedAt": "Zakończono dnia",
+    "billingDateGraceExpires": "Okres karencji wygasa",
+    "billingDateAccessEnds": "Dostęp kończy się",
+    "billingDateRenewsAt": "Odnawia się dnia",
+    "attentionPastDue": "Wymagane uregulowanie płatności przed {{date}}.",
+    "attentionPendingCancellation": "Dostęp pozostaje aktywny do {{date}}.",
+    "staleRefresh": "Nie udało się odświeżyć planów kodowania."
   }
 }

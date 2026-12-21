@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
-import type { PoolClient } from 'pg';
-import { organization_sso_domains, organizations } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { Client, type PoolClient } from 'pg';
+import {
+  organization_sso_domains,
+  organizations,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
+import { and, eq } from 'drizzle-orm';
 import { cleanupDbForTest, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -24,6 +28,19 @@ async function seedOrganization(name: string, ssoDomain: string | null = null) {
       .insert(organization_sso_domains)
       .values({ organization_id: organization.id, domain: ssoDomain });
   return { id: organization.id, ownerId: owner.id };
+}
+
+async function organizationAuthorityVersion(organizationId: string) {
+  const [row] = await db
+    .select({ source_version: uts_web_authority_versions.source_version })
+    .from(uts_web_authority_versions)
+    .where(
+      and(
+        eq(uts_web_authority_versions.stream, 'organization'),
+        eq(uts_web_authority_versions.subject, organizationId)
+      )
+    );
+  return row?.source_version ?? null;
 }
 
 async function bindingOf(organizationId: string) {
@@ -327,9 +344,66 @@ describe('linkWorkos', () => {
     await expect(bindingOf(target.id)).resolves.toBe(workosOrgId);
   });
 
+  it('advances the organization authority version of the target and the emptied holder', async () => {
+    const workosOrgId = `org_workos_${crypto.randomUUID()}`;
+    const target = await seedOrganization(`Link versioned ${crypto.randomUUID()}`, 'target.test');
+    const previous = await seedOrganization(`Link versioned previous ${crypto.randomUUID()}`);
+    await db
+      .update(organizations)
+      .set({ external_org_id: workosOrgId })
+      .where(eq(organizations.id, previous.id));
+    mockGetOrganization.mockResolvedValue({ id: workosOrgId, externalId: previous.id });
+    await expect(organizationAuthorityVersion(target.id)).resolves.toBeNull();
+    await expect(organizationAuthorityVersion(previous.id)).resolves.toBeNull();
+
+    await linkWorkos(target.id, workosOrgId);
+
+    const targetVersion = await organizationAuthorityVersion(target.id);
+    if (targetVersion === null) throw new Error('expected an organization authority version');
+    expect(targetVersion).toBeGreaterThan(0);
+    await expect(organizationAuthorityVersion(previous.id)).resolves.toBeGreaterThan(0);
+
+    // A later relink of the same binding advances the version again, never backwards.
+    await linkWorkOsOrganization(target.id, workosOrgId);
+    await expect(organizationAuthorityVersion(target.id)).resolves.toBeGreaterThan(targetVersion);
+  });
+
   it('changes nothing for an organization that no longer exists', async () => {
     await expect(linkWorkos(crypto.randomUUID(), 'org_workos_orphan')).resolves.toBeNull();
     expect(mockGetOrganization).not.toHaveBeenCalled();
     expect(mockUpdateOrganization).not.toHaveBeenCalled();
+  });
+
+  it('locks organizations without computing SSO domains in the lock select', async () => {
+    const target = await seedOrganization(`Link lock lookup ${crypto.randomUUID()}`);
+    mockGetOrganization.mockResolvedValue({ id: 'org_workos_lock_lookup', externalId: null });
+    const queryTexts: string[] = [];
+    const originalQuery = Client.prototype.query;
+    const querySpy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+      this: Client,
+      ...args: unknown[]
+    ) {
+      const [first] = args;
+      if (typeof first === 'string') queryTexts.push(first);
+      else if (
+        first !== null &&
+        typeof first === 'object' &&
+        'text' in first &&
+        typeof first.text === 'string'
+      )
+        queryTexts.push(first.text);
+      return Reflect.apply(originalQuery, this, args) as ReturnType<typeof Client.prototype.query>;
+    });
+    try {
+      await linkWorkos(target.id, 'org_workos_lock_lookup');
+    } finally {
+      querySpy.mockRestore();
+    }
+
+    const lockSelects = queryTexts.filter(
+      query => query.includes('from "organizations"') && query.toLowerCase().includes('for update')
+    );
+    expect(lockSelects.length).toBeGreaterThan(0);
+    for (const query of lockSelects) expect(query).not.toContain('organization_sso_domains');
   });
 });

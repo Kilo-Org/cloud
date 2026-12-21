@@ -2,6 +2,7 @@ import 'server-only';
 import { NextResponse } from 'next/server';
 import { captureMessage } from '@sentry/nextjs';
 import { checkRateLimit } from '@vercel/firewall';
+import type { WebFirewallRateLimitId } from '@kilocode/web-shared/lib/firewall-rate-limit-manifest';
 
 /**
  * A limiter that cannot answer affects every request an instance serves, so
@@ -22,7 +23,7 @@ const lastReportAt = new Map<string, number>();
  * keeps a single reporting cadence.
  */
 export function reportFirewallRateLimitIssue(
-  rateLimitId: string,
+  rateLimitId: WebFirewallRateLimitId,
   source: string,
   message: string
 ): void {
@@ -122,7 +123,7 @@ type CheckOptions = {
  * refusal policy differs from the default report text.
  */
 export async function checkFirewallRateLimit(
-  rateLimitId: string,
+  rateLimitId: WebFirewallRateLimitId,
   {
     source,
     blockedMessage,

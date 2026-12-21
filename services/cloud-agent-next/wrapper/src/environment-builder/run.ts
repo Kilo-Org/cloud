@@ -1,4 +1,3 @@
-import path from 'node:path';
 import {
   RESERVED_ENV_VARS,
   MULTI_MEMBER_GIT_CREDENTIAL_ENV,
@@ -25,13 +24,18 @@ import {
 } from '../control/git-credentials.js';
 import { WrapperBootstrapError } from '../bootstrap-error.js';
 import { createSecretRedactor } from '../redact-output.js';
-import type { ExecResult, ProcessOptions } from '../utils.js';
+import {
+  isTimeoutTermination,
+  mapWithConcurrency,
+  type ExecResult,
+  type ProcessOptions,
+} from '../utils.js';
 import {
   LOCAL_GIT_TIMEOUT_MS,
   type RepositoryPreparation,
 } from '../control-plane/repository-preparation.js';
 import type { WorkspaceStamp } from '../control-plane/workspace-stamp.js';
-import { directoryHome } from '../control-plane/workspace-home.js';
+import { directoryHome, fixedHomeEnvironment } from '../control-plane/workspace-home.js';
 import type { CleanupInput } from './cleanup.js';
 import type { BuildReporter } from './reporter.js';
 
@@ -79,12 +83,7 @@ export function builderSetupEnvironment(input: {
   }
   return {
     ...env,
-    PWD: input.directory,
-    HOME: input.home,
-    XDG_DATA_HOME: path.join(input.home, '.local', 'share'),
-    XDG_CONFIG_HOME: path.join(input.home, '.config'),
-    XDG_CACHE_HOME: path.join(input.home, '.cache'),
-    XDG_STATE_HOME: path.join(input.home, '.local', 'state'),
+    ...fixedHomeEnvironment(input.directory, input.home),
     ...SYSTEM_GIT_CONFIG_ENV,
     ...(input.isV2 ? MULTI_MEMBER_GIT_CREDENTIAL_ENV : {}),
     GIT_TERMINAL_PROMPT: '0',
@@ -113,7 +112,7 @@ export function setupEventLine(event: ControlPlaneSetupEvent): string | null {
 export type BuildRunDeps = {
   input: EnvironmentBuildInput;
   reporter: Pick<BuildReporter, 'setStep' | 'line'>;
-  repository: Pick<RepositoryPreparation, 'cloneRepository' | 'runSetupCommands' | 'headCommit'>;
+  repository: Pick<RepositoryPreparation, 'cloneRepository' | 'runSetupCommands'>;
   runGit: (args: string[], options?: ProcessOptions) => Promise<ExecResult>;
   stopProcesses: () => Promise<void>;
   /** Acknowledged authority retirement after setup descendants stop. */
@@ -142,6 +141,28 @@ function setupFailureReason(error: unknown): EnvironmentBuildRunnerFailure {
     : 'setup_failed';
 }
 
+/** Raised when a cloned target has no valid default-branch detection. */
+class DefaultBranchResolutionError extends Error {}
+
+/** A clone failure with a safe detail naming the repository when it is known. */
+class TargetCloneError extends Error {
+  constructor(readonly detail: string) {
+    super(detail);
+  }
+}
+
+const ENVIRONMENT_BUILD_FAILURE_DETAIL_MAX_LENGTH = 200;
+
+function cloneFailureDetail(repoFullName: string | undefined, detail: string): string {
+  const named = repoFullName === undefined ? detail : `${repoFullName}: ${detail}`;
+  return named.length > ENVIRONMENT_BUILD_FAILURE_DETAIL_MAX_LENGTH
+    ? `${named.slice(0, ENVIRONMENT_BUILD_FAILURE_DETAIL_MAX_LENGTH - 1)}…`
+    : named;
+}
+
+/** At most this many target repositories clone, clean up or stamp at once. */
+export const ENVIRONMENT_BUILD_CONCURRENCY = 4;
+
 /** One repository a build checks out: its clone source and its target directory. */
 type BuildTarget = {
   directory: string;
@@ -151,6 +172,14 @@ type BuildTarget = {
   /** Present only for a V2 build. */
   repoFullName: string | undefined;
 };
+
+/** Prefix subsequent progress lines with the repository when the build is V2. */
+function targetProgressLine(target: BuildTarget, detail: string | undefined): string {
+  if (target.repoFullName === undefined) return detail ?? 'Cloning the default branch';
+  return detail === undefined
+    ? `Cloning ${target.repoFullName}`
+    : `${target.repoFullName}: ${detail}`;
+}
 
 /** Run one build. Never throws: every outcome is a result the coordinator records. */
 export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<EnvironmentBuildResult> {
@@ -233,34 +262,69 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
         platform: first.platform,
       });
     }
-    const pinned: { directory: string; commit: string; branch: string }[] = [];
-    const multiPins: { repoFullName: string; commit: string; branch: string }[] = [];
-    for (const target of targets) {
-      await repository.cloneRepository({
-        git: { url: target.url, token: target.token, platform: target.platform },
-        directory: target.directory,
-        env,
-        redact,
-        signal,
-        onProgress: detail =>
-          reporter.line(detail ?? `Cloning ${target.repoFullName ?? 'the default branch'}`),
-      });
-      signal.throwIfAborted();
-      const commit = await repository.headCommit(target.directory, env, signal);
-      const branchResult = await deps.runGit(['rev-parse', '--abbrev-ref', 'HEAD'], {
-        cwd: target.directory,
-        env,
-        inheritEnv: false,
-      });
-      const branch = branchResult.exitCode === 0 ? branchResult.stdout.trim() : '';
-      if (!/^[0-9a-f]{40}$/.test(commit) || branch.length === 0 || branch === 'HEAD') {
-        return failure('clone', 'clone_failed', 'default branch could not be resolved');
-      }
-      pinned.push({ directory: target.directory, commit, branch });
-      if (target.repoFullName !== undefined) {
-        multiPins.push({ repoFullName: target.repoFullName, commit, branch });
-      }
-    }
+    const resolved = await mapWithConcurrency(
+      targets,
+      ENVIRONMENT_BUILD_CONCURRENCY,
+      async (target, _index, targetSignal) => {
+        try {
+          await repository.cloneRepository({
+            git: { url: target.url, token: target.token, platform: target.platform },
+            directory: target.directory,
+            env,
+            redact,
+            signal: targetSignal,
+            onProgress: detail => reporter.line(targetProgressLine(target, detail)),
+          });
+          targetSignal.throwIfAborted();
+          // One invocation resolves both the pinned commit and the default branch.
+          const headResult = await deps.runGit(['rev-parse', 'HEAD', '--abbrev-ref', 'HEAD'], {
+            cwd: target.directory,
+            env,
+            inheritEnv: false,
+            timeoutMs: LOCAL_GIT_TIMEOUT_MS,
+            signal: targetSignal,
+          });
+          targetSignal.throwIfAborted();
+          if (isTimeoutTermination(headResult)) {
+            throw new DefaultBranchResolutionError('reading the repository commit timed out');
+          }
+          const [commit = '', branch = ''] =
+            headResult.exitCode === 0 ? headResult.stdout.trim().split(/\r?\n/) : [];
+          const resolvedCommit = commit.trim();
+          const resolvedBranch = branch.trim();
+          if (
+            !/^[0-9a-f]{40}$/.test(resolvedCommit) ||
+            resolvedBranch.length === 0 ||
+            resolvedBranch === 'HEAD'
+          ) {
+            throw new DefaultBranchResolutionError('default branch could not be resolved');
+          }
+          return {
+            directory: target.directory,
+            repoFullName: target.repoFullName,
+            commit: resolvedCommit,
+            branch: resolvedBranch,
+          };
+        } catch (error) {
+          const aborted =
+            error === targetSignal.reason ||
+            (error instanceof Error && error.name === 'AbortError');
+          if (target.repoFullName === undefined || aborted) throw error;
+          const detail =
+            error instanceof DefaultBranchResolutionError ? error.message : 'clone failed';
+          throw new TargetCloneError(cloneFailureDetail(target.repoFullName, detail));
+        }
+      },
+      signal
+    );
+    const pinned = resolved.map(({ directory: pinnedDirectory, commit, branch }) => ({
+      directory: pinnedDirectory,
+      commit,
+      branch,
+    }));
+    const multiPins = resolved.flatMap(({ repoFullName, commit, branch }) =>
+      repoFullName === undefined ? [] : [{ repoFullName, commit, branch }]
+    );
     const firstPin = pinned[0];
     if (firstPin === undefined) return failure('clone', 'clone_failed', 'no repository to clone');
     if (!isV2) reporter.line(`Default branch ${firstPin.branch} at ${firstPin.commit}`);
@@ -289,31 +353,43 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
     await deps.stopProcesses();
     await deps.retireScm?.();
     signal.throwIfAborted();
-    for (const target of targets) {
-      const cleanupFailure = await deps.cleanup({
-        git: args =>
-          deps.runGit(args, {
-            cwd: target.directory,
-            env,
-            inheritEnv: false,
-            timeoutMs: LOCAL_GIT_TIMEOUT_MS,
-          }),
-        directory: target.directory,
-        home,
-        bareUrl: credentialFreeGitUrl(target.url),
-        canaries: issuedTokens,
-        logPath: deps.logPath,
-      });
-      if (cleanupFailure !== null) return failure('cleanup', 'cleanup_failed', cleanupFailure);
-    }
+    const cleanupFailures = await mapWithConcurrency(
+      targets,
+      ENVIRONMENT_BUILD_CONCURRENCY,
+      (target, index, targetSignal) =>
+        deps.cleanup({
+          git: args =>
+            deps.runGit(args, {
+              cwd: target.directory,
+              env,
+              inheritEnv: false,
+              timeoutMs: LOCAL_GIT_TIMEOUT_MS,
+              signal: targetSignal,
+            }),
+          directory: target.directory,
+          home,
+          bareUrl: credentialFreeGitUrl(target.url),
+          canaries: issuedTokens,
+          logPath: deps.logPath,
+          includeSharedCleanup: index === 0,
+        }),
+      signal
+    );
+    const cleanupFailure = cleanupFailures.find(failed => failed !== null);
+    if (cleanupFailure !== undefined && cleanupFailure !== null)
+      return failure('cleanup', 'cleanup_failed', cleanupFailure);
     // One stamp per repository, with its own commit. The cwd of several
     // repositories is not a git root and is never stamped.
-    for (const entry of pinned) {
-      await deps.writeStamp(entry.directory, {
-        allocationId: input.allocationId,
-        commit: entry.commit,
-      });
-    }
+    await mapWithConcurrency(
+      pinned,
+      ENVIRONMENT_BUILD_CONCURRENCY,
+      entry =>
+        deps.writeStamp(entry.directory, {
+          allocationId: input.allocationId,
+          commit: entry.commit,
+        }),
+      signal
+    );
     reporter.line('Workspace prepared; waiting for the snapshot');
     if (isV2) {
       return { outcome: 'ready', members: { members: multiPins }, setupDurationMs };
@@ -326,7 +402,16 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
     };
   } catch (error) {
     if (signal.aborted) return failure(step, 'canceled');
-    if (step === 'clone') return failure('clone', 'clone_failed');
+    if (step === 'clone')
+      return failure(
+        'clone',
+        'clone_failed',
+        error instanceof TargetCloneError
+          ? error.detail
+          : error instanceof DefaultBranchResolutionError
+            ? error.message
+            : undefined
+      );
     if (step === 'setup') return failure('setup', setupFailureReason(error));
     return failure('cleanup', 'cleanup_failed', 'cleanup did not complete');
   } finally {

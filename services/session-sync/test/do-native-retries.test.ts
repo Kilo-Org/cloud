@@ -75,6 +75,7 @@ describe('native Durable Object retries', () => {
       })
     );
     expect(attempts).toBe(1);
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('3');
   });
 });

@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-/* eslint-disable jest/no-hooks, require-await, vitest/no-hooks, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title, vitest/prefer-expect-resolves, vitest/prefer-called-with, vitest/require-top-level-describe, max-lines, promise/prefer-await-to-callbacks -- The fixture mocks stand in for the panel's modules and each test drives one lifecycle transition. */
+/* eslint-disable jest/no-hooks, require-await, vitest/max-expects, vitest/no-hooks, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title, vitest/prefer-expect-resolves, vitest/prefer-called-with, vitest/require-top-level-describe, max-lines, promise/prefer-await-to-callbacks -- The fixture mocks stand in for the panel's modules and each test drives one lifecycle transition, including retired-credential retry cases that assert the guarded storage state before and after Retry together. */
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -23,10 +23,15 @@ const state = vi.hoisted(() => ({
   clearAccountScopedState:
     vi.fn<(queryClient?: unknown, subject?: string | null) => Promise<void>>(),
   corrupt: false,
+  failingGets: new Set<string>(),
   failingRemovals: new Set<string>(),
+  failingSets: new Set<string>(),
+  heldLocks: new Set<string>(),
   lockNames: [] as string[],
   migrate: vi.fn<() => Promise<void>>(),
   nextChecks: [] as unknown[],
+  ops: [] as string[],
+  quarantine: vi.fn<() => Promise<void>>(),
   retireOrgSessions: vi.fn<() => Promise<void>>(),
   revokeOrgSessions: vi.fn<() => Promise<void>>(),
   session: undefined as unknown,
@@ -39,8 +44,15 @@ const state = vi.hoisted(() => ({
 vi.mock('#imports', () => ({
   browser: { identity: {} },
   storage: {
-    getItem: (key: string) => Promise.resolve(state.storageValues.get(key)),
+    getItem: (key: string) => {
+      if (state.failingGets.has(key)) {
+        state.failingGets.delete(key);
+        return Promise.reject(new Error('storage unavailable'));
+      }
+      return Promise.resolve(state.storageValues.get(key));
+    },
     removeItem: (key: string) => {
+      state.ops.push(`remove:${key}`);
       if (state.failingRemovals.has(key)) {
         state.failingRemovals.delete(key);
         return Promise.reject(new Error('storage unavailable'));
@@ -55,6 +67,11 @@ vi.mock('#imports', () => ({
       return Promise.resolve();
     },
     setItem: (key: string, value: unknown) => {
+      state.ops.push(`set:${key}`);
+      if (state.failingSets.has(key)) {
+        state.failingSets.delete(key);
+        return Promise.reject(new Error('storage unavailable'));
+      }
       state.storageValues.set(key, value);
       return Promise.resolve();
     },
@@ -74,8 +91,9 @@ vi.mock('./account-state', () => ({
 
 vi.mock('@/src/shared/account-storage', () => ({
   LEGACY_ACCOUNT_FENCE_KEY: 'local:kiloLegacyAccountFence',
+  RETIRED_AUTH_STORAGE_KEY: 'local:kiloAuth',
   migrateAccountStorage: () => state.migrate(),
-  quarantineAccountStorage: () => Promise.resolve(),
+  quarantineAccountStorage: () => state.quarantine(),
 }));
 
 vi.mock('@/src/shared/uts-org-session', () => ({
@@ -117,17 +135,20 @@ vi.mock('./auth-shell', () => ({
   SignedOutHeaderActions: () => null,
 }));
 
-if (navigator.locks === undefined) {
-  Object.defineProperty(navigator, 'locks', {
-    configurable: true,
-    value: {
-      request: (name: string, callback: () => Promise<unknown>) => {
-        state.lockNames.push(name);
-        return callback();
-      },
+Object.defineProperty(navigator, 'locks', {
+  configurable: true,
+  value: {
+    request: async (name: string, callback: () => Promise<unknown>) => {
+      state.lockNames.push(name);
+      state.heldLocks.add(name);
+      try {
+        return await callback();
+      } finally {
+        state.heldLocks.delete(name);
+      }
     },
-  });
-}
+  },
+});
 
 const activeRecord = (grantId: string) => ({
   account: { grantId, subject: SUBJECT },
@@ -148,13 +169,19 @@ const renderApp = () => {
 beforeEach(() => {
   state.channel = undefined;
   state.corrupt = false;
+  state.failingGets = new Set();
   state.failingRemovals = new Set();
+  state.failingSets = new Set();
+  state.heldLocks = new Set();
   state.lockNames = [];
+  state.ops = [];
   state.clearAccountScopedState.mockReset();
   state.clearAccountScopedState.mockResolvedValue();
   state.migrate.mockReset();
   state.migrate.mockResolvedValue();
   state.nextChecks = [];
+  state.quarantine.mockReset();
+  state.quarantine.mockResolvedValue();
   state.retireOrgSessions.mockReset();
   state.retireOrgSessions.mockResolvedValue();
   state.revokeOrgSessions.mockReset();
@@ -169,6 +196,100 @@ beforeEach(() => {
 });
 
 describe('UTS panel account lifecycle', () => {
+  it('writes nothing when no retired credential exists', async () => {
+    state.session = { kind: 'signedOut' };
+    state.stored = undefined;
+
+    renderApp();
+
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(state.ops).toStrictEqual([]);
+    expect(state.storageValues.has('local:kiloLegacyAccountFence')).toBe(false);
+  });
+
+  it('writes nothing when the retired credential is null', async () => {
+    state.session = { kind: 'signedOut' };
+    state.stored = undefined;
+    state.storageValues.set('local:kiloAuth', null);
+
+    renderApp();
+
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(state.ops).toStrictEqual([]);
+    expect(state.storageValues.has('local:kiloLegacyAccountFence')).toBe(false);
+    expect(state.storageValues.has('local:kiloAuth')).toBe(true);
+  });
+
+  it('fences an older device-code account before removing its credential', async () => {
+    state.session = { kind: 'signedOut' };
+    state.stored = undefined;
+    state.storageValues.set('local:kiloAuth', { token: 'token-1' });
+
+    renderApp();
+
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(state.ops).toStrictEqual(['set:local:kiloLegacyAccountFence', 'remove:local:kiloAuth']);
+    expect(state.storageValues.get('local:kiloLegacyAccountFence')).toBe(true);
+    expect(state.storageValues.has('local:kiloAuth')).toBe(false);
+  });
+
+  it('retries retired-credential cleanup when the credential cannot be read', async () => {
+    state.storageValues.set('local:kiloAuth', { token: 'token-1' });
+    state.failingGets.add('local:kiloAuth');
+
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Session check failed' })).toBeTruthy();
+    expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
+    expect(state.ops).toStrictEqual([]);
+    expect(state.storageValues.has('local:kiloAuth')).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    expect(state.storageValues.has('local:kiloAuth')).toBe(false);
+    expect(state.storageValues.has('local:kiloLegacyAccountFence')).toBe(false);
+    expect(state.quarantine).toHaveBeenCalled();
+  });
+
+  it('keeps the retired credential when its ownership fence cannot be written', async () => {
+    state.storageValues.set('local:kiloAuth', { token: 'token-1' });
+    state.failingSets.add('local:kiloLegacyAccountFence');
+
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Session check failed' })).toBeTruthy();
+    expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
+    expect(state.ops).toStrictEqual(['set:local:kiloLegacyAccountFence']);
+    expect(state.storageValues.has('local:kiloAuth')).toBe(true);
+    expect(state.storageValues.has('local:kiloLegacyAccountFence')).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    expect(state.storageValues.has('local:kiloAuth')).toBe(false);
+    expect(state.storageValues.has('local:kiloLegacyAccountFence')).toBe(false);
+  });
+
+  it('retries retired-credential cleanup when its removal fails', async () => {
+    state.storageValues.set('local:kiloAuth', { token: 'token-1' });
+    state.failingRemovals.add('local:kiloAuth');
+
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Session check failed' })).toBeTruthy();
+    expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
+    expect(state.ops).toStrictEqual(['set:local:kiloLegacyAccountFence', 'remove:local:kiloAuth']);
+    expect(state.storageValues.has('local:kiloAuth')).toBe(true);
+    expect(state.storageValues.get('local:kiloLegacyAccountFence')).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    expect(state.storageValues.has('local:kiloAuth')).toBe(false);
+    expect(state.storageValues.has('local:kiloLegacyAccountFence')).toBe(false);
+  });
+
   it('mounts the grant-keyed panel for a confirmed session', async () => {
     renderApp();
 
@@ -285,6 +406,22 @@ describe('UTS panel account lifecycle', () => {
     const revocations = state.signOutUts.mock.calls.length;
     expect(cleanups).toBe(1);
     expect(revocations).toBe(1);
+  });
+
+  it('runs one revocation when Retry sign-out is pressed while one is in flight', async () => {
+    const settled = Promise.withResolvers<unknown>();
+    state.session = { grantId: GRANT_1, kind: 'revocationPending' };
+    state.stored = { grantId: GRANT_1, kind: 'revoking', refreshToken: 'refresh-token' };
+    state.signOutUts.mockReturnValue(settled.promise);
+    renderApp();
+    await screen.findByRole('heading', { name: 'Sign-out not confirmed' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry sign-out' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry sign-out' }));
+
+    settled.resolve({ kind: 'signedOut' });
+    await screen.findByRole('button', { name: 'Sign in' });
+    expect(state.signOutUts).toHaveBeenCalledExactlyOnceWith(GRANT_1);
   });
 
   it('cleans a previous owner’s stores before mounting the new grant', async () => {
@@ -411,6 +548,48 @@ describe('UTS panel account lifecycle', () => {
 
     expect(state.lockNames).toContain('kilo-account-stores');
     expect(state.lockNames.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('completes sign-out and releases the stores lock while org revocation is pending', async () => {
+    const pending = Promise.withResolvers<void>();
+    const lockHeldAtRevoke: boolean[] = [];
+    renderApp();
+    await screen.findByText('signed in as synthetic@example.test');
+    state.revokeOrgSessions.mockImplementation(() => {
+      lockHeldAtRevoke.push(state.heldLocks.has('kilo-account-stores'));
+      return pending.promise;
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(state.revokeOrgSessions).toHaveBeenCalled();
+    expect(lockHeldAtRevoke).toStrictEqual([false]);
+    pending.resolve();
+  });
+
+  it('completes an account switch and releases the stores lock while org revocation is pending', async () => {
+    const pending = Promise.withResolvers<void>();
+    const lockHeldAtRevoke: boolean[] = [];
+    renderApp();
+    await screen.findByText('signed in as synthetic@example.test');
+    state.revokeOrgSessions.mockImplementation(() => {
+      lockHeldAtRevoke.push(state.heldLocks.has('kilo-account-stores'));
+      return pending.promise;
+    });
+    state.storageValues.set(
+      'local:kiloAccountOwner',
+      JSON.stringify({ grantId: GRANT_1, subject: SUBJECT })
+    );
+    state.nextChecks = [signedIn(GRANT_2, 'other@example.test')];
+    state.stored = activeRecord(GRANT_2);
+
+    state.channel?.dispatchEvent(new Event('message'));
+
+    expect(await screen.findByText('signed in as other@example.test')).toBeTruthy();
+    expect(state.revokeOrgSessions).toHaveBeenCalled();
+    expect(lockHeldAtRevoke).toStrictEqual([false]);
+    pending.resolve();
   });
 
   it('offers Retry and Reset on an unreadable credential store instead of a stuck check', async () => {

@@ -152,6 +152,27 @@ describe('autoCommitRoots result handling', () => {
     expect('upstreamBranch' in (calls[1] ?? {})).toBe(false);
   });
 
+  it('passes each root clone URL as the trusted push destination', async () => {
+    const calls: AutoCommitOptions[] = [];
+    await autoCommitRoots({
+      roots: [
+        {
+          directory: '/workspace/web',
+          repoFullName: 'acme/web',
+          gitUrl: 'https://github.com/acme/web.git',
+          requestedBranch: undefined,
+        },
+      ],
+      options: { kiloClient, onEvent: () => undefined },
+      autoCommit: async opts => {
+        calls.push(opts);
+        return { success: true };
+      },
+    });
+
+    expect(calls[0]?.remoteUrl).toBe('https://github.com/acme/web.git');
+  });
+
   it('passes cancellation to every concurrent root', async () => {
     const controller = new AbortController();
     const seen: string[] = [];
@@ -215,6 +236,59 @@ describe('autoCommitRoots result handling', () => {
         return { success: true };
       },
     });
+    expect(peak).toBe(4);
+    expect(outcomes.map(outcome => outcome.root)).toEqual(manyRoots);
+    expect(outcomes.every(outcome => outcome.result?.success)).toBe(true);
+  });
+
+  it('starts the next queued root as soon as any active root finishes', async () => {
+    const manyRoots = Array.from({ length: 5 }, (_, index) => ({
+      directory: `/workspace/repo-${index}`,
+      repoFullName: `acme/repo-${index}`,
+      requestedBranch: undefined,
+    }));
+    const started: string[] = [];
+    const blockers = manyRoots.map(() => Promise.withResolvers<void>());
+    let active = 0;
+    let peak = 0;
+    const pending = autoCommitRoots({
+      roots: manyRoots,
+      options: { kiloClient, onEvent: () => undefined },
+      autoCommit: async opts => {
+        started.push(opts.workspacePath);
+        active += 1;
+        peak = Math.max(peak, active);
+        const index = manyRoots.findIndex(root => root.directory === opts.workspacePath);
+        try {
+          await blockers[index]!.promise;
+        } finally {
+          active -= 1;
+        }
+        return { success: true };
+      },
+    });
+    const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+
+    await flush();
+    expect(started).toEqual([
+      '/workspace/repo-0',
+      '/workspace/repo-1',
+      '/workspace/repo-2',
+      '/workspace/repo-3',
+    ]);
+
+    blockers[1]!.resolve();
+    await flush();
+    expect(started).toEqual([
+      '/workspace/repo-0',
+      '/workspace/repo-1',
+      '/workspace/repo-2',
+      '/workspace/repo-3',
+      '/workspace/repo-4',
+    ]);
+
+    for (const index of [0, 2, 3, 4]) blockers[index]!.resolve();
+    const outcomes = await pending;
     expect(peak).toBe(4);
     expect(outcomes.map(outcome => outcome.root)).toEqual(manyRoots);
     expect(outcomes.every(outcome => outcome.result?.success)).toBe(true);

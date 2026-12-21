@@ -633,6 +633,55 @@ describe('Hono Routes', () => {
       expect(await response.json()).toMatchObject({ success: true });
       expect(Date.now() - started).toBeLessThan(5_000);
     });
+
+    it('deduplicates repeated POSTs carrying the same Idempotency-Key header', async () => {
+      const userId = 'idemp-route-user';
+      const triggerId = 'idemp-route-trigger';
+      const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`user/${userId}/${triggerId}`));
+      await stub.configure(`user/${userId}`, triggerId, {
+        githubRepo: 'owner/repo',
+        mode: 'code',
+        model: 'openai/gpt-4.1',
+        promptTemplate: 'Process {{body}}',
+      });
+
+      const first = await SELF.fetch(`http://localhost/inbound/user/${userId}/${triggerId}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'pr-review:cloud:18936:deadbeef',
+        },
+        body: JSON.stringify({ event: 'review' }),
+      });
+      expect(first.status).toBe(200);
+      const firstBody = (await first.json()) as {
+        success: boolean;
+        data: { requestId: string; deduplicated?: boolean; message: string };
+      };
+      expect(firstBody.success).toBe(true);
+      expect(firstBody.data.deduplicated).toBeUndefined();
+
+      const second = await SELF.fetch(`http://localhost/inbound/user/${userId}/${triggerId}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'pr-review:cloud:18936:deadbeef',
+        },
+        body: JSON.stringify({ event: 'review' }),
+      });
+      expect(second.status).toBe(200);
+      const secondBody = (await second.json()) as {
+        success: boolean;
+        data: { requestId: string; deduplicated?: boolean; message: string };
+      };
+      expect(secondBody.success).toBe(true);
+      expect(secondBody.data.deduplicated).toBe(true);
+      expect(secondBody.data.requestId).toBe(firstBody.data.requestId);
+      expect(secondBody.data.message).toBe('Webhook already captured');
+
+      const stored = await stub.listRequests();
+      expect(stored.requests).toHaveLength(1);
+    });
   });
 
   describe('protected resource metadata in development', () => {
@@ -643,7 +692,6 @@ describe('Hono Routes', () => {
         new Request(metadataUrl),
         {
           ENVIRONMENT: 'development',
-          EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'sts-only',
           STS_ENVIRONMENT: 'production',
         } as Env,
         createExecutionContext()

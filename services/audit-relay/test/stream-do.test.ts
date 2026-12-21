@@ -1,11 +1,13 @@
 import { encodeAuditBatch } from '@kilocode/sts-contracts';
 import type { AuditBatch } from '@kilocode/sts-contracts';
+import { STALE_ALARM_GRACE_MS } from '@kilocode/worker-utils';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getRegistryDOStub } from '../src/dos/RegistryDO';
 import { getStreamDOStub, LEGACY_DRAIN_RETRY_MS } from '../src/dos/StreamDO';
 import type { HotStoreGap, StreamDO } from '../src/dos/StreamDO';
-import { archiveObjectKey, gzipJson } from '../src/relay/archive';
+import { archiveObjectKey, deadLetterKey, gzipJson } from '../src/relay/archive';
 import { canonicalJson } from '../src/relay/canonical';
 import { directBatchPrefix } from '../src/relay/direct-archive';
 import {
@@ -21,6 +23,29 @@ import {
   recordingFetch,
   uniqueStream,
 } from './helpers';
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(res => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+/** Fails promptly when an operation is head-of-line blocked behind unresolved drain I/O. */
+async function within<T>(promise: Promise<T>, ms = 1_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('operation blocked behind drain')), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 /** One held row exactly as the previous build stored it: envelope, digest and counters. */
 async function seedPending(
@@ -72,6 +97,13 @@ async function corruptPendingDigest(
 
 type StorageView = {
   pending: { fromSeq: number; toSeq: number }[];
+  pendingParked: {
+    fromSeq: number;
+    toSeq: number;
+    stream: string;
+    digest: string;
+    envelope: Uint8Array;
+  }[];
   hot: HotStoreGap[];
   parked: HotStoreGap[];
   counters: unknown;
@@ -88,6 +120,13 @@ function storageView(stub: DurableObjectStub<StreamDO>): Promise<StorageView> {
         await state.storage.list<{ fromSeq: number; toSeq: number }>({ prefix: 'pending:' })
       ).values(),
     ].filter((row): row is { fromSeq: number; toSeq: number } => typeof row === 'object'),
+    pendingParked: [
+      ...(
+        await state.storage.list<NonNullable<StorageView['pendingParked']>[number]>({
+          prefix: 'pending_parked:',
+        })
+      ).values(),
+    ],
     hot: [...(await state.storage.list<HotStoreGap>({ prefix: 'hot_copy:' })).values()],
     parked: [...(await state.storage.list<HotStoreGap>({ prefix: 'hot_copy_parked:' })).values()],
     counters: await state.storage.get('pending_counters'),
@@ -254,6 +293,20 @@ describe('StreamDO legacy drain', () => {
     expect(view.hot).toEqual([]);
     const after = new Uint8Array(await (await env.AUDIT_ARCHIVE.get(legacyKey))!.arrayBuffer());
     expect(after).toEqual(before);
+    // The hot lane records the same content receipt the direct path records: the canonical
+    // digest of the batch under its legacy archive key.
+    const receipt = await runInDurableObject(
+      getRegistryDOStub(env),
+      async (_instance, state) =>
+        await state.storage.get<{ digest: string; key: string; ackedAt: number }>(
+          `axiom_receipt:${stream}:${batch.fromSeq}:${batch.toSeq}`
+        )
+    );
+    expect(receipt).toEqual({
+      digest: await sha256Hex(canonicalJson(batch)),
+      key: legacyKey,
+      ackedAt: expect.any(Number),
+    });
     // Axiom was the only sink owed: no direct R2 copy of the legacy range is written.
     expect(await listObjectKeys(directBatchPrefix(stream))).toEqual([]);
     expect(axiomRequests(http.requests).flatMap(eventIds)).toEqual(
@@ -293,6 +346,99 @@ describe('StreamDO legacy drain', () => {
     expect(marked.drained).toMatchObject({ stream });
   });
 
+  it('parks a hot-copy row acked with different content instead of re-posting it every alarm', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('legacy-hot-conflict');
+    const stub = getStreamDOStub(env, stream);
+    const batch = auditBatch(1, 2, stream);
+    // The range was already acked in the registry with a different content digest, so the
+    // legacy row's Axiom post lands but its ack note conflicts.
+    await runInDurableObject(getRegistryDOStub(env), async (_instance, state) => {
+      await state.storage.put(`axiom_receipt:${stream}:1:2`, {
+        digest: '0'.repeat(64),
+        key: archiveObjectKey(stream, 2),
+        ackedAt: Date.now(),
+      });
+    });
+    await seedHotCopy(stub, batch);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const view = await storageView(stub);
+    expect(view.hot).toEqual([]);
+    expect(view.parked).toEqual([
+      {
+        stream,
+        fromSeq: 1,
+        toSeq: 2,
+        reason: 'axiom_unavailable',
+        recordedAt: expect.any(String),
+      },
+    ]);
+    expect(logs.events()).toContain('audit_relay.legacy_hot_copy_ack_conflict');
+    expect(logs.events()).not.toContain('audit_relay.legacy_hot_copy_failed');
+    // Axiom saw the conflicting post exactly once; a later alarm must not post it again.
+    expect(axiomRequests(http.requests)).toHaveLength(1);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.setAlarm(Date.now() - 1_000);
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(axiomRequests(http.requests)).toHaveLength(1);
+    expect((await storageView(stub)).parked).toHaveLength(1);
+  });
+
+  it('parks a pending row acked with different content instead of retrying it every alarm', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('legacy-pending-conflict');
+    const stub = getStreamDOStub(env, stream);
+    const batch = auditBatch(5, 6, stream);
+    // The range was already acked in the registry with a different content digest, so the
+    // pending row's delivery lands at both sinks but its ack note conflicts.
+    await runInDurableObject(getRegistryDOStub(env), async (_instance, state) => {
+      await state.storage.put(`axiom_receipt:${stream}:5:6`, {
+        digest: '0'.repeat(64),
+        key: archiveObjectKey(stream, 6),
+        ackedAt: Date.now(),
+      });
+    });
+    await seedPending(stub, [batch]);
+    const heldBefore = await runInDurableObject(
+      stub,
+      async (_instance, state) =>
+        await state.storage.get<NonNullable<StorageView['pendingParked']>[number]>(
+          `pending:${String(batch.fromSeq).padStart(12, '0')}`
+        )
+    );
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const view = await storageView(stub);
+    // Parked byte for byte under the non-retried key, gone from the live pending lane,
+    // its counters cleared with the lane bookkeeping, and no legacy work left: the
+    // drained marker is only written once `hasLegacyWork` is false.
+    expect(view.pending).toEqual([]);
+    expect(view.pendingParked).toEqual([heldBefore]);
+    expect(view.counters).toBeUndefined();
+    expect(view.drained).toMatchObject({ stream });
+    await expect(stub.custodyCounts()).resolves.toEqual({ hotCopyParked: 1, axiomOwed: 0 });
+    expect(logs.events()).toContain('audit_relay.legacy_pending_ack_conflict_parked');
+    expect(logs.events()).not.toContain('audit_relay.legacy_pending_failed');
+    // Axiom saw the conflicting delivery exactly once; a later alarm must not resend it.
+    expect(axiomRequests(http.requests)).toHaveLength(1);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.setAlarm(Date.now() - 1_000);
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(axiomRequests(http.requests)).toHaveLength(1);
+    const after = await storageView(stub);
+    expect(after.pending).toEqual([]);
+    expect(after.pendingParked).toEqual([heldBefore]);
+  });
+
   it('resumeLegacyDrain re-arms an actor whose alarm was lost, and is a no-op once drained', async () => {
     const http = recordingFetch(request => axiomOk(request));
     vi.stubGlobal('fetch', http.impl);
@@ -310,6 +456,20 @@ describe('StreamDO legacy drain', () => {
     await runInDurableObject(stub, async (_instance, state) => state.storage.deleteAlarm());
     await stub.resumeLegacyDrain();
     expect((await storageView(stub)).alarm).toBeNull();
+  });
+
+  it('resumeLegacyDrain replaces a stale past alarm instead of keeping it armed', async () => {
+    const stream = uniqueStream('legacy-resume-stale');
+    const stub = getStreamDOStub(env, stream);
+    await seedPending(stub, [auditBatch(3, 3, stream)], false);
+    const stale = Date.now() - STALE_ALARM_GRACE_MS - 1_000;
+    await runInDurableObject(stub, (_instance, state) => state.storage.setAlarm(stale));
+
+    const before = Date.now();
+    await stub.resumeLegacyDrain();
+    const alarm = (await storageView(stub)).alarm;
+    expect(alarm).not.toBeNull();
+    expect(alarm as number).toBeGreaterThanOrEqual(before);
   });
 
   it('preserves delivery backoff when the wake reply is lost and the call repeats', async () => {
@@ -332,6 +492,85 @@ describe('StreamDO legacy drain', () => {
     expect(after.pending).toHaveLength(1);
     expect(after.alarm).toBe(backoff);
     expect(axiomRequests(http.requests)).toHaveLength(1);
+  });
+
+  it('serialises resumeLegacyDrain alarm arming with backup state writes', async () => {
+    const stream = uniqueStream('legacy-resume-alarm-lock');
+    const stub = getStreamDOStub(env, stream);
+    await seedPending(stub, [auditBatch(3, 3, stream)], false);
+
+    await runInDurableObject(stub, async (instance, state) => {
+      // Register the stream once so the measured resume path reaches the alarm write directly.
+      await instance.resumeLegacyDrain();
+      await state.storage.deleteAlarm();
+
+      const internal = instance as unknown as {
+        serialiseBackupState<T>(work: () => Promise<T>): Promise<T>;
+      };
+      const originalSerialise = internal.serialiseBackupState.bind(instance);
+      const blockerEntered = deferred<void>();
+      const releaseBlocker = deferred<void>();
+      const blocker = originalSerialise(async () => {
+        blockerEntered.resolve();
+        await releaseBlocker.promise;
+      });
+      await blockerEntered.promise;
+
+      const alarmRead = deferred<void>();
+      let owner: object = state.storage;
+      while (!Object.prototype.hasOwnProperty.call(owner, 'getAlarm')) {
+        const parent = Object.getPrototypeOf(owner) as object | null;
+        if (parent === null) break;
+        owner = parent;
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(owner, 'getAlarm');
+      const originalGetAlarm = state.storage.getAlarm as unknown as (
+        this: unknown,
+        ...args: unknown[]
+      ) => Promise<number | null>;
+      Object.defineProperty(owner, 'getAlarm', {
+        configurable: true,
+        value: function (this: unknown, ...args: unknown[]) {
+          alarmRead.resolve();
+          return originalGetAlarm.apply(this, args);
+        },
+      });
+
+      const queuedBehindBlock = deferred<void>();
+      const ownSerialise = Object.getOwnPropertyDescriptor(instance, 'serialiseBackupState');
+      Object.defineProperty(instance, 'serialiseBackupState', {
+        configurable: true,
+        value: <T>(work: () => Promise<T>): Promise<T> => {
+          queuedBehindBlock.resolve();
+          return originalSerialise(work);
+        },
+      });
+
+      let resumed = false;
+      const resume = instance.resumeLegacyDrain().then(() => {
+        resumed = true;
+      });
+      try {
+        const path = await Promise.race([
+          queuedBehindBlock.promise.then(() => 'serialised' as const),
+          alarmRead.promise.then(() => 'direct' as const),
+        ]);
+        expect(path).toBe('serialised');
+        expect(resumed).toBe(false);
+        expect(await state.storage.getAlarm()).toBeNull();
+      } finally {
+        if (descriptor === undefined) Reflect.deleteProperty(owner, 'getAlarm');
+        else Object.defineProperty(owner, 'getAlarm', descriptor);
+        if (ownSerialise === undefined) Reflect.deleteProperty(instance, 'serialiseBackupState');
+        else Object.defineProperty(instance, 'serialiseBackupState', ownSerialise);
+      }
+
+      releaseBlocker.resolve();
+      await blocker;
+      await resume;
+      expect(resumed).toBe(true);
+      expect(await state.storage.getAlarm()).not.toBeNull();
+    });
   });
 
   it('self-arms on cold start while legacy rows remain', async () => {
@@ -429,6 +668,75 @@ describe('StreamDO legacy drain', () => {
     await stub.resumeLegacyDrain(stream);
     expect(drainedLines()).toHaveLength(1);
     expect(pageTexts(http.requests)).toEqual([]);
+  });
+
+  it('serves custody counts and backup admissions while an alarm is suspended on network I/O', async () => {
+    const stream = uniqueStream('decoupled-custody');
+    const stub = getStreamDOStub(env, stream);
+    await seedPending(stub, [auditBatch(1, 1, stream)]);
+    const inputs = Array.from({ length: 4 }, (_, index) => {
+      const enqueuedAt = Date.now() + index;
+      const messageId = crypto.randomUUID();
+      return {
+        key: deadLetterKey(stream, new Date(enqueuedAt), messageId),
+        owner: stream,
+        enqueuedAt,
+        messageId,
+        queue: 'kilo-audit-dlq',
+        bytes: new Uint8Array(new TextEncoder().encode(`held body ${index}`)),
+        disposition: {
+          fate: 'waiting' as const,
+          reason: 'final_dlq_attempt' as const,
+          attempts: 101,
+          final: true,
+          stream,
+          fromSeq: index + 1,
+          toSeq: index + 1,
+        },
+      };
+    });
+
+    // Run the alarm and the concurrent calls in the object's own I/O context: workerd rejects
+    // overlapping stub RPCs to the same Durable Object while one request is suspended on I/O.
+    await runInDurableObject(stub, async (instance, state) => {
+      const gate = deferred<Response>();
+      const fetchStarted = deferred<void>();
+      let released = false;
+      let gatedRequest: Parameters<typeof axiomOk>[0];
+      const http = recordingFetch(request => {
+        if (!released && request.url.startsWith('https://axiom.test/')) {
+          gatedRequest = request;
+          fetchStarted.resolve();
+          return gate.promise;
+        }
+        return axiomOk(request);
+      });
+      vi.stubGlobal('fetch', http.impl);
+
+      await state.storage.deleteAlarm();
+      const alarmRun = instance.alarm();
+      await fetchStarted.promise;
+      try {
+        const admissions = await within(
+          Promise.all(inputs.map(input => instance.holdDeadLetterBackup(input)))
+        );
+        expect(admissions).toEqual(inputs.map(() => ({ kind: 'held' })));
+        await expect(within(instance.custodyCounts())).resolves.toEqual({
+          hotCopyParked: 0,
+          axiomOwed: 5,
+        });
+      } finally {
+        released = true;
+        gate.resolve(axiomOk(gatedRequest));
+        await alarmRun;
+      }
+    });
+
+    for (const input of inputs) {
+      const object = await env.AUDIT_ARCHIVE.get(input.key);
+      expect(await object?.text()).toBe(new TextDecoder().decode(input.bytes));
+    }
+    await expect(stub.custodyCounts()).resolves.toEqual({ hotCopyParked: 0, axiomOwed: 0 });
   });
 
   it('resumeLegacyDrain(stream) marks a zero-row actor found only by its old R2 keys', async () => {

@@ -1,6 +1,15 @@
-import { getUserAgentName } from './user-agent';
+import { clearUserAgentNameCache, getUserAgentName } from './user-agent';
 
 describe('getUserAgentName', () => {
+  beforeEach(() => {
+    clearUserAgentNameCache();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    clearUserAgentNameCache();
+  });
+
   it.each([
     null,
     undefined,
@@ -202,5 +211,82 @@ describe('getUserAgentName', () => {
 
   it('bounds its output for oversized input', () => {
     expect(getUserAgentName(`${'x'.repeat(5000)}/1.0`)).toHaveLength(80);
+  });
+
+  it.each(['\u00a0', '\u1680', '\u2003', '\u2028', '\u3000', '\ufeff'])(
+    'treats unicode whitespace %j as a separator',
+    whitespace => {
+      expect(getUserAgentName(`${whitespace}Kilo-Code/1.2.3`)).toBe('Kilo Code');
+      expect(getUserAgentName(`https://example.test/${whitespace}Kilo-Code/1.2.3`)).toBe(
+        'Kilo Code'
+      );
+    }
+  );
+
+  it('scans long agent strings without per-character regex work', () => {
+    const testSpy = jest.spyOn(RegExp.prototype, 'test');
+    try {
+      expect(getUserAgentName(`customTool/${'a'.repeat(4000)}`)).toBe('Custom Tool');
+      expect(testSpy.mock.calls.length).toBeLessThan(64);
+    } finally {
+      testSpy.mockRestore();
+    }
+  });
+
+  it('memoizes labels and invalidates them', () => {
+    const sliceSpy = jest.spyOn(String.prototype, 'slice');
+    try {
+      const first = getUserAgentName('kilo-code/1.2.3');
+      const afterFirst = sliceSpy.mock.calls.length;
+      const second = getUserAgentName('kilo-code/1.2.3');
+      const afterSecond = sliceSpy.mock.calls.length;
+      expect(first).toBe('Kilo Code');
+      expect(second).toBe('Kilo Code');
+      expect(afterFirst).toBeGreaterThan(0);
+      expect(afterSecond).toBe(afterFirst);
+
+      clearUserAgentNameCache();
+      getUserAgentName('kilo-code/1.2.3');
+      expect(sliceSpy.mock.calls.length).toBeGreaterThan(afterSecond);
+    } finally {
+      sliceSpy.mockRestore();
+    }
+  });
+
+  it('expires memoized labels after the TTL', () => {
+    let now = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const sliceSpy = jest.spyOn(String.prototype, 'slice');
+    try {
+      getUserAgentName('kilo-code/1.2.3');
+      const afterFirst = sliceSpy.mock.calls.length;
+      getUserAgentName('kilo-code/1.2.3');
+      expect(sliceSpy.mock.calls.length).toBe(afterFirst);
+
+      now += 24 * 60 * 60 * 1000;
+      getUserAgentName('kilo-code/1.2.3');
+      expect(sliceSpy.mock.calls.length).toBeGreaterThan(afterFirst);
+    } finally {
+      sliceSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('evicts old labels when the cache is full', () => {
+    for (let index = 0; index < 2000; index++) {
+      getUserAgentName(`customTool${index}/1.0`);
+    }
+    const sliceSpy = jest.spyOn(String.prototype, 'slice');
+    try {
+      const before = sliceSpy.mock.calls.length;
+      getUserAgentName('customTool0/1.0');
+      const afterEvicted = sliceSpy.mock.calls.length;
+      getUserAgentName('customTool1999/1.0');
+      const afterCached = sliceSpy.mock.calls.length;
+      expect(afterEvicted).toBeGreaterThan(before);
+      expect(afterCached).toBe(afterEvicted);
+    } finally {
+      sliceSpy.mockRestore();
+    }
   });
 });

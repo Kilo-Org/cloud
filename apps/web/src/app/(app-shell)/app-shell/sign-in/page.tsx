@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
+import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/config';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
   hasNextAuthSessionCookie,
@@ -88,6 +89,7 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
           ssoMode
           emailOnly
           shell
+          claudeSignInConfigured={Boolean(CLAUDE_SIGN_IN_CLIENT_ID)}
         />
       </div>
     );

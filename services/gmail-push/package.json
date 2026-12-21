@@ -11,6 +11,8 @@
   },
   "dependencies": {
     "@kilocode/secrets-client": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
+    "@kilocode/worker-utils": "workspace:*",
     "hono": "catalog:",
     "jose": "catalog:",
     "zod": "catalog:"

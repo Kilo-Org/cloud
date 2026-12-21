@@ -2,7 +2,6 @@ import { LineChart, Shield } from '@/components/ui/icons';
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, ScrollView, type ScrollViewInstance, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ConsentRequiredRows } from '@/components/consent/consent-required-rows';
 import { type ConsentMode, getConsentActions } from '@/components/consent/consent-mode';
@@ -29,7 +28,7 @@ import { Text } from '@/components/ui/text';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
-import { useSideInsetStyle } from '@/lib/screen-insets';
+import { useScreenInsets, useSideInsetMarginStyle } from '@/lib/screen-insets';
 import { type SettingsTargetProps } from '@/lib/settings-search/definitions';
 import { CONSENT_HELP_IMPROVE_SETTING } from '@/lib/settings-search/privacy-source';
 import { cn } from '@/lib/utils';
@@ -96,8 +95,8 @@ export function optionalIsPending(hasAccount: boolean, load: ConsentLoadStatus):
  */
 export function ConsentCard({ mode = 'onboarding', settingsTarget }: ConsentCardProps) {
   const colors = useThemeColors();
-  const { top } = useSafeAreaInsets();
-  const sideInsetStyle = useSideInsetStyle();
+  const { top } = useScreenInsets();
+  const sideInsetMarginStyle = useSideInsetMarginStyle();
   const { t } = useTranslation();
   const scrollRef = useRef<ScrollViewInstance>(null);
   const actions = getConsentActions(mode);
@@ -118,9 +117,11 @@ export function ConsentCard({ mode = 'onboarding', settingsTarget }: ConsentCard
     primaryBlocked,
   } = useConsentCardState(mode);
   // The review surface is a pushed screen, so its header clears the status
-  // bar; onboarding has no header and keeps clearing it here. Both keep the
-  // side insets around the body and the pinned footer.
-  const bodyStyle = mode === 'review' ? sideInsetStyle : { paddingTop: top, ...sideInsetStyle };
+  // bar; onboarding has no header and keeps clearing it here. Both clear side
+  // insets with margins on the scroller so the scroll viewport narrows beside
+  // side status areas and matches the pinned footer's centered column.
+  const bodyStyle =
+    mode === 'review' ? sideInsetMarginStyle : { paddingTop: top, ...sideInsetMarginStyle };
   // The switch must not present a state before the stored value has loaded;
   // `optionalIsPending` owns the rule (its doc carries the reasoning and the
   // cases).
@@ -165,64 +166,68 @@ export function ConsentCard({ mode = 'onboarding', settingsTarget }: ConsentCard
           style={bodyStyle}
           contentContainerClassName={cn(SCREEN_BODY_CLASS, 'pb-6')}
         >
-          {/* The badge alone carries the brand: the title above already states
-            what the screen is about, and repeating the product name beside
-            the mark said nothing a reader did not already see. The mark keeps
-            the name for assistive tech, which cannot read the glyph. */}
-          <View
-            accessible
-            accessibilityRole="image"
-            accessibilityLabel={t('consent.kilo')}
-            className="h-10 w-10 items-center justify-center rounded-lg border border-border"
-          >
-            <Shield size={20} color={colors.foreground} />
+          <View className={cn('w-full gap-6', mode === 'onboarding' && 'max-w-xl self-center')}>
+            {/* The badge alone carries the brand: the title above already states
+              what the screen is about, and repeating the product name beside
+              the mark said nothing a reader did not already see. The mark keeps
+              the name for assistive tech, which cannot read the glyph. */}
+            <View
+              accessible
+              accessibilityRole="image"
+              accessibilityLabel={t('consent.kilo')}
+              className="h-10 w-10 items-center justify-center rounded-lg border border-border"
+            >
+              <Shield size={20} color={colors.foreground} />
+            </View>
+
+            <View className="gap-1.5">
+              {/* Review mode's title sits in the header above, so the body starts
+                with the sentence that explains the summary. */}
+              {mode === 'review' ? null : (
+                <Text variant="h3">{t('consent.beforeWeGetStarted')}</Text>
+              )}
+              <Text variant="muted" className={mode === 'onboarding' ? 'text-base' : undefined}>
+                {t('consent.introDescription')}
+              </Text>
+            </View>
+
+            <Section label={t('consent.required')}>
+              <ConsentRequiredRows />
+            </Section>
+
+            <Section
+              label={
+                mode === 'review' ? t('consent.optionalReview') : t('consent.optionalOnboarding')
+              }
+            >
+              <RowGroup leadingTile>
+                <SettingsTarget item={CONSENT_HELP_IMPROVE_SETTING}>{optionalRow}</SettingsTarget>
+              </RowGroup>
+            </Section>
+
+            <Pressable
+              onPress={() => {
+                handleOpenDetails();
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={t('consent.seeFullDetails')}
+              // The row's own node carries the control-size floor: the link's text
+              // line is below the audit's 28dp minimum, and the 8dp slop carries the
+              // 44pt region on top of `ROW_TARGET_CLASS`.
+              className={cn(ROW_TARGET_CLASS, 'flex-row items-center gap-1 active:opacity-70')}
+            >
+              <Text variant="small" className="text-primary">
+                {t('consent.seeFullDetails')}
+              </Text>
+              <RowChevron />
+            </Pressable>
           </View>
-
-          <View className="gap-1">
-            {/* Review mode's title sits in the header above, so the body starts
-              with the sentence that explains the summary. */}
-            {mode === 'review' ? null : (
-              <Text variant="large">{t('consent.beforeWeGetStarted')}</Text>
-            )}
-            <Text variant="muted">{t('consent.introDescription')}</Text>
-          </View>
-
-          <Section label={t('consent.required')}>
-            <ConsentRequiredRows />
-          </Section>
-
-          <Section
-            label={
-              mode === 'review' ? t('consent.optionalReview') : t('consent.optionalOnboarding')
-            }
-          >
-            <RowGroup leadingTile>
-              <SettingsTarget item={CONSENT_HELP_IMPROVE_SETTING}>{optionalRow}</SettingsTarget>
-            </RowGroup>
-          </Section>
-
-          <Pressable
-            onPress={() => {
-              handleOpenDetails();
-            }}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={t('consent.seeFullDetails')}
-            // The row's own node carries the control-size floor: the link's text
-            // line is below the audit's 28dp minimum, and the 8dp slop carries the
-            // 44pt region on top of `ROW_TARGET_CLASS`.
-            className={cn(ROW_TARGET_CLASS, 'flex-row items-center gap-1 active:opacity-70')}
-          >
-            <Text variant="small" className="text-primary">
-              {t('consent.seeFullDetails')}
-            </Text>
-            <RowChevron />
-          </Pressable>
         </ScrollView>
       </SettingsSearchTargetScope>
 
       <ScreenFooter>
-        <View className="gap-3">
+        <View className={cn('gap-3', mode === 'onboarding' && 'w-full max-w-xl self-center')}>
           {/* The error lives in the pinned footer, not the scroll content: the
               footer draws over the scroll tail, so a content-placed error was
               invisible behind the buttons (b911 vr2 device repro — staging

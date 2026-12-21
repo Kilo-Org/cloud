@@ -1,10 +1,12 @@
 import 'server-only';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {
+  BROWSER_SESSION_COALESCABLE_SCOPES,
   KILO_WEB_CALLBACK_PATH,
   KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
+  UTS_BROWSER_SESSION_IDLE_SECONDS,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_ENDPOINTS,
   UtsAccessTokenClaimsSchema,
@@ -14,6 +16,7 @@ import {
   utsScopeEntry,
   type UtsAccessTokenClaims,
   type UtsEnvironment,
+  type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
 import { decodeJwt } from 'jose';
 import { z } from 'zod';
@@ -35,6 +38,7 @@ import {
   bumpBrowserSessionReadEpoch,
   cookieValues,
   isBrowserSessionBindingCurrent,
+  isLiveRequestSession,
   MAX_RETIRED_HANDLES,
   NEXTAUTH_SESSION_COOKIE,
   utsBrowserSessionEnvironment,
@@ -79,7 +83,7 @@ const TRANSACTION_LIFETIME_SECONDS = 600;
 /** UTS moves the idle clock at most every 5 minutes; the BFF asks at most every 10. */
 const TOUCH_AFTER_SECONDS = 10 * 60;
 /** Design 5.3: a browser session lives 14 days idle. */
-const IDLE_LIFETIME_SECONDS = 14 * 24 * 60 * 60;
+const IDLE_LIFETIME_SECONDS = UTS_BROWSER_SESSION_IDLE_SECONDS;
 
 const RandomValueSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const PepperBindingSchema = z.union([z.literal('none'), RandomValueSchema]);
@@ -290,34 +294,11 @@ const MAX_SESSION_TOKENS = 256;
 // account/staff credentials and one-time confirmations always mint against UTS.
 // Coalescing covers only an in-flight burst; every sequential call mints live against
 // UTS so prepared authority holds and live org-membership/SSO/role checks always run.
-const COALESCABLE_SESSION_TOKEN_SCOPES: Record<string, true> = {
-  'kilo-chat:chat.use': true,
-  'event-service:events.subscribe': true,
-  'cloud-agent-next:sessions.read': true,
-  'cloud-agent-next:pending-interactions.read': true,
-  'cloud-agent-next:preview-options.read': true,
-  'cloud-agent-next:message-result.read': true,
-  'cloud-agent-next:session-history.hydrate': true,
-  'cloud-agent-next:environment-build.read': true,
-  'session-ingest:sessions.read': true,
-  'session-ingest:instances.read': true,
-  'session-ingest:active-sessions.read': true,
-  'kilo-api:notifications.read': true,
-  'kilo-api:organizations.read': true,
-  'kilo-api:auto-routing.read': true,
-  'kilo-api:indexing.enabled': true,
-  'kilo-api:indexing.manifest': true,
-  'kilo-api:indexing.search': true,
-  'kilo-gateway:inference': true,
-  'ai-attribution:identity.read': true,
-  'git-token-service:bitbucket.repositories.read': true,
-};
-
 function canCoalesceSessionToken(target: AccountTokenTarget): boolean {
   if (
     target.confirmationCode !== undefined ||
     target.org !== undefined ||
-    !Object.hasOwn(COALESCABLE_SESSION_TOKEN_SCOPES, target.scope)
+    !BROWSER_SESSION_COALESCABLE_SCOPES.has(target.scope)
   )
     return false;
   const entry = utsScopeEntry(target.scope);
@@ -379,7 +360,7 @@ export async function mintFromRequestSession(
   const setup = input.setup === undefined ? existingBrowserSessionSetup() : input.setup;
   if (setup === null) return { kind: 'refused', reason: 'unavailable' };
   const session = input.session;
-  if (session === undefined || session.generation === null || session.reservationLive) {
+  if (!isLiveRequestSession(session)) {
     return { kind: 'invalid_session' };
   }
   if (input.signal?.aborted) {
@@ -512,6 +493,58 @@ async function mintSessionToken(
   return outcome;
 }
 
+/**
+ * `started`: UTS opened the Tier A `method_add` pass of this very session and answered the
+ * issuer link-start URL the browser follows. `invalid_session`: the handle names no live session
+ * (or this auth carried no scoped UTS session). `retryable`: UTS or the key asked for a retry.
+ * `unavailable`: anything else; nothing about the session.
+ */
+export type StartUtsBrowserMethodAddOutcome =
+  | { kind: 'started'; linkStartUrl: string; expiresAt: number }
+  | { kind: 'invalid_session' }
+  | { kind: 'retryable'; retryAfterSeconds: number | null }
+  | { kind: 'unavailable' };
+
+/**
+ * Starts a sign-in method link through UTS for the request's scoped UTS browser session. The
+ * caller has already verified the emailed change code bound to this session: UTS records that
+ * proof on the pass it opens, and binds the answered handoff to that pass, this session, its
+ * account, `provider` and `returnPath`.
+ */
+export async function startUtsBrowserMethodAdd(input: {
+  session: RequestSessionMintSession | undefined;
+  provider: UtsOAuthProvider;
+  returnPath: string;
+  setup?: BrowserSessionSetup | null;
+}): Promise<StartUtsBrowserMethodAddOutcome> {
+  const setup = input.setup === undefined ? existingBrowserSessionSetup() : input.setup;
+  if (setup === null) return { kind: 'unavailable' };
+  const session = input.session;
+  if (!isLiveRequestSession(session)) {
+    return { kind: 'invalid_session' };
+  }
+  const started = await setup.client.startMethodAdd(session.handle, {
+    provider: input.provider,
+    returnPath: input.returnPath,
+  });
+  if (started.kind === 'ok') {
+    return {
+      kind: 'started',
+      linkStartUrl: started.value.link_start_url,
+      expiresAt: started.value.expires_at,
+    };
+  }
+  if (started.kind === 'invalid_session') {
+    invalidateSessionRead(sessionReadKey(setup, session.handle));
+    return { kind: 'invalid_session' };
+  }
+  if (started.kind === 'retryable') {
+    if (started.reason === 'account_held') forgetHeldSessionRead(setup, session.handle);
+    return { kind: 'retryable', retryAfterSeconds: started.retryAfterSeconds };
+  }
+  return { kind: 'unavailable' };
+}
+
 /** The address `next dev` binds in local development (`scripts/dev.sh`), which its URLs carry. */
 const DEVELOPMENT_BIND_HOSTNAME = '0.0.0.0';
 
@@ -519,8 +552,8 @@ const DEVELOPMENT_BIND_HOSTNAME = '0.0.0.0';
  * Whether the request addressed `setup.appOrigin`. Its URL must name that origin exactly, and
  * every `Host`, `X-Forwarded-Host` and `X-Forwarded-Proto` it carries must agree with it: a
  * conflicting signal is refused, never substituted. One exception, in development only: `next dev`
- * builds the URL from its bind address, so a URL on `0.0.0.0` with the registered scheme and port
- * counts when a host signal names the registered loopback host.
+ * builds the URL from its bind address (`0.0.0.0` by default or `127.0.0.1` when explicitly bound).
+ * The scheme and port must match, and a host signal must name the registered loopback host.
  */
 export function isAppOriginRequest(
   setup: BrowserSessionSetup,
@@ -532,7 +565,8 @@ export function isAppOriginRequest(
   const developmentBind =
     setup.environment === 'development' &&
     url.protocol === app.protocol &&
-    url.hostname === DEVELOPMENT_BIND_HOSTNAME &&
+    (url.hostname === DEVELOPMENT_BIND_HOSTNAME ||
+      (url.hostname === '127.0.0.1' && process.env.NEXT_DEV_HOSTNAME === '127.0.0.1')) &&
     url.port === app.port;
   if (!exact && !developmentBind) return false;
   const proto = request.headers.get('x-forwarded-proto');
@@ -1223,42 +1257,11 @@ async function readIssuerSession(
   };
 }
 
-export async function readBrowserSession(
+export function readBrowserSession(
   setup: BrowserSessionSetup,
   cookieHeader: string | null
 ): Promise<BrowserSessionRead> {
-  const stored = requestSessionCookies(setup, cookieHeader);
-  if (stored.status === 'none') return { status: 'absent' };
-  if (stored.status === 'invalid') {
-    return { status: 'ended', wellFormedHandle: stored.handles.length > 0 };
-  }
-  const key = sessionReadKey(setup, stored.cookie.handle);
-  // Any shared read already in flight started before this authoritative read; mark it so it
-  // cannot later overwrite our fresher cache entry with pre-step-up `amr`/`auth_time`.
-  const olderPending = sessionReadLoads.get(key);
-  if (olderPending !== undefined) {
-    olderPending.invalidated = true;
-    sessionReadLoads.delete(key);
-  }
-  const epochBefore = browserSessionReadEpoch();
-  const read = await readIssuerSession(setup, stored.cookie.handle);
-  if (read.status === 'active') {
-    if (browserSessionReadEpoch() === epochBefore) {
-      rememberSessionRead(key, read.session, read.readAt);
-    }
-    return {
-      status: 'active',
-      handle: stored.cookie.handle,
-      binding: stored.cookie.binding,
-      session: read.session,
-    };
-  }
-  if (read.status === 'ended') {
-    // This read is authoritative: a cached answer for the handle must not outlive it.
-    invalidateSessionRead(key);
-    return { status: 'ended', wellFormedHandle: true };
-  }
-  return read;
+  return readBrowserSessionCookie(setup, cookieHeader, 'fresh');
 }
 
 /**
@@ -1376,9 +1379,20 @@ function sessionIsLive(session: BrowserSession, now: number): boolean {
   return session.expires_at > seconds && session.idle_expires_at > seconds;
 }
 
-function rememberSessionRead(key: string, session: BrowserSession, now: number): void {
+function rememberSessionRead(key: string, session: BrowserSession, readAt: number): void {
+  const current = sessionReadCache.get(key)?.session;
+  // UTS adds passkey to an existing handle and reports auth_time in whole seconds.
+  if (
+    current !== undefined &&
+    (current.auth_time > session.auth_time ||
+      (current.auth_time === session.auth_time &&
+        current.amr.includes('passkey') &&
+        !session.amr.includes('passkey')))
+  ) {
+    return;
+  }
   sessionReadCache.delete(key);
-  sessionReadCache.set(key, { session, readAt: now, usedAt: now });
+  sessionReadCache.set(key, { session, readAt, usedAt: readAt });
   if (sessionReadCache.size > MAX_CACHED_SESSION_READS) {
     const oldest = sessionReadCache.keys().next();
     if (!oldest.done) sessionReadCache.delete(oldest.value);
@@ -1521,9 +1535,17 @@ export function hasWarmScopedUtsSessionRead(cookieHeader: string | null): boolea
  * unchanged. `readBrowserSession` remains the uncached read for flows that must ask the issuer
  * each time.
  */
-export async function readBrowserSessionForRequest(
+export function readBrowserSessionForRequest(
   setup: BrowserSessionSetup,
   cookieHeader: string | null
+): Promise<BrowserSessionRead> {
+  return readBrowserSessionCookie(setup, cookieHeader, 'reuse');
+}
+
+async function readBrowserSessionCookie(
+  setup: BrowserSessionSetup,
+  cookieHeader: string | null,
+  policy: 'fresh' | 'reuse'
 ): Promise<BrowserSessionRead> {
   const stored = requestSessionCookies(setup, cookieHeader);
   if (stored.status === 'none') return { status: 'absent' };
@@ -1532,25 +1554,40 @@ export async function readBrowserSessionForRequest(
   }
   const { handle, binding } = stored.cookie;
   const key = sessionReadKey(setup, handle);
-  const now = Date.now();
-  let cached = sessionReadCache.get(key);
-  if (
-    cached !== undefined &&
-    (now - cached.readAt > BROWSER_SESSION_READ_MAX_AGE_MS || !sessionIsLive(cached.session, now))
-  ) {
-    // The grace path moves `usedAt`, so the reuse window alone does not bound how long it answers.
-    sessionReadCache.delete(key);
-    cached = undefined;
+  let read: IssuerSessionRead;
+  if (policy === 'fresh') {
+    // An older shared read must not overwrite this read with pre-step-up `amr`/`auth_time`.
+    const olderPending = sessionReadLoads.get(key);
+    if (olderPending !== undefined) {
+      olderPending.invalidated = true;
+      sessionReadLoads.delete(key);
+    }
+    const epochBefore = browserSessionReadEpoch();
+    read = await readIssuerSession(setup, handle);
+    if (read.status === 'active' && browserSessionReadEpoch() === epochBefore) {
+      rememberSessionRead(key, read.session, read.readAt);
+    }
+  } else {
+    const now = Date.now();
+    const cached = sessionReadCache.get(key);
+    if (cached !== undefined) {
+      if (
+        now - cached.readAt > BROWSER_SESSION_READ_MAX_AGE_MS ||
+        !sessionIsLive(cached.session, now)
+      ) {
+        // The grace path moves `usedAt`; that window alone does not bound reuse.
+        sessionReadCache.delete(key);
+      } else if (now - cached.usedAt < BROWSER_SESSION_READ_REUSE_MS) {
+        return { status: 'active', handle, binding, session: cached.session, fromCache: true };
+      }
+    }
+    read = await sharedIssuerSessionRead(setup, key, handle);
   }
-  if (cached !== undefined && now - cached.usedAt < BROWSER_SESSION_READ_REUSE_MS) {
-    return { status: 'active', handle, binding, session: cached.session, fromCache: true };
-  }
-
-  const read = await sharedIssuerSessionRead(setup, key, handle);
   if (read.status === 'active') {
     return { status: 'active', handle, binding, session: read.session };
   }
   if (read.status === 'ended') {
+    // A confirmed end supersedes every cached answer for this handle.
     invalidateSessionRead(key);
     return { status: 'ended', wellFormedHandle: true };
   }
@@ -1801,6 +1838,33 @@ export function browserProblemResponse(init: {
       formActionOrigins: init.formActionOrigins,
       referrerPolicy: init.referrerPolicy,
     },
+  });
+}
+
+/** The same-origin POST route (`apps/web`) that expires this browser's sign-in cookies. */
+const BROWSER_RESET_PATH = '/api/auth/uts/reset-browser';
+
+/**
+ * The page for a browser whose cookies hold competing sign-ins. No retry can choose between them,
+ * so its button posts to {@link BROWSER_RESET_PATH}, which expires this browser's sign-in cookies
+ * and returns to sign-in. `same-origin` keeps the form's `Origin`, which the route requires.
+ */
+export function browserResetResponse(appOrigin: string): Response {
+  return browserProblemResponse({
+    status: 503,
+    title: 'Reset this browser to sign in',
+    message:
+      'This browser holds more than one sign-in. Reset this browser session, then sign in again.',
+    tone: 'warning',
+    primaryAction: {
+      kind: 'post',
+      label: 'Reset this browser session',
+      action: `${appOrigin}${BROWSER_RESET_PATH}`,
+    },
+    secondaryAction: { label: 'Return to Kilo', href: '/' },
+    appOrigin,
+    formActionOrigins: [appOrigin],
+    referrerPolicy: 'same-origin',
   });
 }
 

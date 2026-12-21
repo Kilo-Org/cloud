@@ -19,7 +19,6 @@ export { ReasoningDetailsTransform };
 export const ProviderTypeSchema = z.enum([
   'openrouter',
   'direct-byok',
-  'mistral',
   'vercel',
   'openai-chatgpt',
   'claude-billing',
@@ -128,17 +127,14 @@ export type Provider = {
   /** Anthropic's user profile for `claudeBillingOwner`; every billed request names it. */
   claudeBillingUserProfileId?: string;
   claudeBillingConnectedAt?: string;
+  /** Whether the connection had a stored refusal when routing read it from the replica. */
+  claudeBillingHasRefusal?: boolean;
   /** The caller's key that serves a direct BYOK provider (`getDirectByokKeyLabel`). */
   directByokKeyLabel?: string;
-  /**
-   * The id model-specific request fixes classify the request by, such as the Claude tool schema
-   * repairs, when the requested id does not name the served model: the upstream id of a private
-   * provider model requested under its private provider id, which the organization names freely.
-   */
-  modelFamilyId?: string;
   apiUrl: string;
   apiUrlOverrides: ProviderApiUrlOverrides;
   disableUrlSuffix: boolean;
+  refuseRedirects?: true;
   /** A literal key (BYOK, custom, local fake), or the Kilo gateway key read per request. */
   apiKey: string | ServerSecretApiKey;
   /** Uses bearer authorization unless the provider requires an x-api-key header. */

@@ -1,4 +1,4 @@
-import { afterEach, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeEach, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { inArray, sql } from 'drizzle-orm';
 import { AuthorityHoldPrepareSchema } from '@kilocode/uts-contracts';
@@ -24,11 +24,8 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-transport', () => ({
   }),
 }));
 
-const flags = {
-  outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
-  scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
-  hold: process.env.UTS_WEB_AUTHORITY_HOLD,
-};
+const browserSessions = process.env.UTS_BROWSER_SESSIONS;
+const hold = process.env.UTS_WEB_AUTHORITY_HOLD;
 const actor = 'system:fixture';
 const subjects: string[] = [];
 
@@ -37,11 +34,15 @@ function restore(name: string, value: string | undefined) {
   else process.env[name] = value;
 }
 
+beforeEach(() => {
+  process.env.UTS_BROWSER_SESSIONS = 'on';
+  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
+});
+
 afterEach(async () => {
   jest.restoreAllMocks();
-  restore('UTS_WEB_AUTHORITY_OUTBOX', flags.outbox);
-  restore('UTS_WEB_AUTHORITY_SCRUB', flags.scrub);
-  restore('UTS_WEB_AUTHORITY_HOLD', flags.hold);
+  restore('UTS_BROWSER_SESSIONS', browserSessions);
+  restore('UTS_WEB_AUTHORITY_HOLD', hold);
   await db.execute(sql`DELETE FROM ${uts_web_authority_sender_fences}`);
   const ids = subjects.splice(0);
   if (ids.length === 0) return;
@@ -52,9 +53,6 @@ afterEach(async () => {
 });
 
 it('releases its reservation when readiness never sends the prepare', async () => {
-  process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-  process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
-  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
   const subject = (await insertTestUser()).id;
   const other = (await insertTestUser()).id;
   subjects.push(subject, other);

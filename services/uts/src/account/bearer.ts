@@ -8,30 +8,40 @@ import {
   signerOfTokenKid,
   type SignerKeysRead,
   type UtsAccessTokenClaims,
+  type UtsDecisionBinding,
   type UtsPublicJwk,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
+import { PAT_PREFIX } from '@kilocode/verify/pat-format';
 import type { UtsConfig } from '../env';
-import { PAT_PREFIX } from '../pat/format';
 import { identifyClient } from '../oauth/clients';
 
 /**
  * The account API's check of a UTS access token (design 7, the rows that apply to a UTS token
- * verified by UTS itself): `EdDSA` with a `uts-token-` key of the signer objects, `typ` `at+jwt`,
+ * verified by UTS itself): EdDSA or ML-DSA-87 with a `uts-token-` key of the signer objects, `typ` `at+jwt`,
  * the environment's issuer, the `uts` audience, time with 60 seconds of skew, the claim profile of
  * `UtsAccessTokenClaimsSchema`, the route's one scope, and a client that the scope registry allows
- * for that scope. `/authorize` and `/token` do not apply the registry yet, so this check is what
- * keeps a token of another client off the account API. Every account route acts on a session, so
- * its scope is registered with `requiresSession`, and the token must name its session (`sid`): a
- * CLI grant, or the browser session of a `kilo-web` token; a PAT names none and is refused.
+ * for that scope. `/authorize` and `/token` enforce `clientScopeRefusal` too, and this check
+ * repeats the registry client allowlist so a token of another client stays off the account API.
+ * Every account route acts on a session, so its scope is registered with `requiresSession`, and
+ * the token must name its session (`sid`): a CLI grant, or the browser session of a `kilo-web`
+ * token; a PAT names none and is refused.
  * Revocation needs no feed here: every account statement reads that session for the token's
  * subject, so an ended session, or one of another account, fails there.
  */
 
 const SKEW_SECONDS = 60;
-/** RFC 6750 section 2.1: `Bearer` and a b64token. */
-export const BEARER = /^Bearer ([A-Za-z0-9\-._~+/]+=*)$/;
+/** RFC 6750 section 2.1: `Bearer` (any case, RFC 9110 section 11.1), 1*SP, and a b64token. */
+export const BEARER = /^Bearer +([A-Za-z0-9\-._~+/]+=*)$/i;
+
+/** RFC 9068 section 4: `at+jwt` or its full media type `application/at+jwt`, in any case. */
+function isAccessTokenTyp(typ: unknown): boolean {
+  return (
+    typeof typ === 'string' &&
+    typ.toLowerCase().replace(/^application\//, '') === UTS_ACCESS_TOKEN_TYPE
+  );
+}
 
 export type KeyLookup =
   | { status: 'found'; key: UtsPublicJwk }
@@ -53,6 +63,8 @@ export type AccountCaller = {
    * revoked, so a token minted under a key removed in an emergency stops working on this API too.
    */
   kid: string;
+  /** The token's signed approval-decision binding, when it carries one. */
+  decisionBinding?: UtsDecisionBinding;
 };
 
 export type BearerCheck =
@@ -285,18 +297,18 @@ type AccessTokenCheck =
   | { status: 'unavailable' };
 
 /**
- * Imported signer keys by `${kid}:${x}`, so a verification does not re-import the same JWK on
+ * Imported signer keys by kid and public material, so a verification does not re-import the same JWK on
  * every request. Only resolved keys are stored (never a promise), bounded to the newest 128
  * entries; a signing key is public material, so caching it per isolate leaks nothing.
  */
 const importedKeyCache = new Map<string, CryptoKey>();
 const IMPORTED_KEY_CACHE_MAX = 128;
 
-async function importKeyCached(kid: string, jwk: UtsPublicJwk) {
-  const cacheKey = `${kid}:${jwk.x}`;
+export async function importKeyCached(kid: string, jwk: UtsPublicJwk) {
+  const cacheKey = `${kid}:${jwk.kty === 'OKP' ? jwk.x : jwk.pub}`;
   const cached = importedKeyCache.get(cacheKey);
   if (cached !== undefined) return cached;
-  const imported = await importJWK(jwk, 'EdDSA');
+  const imported = await importJWK(jwk, jwk.alg);
   if (imported instanceof CryptoKey) {
     if (importedKeyCache.size >= IMPORTED_KEY_CACHE_MAX) {
       const oldest = importedKeyCache.keys().next();
@@ -322,18 +334,35 @@ export async function verifyUtsAccessToken(
     return { status: 'invalid' };
   }
   const kid = UtsTokenKidSchema.safeParse(header.kid);
-  if (header.alg !== 'EdDSA' || header.typ !== UTS_ACCESS_TOKEN_TYPE || !kid.success) {
+  if (
+    (header.alg !== 'EdDSA' && header.alg !== 'ML-DSA-87') ||
+    !isAccessTokenTyp(header.typ) ||
+    !kid.success
+  ) {
     return { status: 'invalid' };
   }
   const found = await keys(kid.data);
   if (found.status === 'unavailable') return { status: 'unavailable' };
-  if (found.status === 'unknown') return { status: 'invalid' };
+  if (found.status === 'unknown' || found.key.alg !== header.alg) return { status: 'invalid' };
+
+  let importedKey;
+  try {
+    importedKey = await importKeyCached(kid.data, found.key);
+  } catch (error) {
+    if (
+      found.key.kty === 'AKP' &&
+      error instanceof DOMException &&
+      error.name === 'NotSupportedError'
+    ) {
+      return { status: 'unavailable' };
+    }
+    return { status: 'invalid' };
+  }
 
   let payload;
   try {
-    const verified = await jwtVerify(token, await importKeyCached(kid.data, found.key), {
-      algorithms: ['EdDSA'],
-      typ: UTS_ACCESS_TOKEN_TYPE,
+    const verified = await jwtVerify(token, importedKey, {
+      algorithms: [found.key.alg],
       issuer: config.endpoints.issuer,
       audience,
       clockTolerance: SKEW_SECONDS,
@@ -403,6 +432,14 @@ export async function checkAccountBearer(
   }
   return {
     status: 'ok',
-    caller: { accountId: claims.sub, grantId, orgId: claims.org ?? null, kid },
+    caller: {
+      accountId: claims.sub,
+      grantId,
+      orgId: claims.org ?? null,
+      kid,
+      ...(claims.decision_binding === undefined
+        ? {}
+        : { decisionBinding: claims.decision_binding }),
+    },
   };
 }

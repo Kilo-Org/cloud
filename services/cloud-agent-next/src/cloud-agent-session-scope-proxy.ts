@@ -73,7 +73,7 @@ export function encodeCloudAgentSessionScopeV2ViewHeaders(
   const encoded = tryEncodeCloudAgentSessionScopeV2Headers({
     worktreeId: worktreeId.data,
     organizationId: organizationId === null ? null : organizationId.data,
-    memberRootKiloSessionIds: view.memberRootKiloSessionIds,
+    memberRootKiloSessionIds: view.memberRoots.map(root => root.kiloSessionId),
   });
   if (encoded === null) return null;
   if (

@@ -60,6 +60,7 @@ export const kiloTokenPayload = z.object({
   tokenSource: z.string().optional(),
   deviceAuthRequestCode: z.string().optional(),
   deviceSessionId: z.string().optional(),
+  instanceId: z.uuid().optional(),
   // Org memberships (baked into tokens to avoid DB lookups)
   orgMemberships: z.array(z.object({ orgId: z.string(), role: organizationRole })).optional(),
   runtimeAdmission: RuntimeAdmissionSchema.optional(),

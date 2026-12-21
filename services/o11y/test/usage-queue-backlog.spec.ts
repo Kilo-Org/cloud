@@ -1,12 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { evaluateAlerts } from '../src/alerting/evaluate';
 import { MONITORED_QUEUE_ID } from '../src/alerting/queue-backlog';
-import { DEAD_LETTER_QUEUE_NAME } from '../src/alerting/dead-letter-queue';
+import { DEAD_LETTER_QUEUE_NAME, DEAD_LETTER_QUEUE_NAMES } from '../src/alerting/dead-letter-queue';
 import { stsBundle } from './sts-bundle-fixture';
 
 const NAME = 'usage-ingest-processing-eu';
 const ID = 'a'.repeat(32);
 const DLQ_ID = 'd'.repeat(32);
+const DLQ_IDS = new Map(
+  DEAD_LETTER_QUEUE_NAMES.map((name, index) => [
+    name,
+    name === DEAD_LETTER_QUEUE_NAME ? DLQ_ID : (index + 1).toString(16).padStart(32, '0'),
+  ])
+);
 const KEY = `o11y:queue_backlog:${ID}`;
 
 function harness() {
@@ -64,6 +70,20 @@ function harness() {
           result_info: { total_pages: 1 },
         });
       if (url.includes(`/queues/${DLQ_ID}/metrics`)) return metrics(1);
+      const dlqLookup = /\/queues\?name=([^&]+)&page=1$/.exec(url);
+      if (dlqLookup) {
+        const queueName = decodeURIComponent(dlqLookup[1]);
+        const queueId = DLQ_IDS.get(queueName);
+        if (queueId && queueId !== DLQ_ID) {
+          return Response.json({
+            success: true,
+            result: [{ queue_name: queueName, queue_id: queueId }],
+            result_info: { total_pages: 1 },
+          });
+        }
+      }
+      const dlqMetrics = /\/queues\/([a-f0-9]{32})\/metrics$/.exec(url);
+      if (dlqMetrics && [...DLQ_IDS.values()].includes(dlqMetrics[1])) return metrics(0);
       if (url.startsWith('https://hooks.slack.com/')) {
         const body = String(init?.body);
         if (failure === 'notify' && body.includes(NAME)) return new Response(null, { status: 503 });
@@ -80,6 +100,7 @@ function harness() {
     })
   );
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ALERT_CONFIG_DO: {
       idFromName: () => 'global',
       get: () => {

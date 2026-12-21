@@ -74,6 +74,21 @@ describe('findActiveDeviceSession', () => {
     });
   });
 
+  it('rejects a malformed id before allocating a WorkerDb pool', async () => {
+    await expect(findActiveDeviceSession(connectionString, 'not-a-uuid', 'user-1')).resolves.toBe(
+      false
+    );
+    expect(getWorkerDb).not.toHaveBeenCalled();
+  });
+
+  it('reuses an existing DeviceSessionDb without allocating a WorkerDb pool', async () => {
+    const { db, select } = fakeDb([{ id: deviceSessionId }]);
+
+    await expect(findActiveDeviceSession(db, deviceSessionId, 'user-1')).resolves.toBe(true);
+    expect(getWorkerDb).not.toHaveBeenCalled();
+    expect(select).toHaveBeenCalledTimes(1);
+  });
+
   it('drops SQL parameters and the original cause before a caller can log the error', async () => {
     const userId = 'user-1';
     const timeout = new Error(`Failed query with params: ${deviceSessionId}, ${userId}`);

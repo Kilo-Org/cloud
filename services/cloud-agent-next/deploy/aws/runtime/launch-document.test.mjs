@@ -208,3 +208,130 @@ test('a clean stop waits until every other process of the unit exited', async ()
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('a clean stop drains the innermost owning unit cgroup only', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kilo-drain-'));
+  try {
+    const { mkdir } = await import('node:fs/promises');
+    const outer = join(root, 'cgroup/system.slice/outer.scope');
+    const unit = join(outer, 'inner.service');
+    await mkdir(join(root, 'proc/self'), { recursive: true });
+    await mkdir(join(unit, 'kilo-runtime'), { recursive: true });
+    await writeFile(
+      join(root, 'proc/self/cgroup'),
+      '0::/system.slice/outer.scope/inner.service/kilo-runtime\n'
+    );
+    const files = [
+      [join(outer, 'cgroup.procs'), [99]],
+      [join(unit, 'cgroup.procs'), [20]],
+      [join(unit, 'kilo-runtime/cgroup.procs'), [30]],
+    ];
+    for (const [file, pids] of files) await writeFile(file, pids.join('\n') + '\n');
+    const signalled = [];
+    await drainUnitProcesses({
+      procRoot: join(root, 'proc'),
+      cgroupRoot: join(root, 'cgroup'),
+      pid: 10,
+      kill: (pid, signal) => signalled.push([pid, signal]),
+      wait: async () => {
+        for (const [file] of files) await writeFile(file, '');
+      },
+    });
+    assert.deepEqual(
+      signalled.sort(([a], [b]) => a - b),
+      [
+        [20, 'SIGTERM'],
+        [30, 'SIGTERM'],
+      ]
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a clean stop rejects when the unit cgroup cannot be read', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kilo-drain-'));
+  try {
+    const { mkdir } = await import('node:fs/promises');
+    const unit = join(root, 'cgroup/system.slice/kilo-sandbox.service');
+    await mkdir(join(root, 'proc/self'), { recursive: true });
+    await mkdir(unit, { recursive: true });
+    await writeFile(join(root, 'proc/self/cgroup'), '0::/system.slice/kilo-sandbox.service\n');
+    const input = {
+      procRoot: join(root, 'proc'),
+      cgroupRoot: join(root, 'cgroup'),
+      pid: 10,
+      kill: () => assert.fail('must not signal while the unit cgroup is unreadable'),
+      wait: async () => {},
+    };
+    // A missing root cgroup.procs must not be mistaken for an empty unit.
+    await assert.rejects(drainUnitProcesses(input), { code: 'ENOENT' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a clean stop rejects non-missing errors in descendant cgroups', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kilo-drain-'));
+  try {
+    const { mkdir } = await import('node:fs/promises');
+    const unit = join(root, 'cgroup/system.slice/kilo-sandbox.service');
+    await mkdir(join(root, 'proc/self'), { recursive: true });
+    await mkdir(join(unit, 'kilo-runtime/cgroup.procs'), { recursive: true });
+    await writeFile(join(root, 'proc/self/cgroup'), '0::/system.slice/kilo-sandbox.service\n');
+    await writeFile(join(unit, 'cgroup.procs'), '10\n20\n');
+    await assert.rejects(
+      drainUnitProcesses({
+        procRoot: join(root, 'proc'),
+        cgroupRoot: join(root, 'cgroup'),
+        pid: 10,
+        kill: () => {},
+        wait: async () => {},
+      }),
+      { code: 'EISDIR' }
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a clean stop drains descendant cgroups when launched in a delegated subgroup', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kilo-drain-'));
+  try {
+    const { mkdir } = await import('node:fs/promises');
+    const unit = join(root, 'cgroup/system.slice/kilo-sandbox.service');
+    await mkdir(join(root, 'proc/self'), { recursive: true });
+    await mkdir(join(unit, 'kilo-runtime'), { recursive: true });
+    await mkdir(join(unit, 'kilo-workloads/tools'), { recursive: true });
+    await writeFile(
+      join(root, 'proc/self/cgroup'),
+      '0::/system.slice/kilo-sandbox.service/kilo-runtime\n'
+    );
+    const files = [
+      [join(unit, 'cgroup.procs'), [10, 20]],
+      [join(unit, 'kilo-runtime/cgroup.procs'), [10, 30]],
+      [join(unit, 'kilo-workloads/tools/cgroup.procs'), [40]],
+    ];
+    for (const [file, pids] of files) await writeFile(file, pids.join('\n') + '\n');
+    const signalled = [];
+    await drainUnitProcesses({
+      procRoot: join(root, 'proc'),
+      cgroupRoot: join(root, 'cgroup'),
+      pid: 10,
+      kill: (pid, signal) => signalled.push([pid, signal]),
+      wait: async () => {
+        for (const [file] of files) await writeFile(file, '');
+      },
+    });
+    assert.deepEqual(
+      signalled.sort(([a], [b]) => a - b),
+      [
+        [20, 'SIGTERM'],
+        [30, 'SIGTERM'],
+        [40, 'SIGTERM'],
+      ]
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

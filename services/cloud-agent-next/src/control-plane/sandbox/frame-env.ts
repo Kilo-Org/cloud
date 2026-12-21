@@ -1,6 +1,6 @@
 import { RESERVED_ENV_VARS } from '../../shared/runtime-environment.js';
 import { ISSUED_CREDENTIAL_ENV_KEYS } from '../../sandbox-control/session-credentials.js';
-import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../../utils/encryption.js';
+import { mergeEnvVarsWithStoredSecrets, type EnvelopeKeys } from '../../kms-envelope.js';
 import { parseControlPlaneCredential } from '../../shared/control-plane-credential.js';
 
 /**
@@ -15,20 +15,12 @@ const DELETE_WHEN_UNOWNED_ENV_KEYS: readonly string[] = [
   ...RESERVED_ENV_VARS,
 ];
 
-/**
- * Values the grant projects that a profile secret must not displace, beside the
- * credential names. The GitLab grant decides whether the CLI sends telemetry,
- * because the project-scoped capability cannot redeem the instance-level
- * endpoint that the CLI would call.
- */
-const RESTORED_GRANT_ENV_KEYS: readonly string[] = ['GLAB_SEND_TELEMETRY'];
-
 export type FrameEnvInput = {
   /** The grant-projected route spec env, before the secret overlay. */
   specEnv: Record<string, string> | undefined;
   /** The DO-private encrypted-secrets snapshot, opaque to the shared schema. */
   encryptedSecrets: Record<string, unknown> | undefined;
-  privateKey: string | undefined;
+  keys: EnvelopeKeys;
 };
 
 export type FrameEnvResult = {
@@ -40,27 +32,23 @@ export type FrameEnvResult = {
 
 /**
  * Copies `specEnv`, overlays the decrypted profile secrets, then restores the
- * credential keys the grant already projected. Decryption throws when the
- * snapshot is non-empty and no private key is configured. Presence is
+ * credential keys the grant already projected. Decryption throws when a legacy
+ * secret has no private key or a KMS secret cannot be opened. Presence is
  * `Object.hasOwn`, not truthiness, so a key projected with an empty string is
  * still restored. The merged env is returned, never written back to the route.
  */
-export function buildFrameEnv(input: FrameEnvInput): FrameEnvResult {
+export async function buildFrameEnv(input: FrameEnvInput): Promise<FrameEnvResult> {
   const encrypted = input.encryptedSecrets;
   if (encrypted === undefined || Object.keys(encrypted).length === 0) {
     return { env: input.specEnv, secretEnvKeys: [] };
   }
   const preOverlay = input.specEnv ?? {};
-  const merged = mergeEnvVarsWithSecrets(
-    preOverlay,
-    encrypted as EncryptedSecrets,
-    input.privateKey
-  );
+  const merged = await mergeEnvVarsWithStoredSecrets(preOverlay, encrypted, input.keys);
   const restored = new Set<string>();
   const networkKeys = Object.keys(preOverlay).filter(
     key => parseControlPlaneCredential(preOverlay[key])?.purpose === 'secret'
   );
-  for (const key of [...RESTORED_GRANT_ENV_KEYS, ...ISSUED_CREDENTIAL_ENV_KEYS, ...networkKeys]) {
+  for (const key of [...ISSUED_CREDENTIAL_ENV_KEYS, ...networkKeys]) {
     if (Object.hasOwn(preOverlay, key)) {
       merged[key] = preOverlay[key];
       restored.add(key);

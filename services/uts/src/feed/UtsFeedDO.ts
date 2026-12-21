@@ -1,14 +1,25 @@
 import {
   FEED_INLINE_LIST_MAX_BYTES,
+  FEED_LISTS_MAX_TOTAL_BYTES,
+  FeedListHashesSchema,
+  UTS_FEED_LIST_BODY_LIMIT,
   type FeedHeadOptions,
   type FeedPublicKeys,
   type FeedReadsHead,
   type FeedReadsList,
+  type FeedReadsLists,
 } from '@kilocode/uts-contracts';
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { withIdentityStore } from '../db/client';
 import { dataCenter } from '../dos/data-center';
+import {
+  UTS_FEED_DO_CLASS,
+  feedRpcIdentity,
+  verifyDoRpcAuth,
+  type DoRpcAuthResult,
+} from '../dos/rpc-auth';
+import { shouldReplaceAlarm } from '../dos/alarm';
 import { feedOfObjectId, storedFeedCheck } from '../dos/stubs';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import { type IdentityStoreBinding, identityStoreBinding } from '../grants/binding';
@@ -23,7 +34,7 @@ import {
   storedSignerState,
   type SignerState,
 } from '../keys/lifecycle';
-import { FeedEntriesSchema, type FeedEntry } from '../revocation/entries';
+import { FEED_MAX_ENTRIES, FeedEntriesSchema, type FeedEntry } from '../revocation/entries';
 import { readFeedEntries, type FeedEntriesRead } from '../revocation/store';
 import { FeedLedger } from './ledger';
 
@@ -39,15 +50,16 @@ const KEY_STATE = 'feed-key-state';
  * Worker serves no head over 20 seconds old, and a backfill that hangs is given up only after 10
  * seconds (5 for the connect), so the period covers a late tick, two runs and that timeout:
  * `0.75 + 5 + 5 + 6 ≈ 16.75 < 20`. A 7-second period reaches 20.75 and the feed answers 503. A
- * publish moves the alarm to the next second (`FeedLedger.backfillWantedAt`), and a restart runs
- * the first backfill at once.
+ * publish moves the alarm to the next second (`FeedLedger.backfillWantedAt`), and a restart
+ * starts the first backfill during load.
  */
 export const FEED_ALARM_INTERVAL_MS = 5 * 1000;
 
 /**
  * The alarm period while the environment binds no identity store: there is nothing to backfill,
- * so the alarm only rotates the feed key, which changes once in 30 days. Loading moves an alarm
- * this far out back to now once the store is bound (`#load`).
+ * so the alarm only rotates the feed key, which changes once in 30 days. Loading starts the first
+ * backfill and moves an alarm farther out than this interval into the regular interval once the
+ * store is bound (`#load`).
  */
 export const FEED_UNBOUND_ALARM_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -60,8 +72,29 @@ export function feedAlarmIntervalMs(binding: IdentityStoreBinding): number {
 export const FEED_BACKFILL_DEADLINE_MS = 10 * 1000;
 const FEED_BACKFILL_CONNECT_TIMEOUT_MS = 5 * 1000;
 
+/**
+ * Total time a cold head may spend authorizing and waiting for the backfill started on object
+ * load. FeedReads gives a head at most `FEED_HEAD_OBJECT_CALL_DEADLINE_MS` (1.1 s) after a
+ * bundle mint that can take 500 ms, while the whole head call has 1.35 s, so 600 ms leaves room
+ * for cold object load and RPC overhead. A slower backfill leaves the head fail-closed as
+ * `unavailable`, logged as `uts_feed.head.startup_wait_timed_out`.
+ */
+export const HEAD_BACKFILL_WAIT_MS = 600;
+
+/**
+ * Total time a publish to a restarted object may spend authorizing and waiting for the backfill
+ * started on load, so a revoke that lands right after a deploy restarts both objects is answered
+ * by an object that vouches instead of failing as unpublished (a 503 on `/revoke`). The publisher
+ * gives each write `FEED_PUBLISH_DEADLINE_MS` (2 s) including a bundle mint that can take 500 ms,
+ * so 1 s leaves room for cold object load and RPC overhead. A slower backfill answers
+ * `vouching: false`, as before.
+ */
+export const PUBLISH_BACKFILL_WAIT_MS = 1000;
+
 export type FeedPublicKeysResult =
   | ({ status: 'ok' } & FeedPublicKeys)
+  | { status: 'refused'; reason: 'unauthorized' }
+  | { status: 'unavailable' }
   | { status: 'misconfigured'; reason: string };
 
 /**
@@ -71,7 +104,8 @@ export type FeedPublicKeysResult =
  */
 export type FeedPublishResult =
   | { status: 'stored'; vouching: boolean }
-  | { status: 'refused'; reason: 'invalid_entries' }
+  | { status: 'refused'; reason: 'invalid_entries' | 'unauthorized' }
+  | { status: 'unavailable' }
   | { status: 'misconfigured'; reason: string };
 
 type Loaded = { feed: number; state: SignerState; signingKey: CryptoKey };
@@ -83,6 +117,41 @@ type Phase =
   | ({ status: 'ready' } & Loaded);
 
 type Settled = Exclude<Phase, { status: 'loading' }>;
+
+const AUTH_BUCKET_MS = 30_000;
+const VERIFIED_TOKEN_CACHE_MAX_ENTRIES = 32;
+
+/** Per-instance bounded LRU of verified tokens, each scoped to its 30-second bucket. */
+class VerifiedTokenCache {
+  readonly #entries = new Map<string, number>();
+
+  has(key: string, nowMs: number): boolean {
+    const expiresAt = this.#entries.get(key);
+    if (expiresAt === undefined) return false;
+    if (expiresAt <= nowMs) {
+      this.#entries.delete(key);
+      return false;
+    }
+    this.#entries.delete(key);
+    this.#entries.set(key, expiresAt);
+    return true;
+  }
+
+  set(key: string, expiresAt: number, nowMs: number = Date.now()): void {
+    if (expiresAt <= nowMs) return;
+    this.#entries.delete(key);
+    this.#entries.set(key, expiresAt);
+    while (this.#entries.size > VERIFIED_TOKEN_CACHE_MAX_ENTRIES) {
+      const oldest = this.#entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.#entries.delete(oldest);
+    }
+  }
+
+  invalidate(): void {
+    this.#entries.clear();
+  }
+}
 
 /**
  * One of the two revocation-feed objects (design 5.6), named `<environment>:feed:<0|1>`, in the
@@ -101,7 +170,7 @@ type Settled = Exclude<Phase, { status: 'loading' }>;
  *   backfill, and only while that backfill started under 30 seconds ago (`FeedLedger`).
  *
  * Workers RPC exposes every public method, so the only public members are the RPC methods
- * `publicKeys`, `head`, `list` and `publish` and the platform's `alarm`.
+ * `publicKeys`, `head`, `list`, `lists` and `publish` and the platform's `alarm`.
  */
 export class UtsFeedDO extends DurableObject<Env> {
   /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
@@ -112,13 +181,18 @@ export class UtsFeedDO extends DurableObject<Env> {
     retryable(this.prototype.publicKeys);
     retryable(this.prototype.head);
     retryable(this.prototype.list);
+    retryable(this.prototype.lists);
   }
   /* oxlint-enable typescript/unbound-method */
 
   readonly #config: UtsConfig;
   #phase: Phase = { status: 'loading' };
   readonly #ledger = new FeedLedger();
+  readonly #verifiedTokens = new VerifiedTokenCache();
+  #authCacheGeneration = 0;
   #unboundLogged = false;
+  /** The first backfill started on load; a cold head or publish may wait for it, within budget. */
+  #initialBackfill: Promise<void> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -138,7 +212,48 @@ export class UtsFeedDO extends DurableObject<Env> {
     });
   }
 
-  async publicKeys(): Promise<FeedPublicKeysResult> {
+  /**
+   * The caller-auth gate of every RPC method, before any state mutation (src/dos/rpc-auth.ts): a
+   * refused object stays `misconfigured` as before; a ready one verifies the token against its
+   * own pinned feed identity.
+   */
+  async #checkAuth(
+    method: string,
+    auth?: string
+  ): Promise<DoRpcAuthResult | { mode: 'misconfigured'; reason: string }> {
+    const phase = this.#settled();
+    if (phase.status === 'refused') return { mode: 'misconfigured', reason: phase.reason };
+    const startedAt = Date.now();
+    const cacheKey = typeof auth === 'string' ? JSON.stringify([method, auth]) : null;
+    if (cacheKey !== null && this.#verifiedTokens.has(cacheKey, startedAt)) {
+      return { mode: 'verified' };
+    }
+    const generation = this.#authCacheGeneration;
+    const result = await verifyDoRpcAuth(
+      this.env,
+      this.#config,
+      this.ctx,
+      { class: UTS_FEED_DO_CLASS, method, object: feedRpcIdentity(this.#config, phase.feed) },
+      auth,
+      startedAt
+    );
+    if (
+      result.mode === 'verified' &&
+      cacheKey !== null &&
+      this.#authCacheGeneration === generation &&
+      this.#phase === phase
+    ) {
+      const expiresAt = (Math.floor(startedAt / AUTH_BUCKET_MS) + 1) * AUTH_BUCKET_MS;
+      this.#verifiedTokens.set(cacheKey, expiresAt);
+    }
+    return result;
+  }
+
+  async publicKeys(auth?: string): Promise<FeedPublicKeysResult> {
+    const gate = await this.#checkAuth('publicKeys', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
+    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     return { status: 'ok', feed: phase.feed, keys: publishedKeys(phase.state) };
@@ -152,9 +267,22 @@ export class UtsFeedDO extends DurableObject<Env> {
    * Above the cap, or when the caller does not ask, it gets the head alone in the exact shape
    * every release sends, so an oversized list never breaks the wire schema or the head.
    */
-  async head(options?: FeedHeadOptions): Promise<FeedReadsHead> {
+  async head(options?: FeedHeadOptions, auth?: string): Promise<FeedReadsHead> {
+    const startedAt = Date.now();
+    const gate = await this.#checkAuth('head', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured' };
+    if (gate.mode === 'refused') return { status: 'refused' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured' };
+    if ((await this.#awaitStartupBackfill(startedAt, HEAD_BACKFILL_WAIT_MS)) === 'timed_out') {
+      console.error(
+        JSON.stringify({
+          event: 'uts_feed.head.startup_wait_timed_out',
+          elapsedMs: Date.now() - startedAt,
+        })
+      );
+    }
     const answer = await this.#ledger.head(
       { kid: phase.state.current.kid, signingKey: phase.signingKey },
       Date.now()
@@ -174,30 +302,74 @@ export class UtsFeedDO extends DurableObject<Env> {
       : base;
   }
 
-  async list(listHash: unknown): Promise<FeedReadsList> {
+  async list(listHash: unknown, auth?: string): Promise<FeedReadsList> {
+    const gate = await this.#checkAuth('list', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured' };
+    if (gate.mode === 'refused') return { status: 'refused' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
     if (this.#settled().status === 'refused') return { status: 'misconfigured' };
     const list = this.#ledger.list(listHash, Date.now());
     return list === null ? { status: 'not_found' } : { status: 'ok', list: list.text };
   }
 
   /**
+   * Several lists by hash in one call, answering one entry per requested hash in order: a
+   * sharded refresh reads all its changed shard lists with one object call instead of one per
+   * hash. Each list is the same in-memory ledger lookup `list` serves.
+   */
+  async lists(listHashes: unknown, auth?: string): Promise<FeedReadsLists> {
+    const gate = await this.#checkAuth('lists', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured' };
+    if (gate.mode === 'refused') return { status: 'refused' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
+    if (this.#settled().status === 'refused') return { status: 'misconfigured' };
+    const parsed = FeedListHashesSchema.safeParse(listHashes);
+    if (!parsed.success) return { status: 'misconfigured' };
+    const now = Date.now();
+    const lists: Array<{ status: 'ok'; list: string } | { status: 'not_found' }> = [];
+    let totalBytes = 0;
+    for (const hash of parsed.data) {
+      const list = this.#ledger.list(hash, now);
+      if (list === null) {
+        lists.push({ status: 'not_found' });
+        continue;
+      }
+      // Bound each list and the whole batch before building the answer; a repeated hash must
+      // not make the object return the same large list many times.
+      totalBytes += list.bytes;
+      if (list.bytes > UTS_FEED_LIST_BODY_LIMIT || totalBytes > FEED_LISTS_MAX_TOTAL_BYTES) {
+        return { status: 'too_large' };
+      }
+      lists.push({ status: 'ok', list: list.text });
+    }
+    return { status: 'ok', lists };
+  }
+
+  /**
    * Adds the entries one revoking statement wrote; `stored` confirms the object holds them. When
    * they change a list whose head date already went out, the next backfill moves forward to the
    * start of the next second (`FeedLedger.backfillWantedAt`), so their head follows within about
-   * a second.
+   * a second. On a restarted object it first waits for the backfill started on load, within
+   * `PUBLISH_BACKFILL_WAIT_MS`, so `vouching` reflects that backfill.
    */
-  async publish(entries: unknown): Promise<FeedPublishResult> {
+  async publish(entries: unknown, auth?: string): Promise<FeedPublishResult> {
+    const startedAt = Date.now();
+    const gate = await this.#checkAuth('publish', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
+    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     const parsed = FeedEntriesSchema.safeParse(entries);
     if (!parsed.success) return { status: 'refused', reason: 'invalid_entries' };
+    await this.#awaitStartupBackfill(startedAt, PUBLISH_BACKFILL_WAIT_MS);
     const now = Date.now();
     this.#ledger.take(parsed.data, now);
     // A retry may find the entries already merged after the previous alarm write failed.
     const wanted = this.#ledger.backfillWantedAt(now);
     if (wanted !== null) {
       const scheduled = await this.ctx.storage.getAlarm();
-      if (scheduled === null || scheduled > wanted) await this.ctx.storage.setAlarm(wanted);
+      if (shouldReplaceAlarm(scheduled, wanted, now)) await this.ctx.storage.setAlarm(wanted);
     }
     return { status: 'stored', vouching: this.#ledger.vouches(now) };
   }
@@ -211,6 +383,19 @@ export class UtsFeedDO extends DurableObject<Env> {
     await this.#rotateKeys(phase, now);
     await this.#backfill(now);
     this.#ledger.expire(Date.now());
+    const size = this.#ledger.sizeReport(Date.now());
+    if (size !== null) {
+      console.log(
+        JSON.stringify({
+          event: 'uts.feed.size',
+          feed: phase.feed,
+          entries: size.entries,
+          list_bytes: size.listBytes,
+          shards_changed: size.shardsChanged,
+          limit: FEED_MAX_ENTRIES,
+        })
+      );
+    }
   }
 
   #settled(): Settled {
@@ -233,8 +418,8 @@ export class UtsFeedDO extends DurableObject<Env> {
     }
     const read = this.#ledger.startBackfill(now);
     if (read === null) return;
-    const run = this.#readEntries(binding.connectionString, read).then(entries =>
-      this.#ledger.endBackfill(now, entries, Date.now())
+    const run = this.#readEntries(binding.connectionString, read).then(result =>
+      this.#ledger.endBackfill(now, result, Date.now())
     );
     this.ctx.waitUntil(run);
     // A clearable timer, not `scheduler.wait`: when the read lands first the timer is
@@ -251,8 +436,32 @@ export class UtsFeedDO extends DurableObject<Env> {
     }
   }
 
-  /** The entries of one backfill read, or null when it failed or found more than the cap. */
-  async #readEntries(connectionString: string, read: FeedEntriesRead): Promise<FeedEntry[] | null> {
+  /**
+   * While the object does not vouch, waits for the backfill started on load until `budgetMs`
+   * after `startedAt`. `timed_out`: the budget ran out and the object still does not vouch.
+   */
+  async #awaitStartupBackfill(startedAt: number, budgetMs: number): Promise<'done' | 'timed_out'> {
+    const initial = this.#initialBackfill;
+    if (this.#ledger.vouches(Date.now()) || initial === null) return 'done';
+    const remainingMs = budgetMs - (Date.now() - startedAt);
+    let timedOut = remainingMs <= 0;
+    if (!timedOut) {
+      const waited = Promise.withResolvers<'timeout'>();
+      const timer = setTimeout(() => waited.resolve('timeout'), remainingMs);
+      try {
+        timedOut = (await Promise.race([initial, waited.promise])) === 'timeout';
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return timedOut && !this.#ledger.vouches(Date.now()) ? 'timed_out' : 'done';
+  }
+
+  /** The entries and `rev` of one backfill read, or null when it failed or found more than the cap. */
+  async #readEntries(
+    connectionString: string,
+    read: FeedEntriesRead
+  ): Promise<{ entries: FeedEntry[]; rev: number } | null> {
     try {
       const result = await withIdentityStore(
         connectionString,
@@ -260,7 +469,7 @@ export class UtsFeedDO extends DurableObject<Env> {
         store => readFeedEntries(store, read),
         { connectionTimeoutMillis: FEED_BACKFILL_CONNECT_TIMEOUT_MS }
       );
-      if (result.status === 'read') return result.entries;
+      if (result.status === 'read') return { entries: result.entries, rev: result.rev };
       console.error(JSON.stringify({ event: 'uts.feed.too_many_entries', limit: result.limit }));
     } catch (error) {
       // An `IdentityStoreError` names the SQLSTATE or system code only, never a row value.
@@ -311,13 +520,23 @@ export class UtsFeedDO extends DurableObject<Env> {
       await this.#commit(id.index, state);
       this.ctx.waitUntil(this.#logBootstrap(id.index, state));
     }
-    // The first run starts at once, so a restarted object backfills before its first head. An
-    // alarm set an hour out while the store was unbound also moves to now, so the deploy that
+    // Start the first backfill outside the load gate: a restarted object holds no ledger, and
+    // relying on a due alarm to backfill first lets an incoming head answer unavailable while
+    // both feed objects restart together on a deploy. The backfill runs in the background so
+    // publicKeys and list reads stay available; head waits for it only within
+    // HEAD_BACKFILL_WAIT_MS and publish within PUBLISH_BACKFILL_WAIT_MS. An alarm set an hour
+    // out while the store was unbound also moves into the regular interval, so the deploy that
     // binds the store does not wait for it.
+    const interval = feedAlarmIntervalMs(identityStoreBinding(this.env));
     const alarm = await this.ctx.storage.getAlarm();
-    if (alarm === null || alarm > now + feedAlarmIntervalMs(identityStoreBinding(this.env))) {
-      await this.ctx.storage.setAlarm(now);
+    if (shouldReplaceAlarm(alarm, now + interval, now)) {
+      await this.ctx.storage.setAlarm(now + interval);
     }
+    this.#initialBackfill = this.#backfill(Date.now()).catch(error => {
+      console.error(
+        JSON.stringify({ event: 'uts.feed.backfill_failed', read: 'all', error: String(error) })
+      );
+    });
   }
 
   async #logBootstrap(feed: number, state: SignerState): Promise<void> {
@@ -334,6 +553,8 @@ export class UtsFeedDO extends DurableObject<Env> {
 
   #refuse(refused: { status: 'refused'; reason: string }): void {
     console.error(JSON.stringify({ event: 'uts.feed.refused', reason: refused.reason }));
+    this.#authCacheGeneration += 1;
+    this.#verifiedTokens.invalidate();
     this.#phase = refused;
   }
 
@@ -349,6 +570,8 @@ export class UtsFeedDO extends DurableObject<Env> {
       if (state.forgotten.length > 0) await txn.put(FORGOTTEN_KIDS_KEY, state.forgotten);
       else await txn.delete(FORGOTTEN_KIDS_KEY);
     });
+    this.#authCacheGeneration += 1;
+    this.#verifiedTokens.invalidate();
     this.#phase = { status: 'ready', feed, state, signingKey };
   }
 }

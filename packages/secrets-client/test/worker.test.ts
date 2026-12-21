@@ -1,7 +1,36 @@
-import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
+import {
+  verifyBrokerCallerProof,
+  type BundleRequest,
+  type BundleResult,
+} from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FIRST_LOAD_DEADLINE_MS } from '../src/client';
 import { SecretUnavailableError } from '../src/errors';
-import { createWorkerSecrets, secretsSource, workerSecretsFor } from '../src/worker';
+import {
+  brokerProofFromEnv,
+  createWorkerSecrets,
+  secretsSource,
+  workerBrokerProofFromEnv,
+  workerSecretsFor,
+} from '../src/worker';
+
+const BROKER_KEY = 'o11y-broker-key-that-is-long-enough-0123456789';
+const PROOF = {
+  brokerProof: { key: BROKER_KEY, caller: 'o11y', environment: 'production' },
+} as const;
+
+function okBundle(): BundleResult {
+  return {
+    status: 'ok',
+    workload: 'o11y',
+    environment: 'production',
+    etag: ETAG,
+    stale: false,
+    fetchedAt: '2026-11-25T00:00:00.000Z',
+    secrets: { [SECRET]: { value: 'binding-token', version: 7 } },
+    missing: [],
+  };
+}
 
 const ETAG = '"0123456789abcdef"';
 const SECRET = 'O11Y_CF_AE_API_TOKEN';
@@ -27,7 +56,7 @@ describe('createWorkerSecrets', () => {
       missing: [],
     };
     const getBundle = vi.fn<(request: BundleRequest) => Promise<BundleResult>>(async () => result);
-    const secrets = createWorkerSecrets({ getBundle });
+    const secrets = createWorkerSecrets({ getBundle }, PROOF);
 
     expect(await secrets.get(SECRET)).toBe('binding-token');
     expect(getBundle).toHaveBeenCalledTimes(1);
@@ -47,7 +76,7 @@ describe('createWorkerSecrets', () => {
       missing: [],
       [Symbol.dispose]: dispose,
     }));
-    const secrets = createWorkerSecrets({ getBundle });
+    const secrets = createWorkerSecrets({ getBundle }, PROOF);
 
     expect(await secrets.get(SECRET)).toBe('binding-token');
     expect(dispose).toHaveBeenCalledTimes(1);
@@ -57,7 +86,7 @@ describe('createWorkerSecrets', () => {
     const getBundle = vi.fn<(request: BundleRequest) => Promise<BundleResult>>(
       async () => ({ status: 'ok' }) as BundleResult
     );
-    const secrets = createWorkerSecrets({ getBundle });
+    const secrets = createWorkerSecrets({ getBundle }, PROOF);
 
     const read = secrets.get(SECRET).catch((err: unknown) => err);
     await vi.advanceTimersByTimeAsync(25_000);
@@ -69,14 +98,14 @@ describe('createWorkerSecrets', () => {
   it.each([null, undefined, 'garbage'])(
     'classifies a %s binding answer as malformed, never a raw TypeError',
     async answer => {
-      const getBundle = vi.fn<(request: BundleRequest) => Promise<BundleResult>>(
-        async () => answer as unknown as BundleResult
-      );
-      const secrets = createWorkerSecrets({ getBundle });
+      const deadline = Date.now() + FIRST_LOAD_DEADLINE_MS;
+      const getBundle = vi.fn<(request: BundleRequest) => Promise<BundleResult>>(async () => {
+        vi.setSystemTime(deadline);
+        return answer as unknown as BundleResult;
+      });
+      const secrets = createWorkerSecrets({ getBundle }, PROOF);
 
-      const read = secrets.get(SECRET).catch((err: unknown) => err);
-      await vi.advanceTimersByTimeAsync(25_000);
-      const error = await read;
+      const error = await secrets.get(SECRET).catch((err: unknown) => err);
       expect(error).toBeInstanceOf(SecretUnavailableError);
       expect(error).toMatchObject({
         reason: 'unavailable',
@@ -104,12 +133,88 @@ describe('createWorkerSecrets', () => {
     const getBundle = vi.fn<(request: BundleRequest) => Promise<BundleResult>>(async () => result);
     const binding = { getBundle };
 
-    expect(workerSecretsFor(binding)).toBe(workerSecretsFor(binding));
-    expect(workerSecretsFor({ getBundle })).not.toBe(workerSecretsFor(binding));
+    expect(workerSecretsFor(binding, PROOF)).toBe(workerSecretsFor(binding, PROOF));
+    expect(workerSecretsFor({ getBundle }, PROOF)).not.toBe(workerSecretsFor(binding, PROOF));
   });
 
   it('refuses a missing binding as a deploy error', () => {
-    expect(() => workerSecretsFor(undefined)).toThrow(/STS service binding is missing/);
+    expect(() => workerSecretsFor(undefined, PROOF)).toThrow(/STS service binding is missing/);
+  });
+
+  it('sends a caller proof the contracts verifier accepts', async () => {
+    const calls: Array<[BundleRequest, string]> = [];
+    const getBundle = vi.fn(async (request: BundleRequest, proof: string) => {
+      calls.push([request, proof]);
+      return okBundle();
+    });
+    const secrets = createWorkerSecrets(
+      { getBundle },
+      {
+        brokerProof: brokerProofFromEnv(
+          { STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY },
+          'o11y',
+          'production'
+        ),
+      }
+    );
+
+    expect(await secrets.get(SECRET)).toBe('binding-token');
+    expect(calls).toHaveLength(1);
+    expect(calls[0][0]).toEqual({});
+    await expect(
+      verifyBrokerCallerProof(BROKER_KEY, 'getBundle', 'production', 'o11y', calls[0][1])
+    ).resolves.toBe(true);
+  });
+
+  it('throws at construction on a malformed broker key', () => {
+    const getBundle = vi.fn(async () => okBundle());
+    expect(() =>
+      brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: 'short' }, 'o11y', 'production')
+    ).toThrow(/STS_BROKER_CALLER_HMAC_KEY is malformed/);
+    expect(() =>
+      createWorkerSecrets(
+        { getBundle },
+        { brokerProof: { key: 'short', caller: 'o11y', environment: 'production' } }
+      )
+    ).toThrow(/STS_BROKER_CALLER_HMAC_KEY is malformed/);
+    expect(getBundle).not.toHaveBeenCalled();
+  });
+
+  it('refuses a second workerSecretsFor call with mismatched proof options', () => {
+    const binding = { getBundle: vi.fn(async () => okBundle()) };
+    const proof = { key: BROKER_KEY, caller: 'o11y', environment: 'production' } as const;
+    const first = workerSecretsFor(binding, { brokerProof: proof });
+    expect(workerSecretsFor(binding, { brokerProof: { ...proof } })).toBe(first);
+    expect(() => workerSecretsFor(binding, { brokerProof: { ...proof, caller: 'uts' } })).toThrow(
+      /mismatched broker proof options/
+    );
+  });
+});
+
+describe('workerBrokerProofFromEnv', () => {
+  it('selects development only for the development selector', () => {
+    const env = { STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
+    expect(workerBrokerProofFromEnv(env, 'o11y', 'development')).toEqual({
+      key: BROKER_KEY,
+      caller: 'o11y',
+      environment: 'development',
+    });
+    for (const selector of ['production', 'staging', '', undefined]) {
+      expect(workerBrokerProofFromEnv(env, 'o11y', selector)).toEqual({
+        key: BROKER_KEY,
+        caller: 'o11y',
+        environment: 'production',
+      });
+    }
+  });
+
+  it('fails closed when the broker key is missing or malformed', () => {
+    expect(() => workerBrokerProofFromEnv({}, 'o11y', 'development')).toThrow(
+      /STS_BROKER_CALLER_HMAC_KEY is missing/
+    );
+    expect(() =>
+      workerBrokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: 'short' }, 'o11y', 'production')
+    ).toThrow(/STS_BROKER_CALLER_HMAC_KEY is malformed/);
   });
 });
 

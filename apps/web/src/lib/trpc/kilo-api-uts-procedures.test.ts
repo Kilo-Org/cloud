@@ -19,17 +19,13 @@ import {
   KILO_API_UTS_PROCEDURE_SCOPES,
   ORG_PENDING_INTERACTIONS_PROCEDURE,
   kiloApiUtsProcedurePolicy,
+  kiloApiUtsRequestPolicy,
 } from './kilo-api-uts-procedures';
-import jwt from 'jsonwebtoken';
 import {
   FIRST_PARTY_UTS_PROCEDURES,
   UTS_SCOPE_SAMPLES,
 } from './first-party-uts-procedures.fixture';
 import { utsSignedOrganizationId } from './uts-signed-organization';
-
-jest.mock('@kilocode/web-shared/lib/user/kilo-api-bearer-family', () => ({
-  kiloApiBearerFamily: () => 'uts',
-}));
 
 type Kind = 'query' | 'mutation';
 
@@ -132,6 +128,20 @@ describe('kiloApiUtsProcedurePolicy', () => {
     await expect(policy.acceptsOrganization?.(null)).resolves.toBe(true);
     const org = 'abcdefab-0000-4000-8000-000000000001';
     await expect(policy.acceptsOrganization?.(org)).resolves.toBe(acceptsOrg);
+  });
+
+  test.each([
+    'publicReports.getLeaderboardModelProviderUsage',
+    'publicReports.getLeaderboardModelUsage',
+    'publicReports.getLeaderboardProviderRace',
+    'publicReports.listOssSponsors',
+  ])('a signed organization can call the global public report %s', async path => {
+    const policy = kiloApiUtsProcedurePolicy(single('query', path, {}), KILO_API_MCP_CALL_SCOPE);
+    if (policy === undefined || !('scope' in policy)) throw new Error('Expected invoke policy');
+    await expect(policy.acceptsOrganization?.(null)).resolves.toBe(true);
+    await expect(
+      policy.acceptsOrganization?.('abcdefab-0000-4000-8000-000000000001')
+    ).resolves.toBe(true);
   });
 
   test.each([
@@ -319,6 +329,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     'cliSessionsV2.search',
     'cliSessionsV2.get',
     'cliSessionsV2.getWithRuntimeState',
+    'cliSessionsV2.getSessionDiff',
     'cliSessionsV2.getSessionMessages',
     'cliSessionsV2.getSessionMessagesPage',
     'cloudAgentNext.getSession',
@@ -469,6 +480,25 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
+  test.each([
+    ['query', 'autoRouting.listCustomRouters', KILO_API_UTS_SCOPES.autoRoutingRead],
+    ['query', 'autoRouting.getCustomRouter', KILO_API_UTS_SCOPES.autoRoutingRead],
+    ['query', 'autoRouting.getMode', KILO_API_UTS_SCOPES.autoRoutingRead],
+    ['query', 'autoRouting.getPlatformMeasurements', KILO_API_UTS_SCOPES.autoRoutingRead],
+    ['mutation', 'autoRouting.createCustomRouter', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.updateCustomRouter', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.deleteCustomRouter', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.registerClientEntry', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.removeClientEntry', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.setMode', KILO_API_UTS_SCOPES.autoRoutingWrite],
+  ] as const)('%s %s binds the verified tenant', (kind, path, scope) => {
+    const organizationId = crypto.randomUUID();
+    expect(kiloApiUtsProcedurePolicy(calls(kind, path), null, organizationId)).toMatchObject({
+      scope,
+      organizationId,
+    });
+  });
+
   test('a personal procedure keeps no organization, so the gate refuses a signed one', () => {
     expect(
       kiloApiUtsProcedurePolicy(
@@ -506,13 +536,35 @@ describe('kiloApiUtsProcedurePolicy', () => {
 });
 
 describe('utsSignedOrganizationId', () => {
-  const secret = 'test-only-non-secret';
+  const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' })).toString('base64url');
+  const bearer = (claims: { scope?: string; org?: string }) =>
+    `Bearer ${header}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+
+  test.each(['list', 'getSessionMessages', 'getSessionDiff'])(
+    'CLI session %s binds a signed organization and leaves a personal token unbound',
+    async procedure => {
+      const org = crypto.randomUUID();
+      const scope = KILO_API_UTS_SCOPES.cloudAgentSessionsRead;
+      const request = calls('query', `cliSessionsV2.${procedure}`);
+      const personal = {
+        scope,
+        allowedClients: ['kilo-extension', 'kilo-mobile', 'kilo-cli'],
+        requiresSession: true,
+      };
+      await expect(kiloApiUtsRequestPolicy(request, bearer({ scope, org }))).resolves.toEqual({
+        ...personal,
+        organizationId: org,
+      });
+      await expect(kiloApiUtsRequestPolicy(request, bearer({ scope }))).resolves.toEqual(personal);
+    }
+  );
 
   test('reads the canonical signed organization from a UTS bearer only', async () => {
     const organizationId = crypto.randomUUID();
-    const signed = jwt.sign({ org: organizationId.toUpperCase() }, secret);
-    expect(await utsSignedOrganizationId(`Bearer ${signed}`)).toBe(organizationId);
-    expect(await utsSignedOrganizationId(`Bearer ${jwt.sign({}, secret)}`)).toBeUndefined();
+    expect(await utsSignedOrganizationId(bearer({ org: organizationId.toUpperCase() }))).toBe(
+      organizationId
+    );
+    expect(await utsSignedOrganizationId(bearer({}))).toBeUndefined();
     expect(await utsSignedOrganizationId('Bearer not-a-jwt')).toBeUndefined();
     expect(await utsSignedOrganizationId(null)).toBeUndefined();
   });

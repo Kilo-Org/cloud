@@ -13,10 +13,14 @@ import {
   AutoRoutingPreviewResponseSchema,
   type AutoRoutingPreviewResponse,
 } from '@kilocode/auto-routing-contracts';
-import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
-import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { gatewayAccountRateLimitRejection } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { startBouncerDecide } from '@kilocode/web-shared/lib/bouncer/inference';
+import { primeBouncerDecide } from '@kilocode/web-shared/lib/bouncer/client';
+
+jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/bouncer/client'),
+  primeBouncerDecide: jest.fn(),
+}));
 
 jest.mock('./gateway-bearer', () => ({
   getGatewayUserFromAuth: jest.fn(),
@@ -32,10 +36,6 @@ jest.mock('@kilocode/web-shared/lib/bouncer/inference', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ readDb: {} }));
 jest.mock('@kilocode/web-shared/lib/redis', () => ({ getDeferredRedisClient: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/organization-features'),
-  getRuntimeOrganizationFeatures: jest.fn(),
-}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-decision', () => ({
   fetchAutoRoutingPreview: jest.fn(),
 }));
@@ -66,7 +66,6 @@ const getUnavailable = jest.mocked(getConfiguredUnavailableModelIdSet);
 const getTable = jest.mocked(getCachedRoutingTable);
 const getAccount = jest.mocked(getBalanceAndOrgSettings);
 const getRedis = jest.mocked(getDeferredRedisClient);
-const orgFeatures = jest.mocked(getRuntimeOrganizationFeatures);
 const resolveModel = jest.mocked(resolveOpenRouterModelAlias);
 const exec = jest.fn();
 const expire = jest.fn(() => ({ exec }));
@@ -100,10 +99,23 @@ const responseFixture = {
   },
   comparisonContext: {
     tableVersion: 'bench-v1',
+    tableGeneratedAt: '2026-12-01T00:00:00Z',
     minAccuracy: 0.8,
     eligibleCandidates: [
-      { model: 'fixture/prediction', variant: 'high', accuracy: 0.8, avgCostUsd: 0.02 },
-      { model: 'fixture/alternative', variant: null, accuracy: 0.7, avgCostUsd: 0 },
+      {
+        model: 'fixture/prediction',
+        variant: 'high',
+        accuracy: 0.8,
+        avgCostUsd: 0.02,
+        benchmarkRuns: 30,
+      },
+      {
+        model: 'fixture/alternative',
+        variant: null,
+        accuracy: 0.7,
+        avgCostUsd: 0,
+        benchmarkRuns: null,
+      },
     ],
     currentModel: null,
   },
@@ -114,6 +126,7 @@ const measuredCurrent = {
   variant: null,
   accuracy: 0.9,
   avgCostUsd: 0.04,
+  benchmarkRuns: 12,
 } as const;
 
 /** A worker that returns its numbers for the current model the gateway sent, when it has them. */
@@ -163,7 +176,6 @@ beforeEach(() => {
   deniedForMember.mockResolvedValue([]);
   getUnavailable.mockResolvedValue(new Set());
   getAccount.mockResolvedValue({ balance: 10_000 });
-  orgFeatures.mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
   getTable.mockResolvedValue(null);
   resolveModel.mockImplementation(async id => id);
   getRedis.mockResolvedValue({ multi: () => ({ incr }) } as unknown as Awaited<
@@ -174,6 +186,7 @@ beforeEach(() => {
 
 test('requires a bearer and stops on an org refusal before quota, routing or billing', async () => {
   expect((await handleAutoRoutingPreview(request(undefined, ''))).status).toBe(401);
+  expect(primeBouncerDecide).not.toHaveBeenCalled();
   expect(auth).not.toHaveBeenCalled();
   auth.mockResolvedValue({
     user: null,
@@ -196,6 +209,10 @@ test('runs the existing flood limit with the resolved bearer before account or b
   const req = request({ invalid: true });
 
   expect((await handleAutoRoutingPreview(req)).status).toBe(429);
+  expect(jest.mocked(primeBouncerDecide).mock.invocationCallOrder[0]).toBeLessThan(
+    resolveBearer.mock.invocationCallOrder[0]
+  );
+  expect(decide).not.toHaveBeenCalled();
   expect(floodLimit).toHaveBeenCalledWith(req, undefined, bearer);
   expect(auth).not.toHaveBeenCalled();
   expect(getRedis).not.toHaveBeenCalled();
@@ -236,7 +253,55 @@ test.each([
 ])('refuses invalid draft input %o before quota or spend', async body => {
   expect((await handleAutoRoutingPreview(request(body))).status).toBe(400);
   expect(getRedis).not.toHaveBeenCalled();
+  expect(decide).not.toHaveBeenCalled();
   expect(fetchPreview).not.toHaveBeenCalled();
+});
+
+test('starts the Bouncer decision while the routing table lookup is still pending', async () => {
+  let tableStarted!: () => void;
+  const started = new Promise<void>(resolve => {
+    tableStarted = resolve;
+  });
+  let releaseTable!: () => void;
+  const tableGate = new Promise<void>(resolve => {
+    releaseTable = resolve;
+  });
+  getTable.mockImplementationOnce(async () => {
+    tableStarted();
+    await tableGate;
+    return null;
+  });
+
+  const pending = handleAutoRoutingPreview(request());
+  await started;
+  expect(decide).toHaveBeenCalledTimes(1);
+  releaseTable();
+  expect((await pending).status).toBe(200);
+});
+
+test('observes a Bouncer decision failure without an unhandled rejection on an early table return', async () => {
+  authorize(organizationId);
+  const failure = new Error('bouncer_unavailable');
+  let rejectDecide!: (error: Error) => void;
+  decide.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        rejectDecide = reject;
+      })
+  );
+  const unhandledRejection = jest.fn();
+  process.on('unhandledRejection', unhandledRejection);
+  try {
+    getTable.mockResolvedValueOnce(null);
+    const response = await handleAutoRoutingPreview(request());
+    rejectDecide(failure);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(response.status).toBe(503);
+    expect(unhandledRejection).not.toHaveBeenCalled();
+    expect(fetchPreview).not.toHaveBeenCalled();
+  } finally {
+    process.off('unhandledRejection', unhandledRejection);
+  }
 });
 
 test('uses the longer Redis write timeout and refuses the sixth preview before work', async () => {
@@ -287,12 +352,14 @@ test('sends only the normalized draft and projects the public response', async (
     comparisons: {
       status: 'available',
       tableVersion: 'bench-v1',
+      tableGeneratedAt: '2026-12-01T00:00:00Z',
       candidates: [
         {
           model: 'fixture/prediction',
           variant: 'high',
           avgCostUsdPerBenchmarkCase: 0.02,
           taskFit: 'meets_threshold',
+          benchmarkRuns: 30,
           predicted: true,
           current: false,
         },
@@ -301,6 +368,7 @@ test('sends only the normalized draft and projects the public response', async (
           variant: null,
           avgCostUsdPerBenchmarkCase: 0,
           taskFit: 'below_threshold',
+          benchmarkRuns: null,
           predicted: false,
           current: false,
         },
@@ -335,12 +403,14 @@ test('returns worker benchmark numbers only for allowed pairs and a verified cur
   expect(body.comparisons).toEqual({
     status: 'available',
     tableVersion: 'bench-v1',
+    tableGeneratedAt: '2026-12-01T00:00:00Z',
     candidates: [
       {
         model: 'fixture/prediction',
         variant: 'high',
         avgCostUsdPerBenchmarkCase: 0.02,
         taskFit: 'meets_threshold',
+        benchmarkRuns: 30,
         predicted: true,
         current: false,
       },
@@ -349,6 +419,7 @@ test('returns worker benchmark numbers only for allowed pairs and a verified cur
         variant: null,
         avgCostUsdPerBenchmarkCase: 0.04,
         taskFit: 'meets_threshold',
+        benchmarkRuns: 12,
         predicted: false,
         current: true,
       },
@@ -515,13 +586,9 @@ test.each(['alias', 'policy'] as const)(
 );
 
 test.each([{ disable_openrouter: true }, { data_region: 'eu' }] as const)(
-  'rejects the classifier transport under org settings %o before worker or paid work',
+  'rejects the classifier transport under enterprise org settings %o before worker or paid work',
   async settings => {
     authorize(organizationId);
-    orgFeatures.mockResolvedValue({
-      ...DEFAULT_ORGANIZATION_FEATURES,
-      gateway_settings: [organizationId],
-    });
     getAccount.mockResolvedValue({ balance: 10_000, plan: 'enterprise', settings });
     getTable.mockResolvedValue(policyTable);
 
@@ -529,6 +596,7 @@ test.each([{ disable_openrouter: true }, { data_region: 'eu' }] as const)(
 
     expect(response.status).toBe(404);
     expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(decide).not.toHaveBeenCalled();
     expect(getTable).not.toHaveBeenCalled();
     expect(fetchPreview).not.toHaveBeenCalled();
   }
@@ -661,6 +729,7 @@ test('keeps classification without a pick and returns unavailable for a missing 
 
 test('excludes operator-configured unavailable models from personal previews', async () => {
   getUnavailable.mockResolvedValue(new Set(['fixture/prediction']));
+  deniedForMember.mockResolvedValue(['fixture/prediction']);
 
   const result = await prepareAutoRoutingPreview(request());
 
@@ -679,28 +748,36 @@ test('excludes operator-configured unavailable models from personal previews', a
   });
 });
 
-test('memoizes personal unavailable-model verdicts per request and retries a failed check', async () => {
-  getUnavailable.mockResolvedValue(new Set(['fixture/current']));
+test('filters a personal preview table and retries failed eligibility checks', async () => {
+  getTable.mockResolvedValue(policyTable);
+  deniedForMember.mockImplementation(async ({ modelIds }) =>
+    modelIds.filter(id => ['fixture/blocked', 'fixture/current'].includes(id))
+  );
 
   const result = await prepareAutoRoutingPreview(request());
   if (result.kind !== 'ok') throw new Error('expected a preview');
-  const calls = getUnavailable.mock.calls.length;
+  expect(deniedForMember).toHaveBeenCalledWith(
+    expect.objectContaining({ organizationId: null, modelIds: ['fixture/blocked'] })
+  );
+  expect(fetchPreview).toHaveBeenCalledWith(
+    expect.objectContaining({ routingPolicy: { deniedModelIds: ['fixture/blocked'] } })
+  );
+  const calls = deniedForMember.mock.calls.length;
 
   await expect(result.deniedModels(['fixture/prediction'])).resolves.toEqual(new Set());
-  expect(getUnavailable).toHaveBeenCalledTimes(calls);
+  expect(deniedForMember).toHaveBeenCalledTimes(calls);
   await expect(result.deniedModels(['fixture/current', 'fixture/prediction'])).resolves.toEqual(
     new Set(['fixture/current'])
   );
   await expect(result.deniedModels(['fixture/current'])).resolves.toEqual(
     new Set(['fixture/current'])
   );
-  expect(getUnavailable).toHaveBeenCalledTimes(calls + 1);
+  expect(deniedForMember).toHaveBeenCalledTimes(calls + 1);
 
-  getUnavailable.mockRejectedValueOnce(new Error('unavailable list down'));
+  deniedForMember.mockRejectedValueOnce(new Error('unavailable list down'));
   await expect(result.deniedModels(['fixture/other'])).rejects.toThrow('unavailable list down');
   await expect(result.deniedModels(['fixture/other'])).resolves.toEqual(new Set());
-  expect(getUnavailable).toHaveBeenCalledTimes(calls + 3);
-  expect(deniedForMember).not.toHaveBeenCalled();
+  expect(deniedForMember).toHaveBeenCalledTimes(calls + 3);
 });
 
 test('passes chat_completions apiKind to org policy checks during preview', async () => {

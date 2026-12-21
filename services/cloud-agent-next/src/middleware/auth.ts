@@ -4,7 +4,6 @@ import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { extractBearerToken } from '@kilocode/worker-utils';
-import { getWorkerDb } from '@kilocode/db/client';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
@@ -19,12 +18,12 @@ import { UTS_AUTOMATION_REQUEST_HEADER } from '@kilocode/uts-contracts';
 import {
   createUtsUserGate,
   userBearerFamily,
-  type UserBearerEnv,
   type UtsAccessTokenClaims,
   type UtsUserRoute,
 } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
+import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
+import { readCloudAgentNextSecret, secretReadFailure } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import { validateKiloToken } from '../validate-kilo-token.js';
 import { logger } from '../logger.js';
@@ -54,6 +53,8 @@ import {
 } from '../personal-runtime-control.js';
 import { hostedCliAuth } from './hosted-cli-auth.js';
 import {
+  interactiveOrganizationSsoDb,
+  interactiveOrganizationSsoProof,
   withInteractiveSessionSso,
   type InteractiveSessionSso,
 } from '../interactive-session-sso.js';
@@ -206,10 +207,6 @@ const kiloApiPersonalDeleteRoutes = {
   deleteHostedWorkspaceSession: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
 } as const satisfies Record<string, UtsUserRoute>;
 
-function personalDeleteRouteEnabled(env: HonoContext['Bindings']) {
-  return env.USER_BEARER_ACCEPT === 'legacy-and-uts';
-}
-
 const personalEnvironmentBuildRead = {
   scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
   requiresSession: true,
@@ -301,13 +298,10 @@ const kiloApiGate = createUtsUserGate({
   },
 });
 
-function acceptsSoleWorktreeDelete(env: HonoContext['Bindings']): boolean {
-  return env.USER_BEARER_ACCEPT === 'legacy-and-uts';
-}
-
 /** The scopes this deployment dispatches, so the metadata advertises only what a token can use. */
-function readerMetadataGate(env: HonoContext['Bindings']) {
-  const routes: Record<string, UtsUserRoute> = {
+const readerMetadataGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: {
     'sessions.read': cloudAgentOperationRoutes['sessions.read'],
     'sessions.read.org': cloudAgentOperationRoutes['sessions.read.org'],
     getPendingInteractions: pendingInteractionsRead,
@@ -320,23 +314,13 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
     worktreeChatCreatePersonal: worktreeChatCreateRoutes.personal,
     worktreeChatCreateOrganization: worktreeChatCreateRoutes.organization,
     ...personalRuntimeControlRoutes,
-  };
-  if (acceptsSoleWorktreeDelete(env)) {
-    routes.deleteWorktree = soleWorktreeDelete;
-  }
-  if (personalDeleteRouteEnabled(env)) {
-    routes.deleteSession = personalDeleteRoutes.deleteSession;
-    routes.deleteHostedWorkspaceSession = personalDeleteRoutes.deleteHostedWorkspaceSession;
-  }
-  return createUtsUserGate({ audience: 'cloud-agent-next', routes });
-}
-
-function sessionReaderEnv(env: HonoContext['Bindings']): UserBearerEnv {
-  return { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
-}
+    ...personalDeleteRoutes,
+    deleteWorktree: soleWorktreeDelete,
+  },
+});
 
 export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
-  const response = readerMetadataGate(c.env).metadata(sessionReaderEnv(c.env));
+  const response = readerMetadataGate.metadata(cloudAgentFeedEnv(c.env));
   return response.status === 404 ? c.notFound() : response;
 }
 
@@ -366,6 +350,17 @@ function ssoRefusal(status: number, message: string, procedure: string | undefin
 }
 
 /**
+ * Starts an independent lookup now and returns its handle, while turning a synchronous throw into
+ * a rejection. The pending rejection is marked handled so an early refusal that stops awaiting the
+ * second lookup never surfaces an unhandled rejection.
+ */
+function beginLookup<T>(start: () => T | Promise<T>): () => Promise<T> {
+  const pending = (async () => start())();
+  void pending.catch(() => undefined);
+  return () => pending;
+}
+
+/**
  * The live organization SSO decision for an interactive user credential: 403 when the policy
  * refuses it, 503 when the policy cannot be read. Returns null when the credential is not an
  * interactive user token acting for an organization, or the policy admits it. A workload or
@@ -385,12 +380,10 @@ async function organizationSsoRefusal(
   let admitted: boolean;
   try {
     admitted = await admitsInteractiveOrganizationCredential(
-      getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+      interactiveOrganizationSsoDb(c.env.HYPERDRIVE.connectionString),
       {
         organizationId,
-        amr: claims.amr,
-        ...(claims.org !== undefined && { tokenOrganizationId: claims.org }),
-        ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
+        ...interactiveOrganizationSsoProof(claims),
       }
     );
   } catch {
@@ -411,11 +404,46 @@ function interactiveSessionSso(
 ): InteractiveSessionSso | undefined {
   if (!isInteractiveUserUtsGrant(claims)) return undefined;
   return {
-    amr: claims.amr,
-    ...(claims.org !== undefined && { tokenOrganizationId: claims.org }),
-    ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
+    ...interactiveOrganizationSsoProof(claims),
     ...(admittedOrganizationId !== null && { admittedOrganizationId }),
   };
+}
+
+/**
+ * Token sources minted by a service or automation workflow rather than an interactive user
+ * client. A legacy credential that names one of these carries its own admission and does not
+ * follow the organization's live SSO policy.
+ */
+const nonInteractiveLegacyTokenSources: ReadonlySet<string> = new Set([
+  'cloud-agent',
+  'webhook-trigger',
+  'code-review',
+  'security-agent',
+  'kilo-bot',
+  'mcp-catalog',
+  'internal-bot',
+  'discord-bot',
+]);
+
+/**
+ * Whether a verified legacy Kilo credential represents an interactive user rather than a
+ * service, automation or delegated workload. Only those credentials follow the organization's
+ * live SSO policy; every other credential carries its own admission.
+ */
+function isInteractiveLegacyCredential(
+  result: Extract<Awaited<ReturnType<typeof validateKiloToken>>, { success: true }>
+): boolean {
+  if (result.botId !== undefined || result.cloudAgentAuthority !== undefined) return false;
+  if (result.internalApiUse === true) return false;
+  if (result.tokenPurpose !== undefined) {
+    return result.tokenPurpose === 'human-api' || result.tokenPurpose === 'device-access';
+  }
+  if (result.runtimeAdmissionSource === 'automation') return false;
+  if (result.runtimeAdmissionSource === 'user') return true;
+  if (result.tokenSource !== undefined) {
+    return !nonInteractiveLegacyTokenSources.has(result.tokenSource);
+  }
+  return true;
 }
 
 export const authMiddleware = createMiddleware<HonoContext>(
@@ -559,7 +587,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
             : 'worktreeChatCreate.organization';
         const decision = await cloudAgentGate.decide(
           token,
-          sessionReaderEnv(c.env),
+          cloudAgentFeedEnv(c.env),
           worktreeChatRoute,
           promise => executionCtx?.waitUntil(promise),
           requestOrg ?? undefined
@@ -585,7 +613,18 @@ export const authMiddleware = createMiddleware<HonoContext>(
           );
         }
         const { userId, org } = decision.caller;
-        const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+        // Both lookups start together, but the account answer is awaited first so a refused
+        // account returns without waiting for a slow SSO policy read.
+        const accountLookup = beginLookup(() =>
+          findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId)
+        );
+        const ssoLookup =
+          org !== null && isInteractiveUserUtsGrant(decision.claims)
+            ? beginLookup(() =>
+                organizationSsoRefusal(c, org, decision.claims, procedureName ?? undefined)
+              )
+            : null;
+        const account = await accountLookup();
         // A null pepper cannot seal the destination authority; refuse it before the handler so no
         // session or ownership row is written first.
         if (!account || account.blocked || account.pepper === null) {
@@ -597,12 +636,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
         }
         // A browser launch on an organization's session answers to that organization's live
         // SSO policy before any admission is sealed. A personal launch names no organization.
-        const ssoRefused = await organizationSsoRefusal(
-          c,
-          org,
-          decision.claims,
-          procedureName ?? undefined
-        );
+        const ssoRefused = ssoLookup === null ? null : await ssoLookup();
         if (ssoRefused !== null) return ssoRefused;
         const interactiveSso = interactiveSessionSso(decision.claims, org);
         // The verified account, its pepper and the proved organization travel only as this
@@ -638,7 +672,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           }
           const decision = await kiloApiGate.decide(
             token,
-            sessionReaderEnv(c.env),
+            cloudAgentFeedEnv(c.env),
             route,
             promise => executionCtx?.waitUntil(promise),
             requestOrg
@@ -658,6 +692,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
               'getPendingInteractions'
             );
           }
+          // A refused service proof must stay cheap: no account or SSO lookup runs until the
+          // service token is admitted.
           const service = await verifyServiceToken(
             c.env,
             serviceAuthorization ?? null,
@@ -668,7 +704,17 @@ export const authMiddleware = createMiddleware<HonoContext>(
             return sessionReaderRefusal(service.response, 'getPendingInteractions');
           }
           const { userId } = decision.caller;
-          const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+          // Both lookups start together, but the account answer is awaited first so a refused
+          // account returns without waiting for a slow SSO policy read.
+          const accountLookup = beginLookup(() =>
+            findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId)
+          );
+          const ssoLookup = isInteractiveUserUtsGrant(decision.claims)
+            ? beginLookup(() =>
+                organizationSsoRefusal(c, requestOrg, decision.claims, 'getPendingInteractions')
+              )
+            : null;
+          const account = await accountLookup();
           if (!account || account.blocked) {
             return buildTrpcErrorResponse(
               401,
@@ -678,12 +724,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           }
           // An interactive mobile grant answers to the organization's live SSO policy; the
           // exchanged MCP delegation keeps its grant-based admission.
-          const ssoRefused = await organizationSsoRefusal(
-            c,
-            requestOrg,
-            decision.claims,
-            'getPendingInteractions'
-          );
+          const ssoRefused = ssoLookup === null ? null : await ssoLookup();
           if (ssoRefused !== null) return ssoRefused;
           c.set('userId', userId);
           c.set('utsSessionReaderUserId', userId);
@@ -740,16 +781,14 @@ export const authMiddleware = createMiddleware<HonoContext>(
           ? 'sessions.prepare'
           : null;
       const unbatchedPost = c.req.method === 'POST' && url.search === '';
-      const personalDelete =
-        !unbatchedPost || !personalDeleteRouteEnabled(c.env)
-          ? null
-          : pathname === '/trpc/deleteSession'
-            ? 'deleteSession'
-            : pathname === '/trpc/deleteHostedWorkspaceSession'
-              ? 'deleteHostedWorkspaceSession'
-              : null;
-      const scopedDelete =
-        unbatchedPost && pathname === '/trpc/deleteWorktree' && acceptsSoleWorktreeDelete(c.env);
+      const personalDelete = !unbatchedPost
+        ? null
+        : pathname === '/trpc/deleteSession'
+          ? 'deleteSession'
+          : pathname === '/trpc/deleteHostedWorkspaceSession'
+            ? 'deleteHostedWorkspaceSession'
+            : null;
+      const scopedDelete = unbatchedPost && pathname === '/trpc/deleteWorktree';
       const routing =
         family === 'uts' &&
         token !== null &&
@@ -820,7 +859,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
             personalRoute !== null ||
             environmentBuildRead !== undefined))
       ) {
-        const env = sessionReaderEnv(c.env);
+        const env = cloudAgentFeedEnv(c.env);
         const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
         // A forwarded mobile grant and a browser grant are separate audiences, so the token's
         // audience picks its gate; neither gate widens to the other's scope. Only a delete
@@ -879,16 +918,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           return sessionReaderRefusal(decision.response, procedureName ?? undefined);
         }
         if (decision.kind === 'uts') {
-          // Keep the current app account check even while a block propagates to the UTS feed.
           const { userId, org } = decision.caller;
-          const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
-          if (!account || account.blocked) {
-            return buildTrpcErrorResponse(
-              401,
-              'Invalid or expired token',
-              procedureName ?? undefined
-            );
-          }
           // An interactive user token acting for an organization answers to that organization's
           // live SSO policy. Only the two forwarded `kilo-api` session operations select the
           // request's organization: every other route acts for the token's own organization, or
@@ -907,14 +937,34 @@ export const authMiddleware = createMiddleware<HonoContext>(
             procedureName === 'listPreviewServices' &&
             org === null &&
             requestOrg !== undefined;
-          const ssoRefused = deferListPreviewServicesSso
-            ? null
-            : await organizationSsoRefusal(
-                c,
-                ssoOrganizationId,
-                decision.claims,
-                procedureName ?? undefined
-              );
+          // Both lookups start together, but the account answer is awaited first so a refused
+          // account returns without waiting for a slow SSO policy read.
+          const accountLookup = beginLookup(() =>
+            findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId)
+          );
+          const ssoLookup =
+            ssoOrganizationId !== null &&
+            !deferListPreviewServicesSso &&
+            isInteractiveUserUtsGrant(decision.claims)
+              ? beginLookup(() =>
+                  organizationSsoRefusal(
+                    c,
+                    ssoOrganizationId,
+                    decision.claims,
+                    procedureName ?? undefined
+                  )
+                )
+              : null;
+          const account = await accountLookup();
+          // Keep the current app account check even while a block propagates to the UTS feed.
+          if (!account || account.blocked) {
+            return buildTrpcErrorResponse(
+              401,
+              'Invalid or expired token',
+              procedureName ?? undefined
+            );
+          }
+          const ssoRefused = ssoLookup === null ? null : await ssoLookup();
           if (ssoRefused !== null) return ssoRefused;
           if (offersRead) {
             if (org === null) {
@@ -986,7 +1036,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
         c.env,
         'NEXTAUTH_SECRET',
         executionCtx
-      ).catch(() => null);
+      ).catch((error: unknown) => {
+        if (secretReadFailure(error)?.retryable) throw error;
+        return null;
+      });
       result = await validateKiloToken(authHeader ?? null, {
         secret: nextAuthSecret,
         connectionString: c.env.HYPERDRIVE.connectionString,
@@ -1016,6 +1069,30 @@ export const authMiddleware = createMiddleware<HonoContext>(
       return buildTrpcErrorResponse(403, 'Cloud Agent authority only permits scoped procedures');
     }
 
+    const interactiveLegacyCredential = isInteractiveLegacyCredential(result);
+    if (interactiveLegacyCredential && result.organizationId !== undefined) {
+      let admitted: boolean;
+      try {
+        admitted = await admitsInteractiveOrganizationCredential(
+          interactiveOrganizationSsoDb(c.env.HYPERDRIVE.connectionString),
+          {
+            organizationId: result.organizationId,
+            amr: undefined,
+            tokenOrganizationId: result.organizationId,
+          }
+        );
+      } catch {
+        return ssoRefusal(
+          503,
+          'Authentication is temporarily unavailable',
+          procedureName ?? undefined
+        );
+      }
+      if (!admitted) {
+        return ssoRefusal(403, 'Session access denied', procedureName ?? undefined);
+      }
+    }
+
     c.set('userId', result.userId);
     c.set('authToken', result.token);
     if (result.organizationId !== undefined) {
@@ -1026,6 +1103,19 @@ export const authMiddleware = createMiddleware<HonoContext>(
       c.set('botId', result.botId);
     }
 
-    await next();
+    if (!interactiveLegacyCredential) {
+      await next();
+      return;
+    }
+    return withInteractiveSessionSso(
+      {
+        amr: undefined,
+        ...(result.organizationId !== undefined && {
+          tokenOrganizationId: result.organizationId,
+          admittedOrganizationId: result.organizationId,
+        }),
+      },
+      next
+    );
   }
 );

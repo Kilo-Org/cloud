@@ -15,25 +15,6 @@ function decodeJwt(token: string): Record<string, unknown> {
 }
 
 describe('security analysis token issuance', () => {
-  it('preserves legacy tokens while shared resource tokens are disabled', async () => {
-    const [control, triage] = await Promise.all([
-      generateControlToken(user, secret, 'production', false),
-      generateTriageToken(user, secret, 'production', undefined, 'organization-1'),
-    ]);
-
-    expect(decodeJwt(control)).toMatchObject({
-      kiloUserId: user.id,
-      apiTokenPepper: user.api_token_pepper,
-      env: 'production',
-      internalApiUse: true,
-      createdOnPlatform: 'security-agent',
-    });
-    expect(decodeJwt(control)).not.toHaveProperty('aud');
-    expect(decodeJwt(control)).not.toHaveProperty('organizationId');
-    expect(decodeJwt(triage)).not.toHaveProperty('aud');
-    expect(decodeJwt(triage)).not.toHaveProperty('organizationId');
-  });
-
   it('mints a modern audience-bound session assertion without a pepper claim', async () => {
     const session = decodeJwt(await generateInternalServiceToken(user.id, secret));
 
@@ -49,8 +30,8 @@ describe('security analysis token issuance', () => {
 
   it('mints isolated modern control, triage, and session assertions', async () => {
     const [control, triage, session] = await Promise.all([
-      generateControlToken(user, secret, 'production', true),
-      generateTriageToken(user, secret, 'production', true),
+      generateControlToken(user, secret, 'production'),
+      generateTriageToken(user, secret, 'production'),
       generateInternalServiceToken(user.id, secret),
     ]);
 
@@ -86,14 +67,14 @@ describe('security analysis token issuance', () => {
 
   it('includes only the requested organization in modern control assertions', async () => {
     const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    const control = await generateControlToken(user, secret, 'production', true, organizationId);
+    const control = await generateControlToken(user, secret, 'production', organizationId);
 
     expect(decodeJwt(control)).toMatchObject({ organizationId });
   });
 
   it('includes only the requested organization in modern triage assertions', async () => {
     const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    const triage = await generateTriageToken(user, secret, 'production', true, organizationId);
+    const triage = await generateTriageToken(user, secret, 'production', organizationId);
 
     expect(decodeJwt(triage)).toMatchObject({
       aud: 'kilo-gateway',

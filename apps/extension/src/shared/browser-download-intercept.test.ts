@@ -7,16 +7,15 @@ import {
   DOWNLOAD_RESPONSE_PATTERNS,
   downloadResponseName,
   downloadResponsePause,
+  isDownloadResponse,
+} from './browser-download-intercept';
+import type { DownloadResponsePause } from './browser-download-intercept';
+import {
   INTERCEPT_POLL_MS,
   INTERCEPT_WAIT_MS,
   interceptWait,
-  isDownloadResponse,
-} from './browser-download-intercept';
-import type {
-  DownloadResponsePause,
-  InterceptWaitReading,
-  InterceptWaitState,
-} from './browser-download-intercept';
+} from './browser-download-intercept-wait';
+import type { InterceptWaitReading, InterceptWaitState } from './browser-download-intercept-wait';
 
 const attachmentPause = (requestId: string) => ({
   documentURL: 'https://app.example/reports/q4.pdf',
@@ -49,6 +48,69 @@ describe('the response pause', () => {
     expect(DOWNLOAD_RESPONSE_PATTERNS).toStrictEqual([
       { requestStage: 'Response', resourceType: 'Document' },
     ]);
+  });
+
+  it('reads the optional network id that matches the Network document request', () => {
+    const paused = pausedOf({ ...attachmentPause('r-network'), networkId: 'net-1' });
+
+    expect(paused.requestId).toBe('r-network');
+    expect(paused.networkId).toBe('net-1');
+    expect(pausedOf(attachmentPause('r-plain')).networkId).toBeUndefined();
+  });
+
+  it('marks a 3xx response with a Location as a redirect whose network id still owes the follow-up', () => {
+    const redirect = pausedOf({
+      documentURL: 'https://app.example/start',
+      networkId: 'net-1',
+      requestId: 'r-redirect',
+      responseHeaders: [
+        { name: 'Content-Type', value: 'text/html' },
+        { name: 'Location', value: 'https://app.example/report.pdf' },
+      ],
+      responseStatusCode: 302,
+    });
+    const terminal = pausedOf({
+      documentURL: 'https://app.example/report.pdf',
+      networkId: 'net-1',
+      requestId: 'r-terminal',
+      responseHeaders: [{ name: 'Content-Type', value: 'application/pdf' }],
+      responseStatusCode: 200,
+    });
+
+    expect(redirect.redirect).toBe(true);
+    expect(terminal.redirect).toBe(false);
+  });
+
+  it('treats only the redirect statuses Chromium follows as redirects', () => {
+    for (const status of [301, 302, 303, 307, 308]) {
+      const followed = pausedOf({
+        documentURL: 'https://app.example/start',
+        requestId: `r-followed-${String(status)}`,
+        responseHeaders: [
+          { name: 'Content-Disposition', value: 'attachment; filename="hop.pdf"' },
+          { name: 'Location', value: 'https://app.example/final.pdf' },
+        ],
+        responseStatusCode: status,
+      });
+
+      expect(followed.redirect).toBe(true);
+    }
+
+    for (const status of [300, 304, 305]) {
+      const terminal = pausedOf({
+        documentURL: 'https://app.example/report.pdf',
+        requestId: `r-terminal-${String(status)}`,
+        responseHeaders: [
+          { name: 'Content-Disposition', value: 'attachment; filename="report.pdf"' },
+          { name: 'Location', value: 'https://app.example/other' },
+          { name: 'Content-Type', value: 'text/html' },
+        ],
+        responseStatusCode: status,
+      });
+
+      expect(terminal.redirect).toBe(false);
+      expect(isDownloadResponse(terminal)).toBe(true);
+    }
   });
 
   it('continues a rendered page and fails a file, with the protocol reason that writes nothing', () => {
@@ -111,6 +173,174 @@ describe('the response pause', () => {
 
     expect(isDownloadResponse(binary)).toBe(true);
   });
+
+  it('resolves duplicate Content-Type headers like Chromium and fails closed on malformed types', () => {
+    const duplicate = pausedOf({
+      documentURL: 'https://app.example/report.bin',
+      requestId: 'r7',
+      responseHeaders: [
+        { name: 'Content-Type', value: 'text/html' },
+        { name: 'content-type', value: 'application/octet-stream' },
+      ],
+    });
+
+    expect(duplicate.mediaType).toBe('application/octet-stream');
+    expect(isDownloadResponse(duplicate)).toBe(true);
+
+    // A trailing blank or malformed header cannot mask the unrendered type before it.
+    const trailingJunk = pausedOf({
+      documentURL: 'https://app.example/report.bin',
+      requestId: 'r8',
+      responseHeaders: [
+        { name: 'Content-Type', value: 'text/html' },
+        { name: 'Content-Type', value: 'application/octet-stream' },
+        { name: 'Content-Type', value: '' },
+        { name: 'Content-Type', value: 'not a mime type' },
+      ],
+    });
+
+    expect(isDownloadResponse(trailingJunk)).toBe(true);
+
+    const malformedOnly = pausedOf({
+      documentURL: 'https://app.example/report',
+      requestId: 'r9',
+      responseHeaders: [{ name: 'Content-Type', value: 'not a mime type' }],
+    });
+
+    expect(isDownloadResponse(malformedOnly)).toBe(true);
+
+    const blankOnly = pausedOf({
+      documentURL: 'https://app.example/report',
+      requestId: 'r10',
+      responseHeaders: [{ name: 'Content-Type', value: '   ' }],
+    });
+
+    expect(blankOnly.mediaType).toBeUndefined();
+    expect(isDownloadResponse(blankOnly)).toBe(false);
+  });
+
+  it('treats any non-blank non-inline Content-Disposition as a download', () => {
+    for (const disposition of [
+      'form-data; name="report"',
+      'download; filename="report.txt"',
+      'filename=report.txt',
+      '; filename=report.txt',
+      'inline, attachment; filename="report.txt"',
+      'attachment; filename="report.txt"',
+    ]) {
+      const pause = pausedOf({
+        documentURL: 'https://app.example/report.txt',
+        requestId: 'r11',
+        responseHeaders: [
+          { name: 'Content-Disposition', value: disposition },
+          { name: 'Content-Type', value: 'text/html' },
+        ],
+      });
+
+      expect(isDownloadResponse(pause)).toBe(true);
+    }
+
+    const blank = pausedOf({
+      documentURL: 'https://app.example/page',
+      requestId: 'r12',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: '   ' },
+        { name: 'Content-Type', value: 'text/html' },
+      ],
+    });
+
+    expect(isDownloadResponse(blank)).toBe(false);
+  });
+
+  it('evaluates duplicate Content-Disposition headers and names the attachment file', () => {
+    const duplicate = pausedOf({
+      documentURL: 'https://app.example/page',
+      requestId: 'r13',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'inline; filename="page.html"' },
+        { name: 'Content-Disposition', value: 'form-data' },
+        { name: 'Content-Type', value: 'text/html' },
+      ],
+    });
+
+    expect(isDownloadResponse(duplicate)).toBe(true);
+
+    const named = pausedOf({
+      documentURL: 'https://app.example/page',
+      requestId: 'r14',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'inline; filename="page.html"' },
+        { name: 'Content-Disposition', value: 'attachment; filename="q4.pdf"' },
+        { name: 'Content-Type', value: 'text/html' },
+      ],
+    });
+
+    expect(isDownloadResponse(named)).toBe(true);
+    expect(downloadResponseName(named)).toBe('q4.pdf');
+
+    // Repeated inline or blank headers stay inline: they are not joined into a bogus non-inline type.
+    const repeatedInline = pausedOf({
+      documentURL: 'https://app.example/page',
+      requestId: 'r15',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'inline' },
+        { name: 'Content-Disposition', value: 'inline' },
+        { name: 'Content-Type', value: 'text/html' },
+      ],
+    });
+
+    expect(isDownloadResponse(repeatedInline)).toBe(false);
+
+    const repeatedBlank = pausedOf({
+      documentURL: 'https://app.example/page',
+      requestId: 'r16',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: '' },
+        { name: 'Content-Disposition', value: '   ' },
+        { name: 'Content-Type', value: 'text/html' },
+      ],
+    });
+
+    expect(isDownloadResponse(repeatedBlank)).toBe(false);
+  });
+
+  it('allows only MIME types Chromium renders inline as documents', () => {
+    for (const mediaType of [
+      'text/csv',
+      'text/vcard',
+      'text/calendar',
+      'text/rtf',
+      'font/woff2',
+      'image/tiff',
+      'audio/midi',
+      'video/x-msvideo',
+    ]) {
+      const pause = pausedOf({
+        documentURL: 'https://app.example/file',
+        requestId: 'r15',
+        responseHeaders: [{ name: 'Content-Type', value: mediaType }],
+      });
+
+      expect(isDownloadResponse(pause)).toBe(true);
+    }
+
+    for (const mediaType of [
+      'text/html',
+      'text/plain',
+      'application/pdf',
+      'image/png',
+      'audio/mpeg',
+      'video/mp4',
+    ]) {
+      const pause = pausedOf({
+        documentURL: 'https://app.example/document',
+        requestId: 'r16',
+        responseHeaders: [{ name: 'Content-Type', value: mediaType }],
+      });
+
+      expect(isDownloadResponse(pause)).toBe(false);
+    }
+  });
 });
 
 describe('the settle that keeps the pause armed', () => {
@@ -132,8 +362,8 @@ describe('the settle that keeps the pause armed', () => {
       step: 'hold',
     });
     expect(interceptWait(start, reading({ now: 1000 + INTERCEPT_POLL_MS }))).toStrictEqual({
-      state: { kind: 'released' },
-      step: 'release',
+      state: { kind: 'armed' },
+      step: 'keep_armed',
     });
   });
 
@@ -167,26 +397,23 @@ describe('the settle that keeps the pause armed', () => {
         answeredIds: answered('nav-1'),
         now: first + INTERCEPT_POLL_MS * 6,
       })
-    ).toStrictEqual({ state: { kind: 'released' }, step: 'release' });
+    ).toStrictEqual({ state: { kind: 'armed' }, step: 'keep_armed' });
   });
 
-  it('releases an unanswered Document at the bound rather than holding the page forever', () => {
+  it('stops waiting for an unanswered Document at the bound while keeping the tab armed', () => {
     const documents = [{ requestId: 'nav-1' }];
     const state: InterceptWaitState = { deadline: 2000, kind: 'owed' };
 
     expect(interceptWait(state, reading({ documents, now: 1999 })).step).toBe('hold');
     expect(interceptWait(state, reading({ documents, now: 2000 }))).toStrictEqual({
-      state: { kind: 'released' },
-      step: 'release',
+      state: { kind: 'armed' },
+      step: 'keep_armed',
     });
   });
 
-  it('stays released whatever a later read says', () => {
+  it('stays armed whatever a later read says', () => {
     expect(
-      interceptWait(
-        { kind: 'released' },
-        reading({ documents: [{ requestId: 'nav-1' }], now: 1001 })
-      )
-    ).toStrictEqual({ state: { kind: 'released' }, step: 'release' });
+      interceptWait({ kind: 'armed' }, reading({ documents: [{ requestId: 'nav-1' }], now: 1001 }))
+    ).toStrictEqual({ state: { kind: 'armed' }, step: 'keep_armed' });
   });
 });

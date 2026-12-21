@@ -42,6 +42,8 @@ function harness(
     initialCreditBytes?: number;
     perProcessRingBytes?: number;
     aggregateRingBytes?: number;
+    send?: (frame: ControlPlaneSandboxProcessOutputFrame) => boolean;
+    log?: (message: string) => void;
   } = {}
 ): Harness {
   const output: ControlPlaneSandboxProcessOutputFrame[] = [];
@@ -58,7 +60,9 @@ function harness(
     initialCreditBytes: options.initialCreditBytes ?? 1024 * 1024,
     perProcessRingBytes: options.perProcessRingBytes,
     aggregateRingBytes: options.aggregateRingBytes,
+    log: options.log,
     send: frame => {
+      if (options.send !== undefined) return options.send(frame);
       output.push(frame);
       return true;
     },
@@ -157,6 +161,31 @@ describe('workload environment', () => {
     expect(env.GIT_CONFIG_GLOBAL).toBeUndefined();
   });
 
+  it('passes the CA trust and only a credential-free proxy', () => {
+    const env = workloadEnvironment(
+      undefined,
+      {
+        PATH: '/usr/bin',
+        SSL_CERT_FILE: '/run/trust/bundle.pem',
+        GIT_SSL_CAINFO: '/run/trust/bundle.pem',
+        NO_PROXY: 'localhost',
+        HTTPS_PROXY: 'http://proxy.test:3128',
+        http_proxy: 'proxy.test:3128',
+        // Built at runtime so a secret scanner does not read it as a credential URL.
+        HTTP_PROXY: `http://${['user-1', 'fixture'].join(':')}@proxy.test:3128`,
+      },
+      '/home/work'
+    );
+    expect(env).toMatchObject({
+      SSL_CERT_FILE: '/run/trust/bundle.pem',
+      GIT_SSL_CAINFO: '/run/trust/bundle.pem',
+      NO_PROXY: 'localhost',
+      HTTPS_PROXY: 'http://proxy.test:3128',
+    });
+    expect(env.HTTP_PROXY).toBeUndefined();
+    expect(env.http_proxy).toBeUndefined();
+  });
+
   it('classifies reserved names', () => {
     expect(isReservedWorkloadEnvVar('HOME')).toBe(true);
     expect(isReservedWorkloadEnvVar('KILO_ANYTHING')).toBe(true);
@@ -179,6 +208,21 @@ describe('processes', () => {
     expect(test.exec.inventory()).toEqual([]);
     expect(test.exec.replayTerminal().map(entry => entry.processId)).toEqual(['p1']);
     await test.exec.abortAll();
+  });
+
+  it('runs a command with the inherited CA trust', async () => {
+    const previous = process.env.SSL_CERT_FILE;
+    process.env.SSL_CERT_FILE = '/run/trust/bundle.pem';
+    try {
+      const test = harness();
+      expect(start(test, ['sh', '-c', 'printf %s "$SSL_CERT_FILE"']).ok).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      expect(test.text()).toBe('/run/trust/bundle.pem');
+      await test.exec.abortAll();
+    } finally {
+      if (previous === undefined) delete process.env.SSL_CERT_FILE;
+      else process.env.SSL_CERT_FILE = previous;
+    }
   });
 
   it('holds output until credit arrives', async () => {
@@ -473,6 +517,192 @@ describe('aggregate ring pressure', () => {
       expect(test.exec.liveProcesses).toBe(5);
       expect(test.exec.ringBytes).toBeLessThanOrEqual(aggregateRingBytes);
     } finally {
+      await test.exec.abortAll();
+    }
+  });
+
+  it('keeps a small completed ring when trimming a larger peer', async () => {
+    const aggregateRingBytes = 500_000;
+    const test = harness({ initialCreditBytes: 0, aggregateRingBytes });
+    try {
+      expect(start(test, ['sh', '-c', 'printf done'], { processId: 'small' }).ok).toBe(true);
+      await waitFor(() => test.exits.some(exit => exit.processId === 'small'), 10_000);
+      expect(
+        start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=512 2>/dev/null | tr "\\0" a'], {
+          processId: 'large',
+        }).ok
+      ).toBe(true);
+      await waitFor(() => test.exits.some(exit => exit.processId === 'large'), 20_000);
+      expect(test.exec.ringBytes).toBeLessThanOrEqual(aggregateRingBytes);
+      const replay = test.exec.readOutput('small', 0, 1024);
+      expect(
+        Buffer.concat(replay.map(chunk => Buffer.from(chunk.data, 'base64'))).toString('utf8')
+      ).toBe('done');
+    } finally {
+      await test.exec.abortAll();
+    }
+  });
+});
+
+describe('ring I/O work bounds', () => {
+  it('streams unbacklogged output without synchronous ring reads', async () => {
+    const test = harness({ initialCreditBytes: 1024 * 1024 });
+    const readSync = spyOn(fsSync, 'readSync');
+    try {
+      expect(
+        start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=64 2>/dev/null | tr "\\0" a']).ok
+      ).toBe(true);
+      await waitFor(() => test.exits.length === 1, 10_000);
+      expect(test.output.length).toBeGreaterThan(0);
+      expect(readSync).not.toHaveBeenCalled();
+    } finally {
+      readSync.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+
+  it('keeps streaming read failures from blocking the exit frame', async () => {
+    const test = harness({ initialCreditBytes: 1024 * 1024, send: () => false });
+    expect(start(test, ['sh', '-c', 'printf done; sleep 0.5']).ok).toBe(true);
+    await waitFor(() => test.exec.ringBytes > 0);
+    const readSync = spyOn(fsSync, 'readSync').mockImplementation(() => {
+      throw new Error('Ring unavailable');
+    });
+    try {
+      await waitFor(() => test.exits.length === 1, 10_000);
+      expect(test.exits[0]?.processId).toBe('p1');
+    } finally {
+      readSync.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+
+  it('keeps recording output when a ring trim read fails', async () => {
+    const perProcessRingBytes = 1_024;
+    const logs: string[] = [];
+    const test = harness({
+      initialCreditBytes: 0,
+      perProcessRingBytes,
+      log: message => logs.push(message),
+    });
+    const readSync = spyOn(fsSync, 'readSync').mockImplementationOnce(() => {
+      throw new Error('Ring unavailable');
+    });
+    try {
+      const chunk = 'a'.repeat(160);
+      expect(
+        start(test, [
+          'sh',
+          '-c',
+          `for i in 1 2 3 4 5; do printf '%s' '${chunk}'; sleep 0.08; done; printf AFTER-TRIM-FAILURE`,
+        ]).ok
+      ).toBe(true);
+      const ringRoot = (test.exec as unknown as { ringRoot: string | null }).ringRoot;
+      expect(ringRoot).not.toBeNull();
+      await waitFor(() => test.exits.length === 1, 10_000);
+      readSync.mockRestore();
+      expect(test.exec.ringBytes).toBeLessThanOrEqual(perProcessRingBytes);
+      const replay = test.exec.readOutput('p1', 0, 1_000_000);
+      const text = Buffer.concat(replay.map(item => Buffer.from(item.data, 'base64'))).toString(
+        'utf8'
+      );
+      expect(text).toContain('AFTER-TRIM-FAILURE');
+      expect(fsSync.readdirSync(ringRoot as string).some(name => name.endsWith('.tmp'))).toBe(
+        false
+      );
+      expect(logs).toContain('sandbox_exec_ring_trim_failed');
+      expect(logs.every(message => !message.includes(ringRoot as string))).toBe(true);
+    } finally {
+      readSync.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+
+  it('bounds synchronous per-process ring rewrites with trim hysteresis', async () => {
+    const test = harness({ initialCreditBytes: 0, perProcessRingBytes: 1_000_000 });
+    const renameSync = spyOn(fsSync, 'renameSync');
+    try {
+      expect(
+        start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=4096 2>/dev/null | tr "\\0" a']).ok
+      ).toBe(true);
+      await waitFor(() => test.exits.length === 1, 20_000);
+      expect(test.exec.ringBytes).toBeLessThanOrEqual(1_000_000);
+      // Without hysteresis every post-cap chunk rewrites the whole ring.
+      expect(renameSync.mock.calls.length).toBeLessThan(50);
+    } finally {
+      renameSync.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+
+  it('trims aggregate ring pressure to a hysteresis target', async () => {
+    const aggregateRingBytes = 1_000_000;
+    const test = harness({ initialCreditBytes: 0, aggregateRingBytes });
+    const renameSync = spyOn(fsSync, 'renameSync');
+    try {
+      for (let index = 0; index < 4; index += 1) {
+        expect(
+          start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=500 2>/dev/null | tr "\\0" a'], {
+            processId: `agg-${index}`,
+          }).ok
+        ).toBe(true);
+      }
+      await waitFor(() => test.exits.length === 4, 20_000);
+      expect(test.exec.ringBytes).toBeLessThanOrEqual(aggregateRingBytes);
+      expect(renameSync.mock.calls.length).toBeLessThan(35);
+    } finally {
+      renameSync.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+
+  it('reads only credit-scoped ranges when flushing backlogged output', async () => {
+    const test = harness({ initialCreditBytes: 0 });
+    expect(
+      start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=512 2>/dev/null | tr "\\0" a']).ok
+    ).toBe(true);
+    await waitFor(() => test.exits.length === 1, 20_000);
+    expect(test.output).toHaveLength(0);
+    const readSync = spyOn(fsSync, 'readSync');
+    try {
+      for (let index = 0; index < 8; index += 1) {
+        test.exec.credit({ type: 'sandbox.process.credit', processId: 'p1', bytes: 64 * 1024 });
+      }
+      expect(test.text()).toHaveLength(512 * 1024);
+      let bytesRead = 0;
+      const calls = readSync.mock.calls as unknown as Array<[number, Buffer, number?, number?]>;
+      for (const call of calls) {
+        const length = call[3];
+        if (typeof length === 'number') bytesRead += length;
+      }
+      expect(bytesRead).toBeLessThan(1_200_000);
+    } finally {
+      readSync.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+
+  it('reads only the requested range when replaying retained output', async () => {
+    const test = harness({ initialCreditBytes: 0 });
+    expect(
+      start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=1024 2>/dev/null | tr "\\0" a']).ok
+    ).toBe(true);
+    await waitFor(() => test.exits.length === 1, 20_000);
+    const readSync = spyOn(fsSync, 'readSync');
+    try {
+      const replay = test.exec.readOutput('p1', 0, 64 * 1024);
+      const raw = Buffer.concat(replay.map(chunk => Buffer.from(chunk.data, 'base64'))).length;
+      expect(raw).toBeGreaterThan(0);
+      expect(raw).toBeLessThanOrEqual(64 * 1024);
+      let bytesRead = 0;
+      const calls = readSync.mock.calls as unknown as Array<[number, Buffer, number?, number?]>;
+      for (const call of calls) {
+        const length = call[3];
+        if (typeof length === 'number') bytesRead += length;
+      }
+      expect(bytesRead).toBeLessThan(256 * 1024);
+    } finally {
+      readSync.mockRestore();
       await test.exec.abortAll();
     }
   });

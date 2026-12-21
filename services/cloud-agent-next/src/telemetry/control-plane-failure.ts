@@ -22,6 +22,23 @@ import {
  */
 export type ControlPlaneDispatchState = 'pre_dispatch' | 'accepted';
 
+/**
+ * Default-off Worker gate for emitting the dedicated compute account limit
+ * failure code. Readers must be compatible before it is enabled; see
+ * `docs/runtime-rollout.md`.
+ */
+export const CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE_ENV = 'CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE';
+
+export function computeAccountLimitCodeEnabled(
+  env: { CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE?: string } | undefined
+): boolean {
+  return env?.CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE === '1';
+}
+
+export type ControlPlaneFailureClassificationOptions = {
+  computeAccountLimitCode?: boolean;
+};
+
 export type ControlPlaneFailureClassification = {
   stage: CloudAgentFailureStage;
   code: CloudAgentFailureCode;
@@ -72,7 +89,8 @@ export function classifyControlPlaneFailure(
   reason: string | undefined,
   dispatchState: ControlPlaneDispatchState,
   status: 'failed' | 'interrupted',
-  workspaceSubtype?: WorkspaceFailureSubtype
+  workspaceSubtype?: WorkspaceFailureSubtype,
+  options?: ControlPlaneFailureClassificationOptions
 ): ControlPlaneFailureClassification {
   if (status === 'interrupted') {
     // An interrupted lifecycle is a cancellation, never a platform failure,
@@ -105,7 +123,10 @@ export function classifyControlPlaneFailure(
     case 'workspace_setup_failed':
       return { stage: 'pre_dispatch', code: 'workspace_setup_failed' };
     case 'credential_upgrade_required':
+    case 'factory_authorization_unavailable':
     case 'repository_access_failed':
+    case 'github_repository_access_denied':
+    case 'github_integration_mismatch':
     case 'github_installation_token_rejected':
     case 'github_ip_allow_list':
       return { stage: 'pre_dispatch', code: 'workspace_setup_failed' };
@@ -113,13 +134,23 @@ export function classifyControlPlaneFailure(
       return { stage: 'pre_dispatch', code: 'payment_required' };
     case 'container_limit_reached':
       return { stage: 'pre_dispatch', code: 'container_limit_reached' };
+    // The customer's own EC2 account quota is a confirmed account limit, not a platform
+    // fault. The dedicated code separates it from both sandbox connectivity and the Kilo
+    // concurrent-container limit, but stays behind a default-off gate until every report
+    // reader accepts it.
+    case 'byoc_aws_quota_exceeded':
+      return options?.computeAccountLimitCode === true
+        ? { stage: 'pre_dispatch', code: 'compute_account_limit_reached' }
+        : { stage: 'pre_dispatch', code: 'container_limit_reached' };
     case 'account_blocked':
       return { stage: 'pre_dispatch', code: 'account_blocked' };
     case 'billing_unavailable':
+    case 'compute_admission_unavailable':
       return { stage: 'pre_dispatch', code: 'admission_billing_unavailable' };
     case 'invalid_configuration':
     case 'network_secret_configuration_invalid':
     case 'sandbox_create_failed':
+    case 'disk_recovery_pending':
     case 'sandbox_unreachable':
       return PRE_DISPATCH_SANDBOX_CONNECT;
     case 'agent_unavailable':
@@ -188,6 +219,27 @@ export function classifyControlPlaneFailure(
   }
 }
 
+/**
+ * A reason that already names a confirmed workspace cause but carries no subtype
+ * fact. The route records a provider's access refusal as a reason only, so the
+ * message keeps its own copy and callback payload; the classifier still needs
+ * the subtype the wrapper path produces for the same refusal, or a confirmed
+ * cause counts as unknown.
+ */
+function classifierWorkspaceSubtype(
+  reason: string | undefined
+): WorkspaceFailureSubtype | undefined {
+  switch (reason) {
+    case 'github_ip_allow_list':
+      return 'git_ip_allow_list_blocked';
+    case 'github_repository_access_denied':
+    case 'github_integration_mismatch':
+      return 'git_authentication_failed';
+    default:
+      return undefined;
+  }
+}
+
 export type ControlPlaneRunFailure = {
   stage: CloudAgentFailureStage;
   code: CloudAgentFailureCode;
@@ -224,20 +276,23 @@ export function classifyControlPlaneRunFailure(input: {
   providerOwnership?: CloudAgentProviderOwnership;
   admittedModel?: string;
   workspaceSubtype?: WorkspaceFailureSubtype;
+  computeAccountLimitCode?: boolean;
 }): ControlPlaneRunFailure {
   const base = classifyControlPlaneFailure(
     input.reason,
     input.dispatchState,
     input.status,
-    input.workspaceSubtype
+    input.workspaceSubtype,
+    { computeAccountLimitCode: input.computeAccountLimitCode === true }
   );
   if (input.status !== 'failed') return { ...base, reportStatus: reportStatusFor(base) };
   if (input.assistantReason === undefined) {
+    const workspaceSubtype = input.workspaceSubtype ?? classifierWorkspaceSubtype(input.reason);
     const mapped = classifyCloudAgentFailure({
       source: 'run',
       stage: base.stage,
       code: base.code,
-      ...(input.workspaceSubtype === undefined ? {} : { workspaceSubtype: input.workspaceSubtype }),
+      ...(workspaceSubtype === undefined ? {} : { workspaceSubtype }),
     });
     return {
       ...base,

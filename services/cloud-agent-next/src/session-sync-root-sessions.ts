@@ -1,3 +1,4 @@
+import { stsBrokerProof, type StsBrokerEnv } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { STS_SESSION_SYNC_SUMMARIES_READ } from '@kilocode/sts-contracts';
 import { createSessionSyncInternalClient } from '@kilocode/worker-utils/session-sync-internal-client';
@@ -50,7 +51,7 @@ const ROOT_SESSION_ROW_CAP = 2_000;
 const MAX_TITLE_CHARACTERS = 512;
 const manifestSchema = z.array(worktreeSessionManifestEntrySchema);
 
-type RootSessionEnv = Pick<Env, 'SESSION_SYNC' | 'STS' | 'HYPERDRIVE'>;
+type RootSessionEnv = Pick<Env, 'SESSION_SYNC' | 'STS' | 'HYPERDRIVE'> & StsBrokerEnv;
 
 type RootSessionsParams = {
   userId: string;
@@ -145,7 +146,8 @@ async function readSummaries(
       audience: STS_SESSION_SYNC_SUMMARIES_READ.audience,
       scope: STS_SESSION_SYNC_SUMMARIES_READ.scope,
     },
-    ctx
+    ctx,
+    { brokerProof: stsBrokerProof(env) }
   );
   if (read.kind !== 'token') {
     logUnavailable(read.reason);
@@ -231,7 +233,10 @@ async function readWorkspacePlacements(
           ? activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, params.userId)
           : params.organizationId === null
             ? isNull(cloud_agent_worktrees.organization_id)
-            : eq(cloud_agent_worktrees.organization_id, params.organizationId),
+            : and(
+                eq(cloud_agent_worktrees.organization_id, params.organizationId),
+                activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, params.userId)
+              ),
         isNull(cloud_agent_worktrees.deletion_started_at),
         isNull(cloud_agent_worktrees.deletion_completed_at)
       )
@@ -304,7 +309,10 @@ async function readLegacyRootSessions(
           ? activeOrganizationAccessSql(cli_sessions_v2.organization_id, params.userId)
           : params.organizationId === null
             ? isNull(cli_sessions_v2.organization_id)
-            : eq(cli_sessions_v2.organization_id, params.organizationId),
+            : and(
+                eq(cli_sessions_v2.organization_id, params.organizationId),
+                activeOrganizationAccessSql(cli_sessions_v2.organization_id, params.userId)
+              ),
         // A standalone root has no workspace to guard. A root attached to a workspace stays
         // visible only while that workspace is the same owner and tenant and is not being
         // deleted, so a deletion in progress removes its chats from the root list too.

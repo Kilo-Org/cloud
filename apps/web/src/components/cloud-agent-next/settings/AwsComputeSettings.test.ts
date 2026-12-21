@@ -16,6 +16,7 @@ import {
 import {
   canContinueToLaunch,
   draftStep,
+  isRetryableCheckFailure,
   pendingSetupStep,
   portalLaunchUrlFor,
   stepAfterNavigation,
@@ -68,7 +69,7 @@ const readyStatus = {
     state: 'ready',
     accountId,
     roleArn: `arn:aws:iam::${accountId}:role/kilo-example`,
-    stackId: `arn:aws:cloudformation:us-east-1:${accountId}:stack/${stackName}/example`,
+    stackId: `arn:aws:cloudformation:eu-west-1:${accountId}:stack/${stackName}/example`,
     region: 'eu-west-1',
     templateVersion: 3,
     egressIp: '203.0.113.10',
@@ -133,6 +134,15 @@ function buttonMarkup(markup: string, label: string): string {
   return markup.slice(markup.lastIndexOf('<button', end), end);
 }
 
+function timelineRow(markup: string, label: string): string {
+  const end = markup.indexOf(label);
+  return markup.slice(markup.lastIndexOf('<li', end), markup.indexOf('</li>', end));
+}
+
+function spinners(markup: string): number {
+  return markup.match(/animate-spin rounded-full/g)?.length ?? 0;
+}
+
 function renderSignIn(overrides: Partial<SignInProps> = {}): string {
   return renderToStaticMarkup(
     createElement(AwsSignInStep, {
@@ -160,6 +170,7 @@ function renderLaunch(overrides: Partial<LaunchProps> = {}): string {
       instructionsPending: false,
       busy: false,
       onLaunch: jest.fn(),
+      onCreatedStack: jest.fn(),
       onRetry: jest.fn(),
       ...overrides,
     })
@@ -198,6 +209,8 @@ describe('AWS compute settings', () => {
     const markup = render();
 
     expect(markup).toContain('AWS compute');
+    expect(markup).toContain('>Beta</span>');
+    expect(markup.indexOf('>Beta</span>')).toBeLessThan(markup.indexOf('Not connected'));
     expect(markup).toContain('Not connected');
     expect(markup).toContain('One private EC2 VM per workspace in your AWS account.');
     expect(markup).toContain('How AWS compute works');
@@ -294,17 +307,22 @@ describe('AWS compute settings', () => {
     mockData.mockReturnValue(
       data({
         status: readyStatus,
-        validate: mutation({ isSuccess: true }),
+        validate: mutation({ isSuccess: true, data: readyStatus.data }),
       })
     );
     const markup = render();
 
     expect(markup).toContain('Connected');
     expect(markup).toContain('eu-west-1');
-    expect(markup).toContain(`arn:aws:iam::${accountId}:role/kilo-example`);
+    const connectionDetails = markup.match(
+      /<details[^>]*><summary[^>]*>Connection details<\/summary>[\s\S]*?<\/details>/
+    )?.[0];
+    expect(connectionDetails).not.toMatch(/^<details[^>]*\bopen\b/);
+    expect(connectionDetails).toContain(`arn:aws:iam::${accountId}:role/kilo-example`);
+    expect(markup).toContain(`<time dateTime="${readyStatus.data.lastVerifiedAt}">`);
     expect(markup).toContain('203.0.113.10');
     expect(markup).toContain('Check connection');
-    expect(markup).toContain('Update stack');
+    expect(markup).toContain('Check stack for updates');
     expect(markup).toContain('Open AWS stack');
     expect(markup).toContain('Disconnect AWS compute');
     expect(markup).toContain('Connection check passed.');
@@ -312,7 +330,7 @@ describe('AWS compute settings', () => {
     expect(markup).not.toContain('1. Account');
   });
 
-  it('renders the update panel, rollback warning, and proxy badge for a connected stack', () => {
+  it('shows the update actions and keeps stack details collapsed on a connected stack', () => {
     mockData.mockReturnValue(
       data({
         status: {
@@ -331,7 +349,7 @@ describe('AWS compute settings', () => {
           data: {
             stackName,
             stackId: readyStatus.data.stackId,
-            region: 'us-east-1',
+            region: readyStatus.data.region,
             accountId,
             stackStatus: 'UPDATE_ROLLBACK_COMPLETE',
             rolledBack: true,
@@ -347,22 +365,66 @@ describe('AWS compute settings', () => {
             proxy: { connected: true, proxyVersion: '2026.12.08-1' },
             templateUrl: 'https://kilo-releases.s3.us-east-1.amazonaws.com/v2/template.ec2.json',
             changeSetCommand:
-              'aws cloudformation create-change-set --region us-east-1 --stack-name kilo-test',
-            consoleUrl: 'https://us-east-1.console.aws.amazon.com/cloudformation/home',
+              'aws cloudformation create-change-set --region eu-west-1 --stack-name kilo-test',
+            consoleUrl: 'https://eu-west-1.console.aws.amazon.com/cloudformation/home',
           },
         }),
       })
     );
     const markup = render();
-    expect(markup).toContain('Update available');
     expect(markup).toContain('The last CloudFormation update rolled back.');
-    expect(markup).toContain('2026.12.08-1');
-    expect(markup).toContain('Stack update ready');
-    expect(markup).toContain('aws cloudformation create-change-set --region us-east-1');
-    expect(markup).toContain('Open change sets');
+    const stackDetails = markup.match(
+      /<details[^>]*><summary[^>]*>Stack details<\/summary>[\s\S]*?<\/details>/
+    )?.[0];
+    expect(stackDetails).not.toMatch(/^<details[^>]*\bopen\b/);
+    expect(stackDetails).toContain('2026.12.08-1');
+    expect(stackDetails).toContain('ami-fedcba98765432100');
+    expect(markup).toContain('Stack update available');
+    expect(markup).toContain('aws cloudformation create-change-set --region eu-west-1');
+    expect(markup).toContain('Open AWS change sets');
+    expect(markup).toContain('Copy update command');
+    expect(markup).toContain(
+      'https://eu-west-1.console.aws.amazon.com/cloudshell/home?region=eu-west-1'
+    );
+    expect(markup).toContain(
+      `https://eu-west-1.console.aws.amazon.com/cloudformation/home?region=eu-west-1#/stacks/stackinfo?stackId=${encodeURIComponent(readyStatus.data.stackId)}`
+    );
+    expect(markup).toContain('CloudFormation template URL');
+    expect(markup).toContain('EgressAllocationId');
+    expect(markup).toContain('ProxyRelease');
+    expect(markup).toContain('baked');
   });
 
-  it('shows no update command for a stack that is on the latest template', () => {
+  it('hides update actions for instructions from a different stack', () => {
+    const otherStackId = readyStatus.data.stackId.replace(stackName, 'other-stack');
+    mockData.mockReturnValue(
+      data({
+        status: readyStatus,
+        validate: mutation({
+          isSuccess: true,
+          data: { ...readyStatus.data, stackId: otherStackId },
+        }),
+        updateInstructions: mutation({
+          isSuccess: true,
+          data: {
+            stackId: otherStackId,
+            region: readyStatus.data.region,
+            accountId,
+            updateAvailable: true,
+            changeSetCommand: 'aws cloudformation create-change-set --stack-name other-stack',
+          },
+        }),
+      })
+    );
+    const markup = render();
+
+    expect(markup).toContain('The connected stack changed.');
+    expect(markup).not.toContain('Open AWS change sets');
+    expect(markup).not.toContain('Connection check passed.');
+    expect(markup).not.toContain('other-stack');
+  });
+
+  it('shows no update action when no image or tier update was detected', () => {
     mockData.mockReturnValue(
       data({
         status: readyStatus,
@@ -371,7 +433,7 @@ describe('AWS compute settings', () => {
           data: {
             stackName,
             stackId: readyStatus.data.stackId,
-            region: 'us-east-1',
+            region: readyStatus.data.region,
             accountId,
             stackStatus: 'CREATE_COMPLETE',
             rolledBack: false,
@@ -392,10 +454,10 @@ describe('AWS compute settings', () => {
       })
     );
     const markup = render();
-    expect(markup).toContain('Stack is on the latest template');
-    expect(markup).toContain('No stack update is available.');
-    expect(markup).not.toContain('AWS CLI Change Set command');
-    expect(markup).not.toContain('Open change sets');
+    expect(markup).toContain('No image or tier update detected');
+    expect(markup).toContain('An AMI override can differ');
+    expect(markup).not.toContain('Copy update command');
+    expect(markup).not.toContain('Open AWS change sets');
     expect(markup).not.toContain('Copy template URL');
   });
 
@@ -408,7 +470,7 @@ describe('AWS compute settings', () => {
           data: {
             stackName,
             stackId: readyStatus.data.stackId,
-            region: 'us-east-1',
+            region: readyStatus.data.region,
             accountId,
             stackStatus: 'CREATE_COMPLETE',
             rolledBack: false,
@@ -450,7 +512,7 @@ describe('AWS compute settings', () => {
           data: {
             stackName,
             stackId: readyStatus.data.stackId,
-            region: 'us-east-1',
+            region: readyStatus.data.region,
             accountId,
             stackStatus: 'CREATE_COMPLETE',
             rolledBack: false,
@@ -476,9 +538,9 @@ describe('AWS compute settings', () => {
     expect(markup).toContain('this stack must stay as it is');
     expect(markup).toContain('eipalloc-0123456789abcdef0');
     expect(markup).not.toContain('release the v1 proxy');
-    expect(markup).not.toContain('Stack update ready');
-    expect(markup).not.toContain('AWS CLI Change Set command');
-    expect(markup).not.toContain('Open change sets');
+    expect(markup).not.toContain('Stack update available');
+    expect(markup).not.toContain('Copy update command');
+    expect(markup).not.toContain('Open AWS change sets');
     expect(markup).not.toContain('Copy template URL');
   });
 
@@ -499,7 +561,7 @@ describe('AWS compute settings', () => {
           data: {
             stackName,
             stackId: readyStatus.data.stackId,
-            region: 'us-east-1',
+            region: readyStatus.data.region,
             accountId,
             stackStatus: 'CREATE_COMPLETE',
             rolledBack: false,
@@ -523,9 +585,9 @@ describe('AWS compute settings', () => {
     expect(markup).toContain('In-place update not offered');
     expect(markup).toContain('In-place updates need Template v2');
     expect(markup).toContain('eipalloc-0123456789abcdef0');
-    expect(markup).not.toContain('Stack update ready');
-    expect(markup).not.toContain('AWS CLI Change Set command');
-    expect(markup).not.toContain('Open change sets');
+    expect(markup).not.toContain('Stack update available');
+    expect(markup).not.toContain('Copy update command');
+    expect(markup).not.toContain('Open AWS change sets');
     expect(markup).not.toContain('Copy template URL');
   });
 
@@ -723,8 +785,11 @@ describe('AWS launch step', () => {
     expect(markup).toContain('Leave all parameters as-is.');
     expect(markup).toContain('IAM acknowledgement');
     expect(markup).toContain('Create stack');
+    expect(markup).toContain('Kilo checks the stack automatically.');
+    expect(markup).toContain('If this step is still open');
     expect(markup).toContain('Sign in &amp; launch stack in AWS');
     expect(markup).toContain('Launch without portal');
+    expect(markup).toContain('I created the stack');
     expect(markup).toContain(accountId);
   });
 
@@ -732,6 +797,7 @@ describe('AWS launch step', () => {
     const markup = renderLaunch();
 
     expect(markup).toContain('Launch stack in AWS');
+    expect(markup).toContain('I created the stack');
     expect(markup).not.toContain('Launch without portal');
     expect(markup).not.toContain('Sign in &amp; launch stack in AWS');
   });
@@ -829,6 +895,34 @@ describe('AWS connect step', () => {
     expect(markup).toContain('Checking now');
   });
 
+  it('spins one row: the stack wait between checks, the check during one', () => {
+    const waiting = renderConnect();
+    const checking = renderConnect({ checking: true });
+
+    expect(spinners(waiting)).toBe(1);
+    expect(spinners(checking)).toBe(1);
+    expect(timelineRow(waiting, 'Waiting for CloudFormation stack')).toContain('animate-spin');
+    expect(timelineRow(checking, 'Waiting for CloudFormation stack')).not.toContain('animate-spin');
+    expect(timelineRow(waiting, 'Verifying AWS setup')).not.toContain('animate-spin');
+    expect(timelineRow(checking, 'Verifying AWS setup')).toContain('animate-spin');
+  });
+
+  it('spins no row for a failed or expired check', () => {
+    expect(spinners(renderConnect({ checkFailed: true }))).toBe(0);
+    expect(spinners(renderConnect({ pollExpired: true }))).toBe(0);
+  });
+
+  it('reports the last check error when the window ends without a finished stack', () => {
+    const markup = renderConnect({
+      pollExpired: true,
+      errorMessage: 'AWS setup is unavailable. Try again later.',
+    });
+
+    expect(markup).toContain('The 20-minute check window ended.');
+    expect(markup).toContain('AWS setup is unavailable. Try again later.');
+    expect(markup).toContain('Check connection again');
+  });
+
   it('keeps the not-enrolled and expired messages', () => {
     const expired = renderConnect({ pollExpired: true });
     const saved = renderConnect({ enrolled: false });
@@ -842,10 +936,36 @@ describe('AWS connect step', () => {
 });
 
 describe('AWS setup transitions', () => {
+  it('retries only a check that failed because Kilo could not check', () => {
+    expect(
+      isRetryableCheckFailure({
+        data: { code: 'SERVICE_UNAVAILABLE', upstreamCode: 'byoc_aws_setup_unavailable' },
+      })
+    ).toBe(true);
+    expect(isRetryableCheckFailure({ data: { code: 'SERVICE_UNAVAILABLE' } })).toBe(false);
+    expect(isRetryableCheckFailure({ data: { code: 'PRECONDITION_FAILED' } })).toBe(false);
+    expect(
+      isRetryableCheckFailure({
+        data: { code: 'PRECONDITION_FAILED', upstreamCode: 'byoc_aws_stack_failed' },
+      })
+    ).toBe(false);
+    expect(isRetryableCheckFailure({ message: 'AWS setup is unavailable.' })).toBe(false);
+    expect(isRetryableCheckFailure(null)).toBe(false);
+    expect(isRetryableCheckFailure(undefined)).toBe(false);
+    expect(isRetryableCheckFailure(new Error('failed'))).toBe(false);
+  });
+
   it('resumes a saved draft at Connect while AWS works on the stack', () => {
-    const base = { enrolled: true, stackInProgress: false, checkFailed: false, pollExpired: false };
+    const base = {
+      enrolled: true,
+      stackInProgress: false,
+      checksStarted: false,
+      checkFailed: false,
+      pollExpired: false,
+    };
     expect(pendingSetupStep(base)).toBe(2);
     expect(pendingSetupStep({ ...base, stackInProgress: true })).toBe(4);
+    expect(pendingSetupStep({ ...base, checksStarted: true })).toBe(4);
     expect(pendingSetupStep({ ...base, checkFailed: true })).toBe(4);
     expect(pendingSetupStep({ ...base, pollExpired: true })).toBe(4);
     expect(pendingSetupStep({ ...base, enrolled: false })).toBe(4);
@@ -856,6 +976,7 @@ describe('AWS setup transitions', () => {
       selected: null,
       enrolled: true,
       lastWaitingReason: null as string | null,
+      checksStarted: false,
       checkFailed: false,
       pollExpired: false,
     };
@@ -863,6 +984,7 @@ describe('AWS setup transitions', () => {
     expect(draftStep({ ...base, lastWaitingReason: 'stack_in_progress' })).toBe(4);
     expect(draftStep({ ...base, lastWaitingReason: 'stack_missing' })).toBe(2);
     expect(draftStep(base)).toBe(2);
+    expect(draftStep({ ...base, checksStarted: true })).toBe(4);
     expect(draftStep({ ...base, selected: 2, lastWaitingReason: 'stack_in_progress' })).toBe(2);
     expect(draftStep({ ...base, checkFailed: true })).toBe(4);
   });
@@ -879,10 +1001,24 @@ describe('AWS setup transitions', () => {
         selected: null,
         enrolled: true,
         lastWaitingReason: hint?.reason ?? null,
+        checksStarted: false,
         checkFailed: false,
         pollExpired: false,
       })
     ).toBe(4);
+  });
+
+  it('records that checks started before the first waiting reason', () => {
+    recordAwsDraftStepHint(queryClient, undefined, 'g1', 0, undefined, true);
+    const started = getAwsDraftStepHint(queryClient, undefined, 'g1');
+    expect(started?.checksStarted).toBe(true);
+    expect(started?.reason).toBeUndefined();
+
+    recordAwsDraftStepHint(queryClient, undefined, 'g1', Date.now(), 'stack_in_progress', true);
+    expect(getAwsDraftStepHint(queryClient, undefined, 'g1')).toMatchObject({
+      checksStarted: true,
+      reason: 'stack_in_progress',
+    });
   });
 
   it('does not seed a replacement draft from the discarded draft result', () => {
@@ -902,6 +1038,7 @@ describe('AWS setup transitions', () => {
         selected: null,
         enrolled: true,
         lastWaitingReason,
+        checksStarted: false,
         checkFailed: false,
         pollExpired: false,
       })

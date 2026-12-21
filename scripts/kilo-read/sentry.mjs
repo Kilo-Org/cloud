@@ -19,7 +19,7 @@ const ACTIONS = {
   },
   issues: {
     path: 'issues/list',
-    flags: ['project', 'query', 'period', 'cursor', 'limit'],
+    flags: ['project', 'query', 'sort', 'period', 'cursor', 'limit'],
     result: 'issues',
     columns: ISSUE_COLUMNS,
   },
@@ -58,6 +58,7 @@ const SENTRY_USAGE = Object.entries(ACTIONS).map(([name, action]) => {
 const SENTRY_OPTIONS = {
   project: { type: 'string' },
   query: { type: 'string' },
+  sort: { type: 'string' },
   period: { type: 'string' },
   cursor: { type: 'string' },
   limit: { type: 'string' },
@@ -83,7 +84,7 @@ function parseSentryArgs(args, defaultOrigin) {
   if (values.json && values.table) {
     throw new Error('--json and --table cannot be used together.');
   }
-  for (const flag of ['project', 'query', 'period', 'cursor', 'limit']) {
+  for (const flag of ['project', 'query', 'sort', 'period', 'cursor', 'limit']) {
     if (values[flag] !== undefined && !action.flags.includes(flag)) {
       throw new Error(`Unknown option for sentry ${input}: --${flag}`);
     }
@@ -98,7 +99,9 @@ function parseSentryArgs(args, defaultOrigin) {
   const params = {};
   if (values.project !== undefined) params.project = values.project;
   if (values.query !== undefined) params.query = values.query;
+  if (values.sort !== undefined) params.sort = values.sort;
   if (values.period !== undefined) params.statsPeriod = values.period;
+
   if (values.cursor !== undefined) params.cursor = values.cursor;
   if (values.limit !== undefined) {
     params.limit = integerOption(values.limit, 'limit', { min: 1, max: 100 });

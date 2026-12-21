@@ -11,6 +11,7 @@ import {
   handleSecretCrudConfirmFinish,
   handleSecretCrudConfirmPage,
   handleSecretCrudConfirmStart,
+  secretCrudChallengeLookup,
 } from '../../src/signin/secret-crud-confirm';
 import type { BrowserSession } from '../../src/signin/store';
 import { randomCredential } from '../../src/token/credentials';
@@ -71,6 +72,30 @@ function session(): BrowserSession {
 }
 
 describe('secret-crud confirmation', () => {
+  it('opts in to the STS challenge context on the broker lookup', async () => {
+    const calls: unknown[] = [];
+    const lookup = secretCrudChallengeLookup(
+      {
+        secretCrudChallenge: async (request, options) => {
+          calls.push([request, options]);
+          return CANONICAL;
+        },
+      },
+      {
+        key: 'synthetic-uts-secret-crud-test-broker-key',
+        caller: 'uts',
+        environment: 'production',
+      }
+    );
+    expect(lookup).toBeDefined();
+    if (!lookup) throw new Error('expected lookup');
+    await expect(lookup({ requestId: REQUEST_ID, nonceHash: 'a'.repeat(64) })).resolves.toEqual(
+      CANONICAL
+    );
+    expect(calls).toEqual([
+      [{ requestId: REQUEST_ID, nonceHash: 'a'.repeat(64) }, { includeContext: true }],
+    ]);
+  });
   it('answers 405 to a POST before any session is read', async () => {
     const { deps, calls } = fakeSignIn({ readSession: async () => session() });
     deps.secretCrudChallenge = async () => CANONICAL;
@@ -122,6 +147,49 @@ describe('secret-crud confirmation', () => {
     expect(html).toContain(
       `id="secret-crud-confirm" data-request-id="${REQUEST_ID}" data-nonce="${NONCE}" hidden`
     );
+  });
+
+  it('renders requester, reason and ticket when STS supplies them, escaped', async () => {
+    const { deps } = fakeSignIn({ readSession: async () => session() });
+    deps.secretCrudChallenge = async () => ({
+      ...CANONICAL,
+      requesterSub: 'oauth/<script>alert(1)</script>',
+      reasonCode: 'incident_remediation',
+      ticketRef: 'KILO-123',
+    });
+    const response = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deps
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain(
+      '<dt>Requester</dt><dd><code>oauth/&lt;script&gt;alert(1)&lt;/script&gt;</code></dd>'
+    );
+    expect(html).toContain('<dt>Reason</dt><dd><code>incident_remediation</code></dd>');
+    expect(html).toContain('<dt>Ticket</dt><dd><code>KILO-123</code></dd>');
+    expect(html).not.toContain('<script>alert(1)</script>');
+  });
+
+  it('renders byte-identical detail rows when STS supplies no requester, reason or ticket', async () => {
+    const { deps } = fakeSignIn({ readSession: async () => session() });
+    deps.secretCrudChallenge = async () => CANONICAL;
+    const response = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deps
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    // The Key row flows straight into the Request row, exactly as before the fields existed.
+    expect(html).toContain(
+      `<dt>Key</dt><dd><code>APP_SECRET</code></dd>\n<dt>Request</dt><dd><code>${REQUEST_ID}</code></dd>`
+    );
+    expect(html).not.toContain('Requester');
+    expect(html).not.toContain('KILO-123');
   });
 
   it('renders the related-origin passkey CSP, data-rp-id, and unavailable notice', async () => {
@@ -261,11 +329,15 @@ describe('secret-crud confirmation', () => {
   it('start binds the confirmation to the canonical action and target', async () => {
     const { deps, calls } = fakeSignIn({
       readSession: async () => session(),
-      createSecretCrudConfirmation: async () => ({ outcome: 'created' }),
-      createChallenge: async () => ({
+      createSecretCrudConfirmation: async () => ({
         outcome: 'created',
-        registration: null,
-        passkeys: [{ credentialId: new Uint8Array([1, 2, 3]), transports: ['internal'] }],
+        passkeys: [
+          {
+            credentialId: new Uint8Array([1, 2, 3]),
+            transports: ['internal'],
+            backupEligible: true,
+          },
+        ],
       }),
     });
     deps.secretCrudChallenge = async () => CANONICAL;
@@ -290,8 +362,99 @@ describe('secret-crud confirmation', () => {
       requestId: REQUEST_ID,
       nonce: NONCE,
       target: '/workloads/web/APP_SECRET',
+      rpId: deps.config.relyingParty.rpId,
     });
+    expect(calls.map(call => call.method)).not.toContain('createChallenge');
   });
+
+  it.each([
+    { rule: false, filter: {} },
+    { rule: true, filter: { deviceBoundOnly: true } },
+  ])(
+    'start asks the store for device-bound passkeys only under the hardware rule ($rule)',
+    async ({ rule, filter }) => {
+      const accountId = `oauth/${crypto.randomUUID()}`;
+      const { deps, calls } = fakeSignIn({
+        readSession: async () => ({ ...session(), accountId }),
+        createSecretCrudConfirmation: async () => ({ outcome: 'hardware_passkey_required' }),
+      });
+      deps.secretCrudChallenge = async () => ({ ...CANONICAL, approverSub: accountId });
+      if (rule) deps.config = { ...deps.config, stepUpRequireHardwarePasskey: true };
+      const response = await handleSecretCrudConfirmStart(
+        new Request(`${ORIGIN}/confirm/secret-crud/start`, {
+          method: 'POST',
+          headers: {
+            Cookie: `__Host-uts_session=${COOKIE}`,
+            Origin: ORIGIN,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ requestId: REQUEST_ID, nonce: NONCE }),
+        }),
+        deps
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'hardware_passkey_required' });
+      expect(calls.map(call => call.method)).not.toContain('createChallenge');
+      expect(calls.find(call => call.method === 'createSecretCrudConfirmation')?.input).toEqual([
+        {
+          sessionTokenHash: expect.any(Uint8Array),
+          action: 'secret_crud_approve',
+          requestId: REQUEST_ID,
+          nonce: NONCE,
+          target: '/workloads/web/APP_SECRET',
+          challengeHash: expect.any(Uint8Array),
+          rpId: deps.config.relyingParty.rpId,
+          ...filter,
+        },
+      ]);
+    }
+  );
+
+  it.each([
+    // Under the rule a synced passkey is refused before its signature is checked.
+    { rule: true, backupEligible: true, error: 'hardware_passkey_required' },
+    // A device-bound passkey, or any passkey with the rule off, reaches the signature check.
+    { rule: true, backupEligible: false, error: 'passkey_refused' },
+    { rule: false, backupEligible: true, error: 'passkey_refused' },
+  ])(
+    'finish under the hardware rule $rule answers $error for backup eligibility $backupEligible',
+    async ({ rule, backupEligible, error }) => {
+      const { deps, calls } = fakeSignIn({
+        readSecretCrudConfirmation: async () => ({
+          outcome: 'ok',
+          confirmation: {
+            id: crypto.randomUUID(),
+            action: 'secret_crud_approve',
+            requestId: REQUEST_ID,
+            nonce: NONCE,
+          },
+        }),
+        readAssertion: async () => ({
+          outcome: 'ok',
+          passkeyId: crypto.randomUUID(),
+          accountId: 'oauth/runtime-user',
+          publicKey: new Uint8Array([1, 2, 3]),
+          signCount: 0n,
+          userHandle: new Uint8Array(32),
+          transports: [],
+          backupEligible,
+        }),
+        recordPasskeyFailure: async () => undefined,
+      });
+      if (rule) deps.config = { ...deps.config, stepUpRequireHardwarePasskey: true };
+      const response = await handleSecretCrudConfirmFinish(finishRequest(), deps);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error });
+      expect(calls.map(call => call.method)).toEqual([
+        'readSecretCrudConfirmation',
+        'readAssertion',
+        'recordPasskeyFailure',
+      ]);
+      expect(calls[2]?.input[3]).toBe(
+        error === 'hardware_passkey_required' ? 'hardware passkey required' : 'assertion invalid'
+      );
+    }
+  );
 
   it('start refuses a session that is not the challenge approver', async () => {
     const { deps, calls } = fakeSignIn({ readSession: async () => session() });

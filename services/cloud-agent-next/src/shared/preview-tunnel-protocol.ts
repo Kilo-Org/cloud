@@ -145,6 +145,120 @@ const headSchema = z
   .object({ status: z.number().int().min(200).max(599), headers: headerListSchema })
   .strict();
 
+const INVALID_PLAIN_JSON = Symbol('preview-tunnel-invalid-plain-json');
+
+function hasCallableToJSON(value: object): boolean {
+  return typeof (value as { toJSON?: unknown }).toJSON === 'function';
+}
+
+function jsonOmits(value: unknown): boolean {
+  return value === undefined || typeof value === 'function' || typeof value === 'symbol';
+}
+
+/** Mirrors the value JSON.stringify would produce, rejecting values outside the plain contract. */
+function toPlainJsonValue(value: unknown, ancestors: Set<object>): unknown {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : INVALID_PLAIN_JSON;
+  if (typeof value !== 'object') return INVALID_PLAIN_JSON;
+  if (ancestors.has(value)) return INVALID_PLAIN_JSON;
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      if (Object.getPrototypeOf(value) !== Array.prototype || hasCallableToJSON(value)) {
+        return INVALID_PLAIN_JSON;
+      }
+      const length = value.length;
+      let changed = false;
+      for (let index = 0; index < length; index += 1) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, index);
+        if (descriptor === undefined || !descriptor.enumerable || !('value' in descriptor)) {
+          return INVALID_PLAIN_JSON;
+        }
+        const element: unknown = descriptor.value;
+        if (jsonOmits(element)) {
+          changed = true;
+          continue;
+        }
+        const normalized = toPlainJsonValue(element, ancestors);
+        if (normalized === INVALID_PLAIN_JSON) return INVALID_PLAIN_JSON;
+        if (!Object.is(normalized, element)) changed = true;
+      }
+      if (!changed) return value;
+      const projected: unknown[] = new Array(length);
+      for (let index = 0; index < length; index += 1) {
+        const element = (value as unknown[])[index];
+        projected[index] = jsonOmits(element) ? null : toPlainJsonValue(element, ancestors);
+      }
+      return projected;
+    }
+
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) return INVALID_PLAIN_JSON;
+    if (hasCallableToJSON(value)) return INVALID_PLAIN_JSON;
+
+    const record = value as Record<string, unknown>;
+    const names = Object.getOwnPropertyNames(record);
+    let changed = false;
+    for (const name of names) {
+      const descriptor = Object.getOwnPropertyDescriptor(record, name);
+      if (descriptor === undefined || !('value' in descriptor)) {
+        return INVALID_PLAIN_JSON;
+      }
+      if (!descriptor.enumerable || jsonOmits(descriptor.value)) {
+        changed = true;
+        continue;
+      }
+      const normalized = toPlainJsonValue(descriptor.value, ancestors);
+      if (normalized === INVALID_PLAIN_JSON) return INVALID_PLAIN_JSON;
+      if (!Object.is(normalized, descriptor.value)) changed = true;
+    }
+    if (!changed) return value;
+    const projected: Record<string, unknown> = {};
+    for (const name of names) {
+      const descriptor = Object.getOwnPropertyDescriptor(record, name);
+      if (descriptor === undefined || !descriptor.enumerable || !('value' in descriptor)) continue;
+      if (jsonOmits(descriptor.value)) continue;
+      defineEnumerable(projected, name, toPlainJsonValue(descriptor.value, ancestors));
+    }
+    return projected;
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
+function defineEnumerable(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function matchesPlainJsonSchema<T>(schema: z.ZodType<T>, value: unknown): value is T {
+  const projected = toPlainJsonValue(value, new Set());
+  if (projected === INVALID_PLAIN_JSON) return false;
+  return schema.safeParse(projected).success;
+}
+
+/**
+ * Validates an open payload against the canonical `openSchema` without an
+ * encode/decode round trip, under the plain-JSON contract of `toPlainJsonValue`.
+ */
+export function isValidPreviewTunnelOpen(value: unknown): value is PreviewTunnelOpen {
+  return matchesPlainJsonSchema(openSchema, value);
+}
+
+/**
+ * Validates a WebSocket open payload against the canonical `wsOpenSchema` without
+ * an encode/decode round trip, under the same plain-JSON contract.
+ */
+export function isValidPreviewTunnelWebSocketOpen(
+  value: unknown
+): value is PreviewTunnelWebSocketOpen {
+  return matchesPlainJsonSchema(wsOpenSchema, value);
+}
+
 export const PREVIEW_TUNNEL_RESET_CODES = [
   'reserved',
   'not_listening',
@@ -218,6 +332,12 @@ function jsonPayload(value: unknown): Uint8Array {
 function boundedBytes(bytes: Uint8Array, max: number): Uint8Array {
   if (bytes.byteLength > max) throw new PreviewTunnelFrameTooLargeError();
   return bytes;
+}
+
+/** Overwrites the stream id in an already encoded frame header. */
+export function setPreviewTunnelFrameStream(frame: Uint8Array, stream: number): void {
+  if (frame.byteLength < HEADER_BYTES) throw new RangeError('Preview tunnel frame is short');
+  new DataView(frame.buffer, frame.byteOffset, HEADER_BYTES).setUint32(1, stream);
 }
 
 /** Encodes one frame; throws `PreviewTunnelFrameTooLargeError` over a bound. */

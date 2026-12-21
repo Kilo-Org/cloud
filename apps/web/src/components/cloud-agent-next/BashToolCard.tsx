@@ -1,4 +1,8 @@
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
+import {
+  CLOUD_AGENT_PATH_ID_PREFIX_PATTERN,
+  CLOUD_AGENT_WORKSPACE_KIND_PATTERN,
+} from '@kilocode/session-ingest-contracts';
 import { Terminal } from 'lucide-react';
 import type { ToolPart } from './types';
 import { ToolCardShell } from './ToolCardShell';
@@ -10,8 +14,14 @@ type BashToolCardProps = {
   toolPart: ToolPart;
 };
 
-const WORKSPACE_PATH_PATTERN =
-  /\/workspace\/(?:app(?![A-Za-z0-9._-])|(?:[^/\s]+\/)?[^/\s]+\/(?:sessions|worktrees)\/(?:ses_|sess_|agent_|workspace_|worktree_)[^/\s]+)/g;
+const WORKSPACE_PATH_PATTERN = new RegExp(
+  String.raw`\/workspace\/(?:app(?![A-Za-z0-9._-])|(?:[^/\s]+\/)?[^/\s]+\/` +
+    CLOUD_AGENT_WORKSPACE_KIND_PATTERN +
+    String.raw`\/` +
+    CLOUD_AGENT_PATH_ID_PREFIX_PATTERN +
+    String.raw`[^/\s]+)`,
+  'g'
+);
 const STREAMING_OUTPUT_WINDOW_CLASS = 'max-h-24';
 
 function getCommandPreview(command: string): string {

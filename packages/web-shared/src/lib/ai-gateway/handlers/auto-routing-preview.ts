@@ -29,10 +29,8 @@ import {
   gatewaySettingsRejection,
   paidUsageRejection,
   resolveGatewayCaller,
-  resolveOrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
-import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
-import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { getOrganizationGatewaySettings } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -46,7 +44,7 @@ import {
   rawClientIp,
 } from '@kilocode/web-shared/lib/bouncer/inference';
 import { signedInBouncerRequest } from '@kilocode/web-shared/lib/bouncer/request';
-import { usageEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
+import { primeBouncerDecide, usageEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
 import { FEATURE_HEADER, validateFeatureHeader } from '@kilocode/web-shared/lib/feature-detection';
 
 const PREVIEW_BODY_BYTES = 64 * 1024;
@@ -162,17 +160,15 @@ async function verdictsForCaller(
   const pairs = await Promise.all(
     modelIds.map(async id => ({ id, target: await resolveOpenRouterModelAlias(id) }))
   );
-  const deniedInScope = organizationId
-    ? new Set(
-        await deniedAutoRoutingModelIdsForMember({
-          userId,
-          organizationId,
-          organizationBot,
-          apiKind: 'chat_completions',
-          modelIds: [...new Set(pairs.flatMap(({ id, target }) => [id, target]))],
-        })
-      )
-    : await getConfiguredUnavailableModelIdSet();
+  const deniedInScope = new Set(
+    await deniedAutoRoutingModelIdsForMember({
+      userId,
+      organizationId: organizationId ?? null,
+      organizationBot,
+      apiKind: 'chat_completions',
+      modelIds: [...new Set(pairs.flatMap(({ id, target }) => [id, target]))],
+    })
+  );
   return new Map(
     pairs.map(({ id, target }) => [
       id,
@@ -211,6 +207,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
     return { kind: 'error', response: previewError(401, 'unauthorized') } as const;
   }
   try {
+    primeBouncerDecide();
     const gatewayBearer = await resolveGatewayBearer(request.headers);
     const ipAddress = rawClientIp(request);
     const floodRejection = await gatewayAccountRateLimitRejection(
@@ -247,21 +244,11 @@ export async function prepareAutoRoutingPreview(request: Request) {
       undefined,
       organizationBot
     );
-    let gatewaySettings;
-    try {
-      gatewaySettings = await resolveOrganizationGatewaySettings({
-        organizationId,
-        plan: account.plan,
-        settings: account.settings,
-      });
-    } catch (error) {
-      if (error instanceof OrganizationFeaturesUnavailableError) {
-        const response = temporarilyUnavailableResponse();
-        response.headers.set('cache-control', 'no-store');
-        return { kind: 'error', response } as const;
-      }
-      throw error;
-    }
+    const gatewaySettings = getOrganizationGatewaySettings({
+      id: organizationId,
+      plan: account.plan,
+      settings: account.settings,
+    });
     // The classifier itself uses Kilo's OpenRouter credential, regardless of the candidate.
     const classifierRefusal = gatewaySettingsRejection(gatewaySettings, {
       provider: { type: 'openrouter', apiUrl: OPENROUTER_SYSTEM_ONE_URL },
@@ -283,19 +270,6 @@ export async function prepareAutoRoutingPreview(request: Request) {
       response.headers.set('cache-control', 'no-store');
       return { kind: 'error', response } as const;
     }
-    const policy = previewPolicy(principalKiloUserId, organizationId, organizationBot);
-    const { deniedModels } = policy;
-    const table = organizationId ? await getCachedRoutingTable(profile) : null;
-    if (organizationId && !table) {
-      return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
-    }
-    const [tableDenied, configuredUnavailable, current] = await Promise.all([
-      deniedModels(candidateModelIdsFromTable(table)),
-      getConfiguredUnavailableModelIdSet(),
-      resolvePreviewCurrentModel(currentModel, policy),
-    ]);
-    const deniedModelIds = new Set([...tableDenied, ...configuredUnavailable]);
-
     const body = { model: `kilo-auto/${profile}`, messages: [{ role: 'user', content: prompt }] };
     const input = normalizeClassifierInput('chat_completions', body);
     if (!input) return { kind: 'error', response: previewError(400, 'invalid_preview') } as const;
@@ -309,10 +283,31 @@ export async function prepareAutoRoutingPreview(request: Request) {
       organizationId,
       feature,
     });
-    const verdict = await bouncer.decide({
-      tier: bouncerDecideTier(organizationId, account.plan, account.balance),
-      payer: account.payer,
-    });
+    const verdict = bouncer
+      .decide({
+        tier: bouncerDecideTier(organizationId, account.plan, account.balance),
+        payer: account.payer,
+      })
+      .then(
+        value => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error })
+      );
+    const policy = previewPolicy(principalKiloUserId, organizationId, organizationBot);
+    const { deniedModels } = policy;
+    const table = await getCachedRoutingTable(profile);
+    if (organizationId && !table) {
+      return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
+    }
+    const [tableDenied, configuredUnavailable, current] = await Promise.all([
+      deniedModels(candidateModelIdsFromTable(table)),
+      getConfiguredUnavailableModelIdSet(),
+      resolvePreviewCurrentModel(currentModel, policy),
+    ]);
+    const deniedModelIds = new Set([...tableDenied, ...configuredUnavailable]);
+
+    const settledVerdict = await verdict;
+    if (!settledVerdict.ok) throw settledVerdict.error;
+    const appliedVerdict = settledVerdict.value;
     const usage = await bouncer.usage(
       {
         occurredAt: new Date(),
@@ -323,7 +318,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
       },
       account.payer
     );
-    const bouncerRefusal = bouncer.apply(verdict, usage);
+    const bouncerRefusal = bouncer.apply(appliedVerdict, usage);
     if (bouncerRefusal) {
       bouncerRefusal.headers.set('cache-control', 'no-store');
       return { kind: 'error', response: bouncerRefusal } as const;

@@ -10,6 +10,7 @@ import {
   getApiRequestLogBlob,
 } from '@kilocode/web-shared/lib/r2/api-request-log';
 import { canCurrentUserExportApiRequestLogs } from '@/lib/admin/admin-permissions';
+import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
 import {
   adminActionContextFromHeaders,
   auditedAdminRoute,
@@ -17,14 +18,13 @@ import {
   setAdminAuditActor,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
+  formatExportPayload,
   formatTimestamp,
-  isJson,
   jsonError,
   logExportAuditDetails,
   logExportFilename,
   parseLogExportFilters,
   streamBatchedZipExport,
-  tryFormatJson,
   zipDownloadResponse,
   type LogExportFilters,
 } from '@/lib/admin/log-export';
@@ -119,6 +119,9 @@ function after(row: Row) {
 export const GET = auditedAdminRoute(
   { kind: 'handler', actions: ['api_request_log.download'] },
   async (request: NextRequest) => {
+    if (!isAppOriginRequest(request.headers)) {
+      return jsonError('Cross-origin request refused', 403);
+    }
     const startedAt = Date.now();
     await connection();
 
@@ -204,9 +207,9 @@ export const GET = auditedAdminRoute(
             continue;
           }
           for (const { kind, value } of blob.files) {
-            const content = tryFormatJson(value);
+            const { content, isJson } = formatExportPayload(value);
             if (content) {
-              append(content, `${prefix}_${kind}.${isJson(value) ? 'json' : 'txt'}`);
+              append(content, `${prefix}_${kind}.${isJson ? 'json' : 'txt'}`);
             }
           }
         }

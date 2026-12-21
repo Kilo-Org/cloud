@@ -1,4 +1,5 @@
 import { containedKiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import { EXA_ALLOWED_PATHS, type ExaAllowedPath } from '@kilocode/usage-contracts';
 import type { RuntimeProxyAttestationAudience } from '@kilocode/worker-utils/runtime-proxy-attestation';
 
 export type RuntimeCredentialProxyTargets = {
@@ -91,7 +92,10 @@ function isAllowedBackendRoute(
     ) {
       return true;
     }
-    const match = /^\/api\/organizations\/([A-Za-z0-9._-]+)\/(models|defaults|modes)$/.exec(path);
+    const match =
+      /^\/api\/organizations\/([A-Za-z0-9._-]+)\/(models|defaults|modes|browser-policy)$/.exec(
+        path
+      );
     return match !== null && match[1] === organizationId;
   }
   return (
@@ -193,13 +197,9 @@ function logicalProviderPath(pathname: string, organizationId: string | undefine
     : null;
 }
 
-export const EXA_PROXY_PATHS = [
-  '/api/exa/search',
-  '/api/exa/contents',
-  '/api/exa/findSimilar',
-  '/api/exa/answer',
-  '/api/exa/context',
-] as const;
+export const EXA_PROXY_PATHS: readonly `/api/exa${ExaAllowedPath}`[] = EXA_ALLOWED_PATHS.map(
+  path => `/api/exa${path}` as const
+);
 
 const exaProxyPathSet: ReadonlySet<string> = new Set(EXA_PROXY_PATHS);
 

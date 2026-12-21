@@ -7,7 +7,7 @@ import { checkPlatformAccess } from './platform-access';
  * Deploy-time check of roles outside the UTS role matrix (README, "Platform roles"). Prints the
  * members of the predefined data roles, every privilege a Supabase API role holds on the identity
  * store and every grant an audit partition holds beyond its owner, and exits with status 1 when
- * there is any such privilege or grant.
+ * there is any such privilege or grant, or when an audit partition is owned by another role.
  * `UTS_MIGRATION_DATABASE_URL` is the same admin connection the migrator uses.
  */
 

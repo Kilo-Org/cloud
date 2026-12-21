@@ -16,6 +16,15 @@ import {
  */
 export type ScopeRegistry = (scope: string) => UtsScopeEntry | null;
 
+export function roleAllowsScope(entry: UtsScopeEntry, role: UtsOrgRole | null): boolean {
+  const { subjects } = entry;
+  return (
+    subjects.kind !== 'org_member' ||
+    subjects.roles === 'any' ||
+    (role !== null && subjects.roles.includes(role))
+  );
+}
+
 /** The client of an OAuth request, as the registry's `allowedClients` names it. */
 export type MintClient = {
   kind: 'first_party' | 'confidential_web' | 'third_party';
@@ -109,10 +118,10 @@ export function credentialScopeCheck(
  * The first of `scopes` that cannot be minted for the bound organization, or null when every scope
  * can: a scope whose registry entry needs the `org` claim (`requiresOrgClaim`) when no organization
  * is bound (`orgId` null), or a scope limited to listed membership roles (`subjects.roles`) when
- * the subject's role in that organization (`orgRole`, read by the mint statement) is not one of
- * them. The statements of migration 0005 refuse a role outside the list themselves, before they
- * write anything (`uts.scope_org_roles` mirrors the registry); the authorization endpoint checks
- * the organization before it stores a code, and the token endpoint checks both again before it
+ * the subject's role in that organization (`orgRole`) is not one of them. The TypeScript checks
+ * refuse a role outside the list before they write anything (`roleAllowsScopes` in
+ * `src/grants/refresh-queries.ts` mirrors the registry); the authorization endpoint checks the
+ * organization before it stores a code, and the token endpoint checks both again before it
  * signs, so a token for an organization scope always names an organization in which its subject
  * holds an allowed role.
  */
@@ -126,15 +135,7 @@ export function orgScopeRefusal(
     const entry = registry(scope);
     if (entry === null) return scope;
     if (orgId === null ? entry.requiresOrgClaim : entry.forbidsOrgClaim === true) return scope;
-    const { subjects } = entry;
-    if (
-      orgRole !== undefined &&
-      subjects.kind === 'org_member' &&
-      subjects.roles !== 'any' &&
-      (orgRole === null || !subjects.roles.includes(orgRole))
-    ) {
-      return scope;
-    }
+    if (orgRole !== undefined && !roleAllowsScope(entry, orgRole)) return scope;
   }
   return null;
 }

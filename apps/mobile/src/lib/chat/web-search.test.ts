@@ -197,6 +197,41 @@ describe('a web search', () => {
     expect(body.results.every(result => result.text.length === 1200)).toBe(true);
   });
 
+  it('accepts nullable result fields and omits them from the result body', async () => {
+    world.response = {
+      status: 200,
+      body: JSON.stringify({
+        results: [
+          {
+            url: 'https://news.example/nullable',
+            title: null,
+            publishedDate: null,
+            text: null,
+          },
+          {
+            url: 'https://news.example/empty-title',
+            title: '',
+            publishedDate: '2024-01-01',
+            text: 'short',
+          },
+        ],
+      }),
+    };
+
+    const answer = await searched();
+
+    expect(JSON.parse(Result.getOrThrow(answer))).toStrictEqual({
+      results: [
+        { url: 'https://news.example/nullable' },
+        {
+          url: 'https://news.example/empty-title',
+          publishedDate: '2024-01-01',
+          text: 'short',
+        },
+      ],
+    });
+  });
+
   it('fails at once with no request while the device is offline', async () => {
     onlineManager.setOnline(false);
 

@@ -58,7 +58,7 @@ vi.mock('../services/session-creation-fence', () => ({
 import { getWorkerDb } from '@kilocode/db/client';
 import { recordWorkspaceCheckout } from '../services/workspace-checkout';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
-import { notifyUserSessionEvent } from '../session-events';
+import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
 import {
   applyMetadataChanges,
   CLI_DISCONNECT_ATTENTION_RESET_STATUS,
@@ -168,6 +168,8 @@ type ApplyMetadataDbOptions = {
   parentSessionId?: string | null;
   createsCycle?: boolean;
   scopeRootMissing?: boolean;
+  /** Simulates a parent conditional UPDATE whose WHERE clause matched no row. */
+  parentUpdateMissed?: boolean;
   /** Title stored on the row before applyMetadataChanges runs. Defaults to the creation placeholder (NULL). */
   initialTitle?: string | null;
   /** git_url stored on the row before applyMetadataChanges runs. Defaults to NULL. */
@@ -182,20 +184,33 @@ type ApplyMetadataDbOptions = {
  * Distinguishes query kinds by chain shape:
  * - membership (hasOrganizationAccess): select → from → innerJoin → where → limit
  * - status lock: select → from → where → limit → for('update')
- * - parent / read-back: select → from → where → limit (awaited without for)
+ * - parent: select → from → where → limit (awaited without for)
  */
 function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
   const updateSets: unknown[] = [];
-  const updateWhere = vi.fn(async () => undefined);
+  let latestUpdateValues: Record<string, unknown> | null = null;
+  const updateWhere = vi.fn(() => ({
+    returning: vi.fn(async () => {
+      queryLog.push('update');
+      if (
+        latestUpdateValues &&
+        (isNoopParentUpdate(latestUpdateValues) ||
+          (options.parentUpdateMissed && isParentOnlyUpdate(latestUpdateValues)))
+      )
+        return [];
+      return [persistedSessionRow()];
+    }),
+  }));
   const updateSet = vi.fn((values: unknown) => {
     updateSets.push(values);
+    latestUpdateValues = values as Record<string, unknown>;
     return { where: updateWhere };
   });
   // Named without the substring "update" so oxlint drizzle rules do not flag test spies.
   const applyUpdate = vi.fn(() => ({ set: updateSet }));
 
   const queryLog: Array<
-    'session-initial' | 'session-lock' | 'membership' | 'parent' | 'read-back'
+    'session-initial' | 'session-lock' | 'membership' | 'parent' | 'update' | 'read-back'
   > = [];
   let initialReadDone = false;
   let parentLookupDone = false;
@@ -215,6 +230,18 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
       organizationId: options.initialOrganizationId ?? null,
       worktreeId: options.cloudAgentWorktreeId ?? null,
     };
+  }
+
+  function isParentOnlyUpdate(values: Record<string, unknown>): boolean {
+    const keys = Object.keys(values);
+    return keys.length === 1 && keys[0] === 'parent_session_id';
+  }
+
+  function isNoopParentUpdate(values: Record<string, unknown>): boolean {
+    return (
+      isParentOnlyUpdate(values) &&
+      (values.parent_session_id ?? null) === (options.parentSessionId ?? null)
+    );
   }
 
   function persistedSessionRow(): SessionEventDbRow {
@@ -623,6 +650,7 @@ describe('applyMetadataChanges', () => {
 
   beforeEach(() => {
     vi.mocked(recordWorkspaceCheckout).mockClear();
+    vi.mocked(mapSessionEventRow).mockClear();
     vi.mocked(getWorkerDb).mockReset();
     vi.mocked(notifyUserSessionEvent).mockReset();
     vi.mocked(getSessionAccessCacheDO).mockReset();
@@ -701,6 +729,14 @@ describe('applyMetadataChanges', () => {
       gitUrl: 'https://github.com/acme/widgets',
       gitBranch: 'kilo/feature',
     });
+    // The branch alone is a non-status change, so the open UI is notified even
+    // when the completion already published the same idle status.
+    expect(notifyUserSessionEvent).toHaveBeenCalledWith(
+      env,
+      'usr_1',
+      expect.objectContaining({ type: 'session.updated' }),
+      undefined
+    );
   });
 
   it('does not record a branch for a session outside a workspace or a cleared branch', async () => {
@@ -1041,6 +1077,113 @@ describe('applyMetadataChanges', () => {
     }
   );
 
+  it('returns the persisted row from the main metadata UPDATE without a read-back SELECT', async () => {
+    const db = createApplyMetadataDb({ initialTitle: null });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['title', 'Agent title']]));
+
+    expect(db.queryLog).not.toContain('read-back');
+    expect(db.updateSets).toEqual([{ title: 'Agent title' }]);
+    expect(vi.mocked(mapSessionEventRow)).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: 'Agent title' })
+    );
+    expect(notifyUserSessionEvent).toHaveBeenCalledWith(
+      env,
+      'usr_1',
+      expect.objectContaining({ type: 'session.updated' }),
+      undefined
+    );
+  });
+
+  it('returns the persisted row from a parent UPDATE without a read-back SELECT', async () => {
+    const db = createApplyMetadataDb({ parentExists: true });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['parentId', 'ses_parent']]));
+
+    expect(db.queryLog).not.toContain('read-back');
+    expect(db.updateSets).toEqual([{ parent_session_id: 'ses_parent' }]);
+    expect(vi.mocked(mapSessionEventRow)).toHaveBeenLastCalledWith(
+      expect.objectContaining({ parent_session_id: 'ses_parent' })
+    );
+  });
+
+  it('returns the persisted row from combined main and parent UPDATEs without a read-back SELECT', async () => {
+    const db = createApplyMetadataDb({ initialTitle: null, parentExists: true });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['title', 'Combined'],
+        ['parentId', 'ses_parent'],
+      ])
+    );
+
+    expect(db.queryLog).not.toContain('read-back');
+    expect(db.updateSets).toEqual([{ title: 'Combined' }, { parent_session_id: 'ses_parent' }]);
+    expect(vi.mocked(mapSessionEventRow)).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: 'Combined', parent_session_id: 'ses_parent' })
+    );
+  });
+
+  it('preserves the main UPDATE row when a parent UPDATE is an IS DISTINCT FROM no-op', async () => {
+    const db = createApplyMetadataDb({
+      initialTitle: null,
+      parentSessionId: 'ses_parent',
+      parentExists: true,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['title', 'Updated title'],
+        ['parentId', 'ses_parent'],
+      ])
+    );
+
+    expect(db.queryLog).not.toContain('read-back');
+    expect(db.updateSets).toEqual([
+      { title: 'Updated title' },
+      { parent_session_id: 'ses_parent' },
+    ]);
+    expect(vi.mocked(mapSessionEventRow)).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: 'Updated title', parent_session_id: 'ses_parent' })
+    );
+  });
+
+  it('does not emit a notification when the parent conditional UPDATE matches no row', async () => {
+    const db = createApplyMetadataDb({
+      initialStatus: 'busy',
+      parentExists: true,
+      parentUpdateMissed: true,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['status', 'busy'],
+        ['parentId', 'ses_parent'],
+      ])
+    );
+
+    expect(db.queryLog).not.toContain('read-back');
+    expect(db.updateSets).toEqual([
+      expect.objectContaining({ status: 'busy' }),
+      { parent_session_id: 'ses_parent' },
+    ]);
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
   it('refuses parent lineage when the authenticated user does not own the parent', async () => {
     const db = createApplyMetadataDb({ parentExists: false });
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
@@ -1096,7 +1239,7 @@ describe('applyMetadataChanges', () => {
         new Map([['status', 'busy']]),
         delivery.ctx
       );
-      await vi.waitFor(() => expect(db.queryLog).toContain('read-back'));
+      await vi.waitFor(() => expect(db.queryLog).toContain('update'));
       expect(db.readCommittedSession().status).toBe('idle');
       expect(delivery.messages).toEqual([]);
       commit.resolve();

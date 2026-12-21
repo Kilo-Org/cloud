@@ -7,7 +7,7 @@ import {
 import { z } from 'zod';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 
-// Use z.string() for session IDs (not the strict sessionIdSchema from ws-protocol)
+// Use z.string() for session IDs (not the strict sessionIdSchema used by RPC contracts)
 // because the CLI's remote-protocol.ts uses z.string() — the strict ses_ format
 // is enforced by the per-session SessionIngestDO path, not the UserConnectionDO path.
 

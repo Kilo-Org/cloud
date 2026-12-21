@@ -40,8 +40,8 @@ sts_url=${INPUT_STS_URL-}
 # The one STS deployment (services/sts/wrangler.jsonc in this repository): another origin
 # would receive the job's OIDC token.
 case $sts_url in
-  https://sts.kiloapps.io) ;;
-  *) fail "input sts-url must be https://sts.kiloapps.io" ;;
+  https://sts.kilo-sts.dev) ;;
+  *) fail "input sts-url must be https://sts.kilo-sts.dev" ;;
 esac
 [[ -n ${GITHUB_OUTPUT-} && -f $GITHUB_OUTPUT ]] || fail "GITHUB_OUTPUT is not set; run this action in a GitHub Actions job"
 [[ -n ${GITHUB_ACTION_PATH-} && -f $GITHUB_ACTION_PATH/action.yml ]] || fail "GITHUB_ACTION_PATH does not hold action.yml"

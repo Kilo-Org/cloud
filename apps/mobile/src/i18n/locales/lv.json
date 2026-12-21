@@ -227,8 +227,8 @@
   },
   "login": {
     "welcome": "Laipni lūdzam",
+    "subtitle": "Pieteikties, lai turpinātu Kilo.",
     "logo": "Kilo logotips",
-    "openSignInPageInBrowser": "Atvērt pierakstīšanās lapu pārlūkā",
     "organizationUsesSso": "Tava organizācija izmanto vienoto pierakstīšanos.",
     "continueWithSso": "Turpināt ar SSO",
     "useDifferentEmail": "Izmantot citu e-pasta adresi",
@@ -242,11 +242,6 @@
     "codeArrivalHint": "Ja šī adrese atbilst nosacījumiem, kodu saņemsi minūtes laikā.",
     "verifyCode": "Pārbaudīt kodu",
     "resendCode": "Nosūtīt kodu vēlreiz",
-    "termsPrefix": "Turpinot, tu piekrīti mūsu ",
-    "termsInSentence": "Pakalpojuma noteikumiem",
-    "terms": "Noteikumiem",
-    "termsConnector": " un ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Citas pierakstīšanās iespējas",
     "passkeyCancelled": "Pierakstīšanās ar piekļuves atslēgu tika atcelta. Mēģiniet vēlreiz.",
     "passkeyNotFound": "Šai ierīcei nav saglabāta neviena piekļuves atslēga. Tā vietā pierakstieties ar Apple, Google vai savu e-pastu.",
@@ -259,7 +254,8 @@
     "codeSent": "Kods nosūtīts",
     "pleaseEnterEmail": "Lūdzu, ievadi savu e-pasta adresi.",
     "signInCodeField": "Pierakstīšanās kods",
-    "or": "vai"
+    "or": "vai",
+    "termsLeadIn": "Turpinot, tu piekrīti:"
   },
   "pendingLink": {
     "description": "Konts ar {{email}} jau pastāv. Pieraksties ar kādu no tā metodēm, lai pievienotu {{provider}}.",
@@ -378,13 +374,6 @@
     },
     "signInMethods": {
       "title": "Pierakstīšanās metodes",
-      "unlink": "Atsaistīt",
-      "unlinkProvider": "Atsaistīt {{provider}}",
-      "unlinkTitle": "Atsaistīt {{provider}}?",
-      "unlinkMessage": "Tu vairs nevarēsi pierakstīties ar {{provider}}. Pārējās metodes paliks nemainīgas.",
-      "unlinked": "{{provider}} atsaistīts",
-      "lastMethod": "Tu nevari atsaistīt savu vienīgo pierakstīšanās metodi. Vispirms saisti citu metodi.",
-      "notLinked": "{{provider}} vairs nav saistīts ar tavu kontu.",
       "linkAnother": "Saistīt citu nodrošinātāju",
       "linkAnotherSubtitle": "Atver saistīto kontu lapu vietnē kilo.ai",
       "emptyTitle": "Nav pierakstīšanās metožu",
@@ -432,7 +421,6 @@
       "testIncomplete": "Nodrošinātājs pārtrauca pārbaudi, pirms tā tika pabeigta. Mēģini vēlreiz.",
       "testUnsupportedProvider": "Šis nodrošinātājs vairs netiek atbalstīts. Noņem atslēgu.",
       "testUnreadableKey": "Saglabāto atslēgu neizdevās nolasīt. Mēģini vēlreiz vēlāk.",
-      "testDeprecatedProvider": "Šis nodrošinātājs ir novecojis, tāpēc tā atslēgu nevar pārbaudīt.",
       "keyManagedByCodingPlan": "Kodēšanas plāns pārvalda šī nodrošinātāja atslēgu, un atslēga ir tikai lasāma. Atcel kodēšanas plānu, lai pievienotu savu atslēgu.",
       "providerUnavailable": "Šis nodrošinātājs vēl nav pieejams, tāpēc tam vēl nevar pievienot atslēgu.",
       "testFailed": "Atslēgas pārbaude neizdevās. Mēģini vēlreiz.",
@@ -449,7 +437,6 @@
       "privateKeyBlockRequired": "Ielīmē visu atslēgas bloku, no BEGIN rindas līdz END rindai.",
       "privateKeyEncrypted": "Šis atslēgas bloks ir aizsargāts ar atslēgfrāzi. Ielīmē pakalpojuma konta atslēgu, kurai nav atslēgfrāzes.",
       "names": {
-        "codestral": "Mantotais tikai Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Pierakstīties ar ChatGPT)",
         "xiaomi": "Xiaomi (maksa pēc patēriņa)",
@@ -3400,11 +3387,9 @@
     "aiProvidersTitle": "AI modeļu pakalpojumu sniedzēji",
     "gatewayTitle": "Kilo Gateway (mūsu servera daļa)",
     "crashReportingTitle": "Ziņošana par avārijām",
-    "crashReportingNote": "Avāriju ziņojumos nav ekrānuzņēmumu, ja vien nav ieslēgta papildu kopīgošana (skat. tālāk). Mēs nekad nefiksējam tava ekrāna skatu hierarhiju.",
+    "crashReportingNote": "Avāriju ziņojumos nekad nav ekrānuzņēmumu vai tava ekrāna skatu hierarhijas.",
     "productAnalyticsTitle": "Lietotnes lietošanas analīze",
     "productAnalyticsNote": "Lietotnes lietošanas analīzei netiek nosūtīts uzvedņu vai sarunu saturs.",
-    "errorScreenshotsTitle": "Kļūdu ekrānuzņēmumi un sesiju ieraksti",
-    "errorScreenshotsNote": "Teksts un attēli tiek aizsegti tavā ierīcē, pirms kaut kas tiek nosūtīts.",
     "installAttributionTitle": "Instalēšanas avota noteikšana",
     "voiceTranscriptionTitle": "Balss transkripcija",
     "retentionPrefix": "Informāciju par visiem datu glabāšanas termiņiem, tavām tiesībām un saziņas iespējām atradīsi, atverot",
@@ -3442,12 +3427,6 @@
     "productAnalyticsWhat": "Lietotnes notikumi (atvēršanas reizes, skatītie ekrāni, funkciju lietošana), ierīces veids un lietotnes versija.",
     "productAnalyticsWhy": "Mērīt lietotnes veiktspēju un saprast, kā tiek izmantotas funkcijas.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Kļūdu ekrānuzņēmumi un nelielas sesiju izlases ieraksti ar aizsegtu saturu.",
-    "errorScreenshotsWhy": "Redzēt, ko lietotne rādīja kļūmes brīdī.",
-    "performanceProfilingTitle": "Veiktspējas profilēšana",
-    "performanceProfilingWhat": "CPU profili no nelielas sesiju izlases, tostarp funkciju nosaukumus un izsaukumu stekus.",
-    "performanceProfilingWhy": "Atrast un novērst kodu, kas palēnina lietotni.",
-    "performanceProfilingNote": "Profili iegūst funkciju nosaukumus un izsaukumu stekus, nekad ne uzvednes ne sarunu saturu.",
     "installAttributionWhat": "Instalēšanas avots un kampaņu identifikatori.",
     "installAttributionWhy": "Saprast, kuri kanāli piesaista jaunus lietotājus.",
     "installAttributionWho": "AppsFlyer.",
@@ -3967,7 +3946,8 @@
     "signInTimedOut": "Pierakstīšanās laiks ir beidzies. Mēģini vēlreiz.",
     "tooManySignInAttempts": "Pārāk daudz pierakstīšanās mēģinājumu. Uzgaidi un mēģini vēlreiz.",
     "emailLinkSent": "Mēs nosūtījām pierakstīšanās saiti uz tavu e-pastu. Atver to, lai pierakstītos, vai izmanto “$t(login.moreSignInOptions)”.",
-    "emailCodesStopped": "Pierakstīšanās kodi šim e-pastam īslaicīgi nav pieejami. Izmanto pierakstīšanās saiti savā iesūtnē vai “$t(login.moreSignInOptions)”."
+    "emailCodesStopped": "Pierakstīšanās kodi šim e-pastam īslaicīgi nav pieejami. Izmanto pierakstīšanās saiti savā iesūtnē vai “$t(login.moreSignInOptions)”.",
+    "grantLimit": "Pārāk daudz aktīvu pierakstīšanos. Izraksties no kādas ierīces vietnē app.kilo.ai/account/sessions un mēģini vēlreiz pēc aptuveni 20 minūtēm."
   },
   "models": {
     "auto": {
@@ -5072,7 +5052,23 @@
     "historyPartialNotice": "Lietojums pirms {{date}} vēl nav pieejams, tāpēc šīs kopsummas var būt nepilnīgas.",
     "historyNotBuiltNotice": "Lietojuma vēsture vēl nav pieejama.",
     "viewDetails": "Skatīt lietojuma informāciju",
-    "orgSelfEntryTitle": "Jūsu lietojums"
+    "orgSelfEntryTitle": "Jūsu lietojums",
+    "viewPicker": "Lietojuma skats",
+    "compute": {
+      "title": "Skaitļošanas izmaksas",
+      "groupPicker": "Grupēt skaitļošanas izmaksas",
+      "byDay": "Pēc dienas",
+      "bySession": "Pēc sesijas",
+      "payerPersonal": "Personīgais konts",
+      "payerNotice": "Apmaksā: {{payer}}. Modeļa izmaksas ir norādītas atsevišķi. Datumi ir UTC.",
+      "emptyTitle": "Šajā periodā nav skaitļošanas izmaksu.",
+      "truncated": "Ir pieejamas vairāk izmaksu. Izvēlieties īsāku laika periodu, lai tās skatītu.",
+      "sharedSession": "Kopīga vai nepiešķirta skaitļošana",
+      "unassignedMember": "Nepiešķirts",
+      "page": "Lapa {{page}} · Līdz 100 rindām",
+      "previous": "Iepriekšējā",
+      "next": "Nākamā"
+    }
   },
   "integrations": {
     "title": "Integrācijas",
@@ -5272,17 +5268,20 @@
         "description": "Atklāj mēģinājumus ignorēt norādījumus vai apiet modeļa drošības ierobežojumus."
       },
       "pii": {
-        "label": "PII un noslēpumi"
+        "label": "PII un noslēpumi",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API atslēgas",
+      "contactInformation": "Kontaktinformācija",
       "personalData": {
         "label": "Personas dati",
         "description": "Vārdi, e-pasta adreses, tālruņu numuri."
       },
       "secrets": {
         "label": "Noslēpumi",
-        "description": "API atslēgas, marķieri, paroles."
+        "description": "API atslēgas, marķieri."
       }
     }
   },
@@ -5337,5 +5336,24 @@
       "notifications": "brīdinājumi|paziņojumi",
       "privacy": "analītika|izsekošana"
     }
+  },
+  "codingPlans": {
+    "title": "Kodēšanas plāni",
+    "profileSubtitle": "Skatīt savus kodēšanas plānu abonementus",
+    "intro": "Pakalpojumu sniedzēju plāni, kas apmaksāti ar Kilo kredītiem.",
+    "emptyTitle": "Nav kodēšanas plānu",
+    "emptyDescription": "Kodēšanas plāni, kuriem abonējat, parādīsies šeit.",
+    "sectionLive": "Aktīvie plāni",
+    "sectionEnded": "Beigušies plāni",
+    "statusCanceled": "Atcelts",
+    "priceMonthly": "{{amount}} mēnesī",
+    "priceForDays": "{{amount}} ik pēc {{days}} dienām",
+    "billingDateEndedAt": "Beidzās",
+    "billingDateGraceExpires": "Žēlastības periods beidzas",
+    "billingDateAccessEnds": "Piekļuve beidzas",
+    "billingDateRenewsAt": "Atjaunojas",
+    "attentionPastDue": "Maksājums jāatjauno pirms {{date}}.",
+    "attentionPendingCancellation": "Piekļuve paliek aktīva līdz {{date}}.",
+    "staleRefresh": "Nevarēja atjaunināt jūsu kodēšanas plānus."
   }
 }

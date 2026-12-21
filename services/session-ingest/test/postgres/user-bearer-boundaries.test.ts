@@ -20,6 +20,7 @@ import {
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { SESSION_INGEST_USER_DELETION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import { base64url, decodeJwt } from 'jose';
 
 import {
@@ -310,6 +311,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 function makeEnv(overrides: Partial<Env> = {}): Env {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: { connectionString },
     STS: testSts({
       NEXTAUTH_SECRET: legacySecret,
@@ -317,7 +319,6 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
       SESSION_SHARE_JWT_SECRET: shareSecret,
     }),
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
-    DIRECT_INGEST_PERCENT: '100',
     DIRECT_INGEST_MAX_BYTES: '4194304',
     WORKER_ENV: 'development',
     UTS_FEED: fixture.feed,
@@ -416,7 +417,6 @@ const rename = (title: string, organizationId: string | null = null) => ({
 });
 const renameEnv = () =>
   makeEnv({
-    SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
     STS_ENVIRONMENT: 'production',
   });
 
@@ -517,7 +517,6 @@ describe('Session Ingest personal rename relay', () => {
       null,
       {},
       makeEnv({
-        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
         // Development with a non-local issuer: production pins every selector but `disabled` to
         // STS, so only this deployment can exercise a mixed receiver whose STS cannot be verified.
         STS_ENVIRONMENT: 'development',
@@ -532,7 +531,6 @@ describe('Session Ingest personal rename relay', () => {
       null,
       {},
       makeEnv({
-        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
         STS_ENVIRONMENT: 'production',
       })
     );
@@ -546,9 +544,7 @@ describe('Session Ingest personal rename relay', () => {
       '/.well-known/oauth-protected-resource',
       null,
       {},
-      makeEnv({
-        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      })
+      makeEnv({})
     );
     expect(scopesSupported.parse(await missingEnvironment.json()).scopes_supported).not.toContain(
       'session-ingest:sessions.rename-notify'
@@ -566,7 +562,6 @@ describe('Session Ingest personal rename relay', () => {
           renameBearer,
           { ...rename('T'), service },
           makeEnv({
-            SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
             STS_ENVIRONMENT: 'production',
           })
         )
@@ -636,6 +631,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: { put, kv: { get: () => undefined } },
       } as never,
       env
@@ -696,6 +692,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
+        setWebSocketAutoResponse: () => undefined,
         storage: { put, kv: { get: () => undefined } },
       } as never,
       env
@@ -772,6 +769,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -813,6 +811,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -842,6 +841,7 @@ describe('Session Ingest personal rename relay', () => {
     const replay = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -888,6 +888,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -916,6 +917,7 @@ describe('Session Ingest personal rename relay', () => {
     const replay = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -958,6 +960,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -1002,6 +1005,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -1048,6 +1052,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -1096,6 +1101,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: { put: async () => undefined, get, delete: remove, kv: { get: () => undefined } },
       } as never,
       env
@@ -1155,7 +1161,11 @@ describe('Session Ingest personal rename relay', () => {
       expect(updateSettled).toBe(false);
     });
     const connection = new UserConnection(
-      { getWebSockets: () => [socket], storage: { put, kv: { get: () => undefined } } } as never,
+      {
+        getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
+        storage: { put, kv: { get: () => undefined } },
+      } as never,
       env
     );
     notifyPersonalSessionRenamed.mockImplementation(
@@ -2624,7 +2634,7 @@ describe('Session Ingest user bearer boundaries', () => {
 
   it('keeps the legacy oversized bearer refusal when scoped uploads are enabled', async () => {
     const id = await seedSession();
-    const oversizedLegacyBearer = `not-a-jwt.${'a'.repeat(9000)}.invalid`;
+    const oversizedLegacyBearer = `not-a-jwt.${'a'.repeat(MAX_AUTHORIZATION_LENGTH)}.invalid`;
     const legacy = await upload(id, oversizedLegacyBearer);
     const optedIn = await upload(id, oversizedLegacyBearer);
 
@@ -2659,8 +2669,8 @@ describe('Session Ingest user bearer boundaries', () => {
     const id = await seedSession();
     const internalRead = vi.fn(async () => internalSecret);
     const env = makeEnv({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: testSts({ INTERNAL_API_SECRET: internalRead }),
-      SESSION_INGEST_CALLER_ACCEPT: 'legacy-and-binding',
     });
     const calls = { ...fixture.calls };
     const webUpgrade = { headers: { Upgrade: 'websocket' } };

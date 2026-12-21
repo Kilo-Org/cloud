@@ -14,7 +14,16 @@ import {
   fetchCatalogCall,
   MAX_RESULT_BYTES,
 } from './call';
-import { JsonRpcFailure, type Catalog, type ForwardedAuth } from './types';
+import {
+  JsonRpcFailure,
+  ProtocolAuthorityFailure,
+  UnknownToolFailure,
+  type Catalog,
+  type ForwardedAuth,
+} from './types';
+import type { TraceContext } from './trace';
+import { isCloudAgentAuthorityBound } from './auth';
+import { createToolSchemaCache } from './tool-schema-cache';
 
 const childOperations = [
   {
@@ -199,9 +208,93 @@ const fieldDescriptions: Record<string, string> = {
   attachmentId: 'Use a different UUID for each file.',
 };
 
-export function childSessionTools(authority: CloudAgentAuthority) {
+type ChildOperation = (typeof childOperations)[number];
+
+const childOperationByName: ReadonlyMap<string, ChildOperation> = new Map(
+  childOperations.map(operation => [operation.name, operation])
+);
+
+const childSessionToolSchemaCache = createToolSchemaCache({
+  maxEntries: 128,
+  ttlMs: 5 * 60 * 1000,
+});
+
+export function clearChildSessionToolSchemaCache(): void {
+  childSessionToolSchemaCache.clear();
+}
+
+function childOperationPath(authority: CloudAgentAuthority, operation: ChildOperation): string {
   const prefix =
     authority.organizationId === null ? 'cloudAgentNext' : 'organizations.cloudAgentNext';
+  return operation.procedure === 'cloudEnvironments.list' ||
+    operation.procedure.startsWith('workspaceFolders.')
+    ? operation.procedure
+    : `${prefix}.${operation.procedure}`;
+}
+
+function buildChildOperationInputSchema(
+  authority: CloudAgentAuthority,
+  operation: ChildOperation
+): Record<string, unknown> {
+  const path = childOperationPath(authority, operation);
+  const schema = cloudAgentAuthorityInputSchema(authority, path);
+  const properties = { ...(schema.properties as Record<string, Record<string, unknown>>) };
+  delete properties.organizationId;
+  delete properties.autoInitiate;
+  delete properties.baseBranch;
+  delete properties.upstreamSha;
+  if (operation.procedure !== 'prepareSession') delete properties.stackOnWorktreeId;
+  if (authority.organizationId === null) delete properties.bitbucketRepo;
+  delete properties.verificationOf;
+  for (const [key, property] of Object.entries(properties)) {
+    properties[key] = {
+      ...property,
+      description: fieldDescriptions[key] ?? property.description,
+    };
+  }
+  const required = Array.isArray(schema.required)
+    ? schema.required.filter(
+        key => key !== 'organizationId' && key !== 'autoInitiate' && key !== 'verificationOf'
+      )
+    : [];
+  if (operation.procedure === 'prepareSession') required.push('operationKey');
+  return { ...schema, properties, required };
+}
+
+function childOperationInputSchema(
+  authority: CloudAgentAuthority,
+  operation: ChildOperation
+): Record<string, unknown> {
+  const key = `${authority.organizationId === null ? 'personal' : 'org'}\u0000${
+    authority.environmentSetup ? 'environment-setup' : 'default'
+  }\u0000${operation.name}`;
+  return childSessionToolSchemaCache.getOrBuild(key, () =>
+    buildChildOperationInputSchema(authority, operation)
+  );
+}
+
+function childOperationTool(authority: CloudAgentAuthority, operation: ChildOperation) {
+  const path = childOperationPath(authority, operation);
+  const readOnly = cloudAgentAuthorityProcedureKind(path) === 'query';
+  return {
+    name: operation.name,
+    description: operation.description,
+    inputSchema: childOperationInputSchema(authority, operation),
+    annotations: {
+      readOnlyHint: readOnly,
+      destructiveHint: [
+        'interruptSession',
+        'cancelQueuedMessage',
+        'restackWorktreeBranch',
+        'syncWorktreeBranch',
+      ].includes(operation.procedure),
+      idempotentHint: readOnly,
+      openWorldHint: true,
+    },
+  };
+}
+
+export function childSessionTools(authority: CloudAgentAuthority) {
   return [
     {
       name: 'list_repositories',
@@ -237,51 +330,7 @@ export function childSessionTools(authority: CloudAgentAuthority) {
         openWorldHint: false,
       },
     },
-    ...childOperations.map(tool => {
-      const path =
-        tool.procedure === 'cloudEnvironments.list' ||
-        tool.procedure.startsWith('workspaceFolders.')
-          ? tool.procedure
-          : `${prefix}.${tool.procedure}`;
-      const schema = cloudAgentAuthorityInputSchema(authority, path);
-      const properties = { ...(schema.properties as Record<string, Record<string, unknown>>) };
-      delete properties.organizationId;
-      delete properties.autoInitiate;
-      delete properties.baseBranch;
-      delete properties.upstreamSha;
-      if (tool.procedure !== 'prepareSession') delete properties.stackOnWorktreeId;
-      if (authority.organizationId === null) delete properties.bitbucketRepo;
-      delete properties.verificationOf;
-      for (const [key, property] of Object.entries(properties)) {
-        properties[key] = {
-          ...property,
-          description: fieldDescriptions[key] ?? property.description,
-        };
-      }
-      const required = Array.isArray(schema.required)
-        ? schema.required.filter(
-            key => key !== 'organizationId' && key !== 'autoInitiate' && key !== 'verificationOf'
-          )
-        : [];
-      if (tool.procedure === 'prepareSession') required.push('operationKey');
-      const readOnly = cloudAgentAuthorityProcedureKind(path) === 'query';
-      return {
-        name: tool.name,
-        description: tool.description,
-        inputSchema: { ...schema, properties, required },
-        annotations: {
-          readOnlyHint: readOnly,
-          destructiveHint: [
-            'interruptSession',
-            'cancelQueuedMessage',
-            'restackWorktreeBranch',
-            'syncWorktreeBranch',
-          ].includes(tool.procedure),
-          idempotentHint: readOnly,
-          openWorldHint: true,
-        },
-      };
-    }),
+    ...childOperations.map(operation => childOperationTool(authority, operation)),
   ];
 }
 
@@ -316,6 +365,56 @@ export const WORKSPACE_FOLDER_STATUS_TIMEOUT_MS = 2_500;
 
 /** The one stable event a failed grant-status read emits. */
 const WORKSPACE_FOLDER_STATUS_EVENT = 'kilo_mcp_workspace_folder_status_unavailable';
+
+const WORKSPACE_FOLDER_STATUS_CACHE_MAX_ENTRIES = 256;
+const WORKSPACE_FOLDER_STATUS_CACHE_TTL_MS = 30 * 1000;
+
+type CachedWorkspaceFolderStatus = {
+  allowed: boolean;
+  expiresAt: number;
+};
+
+const workspaceFolderStatusCache = new Map<string, CachedWorkspaceFolderStatus>();
+
+function workspaceFolderStatusCacheKey(options: {
+  auth: ForwardedAuth;
+  webBaseUrl: string;
+}): string | null {
+  const authority = options.auth.cloudAgentAuthority;
+  if (!authority) return null;
+  return JSON.stringify([
+    options.webBaseUrl,
+    options.auth.kiloUserId,
+    options.auth.organizationId ?? null,
+    authority.ownerId,
+    authority.parentSessionId,
+    authority.organizationId,
+    authority.authorizationId,
+  ]);
+}
+
+export function invalidateWorkspaceFolderStatusCache(options: {
+  auth: ForwardedAuth;
+  webBaseUrl: string;
+}): void {
+  const key = workspaceFolderStatusCacheKey(options);
+  if (key !== null) workspaceFolderStatusCache.delete(key);
+}
+
+export function clearWorkspaceFolderStatusCache(): void {
+  workspaceFolderStatusCache.clear();
+}
+
+function isFolderAuthorizationFailure(error: unknown): boolean {
+  if (!(error instanceof JsonRpcFailure)) return false;
+  const data = error.data;
+  return (
+    data?.['httpStatus'] === 401 ||
+    data?.['httpStatus'] === 403 ||
+    data?.['trpcCode'] === 'UNAUTHORIZED' ||
+    data?.['trpcCode'] === 'FORBIDDEN'
+  );
+}
 
 class WorkspaceFolderStatusTimeout extends Error {
   override name = 'WorkspaceFolderStatusTimeout';
@@ -352,6 +451,17 @@ export async function workspaceFolderToolsVisible(options: {
 }): Promise<boolean> {
   const authority = options.auth.cloudAgentAuthority;
   if (!authority) return false;
+  const cacheKey = workspaceFolderStatusCacheKey(options);
+  const now = Date.now();
+  if (cacheKey !== null) {
+    const cached = workspaceFolderStatusCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      workspaceFolderStatusCache.delete(cacheKey);
+      workspaceFolderStatusCache.set(cacheKey, cached);
+      return cached.allowed;
+    }
+    if (cached) workspaceFolderStatusCache.delete(cacheKey);
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), WORKSPACE_FOLDER_STATUS_TIMEOUT_MS);
   const deadline = new Promise<never>((_, reject) => {
@@ -371,8 +481,27 @@ export async function workspaceFolderToolsVisible(options: {
       }),
       deadline,
     ]);
-    return z.strictObject({ allowed: z.boolean() }).parse(JSON.parse(result.text)).allowed;
+    const allowed = z.strictObject({ allowed: z.boolean() }).parse(JSON.parse(result.text)).allowed;
+    if (cacheKey !== null) {
+      const expiresAt = Math.min(
+        Date.now() + WORKSPACE_FOLDER_STATUS_CACHE_TTL_MS,
+        authority.expiresAt * 1000
+      );
+      if (expiresAt > Date.now()) {
+        if (
+          !workspaceFolderStatusCache.has(cacheKey) &&
+          workspaceFolderStatusCache.size >= WORKSPACE_FOLDER_STATUS_CACHE_MAX_ENTRIES
+        ) {
+          const oldestKey = workspaceFolderStatusCache.keys().next().value;
+          if (oldestKey !== undefined) workspaceFolderStatusCache.delete(oldestKey);
+        }
+        workspaceFolderStatusCache.delete(cacheKey);
+        workspaceFolderStatusCache.set(cacheKey, { allowed, expiresAt });
+      }
+    }
+    return allowed;
   } catch (error) {
+    if (cacheKey !== null) workspaceFolderStatusCache.delete(cacheKey);
     console.warn(
       JSON.stringify({
         event: WORKSPACE_FOLDER_STATUS_EVENT,
@@ -383,6 +512,43 @@ export async function workspaceFolderToolsVisible(options: {
   } finally {
     clearTimeout(timer);
   }
+}
+
+const MODEL_CATALOG_CACHE_MAX_ENTRIES = 64;
+const MODEL_CATALOG_CACHE_TTL_MS = 60 * 1000;
+
+type ModelCatalogEntry = z.infer<typeof modelSchema>;
+
+type CachedModelCatalog = {
+  models: ModelCatalogEntry[];
+  expiresAt: number;
+};
+
+const modelCatalogCache = new Map<string, CachedModelCatalog>();
+
+function modelCatalogCacheKey(options: { auth: ForwardedAuth; webBaseUrl: string }): string | null {
+  const authority = options.auth.cloudAgentAuthority;
+  if (!authority) return null;
+  return JSON.stringify([
+    options.webBaseUrl,
+    options.auth.kiloUserId,
+    options.auth.organizationId ?? null,
+    authority.ownerId,
+    authority.organizationId,
+    authority.authorizationId,
+  ]);
+}
+
+export function invalidateModelCatalogCache(options: {
+  auth: ForwardedAuth;
+  webBaseUrl: string;
+}): void {
+  const key = modelCatalogCacheKey(options);
+  if (key !== null) modelCatalogCache.delete(key);
+}
+
+export function clearModelCatalogCache(): void {
+  modelCatalogCache.clear();
 }
 
 const repositoryListProcedures = {
@@ -410,21 +576,17 @@ export async function runChildSessionTool(options: {
   catalog: Catalog;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  trace?: TraceContext;
 }): Promise<{ text: string; truncated: boolean }> {
   const { name, args, auth, catalog } = options;
   const authority = auth.cloudAgentAuthority;
   if (!authority || !CHILD_SESSION_TOOL_NAMES.includes(name)) {
-    throw new JsonRpcFailure(
-      -32602,
+    throw new UnknownToolFailure(
       `Unknown tool "${name}". Available tools: ${CHILD_SESSION_TOOL_NAMES.join(', ')}.`
     );
   }
-  if (
-    authority.ownerId !== auth.kiloUserId ||
-    authority.organizationId !== (auth.organizationId ?? null) ||
-    authority.expiresAt <= Math.floor(Date.now() / 1000)
-  ) {
-    throw new JsonRpcFailure(-32602, 'Cloud Agent authority does not permit this request');
+  if (!isCloudAgentAuthorityBound(authority, auth)) {
+    throw new ProtocolAuthorityFailure('Cloud Agent authority does not permit this request');
   }
   if (name === 'generate_message_id') {
     if (!generateMessageIdArgs.safeParse(args).success) {
@@ -465,14 +627,46 @@ export async function runChildSessionTool(options: {
     if (!row || row.kind !== 'query' || row.admin || row.debug) {
       throw new JsonRpcFailure(-32000, 'Model discovery is unavailable in the Kilo catalog.');
     }
-    const data = await fetchCatalogCall({ ...options, row, input: undefined });
-    const parsedModels = z.array(modelSchema).safeParse(data);
-    if (!parsedModels.success)
-      throw new JsonRpcFailure(-32000, 'The Kilo API returned an invalid model catalog.');
+    const cacheKey = modelCatalogCacheKey(options);
+    const now = Date.now();
+    let catalogModels: ModelCatalogEntry[] | undefined;
+    if (cacheKey !== null) {
+      const cached = modelCatalogCache.get(cacheKey);
+      if (cached) {
+        if (cached.expiresAt > now) {
+          modelCatalogCache.delete(cacheKey);
+          modelCatalogCache.set(cacheKey, cached);
+          catalogModels = cached.models.slice();
+        } else {
+          modelCatalogCache.delete(cacheKey);
+        }
+      }
+    }
+    if (!catalogModels) {
+      const data = await fetchCatalogCall({ ...options, row, input: undefined });
+      const parsedModels = z.array(modelSchema).safeParse(data);
+      if (!parsedModels.success)
+        throw new JsonRpcFailure(-32000, 'The Kilo API returned an invalid model catalog.');
+      catalogModels = parsedModels.data;
+      if (cacheKey !== null) {
+        const expiresAt = Math.min(now + MODEL_CATALOG_CACHE_TTL_MS, authority.expiresAt * 1000);
+        if (expiresAt > now) {
+          if (
+            !modelCatalogCache.has(cacheKey) &&
+            modelCatalogCache.size >= MODEL_CATALOG_CACHE_MAX_ENTRIES
+          ) {
+            const oldestKey = modelCatalogCache.keys().next().value;
+            if (oldestKey !== undefined) modelCatalogCache.delete(oldestKey);
+          }
+          modelCatalogCache.delete(cacheKey);
+          modelCatalogCache.set(cacheKey, { models: catalogModels, expiresAt });
+        }
+      }
+    }
     const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
     const query = parsedArgs.data.query?.trim().toLowerCase() ?? '';
     const tokens = query.split(/\s+/).map(normalize).filter(Boolean);
-    const rank = (model: z.infer<typeof modelSchema>) =>
+    const rank = (model: ModelCatalogEntry) =>
       model.id.toLowerCase() === query
         ? 0
         : model.name.toLowerCase() === query
@@ -480,7 +674,7 @@ export async function runChildSessionTool(options: {
           : normalize(model.id) === normalize(query)
             ? 2
             : 3;
-    const matches = parsedModels.data
+    const matches = catalogModels
       .filter(model =>
         tokens.every(token => normalize(`${model.id} ${model.name}`).includes(token))
       )
@@ -498,34 +692,37 @@ export async function runChildSessionTool(options: {
     }
     return { text, truncated: models.length < Math.min(matches.length, parsedArgs.data.limit) };
   }
-  const operation = childOperations.find(tool => tool.name === name);
-  const tool = childSessionTools(authority).find(tool => tool.name === name);
-  if (!operation || !tool) throw new JsonRpcFailure(-32602, 'Unknown child session tool.');
-  const prefix =
-    authority.organizationId === null ? 'cloudAgentNext' : 'organizations.cloudAgentNext';
+  const operation = childOperationByName.get(name);
+  if (!operation) throw new JsonRpcFailure(-32602, 'Unknown child session tool.');
   const folderOperation = operation.procedure.startsWith('workspaceFolders.');
-  const path =
-    operation.procedure === 'cloudEnvironments.list' || folderOperation
-      ? operation.procedure
-      : `${prefix}.${operation.procedure}`;
+  const path = childOperationPath(authority, operation);
   const row = catalog[path];
   if (!row)
     throw new JsonRpcFailure(-32000, 'Child session operation is unavailable in the Kilo catalog.');
-  assertInputMatchesSchema({ ...row, inputSchema: tool.inputSchema }, name, args);
-  const result = await callCatalogEndpoint({
-    ...options,
-    path,
-    input: {
-      ...args,
-      ...(operation.procedure === 'getSessionMessagesPage'
-        ? { limit: args.limit ?? 5, toolDisplay: args.toolDisplay ?? 'preview' }
-        : {}),
-      ...(operation.procedure === 'prepareSession' ? { autoInitiate: true } : {}),
-      ...(authority.organizationId === null && !folderOperation
-        ? {}
-        : { organizationId: authority.organizationId }),
-    },
-  });
+  const inputSchema = childOperationInputSchema(authority, operation);
+  assertInputMatchesSchema({ ...row, inputSchema }, name, args);
+  let result: { text: string; truncated: boolean };
+  try {
+    result = await callCatalogEndpoint({
+      ...options,
+      path,
+      input: {
+        ...args,
+        ...(operation.procedure === 'getSessionMessagesPage'
+          ? { limit: args.limit ?? 5, toolDisplay: args.toolDisplay ?? 'preview' }
+          : {}),
+        ...(operation.procedure === 'prepareSession' ? { autoInitiate: true } : {}),
+        ...(authority.organizationId === null && !folderOperation
+          ? {}
+          : { organizationId: authority.organizationId }),
+      },
+    });
+  } catch (error) {
+    if (folderOperation && isFolderAuthorizationFailure(error)) {
+      invalidateWorkspaceFolderStatusCache(options);
+    }
+    throw error;
+  }
   if (operation.procedure !== 'getAttachmentUploadUrl') return result;
   const upload = z
     .object({ signedUrl: z.url(), key: z.string(), expiresAt: z.string() })

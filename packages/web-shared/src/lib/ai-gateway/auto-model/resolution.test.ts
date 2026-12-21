@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type * as AutoFreeConfigModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config';
 import type * as AutoFreeStickinessModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
@@ -60,7 +60,6 @@ import type * as CustomRouters from '@kilocode/web-shared/lib/ai-gateway/custom-
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import type { User } from '@kilocode/db';
-import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 
 const { resolveAutoModel, applyResolvedAutoModel, applyResolvedModel } =
   jest.requireActual<typeof AutoModelResolution>('./resolution');
@@ -685,32 +684,6 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
     expect(result).toEqual({ kind: 'auto_routing_unavailable' });
   });
 
-  it.each([
-    ['efficient', KILO_AUTO_EFFICIENT_MODEL.id],
-    ['frontier', KILO_AUTO_FRONTIER_MODEL.id],
-  ] as const)(
-    'rethrows OrganizationFeaturesUnavailableError for %s so resolveModel answers 503',
-    async (tier, modelId) => {
-      const failing = async () => {
-        throw new OrganizationFeaturesUnavailableError();
-      };
-      await expect(
-        resolveAutoModel(
-          {
-            ...baseParams,
-            model: modelId,
-            apiKind: 'chat_completions',
-            ...(tier === 'efficient'
-              ? { efficientDecision: failing }
-              : { frontierDecision: failing }),
-          },
-          nullUserPromise,
-          zeroBalancePromise
-        )
-      ).rejects.toBeInstanceOf(OrganizationFeaturesUnavailableError);
-    }
-  );
-
   it('keeps efficient routing independent of a supplied frontier decision', async () => {
     const frontierDecision = jest.fn(async () => sampleDecision);
     const result = await resolveAutoModel(
@@ -763,28 +736,39 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       mockedReadAutoFreeStickyModel.mockReset().mockResolvedValue(null);
     });
 
-    it('keeps a session on its remembered model while it is still a candidate', async () => {
-      const unstuck = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
-      if (unstuck.kind !== 'ok') throw new Error('expected a routed result');
-      const other = ['nvidia/nemotron-3-ultra-550b-a55b:free', 'poolside/laguna-s-2.1:free'].find(
-        model => model !== unstuck.resolved.model
-      );
-      mockedReadAutoFreeStickyModel.mockResolvedValue(other ?? null);
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('keeps a session on its remembered model without drawing again', async () => {
+      const random = jest.spyOn(Math, 'random');
+      const model = 'poolside/laguna-s-2.1:free';
+      mockedReadAutoFreeStickyModel.mockResolvedValue(model);
 
       const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
 
       expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(stickyKey);
+      expect(random).not.toHaveBeenCalled();
       expect(result).toEqual({
         kind: 'ok',
-        resolved: { model: other, reasoning: { enabled: true, effort: 'high' } },
-        autoFreeStickiness: { key: stickyKey, model: other },
+        resolved: { model, reasoning: { enabled: true, effort: 'high' } },
+        autoFreeStickiness: { key: stickyKey, model },
       });
     });
 
-    it('returns the weighted pick as the model to remember on a miss', async () => {
-      const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
-      if (result.kind !== 'ok') throw new Error('expected a routed result');
-      expect(result.autoFreeStickiness).toEqual({ key: stickyKey, model: result.resolved.model });
+    it('draws again on each miss for the same session', async () => {
+      jest.spyOn(Math, 'random').mockReturnValueOnce(0).mockReturnValueOnce(0.9);
+      for (const model of [
+        'nvidia/nemotron-3-ultra-550b-a55b:free',
+        'poolside/laguna-s-2.1:free',
+      ]) {
+        const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+        expect(result).toMatchObject({
+          kind: 'ok',
+          resolved: { model },
+          autoFreeStickiness: { key: stickyKey, model },
+        });
+      }
     });
 
     it.each([
@@ -796,6 +780,19 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       if (result.kind !== 'ok') throw new Error('expected a routed result');
       expect(result.resolved.model).not.toBe(remembered);
       expect(result.autoFreeStickiness).toEqual({ key: stickyKey, model: result.resolved.model });
+    });
+
+    it('falls back for a pinned session when all configured weights are zero', async () => {
+      const model = 'poolside/laguna-s-2.1:free';
+      mockedReadAutoFreeStickyModel.mockResolvedValue(model);
+      mockedGetConfiguredAutoFreeModels.mockResolvedValue([{ model, weight: 0, reasoning: {} }]);
+
+      const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+      expect(result).toMatchObject({
+        kind: 'ok',
+        resolved: { model: 'openrouter/free' },
+        autoFreeStickiness: { key: stickyKey, model: 'openrouter/free' },
+      });
     });
 
     it('ignores a remembered model the caller is not allowed to use', async () => {

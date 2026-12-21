@@ -1,5 +1,7 @@
 import {
+  brokerProofFromEnv,
   workerSecretsFor,
+  type BrokerProofEnv,
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
@@ -17,6 +19,7 @@ import {
 export const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
+  USER_DATA_EXPORT_DISPATCH_SECRET: 'USER_DATA_EXPORT_DISPATCH_SECRET',
   CLIENT_GEO_HASH_KEY: 'CLIENT_GEO_HASH_KEY',
   R2_ACCESS_KEY_ID: 'R2_ACCESS_KEY_ID',
   R2_SECRET_ACCESS_KEY: 'R2_SECRET_ACCESS_KEY',
@@ -24,11 +27,23 @@ export const BINDINGS = {
 
 export type UserDataExportSecretName = keyof typeof BINDINGS;
 
-export type UserDataExportSecretsEnv = {
+export type UserDataExportSecretsEnv = BrokerProofEnv & {
   STS?: BundleBinding;
+  /** The deployment environment for STS and UTS. */
+  WORKER_ENV?: string;
   /** A local binding; production reads the same name over `STS`. */
   CLIENT_GEO_HASH_KEY?: string;
 };
+
+export function userDataExportBrokerProof(
+  env: Pick<UserDataExportSecretsEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'WORKER_ENV'>
+) {
+  return brokerProofFromEnv(
+    env,
+    'user-data-export',
+    env.WORKER_ENV === 'development' ? 'development' : 'production'
+  );
+}
 
 /**
  * Runtime reads use the STS bundle. The invoking request or queue batch keeps any
@@ -41,7 +56,20 @@ export async function readUserDataExportSecret(
 ): Promise<string> {
   const binding = env.STS;
   if (binding === undefined) throw new Error('the STS service binding is missing');
-  return workerSecretsFor(binding).get(name, ctx);
+  return workerSecretsFor(binding, { brokerProof: userDataExportBrokerProof(env) }).get(name, ctx);
+}
+
+/**
+ * A dedicated secret that is not provisioned yet reads as `undefined`, so its caller keeps the
+ * legacy NEXTAUTH_SECRET behavior until the value lands in the bundle.
+ */
+export async function readOptionalUserDataExportSecret(
+  env: UserDataExportSecretsEnv,
+  name: UserDataExportSecretName,
+  ctx?: SecretsExecutionContext
+): Promise<string | undefined> {
+  const value = await readUserDataExportSecret(env, name, ctx).catch(() => undefined);
+  return value !== undefined && value.length > 0 ? value : undefined;
 }
 
 /**

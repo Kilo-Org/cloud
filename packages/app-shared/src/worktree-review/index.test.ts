@@ -1,17 +1,22 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '../cloud-agent';
 import {
   MAX_WORKTREE_REVIEW_COMMENT_LENGTH,
+  MAX_WORKTREE_REVIEW_PROMPT_LENGTH,
   WORKTREE_REVIEW_PROMPT_INTRO,
   addWorktreeReviewComment,
   createWorktreeReviewAnchorFromPatch,
   deriveWorktreeReviewRange,
   getWorktreeReviewAnchorError,
   getWorktreeReviewCommentsError,
+  parseWorktreeReviewMessage,
   removeWorktreeReviewComment,
   sameWorktreeReviewCapture,
   serializeWorktreeReview,
   updateWorktreeReviewComment,
+  worktreeReviewAnchorSchema,
+  worktreeReviewPayloadSchema,
   type WorktreeReviewCapture,
   type WorktreeReviewComment,
 } from './index';
@@ -167,6 +172,63 @@ describe('serializeWorktreeReview', () => {
     });
     const tooLong = { ...comment('one'), text: 'x'.repeat(MAX_WORKTREE_REVIEW_COMMENT_LENGTH + 1) };
     expect(serializeWorktreeReview([tooLong]).ok).toBe(false);
+  });
+
+  it('derives its prompt cap from the shared cloud-agent constant', () => {
+    expect(MAX_WORKTREE_REVIEW_PROMPT_LENGTH).toBe(CLOUD_AGENT_PROMPT_MAX_LENGTH);
+  });
+
+  it('rejects a review whose message exceeds the shared prompt cap', () => {
+    const comments = Array.from({ length: 50 }, (_, index) =>
+      comment(`c${index}`, anchorFor(2, 'additions').anchor)
+    ).map(item => ({ ...item, text: 'x'.repeat(MAX_WORKTREE_REVIEW_COMMENT_LENGTH) }));
+    expect(serializeWorktreeReview(comments)).toEqual({
+      ok: false,
+      error: `The complete review exceeds ${CLOUD_AGENT_PROMPT_MAX_LENGTH} characters. Remove comments or shorten feedback before sending.`,
+    });
+  });
+
+  it('does not re-validate the payload schema after validating its comments', () => {
+    const spy = vi.spyOn(worktreeReviewPayloadSchema, 'safeParse');
+    const result = serializeWorktreeReview([comment('one')]);
+    expect(result.ok).toBe(true);
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+});
+
+describe('parseWorktreeReviewMessage', () => {
+  it('validates the payload schema once instead of re-running comment validation', () => {
+    const serialized = serializeWorktreeReview([comment('one')], { overall: '  fix  ' });
+    if (!serialized.ok) throw new Error(serialized.error);
+    const payloadSpy = vi.spyOn(worktreeReviewPayloadSchema, 'safeParse');
+    const quoteSpy = vi.spyOn(worktreeReviewAnchorSchema.shape.quote, 'safeParse');
+    let value: ReturnType<typeof parseWorktreeReviewMessage>;
+    try {
+      value = parseWorktreeReviewMessage(serialized.value);
+      expect(payloadSpy).toHaveBeenCalledTimes(1);
+      expect(quoteSpy).not.toHaveBeenCalled();
+    } finally {
+      payloadSpy.mockRestore();
+      quoteSpy.mockRestore();
+    }
+    if (value === null) throw new Error('Expected a parsed review.');
+    expect(value.overall).toBe('fix');
+    expect(value.comments).toHaveLength(1);
+  });
+
+  it('counts quote bytes like TextEncoder across surrogate pairs', () => {
+    const anchorWithText = (text: string) => ({
+      ...anchorFor(2, 'additions').anchor,
+      quote: {
+        source: 'saved-patch' as const,
+        lines: [{ lineNumber: 2, kind: 'addition' as const, text }],
+      },
+    });
+    expect(getWorktreeReviewAnchorError(anchorWithText(`${'😀'.repeat(2999)}\n`))).toBeUndefined();
+    expect(getWorktreeReviewAnchorError(anchorWithText(`${'😀'.repeat(3000)}\n`))).toBe(
+      'The selected text exceeds the 12000-byte review limit.'
+    );
   });
 });
 

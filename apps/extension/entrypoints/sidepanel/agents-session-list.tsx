@@ -1,8 +1,10 @@
 /* eslint-disable import/max-dependencies */
 /* eslint-disable max-lines -- Cohesive list component; splitting Active/History sections would reduce clarity */
 import { useQuery, useQueryClient, useInfiniteQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import type { QueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
+import { z } from 'zod';
 import {
   AlertTriangle,
   Bot,
@@ -13,7 +15,6 @@ import {
   TerminalSquare,
   WifiOff,
 } from 'lucide-react';
-import { z } from 'zod';
 import { displayRepoName, relativeTime } from './agents-format';
 import { useExtensionAgents } from './agents-provider';
 import { describeFetchError, ErrorNotice } from './error-notice';
@@ -34,12 +35,16 @@ const activeSessionsListInput = (organizationId: string | null) => ({
 });
 
 const HISTORY_PAGE_LIMIT = 30;
+const HISTORY_STALE_TIME_MS = 60_000;
+const HISTORY_MAX_PAGES = 5;
 const SEARCH_LIMIT = 50;
 const MIN_SEARCH_LENGTH = 2;
 const ACTIVE_POLL_CONNECTED_MS = 30_000;
 const ACTIVE_POLL_DISCONNECTED_MS = 10_000;
 /** Suppress the Offline pill during the initial dial and transient blips. */
 const OFFLINE_PILL_GRACE_MS = 5000;
+/** Collapse bursts of account-wide session events into one active-list refresh. */
+const WS_INVALIDATE_COALESCE_MS = 250;
 
 /** One scheduled grace window: when the timer was armed, and when it is due. */
 interface GraceWindow {
@@ -47,20 +52,189 @@ interface GraceWindow {
   readonly startedAt: number;
 }
 
-const errorStatusShapeSchema = z.looseObject({
-  data: z.looseObject({ httpStatus: z.number().optional() }).optional(),
-  shape: z
-    .looseObject({ data: z.looseObject({ httpStatus: z.number().optional() }).optional() })
-    .optional(),
+const stringSchema = z.string();
+const numberSchema = z.number();
+const booleanSchema = z.boolean();
+const recordSchema = z.record(z.string(), z.unknown());
+const errorEnvelopeSchema = z.looseObject({
+  data: z.unknown().optional(),
+  shape: z.unknown().optional(),
 });
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  recordSchema.safeParse(value).success;
+
+interface ErrorDetailsRecords {
+  readonly direct: Record<string, unknown> | undefined;
+  readonly nested: Record<string, unknown> | undefined;
+}
+
+/** Pick the tRPC error details carried directly or under `shape.data`. */
+const errorDetailsRecords = (error: unknown): ErrorDetailsRecords => {
+  const parsed = errorEnvelopeSchema.safeParse(error);
+  if (!parsed.success) {
+    return { direct: undefined, nested: undefined };
+  }
+  const rawDirect = parsed.data.data;
+  const direct = isRecord(rawDirect) ? rawDirect : undefined;
+  const shape = isRecord(parsed.data.shape) ? parsed.data.shape : undefined;
+  const rawNested = shape?.['data'];
+  const nested = isRecord(rawNested) ? rawNested : undefined;
+  return { direct, nested };
+};
 
 /** HTTP status a tRPC client error carries, so the copy names the real cause. */
 export const queryErrorStatus = (error: unknown): number | undefined => {
-  const parsed = errorStatusShapeSchema.safeParse(error);
-  if (!parsed.success) {
-    return undefined;
+  const { direct, nested } = errorDetailsRecords(error);
+  const directStatus = numberSchema.safeParse(direct?.['httpStatus']);
+  if (directStatus.success) {
+    return directStatus.data;
   }
-  return parsed.data.data?.httpStatus ?? parsed.data.shape?.data?.httpStatus;
+  const nestedStatus = numberSchema.safeParse(nested?.['httpStatus']);
+  return nestedStatus.success ? nestedStatus.data : undefined;
+};
+
+/** Error code a tRPC client error carries, when present. */
+export const queryErrorCode = (error: unknown): string | undefined => {
+  const { direct, nested } = errorDetailsRecords(error);
+  const directCode = stringSchema.safeParse(direct?.['code']);
+  if (directCode.success) {
+    return directCode.data;
+  }
+  const nestedCode = stringSchema.safeParse(nested?.['code']);
+  return nestedCode.success ? nestedCode.data : undefined;
+};
+
+/** Auth failures that will not recover by retrying the same request. */
+export const isTerminalAuthError = (error: unknown): boolean => {
+  const status = queryErrorStatus(error);
+  if (status === 401 || status === 403) {
+    return true;
+  }
+  const code = queryErrorCode(error);
+  if (code === undefined) {
+    return false;
+  }
+  const upper = code.toUpperCase();
+  return upper === 'UNAUTHORIZED' || upper === 'FORBIDDEN';
+};
+
+export const activeSessionsRefetchInterval = ({
+  isActive,
+  connected,
+  error,
+}: {
+  isActive: boolean;
+  connected: boolean;
+  error: unknown;
+}): number | false => {
+  if (!isActive || isTerminalAuthError(error)) {
+    return false;
+  }
+  return connected ? ACTIVE_POLL_CONNECTED_MS : ACTIVE_POLL_DISCONNECTED_MS;
+};
+
+/**
+ * Retry policy shared by every observer of `activeSessions.list`. Terminal auth
+ * errors never recover by retrying, while transient failures follow the
+ * client's configured retry policy.
+ */
+const activeSessionsRetry = (
+  queryClient: QueryClient,
+  failureCount: number,
+  queryError: Error
+): boolean => {
+  if (isTerminalAuthError(queryError)) {
+    return false;
+  }
+  const defaultRetry = queryClient.getDefaultOptions().queries?.retry;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- React Query's typed retry option is a boolean | number | callback union; narrow the configured callback variant.
+  if (typeof defaultRetry === 'function') {
+    return defaultRetry(failureCount, queryError);
+  }
+  const retryCount = numberSchema.safeParse(defaultRetry);
+  if (retryCount.success) {
+    return failureCount < retryCount.data;
+  }
+  const retryEnabled = booleanSchema.safeParse(defaultRetry);
+  if (retryEnabled.success) {
+    return retryEnabled.data;
+  }
+  return failureCount < 3;
+};
+
+/**
+ * Reconnect refetch policy shared by every observer of `activeSessions.list`,
+ * so a mirror observer cannot re-enable reconnect refetches after a terminal
+ * auth error.
+ */
+const activeSessionsRefetchOnReconnect = (
+  queryClient: QueryClient,
+  isActive: boolean,
+  error: unknown
+): boolean =>
+  isActive &&
+  !isTerminalAuthError(error) &&
+  (queryClient.getDefaultOptions().queries?.refetchOnReconnect ?? true) !== false;
+
+export type ActiveSessionEventName =
+  | 'session.created'
+  | 'session.updated'
+  | 'session.status.updated'
+  | 'session.deleted';
+
+const organizationsMatch = (
+  activeOrganizationId: string | null,
+  eventOrganizationId: string | null
+): boolean => {
+  if (activeOrganizationId === null || eventOrganizationId === null) {
+    return activeOrganizationId === eventOrganizationId;
+  }
+  return activeOrganizationId.toLowerCase() === eventOrganizationId.toLowerCase();
+};
+
+const sessionRowAffectsActiveList = (
+  row: Record<string, unknown>,
+  scope: { organizationId: string | null; activeSessionIds: ReadonlySet<string> }
+): boolean => {
+  if (row['parentSessionId'] !== null) {
+    return false;
+  }
+  const sessionId = stringSchema.safeParse(row['sessionId']);
+  if (sessionId.success && scope.activeSessionIds.has(sessionId.data)) {
+    return true;
+  }
+  const eventOrganizationId = row['organizationId'];
+  if (eventOrganizationId === null) {
+    return organizationsMatch(scope.organizationId, null);
+  }
+  const parsedOrganizationId = stringSchema.safeParse(eventOrganizationId);
+  return (
+    parsedOrganizationId.success &&
+    organizationsMatch(scope.organizationId, parsedOrganizationId.data)
+  );
+};
+
+export const sessionEventAffectsActiveList = (
+  eventName: ActiveSessionEventName,
+  data: unknown,
+  scope: { organizationId: string | null; activeSessionIds: ReadonlySet<string> }
+): boolean => {
+  if (!isRecord(data)) {
+    return false;
+  }
+  const { session } = data;
+  if (eventName === 'session.created' || eventName === 'session.updated') {
+    return isRecord(session) ? sessionRowAffectsActiveList(session, scope) : false;
+  }
+  if (eventName === 'session.deleted') {
+    return sessionRowAffectsActiveList(data, scope);
+  }
+  if (isRecord(session)) {
+    return sessionRowAffectsActiveList(session, scope);
+  }
+  const sessionId = stringSchema.safeParse(data['sessionId']);
+  return sessionId.success && scope.activeSessionIds.has(sessionId.data);
 };
 
 interface ActiveSessionRow {
@@ -184,7 +358,7 @@ const ActiveSessionsSection = ({
   onOpenSession: (kiloSessionId: string) => void;
   organizationId: string | null;
 }): JSX.Element => {
-  const { token, trpcClient, userWebConnection } = useExtensionAgents();
+  const { isActive, token, trpcClient, userWebConnection } = useExtensionAgents();
   const queryClient = useQueryClient();
   const [connected, setConnected] = useState(() => userWebConnection.isConnected());
   const [showOffline, setShowOffline] = useState(false);
@@ -192,17 +366,25 @@ const ActiveSessionsSection = ({
   // The effect runs after real async work: auth, storage, or the connect attempt.
   // `Date.now()` is the page clock the test drives, so both instants are exact in its frame.
   const [offlineGrace, setOfflineGrace] = useState<GraceWindow | null>(null);
+  const terminalAuthErrorRef = useRef(false);
+  const activeSessionIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const coalesceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingTrailingRef = useRef(false);
 
   useEffect(() => {
+    if (!isActive) {
+      return;
+    }
+    setConnected(userWebConnection.isConnected());
     const unsubscribe = userWebConnection.onConnectionChange((connectedStatus: boolean) => {
       setConnected(connectedStatus);
     });
     return unsubscribe;
-  }, [userWebConnection]);
+  }, [isActive, userWebConnection]);
 
   // Show the pill only after the connection stays down past the grace period.
   useEffect(() => {
-    if (connected) {
+    if (!isActive || connected) {
       setShowOffline(false);
       setOfflineGrace(null);
       return;
@@ -215,22 +397,56 @@ const ActiveSessionsSection = ({
     return () => {
       clearTimeout(timer);
     };
-  }, [connected]);
+  }, [connected, isActive]);
 
-  // Subscribe UserWeb events → invalidate active list
+  // Subscribe UserWeb events → coalesce into scoped active-list invalidations
   useEffect(() => {
-    const eventNames = [
+    if (!isActive) {
+      return;
+    }
+    const eventNames: readonly ActiveSessionEventName[] = [
       'session.created',
       'session.updated',
       'session.status.updated',
       'session.deleted',
-    ] as const;
+    ];
+    const queryKey = activeSessionsQueryKey({ organizationId, token });
+
+    const scheduleInvalidation = () => {
+      if (pendingTrailingRef.current || coalesceTimerRef.current !== null) {
+        return;
+      }
+      coalesceTimerRef.current = setTimeout(() => {
+        coalesceTimerRef.current = null;
+        if (!isActive || terminalAuthErrorRef.current) {
+          return;
+        }
+        if (queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching') {
+          pendingTrailingRef.current = true;
+          return;
+        }
+        void queryClient.invalidateQueries({ exact: true, queryKey }, { cancelRefetch: false });
+      }, WS_INVALIDATE_COALESCE_MS);
+    };
 
     const unsubs = eventNames.map(event =>
-      userWebConnection.onSessionEvent(event, () => {
-        void queryClient.invalidateQueries({
-          queryKey: activeSessionsQueryKey({ organizationId, token }),
-        });
+      userWebConnection.onSessionEvent(event, data => {
+        // A scheduled window already folds every matching event into one refresh.
+        if (pendingTrailingRef.current || coalesceTimerRef.current !== null) {
+          return;
+        }
+        if (terminalAuthErrorRef.current) {
+          return;
+        }
+        if (
+          !sessionEventAffectsActiveList(event, data, {
+            activeSessionIds: activeSessionIdsRef.current,
+            organizationId,
+          })
+        ) {
+          return;
+        }
+        scheduleInvalidation();
       })
     );
 
@@ -238,19 +454,55 @@ const ActiveSessionsSection = ({
       for (const unsub of unsubs) {
         unsub();
       }
+      if (coalesceTimerRef.current !== null) {
+        clearTimeout(coalesceTimerRef.current);
+        coalesceTimerRef.current = null;
+      }
+      pendingTrailingRef.current = false;
     };
-  }, [userWebConnection, queryClient, organizationId, token]);
+  }, [isActive, userWebConnection, queryClient, organizationId, token]);
 
-  const { data, error, isError, isLoading, refetch, isRefetching } = useQuery({
+  const { data, error, isError, isLoading, refetch, isRefetching, isFetching } = useQuery({
+    enabled: isActive,
     queryFn: () => trpcClient.activeSessions.list.query(activeSessionsListInput(organizationId)),
     queryKey: activeSessionsQueryKey({ organizationId, token }),
-    refetchInterval: connected ? ACTIVE_POLL_CONNECTED_MS : ACTIVE_POLL_DISCONNECTED_MS,
+    refetchInterval: query =>
+      activeSessionsRefetchInterval({
+        connected,
+        error: query.state.error,
+        isActive,
+      }),
+    refetchOnReconnect: query =>
+      activeSessionsRefetchOnReconnect(queryClient, isActive, query.state.error),
+    retry: (failureCount, queryError) => activeSessionsRetry(queryClient, failureCount, queryError),
   });
+
+  terminalAuthErrorRef.current = isTerminalAuthError(error);
 
   const sessions: ActiveSessionRow[] = useMemo(
     () => data?.sessions.map(session => mapActiveSessionRow(session)) ?? [],
     [data]
   );
+  const activeSessionIds = useMemo(
+    () => new Set((data?.sessions ?? []).map(session => session.id)),
+    [data]
+  );
+  activeSessionIdsRef.current = activeSessionIds;
+
+  useEffect(() => {
+    if (!isActive || !pendingTrailingRef.current || isFetching) {
+      return;
+    }
+    const queryKey = activeSessionsQueryKey({ organizationId, token });
+    if (queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching') {
+      return;
+    }
+    pendingTrailingRef.current = false;
+    if (terminalAuthErrorRef.current) {
+      return;
+    }
+    void queryClient.invalidateQueries({ exact: true, queryKey }, { cancelRefetch: false });
+  }, [isFetching, isActive, queryClient, organizationId, token]);
 
   const errorDescription = describeFetchError(error, queryErrorStatus(error));
 
@@ -385,7 +637,8 @@ const HistorySessionsSection = ({
   onOpenSession: (kiloSessionId: string) => void;
   organizationId: string | null;
 }): JSX.Element => {
-  const { token, trpcClient } = useExtensionAgents();
+  const { isActive, token, trpcClient } = useExtensionAgents();
+  const queryClient = useQueryClient();
   const [inputValue, setInputValue] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -393,8 +646,12 @@ const HistorySessionsSection = ({
   // Query (identical key + input) costs no extra request and keeps the two
   // Sections consistent on every refetch.
   const { data: activeData } = useQuery({
+    enabled: isActive,
     queryFn: () => trpcClient.activeSessions.list.query(activeSessionsListInput(organizationId)),
     queryKey: activeSessionsQueryKey({ organizationId, token }),
+    refetchOnReconnect: query =>
+      activeSessionsRefetchOnReconnect(queryClient, isActive, query.state.error),
+    retry: (failureCount, queryError) => activeSessionsRetry(queryClient, failureCount, queryError),
   });
   const activeIds = useMemo(
     () => new Set((activeData?.sessions ?? []).map(session => session.id)),
@@ -403,13 +660,16 @@ const HistorySessionsSection = ({
 
   // Debounce search input so we don't request on every keystroke.
   useEffect(() => {
+    if (!isActive) {
+      return;
+    }
     const timer = setTimeout(() => {
       setSearchQuery(inputValue);
     }, 300);
     return () => {
       clearTimeout(timer);
     };
-  }, [inputValue]);
+  }, [inputValue, isActive]);
 
   const isSearching = searchQuery.trim().length >= MIN_SEARCH_LENGTH;
 
@@ -421,7 +681,7 @@ const HistorySessionsSection = ({
     refetch: searchRefetch,
     isRefetching: isSearchRefetching,
   } = useQuery({
-    enabled: isSearching,
+    enabled: isActive && isSearching,
     queryFn: () =>
       trpcClient.cliSessionsV2.search.query({
         limit: SEARCH_LIMIT,
@@ -442,12 +702,12 @@ const HistorySessionsSection = ({
     refetch: historyRefetch,
     isRefetching: isHistoryRefetching,
   } = useInfiniteQuery({
-    enabled: !isSearching,
-    getNextPageParam: lastPage =>
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC infinite query page shape
-      (lastPage as { nextCursor?: string }).nextCursor ?? undefined,
+    enabled: isActive && !isSearching,
+    getNextPageParam: (lastPage, allPages) =>
+      allPages.length >= HISTORY_MAX_PAGES ? undefined : (lastPage.nextCursor ?? undefined),
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) =>
+    maxPages: HISTORY_MAX_PAGES,
+    queryFn: ({ pageParam }: { pageParam: string | undefined }) =>
       trpcClient.cliSessionsV2.list.query({
         includeChildren: false,
         limit: HISTORY_PAGE_LIMIT,
@@ -456,22 +716,16 @@ const HistorySessionsSection = ({
         ...(pageParam === undefined ? {} : { cursor: pageParam }),
       }),
     queryKey: sessionHistoryQueryKey({ organizationId, token }),
+    staleTime: HISTORY_STALE_TIME_MS,
   });
 
-  /* eslint-disable @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-type-assertion -- tRPC infinite query page type is unknown */
   const allHistoryRows: HistorySessionRow[] = useMemo(
     () =>
-      historyData?.pages.flatMap(
-        page =>
-          (
-            page as {
-              cliSessions?: { session_id: string; title: string | null; updated_at: string }[];
-            }
-          ).cliSessions?.map(session => mapHistorySessionRow(session)) ?? []
+      historyData?.pages.flatMap(page =>
+        page.cliSessions.map(session => mapHistorySessionRow(session))
       ) ?? [],
     [historyData]
   );
-  /* eslint-enable @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-type-assertion */
 
   const searchRows: HistorySessionRow[] = useMemo(
     () =>

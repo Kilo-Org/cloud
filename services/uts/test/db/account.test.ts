@@ -9,6 +9,8 @@ import { createBotKey, createPat } from '../../src/account/credential-writes';
 import { type AccountStore, identityStoreAccount } from '../../src/account/store';
 import { IdentityStore } from '../../src/db/client';
 import { lookupBotKey, lookupPat } from '../../src/db/lookups';
+import { clearOidcPolicyTouchCache, touchOidcPolicyLastUsed } from '../../src/oidc-exchange/store';
+import { INFERENCE_TARGET, SANDBOX_V1_PAT_TARGET } from '../../src/pat/http';
 import { createSecret, lastFour } from '../../src/pat/format';
 import { hexOfHash } from '../pat-format-support';
 import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
@@ -496,7 +498,9 @@ describe('PAT list and revoke', () => {
           name: 'second',
           audience: 'uts',
           scope: 'uts:probe.read',
+          scopes: ['uts:probe.read'],
           org: null,
+          sso_org: null,
           last_four: second.token.slice(-4),
           created_at: second.result.createdAt.toISOString(),
           expires_at: second.result.expiresAt.toISOString(),
@@ -650,6 +654,19 @@ async function insertBotKeys(
 }
 
 describe('org bot keys', () => {
+  it.each(['owner', 'admin', 'member', 'billing_manager'] as const)(
+    'lists bot keys only for organization managers: %s',
+    async role => {
+      const orgId = randomUUID();
+      const caller = await webSession();
+      await membership(orgId, caller.accountId, role);
+      const result = await account.listBotKeys({ ...caller, orgId });
+      expect(result.outcome).toBe(
+        role === 'owner' || role === 'admin' ? 'listed' : 'not_org_admin'
+      );
+    }
+  );
+
   it('lets only the web BFF create one, as an owner or admin, after a tier B gate', async () => {
     const { orgId, admin, member } = await organization();
     // A member's own BFF session is not enough: Web's live list must name them an owner or admin.
@@ -697,6 +714,483 @@ describe('org bot keys', () => {
       org: orgId,
     });
     expect(await eventsText()).not.toContain(token);
+  });
+
+  it('refuses a bot key whose bot user is not an active organization member', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    expect(
+      (await account.createBotKey({ ...botKeyInput(admin, orgId).input, botUserId })).outcome
+    ).toBe('bot_user_not_found');
+    authorityFixture.member(botUserId, orgId, 'member');
+    expect(
+      (await account.createBotKey({ ...botKeyInput(admin, orgId).input, botUserId })).outcome
+    ).toBe('created');
+  });
+
+  it('checks session, SSO policy and the Tier B gate before a missing bot user', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    const request = (holder: Caller) => ({
+      ...botKeyInput(holder, orgId).input,
+      botUserId,
+    });
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out'
+       WHERE id = $1`,
+      [admin.browserSessionId]
+    );
+    expect((await account.createBotKey(request(admin))).outcome).toBe('invalid_session');
+    const stale = await webSession({ accountId: admin.accountId, minutesAgo: 30 });
+    expect((await account.createBotKey(request(stale))).outcome).toBe('gate_required');
+    authorityFixture.connection(orgId, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `workos_${randomUUID()}`,
+    });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
+    authorityFixture.policy(orgId, 'required');
+    const fresh = await webSession({ accountId: admin.accountId });
+    expect((await account.createBotKey(request(fresh))).outcome).toBe('org_sso_required');
+  });
+
+  it('keeps a bot-user membership lookup outage retryable', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    const unavailable = identityStoreAccount(new IdentityStore(app), {
+      orgs: async input =>
+        input.appUserId === botUserId
+          ? { outcome: 'retry' as const }
+          : await authorityFixture.orgs(input),
+      sso: authorityFixture.sso,
+    });
+    expect(
+      (await unavailable.createBotKey({ ...botKeyInput(admin, orgId).input, botUserId })).outcome
+    ).toBe('unavailable');
+  });
+
+  it('refuses an OIDC policy whose bot user is not an active organization member', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    expect(
+      await account.createOidcPolicy({
+        environment,
+        ...admin,
+        orgId,
+        botUserId,
+        name: 'ci',
+        issuer: 'https://idp.example.com',
+        subjectPattern: 'repo:acme/app',
+      })
+    ).toEqual({ outcome: 'bot_user_not_found' });
+  });
+
+  function oidcPolicyInput(holder: Caller, orgId: string, botUserId: string) {
+    return {
+      environment,
+      accountId: holder.accountId,
+      grantId: holder.grantId,
+      kid: holder.kid,
+      orgId,
+      botUserId,
+      name: 'ci',
+      issuer: 'https://idp.example.com',
+      subjectPattern: 'repo:acme/app',
+    } as const;
+  }
+
+  it('requires a fresh Tier B gate and records a consumed pass, audit events and notice', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    authorityFixture.member(botUserId, orgId, 'member');
+
+    const stale = await webSession({ accountId: admin.accountId, minutesAgo: 30 });
+    expect(await account.createOidcPolicy(oidcPolicyInput(stale, orgId, botUserId))).toEqual({
+      outcome: 'gate_required',
+    });
+    const existing = await owner.query('SELECT 1 FROM uts.oidc_trust_policies WHERE org_id = $1', [
+      orgId,
+    ]);
+    expect(existing.rowCount).toBe(0);
+    const refused = await auditRows(admin.accountId);
+    expect(refused.map(row => row.type)).toEqual(['ai.kilo.uts.gate.refused']);
+    expect(refused[0]?.event.data.attributes).toMatchObject({
+      action: 'oidc_policy_create',
+      tier: 'b',
+      clientId: 'kilo-web',
+    });
+
+    const result = await account.createOidcPolicy(oidcPolicyInput(admin, orgId, botUserId));
+    expect(result.outcome).toBe('created');
+    if (result.outcome !== 'created') return;
+    const stored = await owner.query(
+      `SELECT policy.created_by, policy.status, policy.issuer, pass.action, pass.status AS pass_status,
+              pass.browser_session_id
+       FROM uts.oidc_trust_policies AS policy
+       JOIN uts.gate_passes AS pass ON pass.id = policy.gate_pass_id
+       WHERE policy.id = $1`,
+      [result.policy.id]
+    );
+    expect(stored.rows).toEqual([
+      {
+        created_by: admin.accountId,
+        status: 'active',
+        issuer: 'https://idp.example.com',
+        action: 'oidc_policy_create',
+        pass_status: 'consumed',
+        browser_session_id: admin.browserSessionId,
+      },
+    ]);
+    const rows = await auditRows(admin.accountId);
+    expect(rows.map(row => row.type)).toEqual([
+      'ai.kilo.uts.gate.refused',
+      'ai.kilo.uts.oidc_policy.created',
+    ]);
+    expect(rows[1]?.event.data.attributes).toMatchObject({
+      policyId: result.policy.id,
+      org: orgId,
+      botUserId,
+      grantId: admin.grantId,
+      clientId: 'kilo-web',
+    });
+    const noticeRows = await owner.query(
+      'SELECT kind, details FROM uts.notices WHERE account_id = $1',
+      [admin.accountId]
+    );
+    expect(noticeRows.rows).toEqual([
+      {
+        kind: 'credential_created',
+        details: { credential: 'oidc_policy', policyId: result.policy.id, org: orgId },
+      },
+    ]);
+
+    expect(
+      await account.revokeOidcPolicy({ environment, ...admin, orgId, policyId: result.policy.id })
+    ).toBe('revoked');
+    expect(
+      await account.revokeOidcPolicy({ environment, ...admin, orgId, policyId: result.policy.id })
+    ).toBe('not_found');
+    const revoked = await owner.query(
+      `SELECT status, revoked_by, revoked_at IS NOT NULL AS has_revoked_at
+       FROM uts.oidc_trust_policies WHERE id = $1`,
+      [result.policy.id]
+    );
+    expect(revoked.rows).toEqual([
+      { status: 'revoked', revoked_by: admin.accountId, has_revoked_at: true },
+    ]);
+    const revokedAudit = await auditRows(admin.accountId);
+    expect(revokedAudit.map(row => row.type)).toEqual([
+      'ai.kilo.uts.gate.refused',
+      'ai.kilo.uts.oidc_policy.created',
+      'ai.kilo.uts.oidc_policy.revoked',
+    ]);
+    expect(revokedAudit[2]?.event.data.attributes).toMatchObject({
+      policyId: result.policy.id,
+      org: orgId,
+      reason: 'org_admin_revoke',
+    });
+    const feed = await owner.query(
+      `SELECT kind, extract(epoch FROM (feed_expires_at - revoked_at))::int AS seconds
+       FROM uts.revocations WHERE subject_id = $1`,
+      [result.policy.id]
+    );
+    expect(feed.rows).toEqual([{ kind: 'grant', seconds: 1200 }]);
+  });
+
+  it('enforces the fresh gate and lifecycle evidence at the database layer', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    const direct = await db.connect('uts_app_b');
+    try {
+      const insertWithoutPass = () =>
+        direct.query(
+          `INSERT INTO uts.oidc_trust_policies
+             (org_id, bot_user_id, name, issuer, subject_pattern, created_by)
+           VALUES ($1, $2, 'ci', 'https://idp.example.com', 'repo:acme/app', $3)`,
+          [orgId, botUserId, admin.accountId]
+        );
+      // The fresh-gate trigger rejects the INSERT itself, before any deferred lifecycle check.
+      await direct.query('BEGIN');
+      try {
+        expect(await sqlStateOf(insertWithoutPass)).toBe('23514');
+      } finally {
+        await direct.query('ROLLBACK').catch(() => undefined);
+      }
+
+      // Valid pass and row still fail at COMMIT when the deferred evidence is missing.
+      await direct.query('BEGIN');
+      try {
+        const pass = await direct.query<{ id: string }>(
+          `INSERT INTO uts.gate_passes (account_id, browser_session_id, tier, action, satisfied_by,
+             expires_at, status, consumed_at)
+           VALUES ($1, $2, 'b', 'oidc_policy_create', '{recent_sign_in}',
+             now() + interval '10 minutes', 'consumed', now())
+           RETURNING id`,
+          [admin.accountId, admin.browserSessionId]
+        );
+        await direct.query(
+          `INSERT INTO uts.oidc_trust_policies
+             (org_id, bot_user_id, name, issuer, subject_pattern, created_by, gate_pass_id)
+           VALUES ($1, $2, 'ci', 'https://idp.example.com', 'repo:acme/app', $3, $4)`,
+          [orgId, botUserId, admin.accountId, pass.rows[0]?.id]
+        );
+        expect(await sqlStateOf(() => direct.query('COMMIT'))).toBe('23514');
+      } finally {
+        await direct.query('ROLLBACK').catch(() => undefined);
+      }
+    } finally {
+      await direct.end();
+    }
+  });
+
+  it('lets another organization admin revoke an OIDC trust policy', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    authorityFixture.member(botUserId, orgId, 'member');
+    const created = await account.createOidcPolicy(oidcPolicyInput(admin, orgId, botUserId));
+    if (created.outcome !== 'created') throw new Error(`expected created, got ${created.outcome}`);
+    const revoker = await webSession();
+    await membership(orgId, revoker.accountId, 'admin');
+
+    expect(
+      await account.revokeOidcPolicy({
+        environment,
+        ...revoker,
+        orgId,
+        policyId: created.policy.id,
+      })
+    ).toBe('revoked');
+    const revoked = await owner.query(
+      'SELECT status, revoked_by FROM uts.oidc_trust_policies WHERE id = $1',
+      [created.policy.id]
+    );
+    expect(revoked.rows).toEqual([{ status: 'revoked', revoked_by: revoker.accountId }]);
+    const rows = await auditRows(revoker.accountId);
+    expect(rows.map(row => row.type)).toEqual(['ai.kilo.uts.oidc_policy.revoked']);
+    const feed = await owner.query('SELECT kind FROM uts.revocations WHERE subject_id = $1', [
+      created.policy.id,
+    ]);
+    expect(feed.rows).toEqual([{ kind: 'grant' }]);
+  });
+
+  it('checks session and gate before validating OIDC policy input', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    const stale = await webSession({ accountId: admin.accountId, minutesAgo: 30 });
+    const invalid = { ...oidcPolicyInput(stale, orgId, botUserId), issuer: 'http://not-https' };
+    expect(await account.createOidcPolicy(invalid)).toEqual({ outcome: 'gate_required' });
+    authorityFixture.member(botUserId, orgId, 'member');
+    const fresh = await webSession({ accountId: admin.accountId });
+    expect(
+      await account.createOidcPolicy({
+        ...oidcPolicyInput(fresh, orgId, botUserId),
+        issuer: 'http://not-https',
+      })
+    ).toEqual({ outcome: 'invalid_request', message: 'OIDC issuer must be a public HTTPS URL' });
+  });
+
+  it('enforces OIDC revocation lifecycle evidence at the database layer', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    authorityFixture.member(botUserId, orgId, 'member');
+    const created = await account.createOidcPolicy(oidcPolicyInput(admin, orgId, botUserId));
+    if (created.outcome !== 'created') throw new Error(`expected created, got ${created.outcome}`);
+    const revoker = await webSession();
+    await membership(orgId, revoker.accountId, 'admin');
+    const direct = await db.connect('uts_app_b');
+    try {
+      const recordRevocationAudit = async (accountId: string) => {
+        const eventId = randomUUID();
+        await direct.query(
+          `INSERT INTO uts.audit_events (event_id, event_type, account_id, event)
+           VALUES ($1, 'ai.kilo.uts.oidc_policy.revoked', $2, $3)`,
+          [
+            eventId,
+            accountId,
+            JSON.stringify({
+              specversion: '1.0',
+              id: eventId,
+              source: 'kilo:uts:development',
+              type: 'ai.kilo.uts.oidc_policy.revoked',
+              time: new Date().toISOString(),
+              datacontenttype: 'application/json',
+              data: {
+                classUid: 6003,
+                activityId: 4,
+                outcome: 'success',
+                actor: { kind: 'user', id: accountId },
+                attributes: {
+                  policyId: created.policy.id,
+                  org: orgId,
+                  reason: 'org_admin_revoke',
+                },
+              },
+            }),
+          ]
+        );
+      };
+      const attempt = async (options: {
+        revokedAt?: 'now' | 'past';
+        eventAccountId?: string;
+        feedSeconds?: number;
+      }) => {
+        await direct.query('BEGIN');
+        try {
+          await direct.query(
+            options.revokedAt === 'past'
+              ? `UPDATE uts.oidc_trust_policies
+                 SET status = 'revoked', revoked_at = now() - interval '1 minute', revoked_by = $2
+                 WHERE id = $1`
+              : `UPDATE uts.oidc_trust_policies
+                 SET status = 'revoked', revoked_at = now(), revoked_by = $2
+                 WHERE id = $1`,
+            [created.policy.id, revoker.accountId]
+          );
+          if (options.eventAccountId !== undefined) {
+            await recordRevocationAudit(options.eventAccountId);
+          }
+          if (options.feedSeconds !== undefined) {
+            await direct.query(
+              `INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+               VALUES ('grant', $1, now() + make_interval(secs => $2))`,
+              [created.policy.id, options.feedSeconds]
+            );
+          }
+          expect(await sqlStateOf(() => direct.query('COMMIT'))).toBe('23514');
+        } finally {
+          await direct.query('ROLLBACK').catch(() => undefined);
+        }
+      };
+
+      // Missing revocation audit event.
+      await attempt({ feedSeconds: 1200 });
+      // Revocation audit attributed to the creator instead of the revoking admin.
+      await attempt({ eventAccountId: admin.accountId, feedSeconds: 1200 });
+      // Missing revocation feed entry.
+      await attempt({ eventAccountId: revoker.accountId });
+      // Feed entry shorter than the 15-minute minimum (but long enough for the table shape check).
+      await attempt({ eventAccountId: revoker.accountId, feedSeconds: 720 });
+      // Revocation stamped before now().
+      await attempt({ revokedAt: 'past', eventAccountId: revoker.accountId, feedSeconds: 1200 });
+    } finally {
+      await direct.end();
+    }
+  });
+
+  it('allows only forward last_used_at updates and exercises the live trigger', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    authorityFixture.member(botUserId, orgId, 'member');
+    const created = await account.createOidcPolicy(oidcPolicyInput(admin, orgId, botUserId));
+    if (created.outcome !== 'created') throw new Error(`expected created, got ${created.outcome}`);
+    const policyId = created.policy.id;
+
+    clearOidcPolicyTouchCache();
+    expect(await touchOidcPolicyLastUsed(new IdentityStore(app), policyId)).toBe(true);
+    const touched = await owner.query<{ last_used_at: Date | null }>(
+      'SELECT last_used_at FROM uts.oidc_trust_policies WHERE id = $1',
+      [policyId]
+    );
+    expect(touched.rows[0]?.last_used_at).not.toBeNull();
+
+    await owner.query(
+      `UPDATE uts.oidc_trust_policies
+       SET created_at = now() - interval '3 hours', last_used_at = now() - interval '2 hours'
+       WHERE id = $1`,
+      [policyId]
+    );
+    clearOidcPolicyTouchCache();
+    expect(await touchOidcPolicyLastUsed(new IdentityStore(app), policyId)).toBe(true);
+    const touchedAgain = await owner.query<{ advanced: boolean }>(
+      `SELECT last_used_at > now() - interval '2 hours' AS advanced
+       FROM uts.oidc_trust_policies WHERE id = $1`,
+      [policyId]
+    );
+    expect(touchedAgain.rows[0]?.advanced).toBe(true);
+
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `UPDATE uts.oidc_trust_policies
+           SET last_used_at = now() - interval '1 hour'
+           WHERE id = $1`,
+          [policyId]
+        )
+      )
+    ).toBe('23514');
+  });
+
+  it('rejects OIDC creation evidence for another account or credential kind', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    const other = await insertAccount(owner);
+    const direct = await db.connect('uts_app_b');
+    try {
+      const attempt = async (evidence: { accountId: string; credential: string }) => {
+        await direct.query('BEGIN');
+        try {
+          const pass = await direct.query<{ id: string }>(
+            `INSERT INTO uts.gate_passes (account_id, browser_session_id, tier, action, satisfied_by,
+               expires_at, status, consumed_at)
+             VALUES ($1, $2, 'b', 'oidc_policy_create', '{recent_sign_in}',
+               now() + interval '10 minutes', 'consumed', now())
+             RETURNING id`,
+            [admin.accountId, admin.browserSessionId]
+          );
+          const policy = await direct.query<{ id: string }>(
+            `INSERT INTO uts.oidc_trust_policies
+               (org_id, bot_user_id, name, issuer, subject_pattern, created_by, gate_pass_id)
+             VALUES ($1, $2, 'ci', 'https://idp.example.com', 'repo:acme/app', $3, $4)
+             RETURNING id`,
+            [orgId, botUserId, admin.accountId, pass.rows[0]?.id]
+          );
+          const policyId = policy.rows[0]?.id;
+          const eventId = randomUUID();
+          await direct.query(
+            `INSERT INTO uts.audit_events (event_id, event_type, account_id, event)
+             VALUES ($1, $2, $3, $4)`,
+            [
+              eventId,
+              'ai.kilo.uts.oidc_policy.created',
+              evidence.accountId,
+              JSON.stringify({
+                specversion: '1.0',
+                id: eventId,
+                source: 'kilo:uts:development',
+                type: 'ai.kilo.uts.oidc_policy.created',
+                time: new Date().toISOString(),
+                datacontenttype: 'application/json',
+                data: {
+                  classUid: 6003,
+                  activityId: 1,
+                  outcome: 'success',
+                  actor: { kind: 'user', id: evidence.accountId },
+                  attributes: { policyId, org: orgId },
+                },
+              }),
+            ]
+          );
+          await direct.query(
+            `INSERT INTO uts.notices (account_id, kind, audit_event_id, details)
+             VALUES ($1, 'credential_created', $2, $3::jsonb)`,
+            [
+              evidence.accountId,
+              eventId,
+              JSON.stringify({ credential: evidence.credential, policyId, org: orgId }),
+            ]
+          );
+          expect(await sqlStateOf(() => direct.query('COMMIT'))).toBe('23514');
+        } finally {
+          await direct.query('ROLLBACK').catch(() => undefined);
+        }
+      };
+      // Otherwise valid evidence recorded for a different account.
+      await attempt({ accountId: other, credential: 'oidc_policy' });
+      // Evidence for the creator, but with another credential discriminator.
+      await attempt({ accountId: admin.accountId, credential: 'bot_key' });
+    } finally {
+      await direct.end();
+    }
   });
 
   it('checks its organization by id, so a list longer than the answer cap never truncates it', async () => {
@@ -950,6 +1444,51 @@ describe('org-bound PAT admission', () => {
     expect((await account.createPat(patInput(signedIn, { orgId }).input)).outcome).toBe('created');
     // A personal PAT never reads the organization authority.
     expect((await account.createPat(patInput(member).input)).outcome).toBe('created');
+  });
+});
+
+describe('versioned admission fence', () => {
+  it('refuses org PAT and bot-key creation when a newer subject operation fences the prefetched admission', async () => {
+    const { orgId, admin, member } = await organization();
+    const versionedAt = (version: number) =>
+      identityStoreAccount(new IdentityStore(app), {
+        orgs: async input => {
+          const answer = await authorityFixture.orgs(input);
+          return answer.outcome === 'ok' ? { ...answer, authority_version: version } : answer;
+        },
+        sso: authorityFixture.sso,
+      });
+    for (const accountId of [member.accountId, admin.accountId]) {
+      await owner.query(
+        `INSERT INTO uts.subject_operations
+           (operation_id, operation, target, source_version, feed_entries, created_at, expires_at)
+         VALUES ($1, 'membership_sync', $2, 42, '[]'::jsonb, now(), now() + interval '7 days')`,
+        [randomUUID(), accountId]
+      );
+    }
+    const stale = versionedAt(41);
+    await expect(stale.createPat(patInput(member, { orgId }).input)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    await expect(stale.createBotKey(botKeyInput(admin, orgId).input)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    const pats = await owner.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM uts.personal_access_tokens WHERE account_id = $1',
+      [member.accountId]
+    );
+    expect(pats.rows[0].count).toBe(0);
+    const keys = await owner.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM uts.org_bot_keys WHERE org_id = $1',
+      [orgId]
+    );
+    expect(keys.rows[0].count).toBe(0);
+    // A fresh admission at the newest operation version mints both credentials.
+    const fresh = versionedAt(42);
+    expect((await fresh.createPat(patInput(member, { orgId }).input)).outcome).toBe('created');
+    expect((await fresh.createBotKey(botKeyInput(admin, orgId).input)).outcome).toBe('created');
   });
 });
 
@@ -1317,5 +1856,171 @@ describe('a token signed under a revoked kid', () => {
     ]);
     expect(await account.listPats(holder)).toEqual({ outcome: 'invalid_session' });
     expect((await account.createPat(patInput(holder).input)).outcome).toBe('invalid_session');
+  });
+});
+
+describe('multi-scope PATs and WorkOS SSO provenance', () => {
+  it('persists scopes and verified WorkOS SSO provenance, isolates lookup targets per workload, and never leaks SSO onto non-SSO org PATs', async () => {
+    const ssoOrgId = randomUUID();
+    const nonSsoOrgId = randomUUID();
+    const holder = await webSession({
+      amr: ['sso'],
+      sso: { connection: 'conn_workos_pat_1', organization: 'org_workos_pat_1' },
+    });
+    authorityFixture.member(holder.accountId, ssoOrgId, 'member');
+    authorityFixture.policy(ssoOrgId, 'required');
+    authorityFixture.connection(ssoOrgId, {
+      workosConnectionId: 'conn_workos_pat_1',
+      workosOrganizationId: 'org_workos_pat_1',
+    });
+    authorityFixture.domain(ssoOrgId, 'pat-sso.example');
+    authorityFixture.member(holder.accountId, nonSsoOrgId, 'member');
+
+    // 1. Multi-scope PAT bound to an SSO-required organization stamps SSO provenance.
+    const multi = await createdPat(holder, {
+      orgId: ssoOrgId,
+      scope: 'kilo-gateway:inference',
+      scopes: [
+        'kilo-gateway:inference',
+        'cloud-agent-next:sandboxes.v1.use',
+        'cloud-agent-next:sandboxes.v1.config',
+      ],
+    });
+    expect(multi.result.ssoOrg).toBe('org_workos_pat_1');
+
+    // Lookup via ai-gateway target sees ONLY inference scope + sso_organization_id.
+    const patStore = new IdentityStore(patLogin);
+    const inferenceLookup = await lookupPat(patStore, sha256(multi.token), INFERENCE_TARGET);
+    expect(inferenceLookup).toMatchObject({
+      pat_id: multi.id,
+      account_id: holder.accountId,
+      audience: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      scopes: ['kilo-gateway:inference'],
+      org_id: ssoOrgId,
+      sso_organization_id: 'org_workos_pat_1',
+      sso_connection_id: 'conn_workos_pat_1',
+    });
+
+    // Lookup via cloud-agent-next target sees ONLY sandbox scopes + sso_organization_id.
+    const sandboxLookup = await lookupPat(patStore, sha256(multi.token), SANDBOX_V1_PAT_TARGET);
+    expect(sandboxLookup).toMatchObject({
+      pat_id: multi.id,
+      account_id: holder.accountId,
+      audience: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sandboxes.v1.config',
+      scopes: ['cloud-agent-next:sandboxes.v1.config', 'cloud-agent-next:sandboxes.v1.use'],
+      org_id: ssoOrgId,
+      sso_organization_id: 'org_workos_pat_1',
+      sso_connection_id: 'conn_workos_pat_1',
+    });
+
+    // 2. Same SSO browser session minting a PAT for a DIFFERENT non-SSO org must NOT stamp Org A's WorkOS ID.
+    const nonSso = await createdPat(holder, {
+      orgId: nonSsoOrgId,
+      scope: 'kilo-gateway:inference',
+      scopes: ['kilo-gateway:inference'],
+    });
+    expect(nonSso.result.ssoOrg).toBeNull();
+    const nonSsoLookup = await lookupPat(patStore, sha256(nonSso.token), INFERENCE_TARGET);
+    expect(nonSsoLookup).toMatchObject({
+      pat_id: nonSso.id,
+      org_id: nonSsoOrgId,
+      sso_organization_id: null,
+      sso_connection_id: null,
+    });
+    // And cloud-agent-next target cannot resolve an inference-only PAT.
+    expect(await lookupPat(patStore, sha256(nonSso.token), SANDBOX_V1_PAT_TARGET)).toBeNull();
+
+    // 3. listPats returns both `scopes` and `sso_org`.
+    const listed = await account.listPats(holder);
+    expect(listed.outcome).toBe('listed');
+    if (listed.outcome === 'listed') {
+      const ssoRow = listed.pats.find(p => p.id === multi.id);
+      expect(ssoRow).toMatchObject({
+        scope: 'cloud-agent-next:sandboxes.v1.config',
+        scopes: [
+          'cloud-agent-next:sandboxes.v1.config',
+          'cloud-agent-next:sandboxes.v1.use',
+          'kilo-gateway:inference',
+        ],
+        org: ssoOrgId,
+        sso_org: 'org_workos_pat_1',
+      });
+      const nonSsoRow = listed.pats.find(p => p.id === nonSso.id);
+      expect(nonSsoRow).toMatchObject({
+        org: nonSsoOrgId,
+        sso_org: null,
+      });
+    }
+
+    // 4. DB CHECK constraints make impossible states impossible.
+    const badPass1 = await insertGatePass(owner, holder.accountId, 'pat_create');
+    expect(
+      await sqlStateOf(() =>
+        owner.query(
+          `INSERT INTO uts.personal_access_tokens
+             (account_id, name, token_hash, last_four, audience, scope, scopes, org_id,
+              sso_organization_id, sso_connection_id, gate_pass_id, expires_at)
+           VALUES ($1, 'bad-personal-sso', $2, 'abcd', 'kilo-gateway', 'kilo-gateway:inference',
+             '{kilo-gateway:inference}', NULL, 'org_workos_1', 'conn_1', $3, now() + interval '30 days')`,
+          [holder.accountId, randomBytes(32), badPass1]
+        )
+      )
+    ).toBe('23514');
+
+    const badPass2 = await insertGatePass(owner, holder.accountId, 'pat_create');
+    expect(
+      await sqlStateOf(() =>
+        owner.query(
+          `INSERT INTO uts.personal_access_tokens
+             (account_id, name, token_hash, last_four, audience, scope, scopes, gate_pass_id, expires_at)
+           VALUES ($1, 'bad-scope-mismatch', $2, 'abcd', 'kilo-gateway', 'kilo-gateway:inference',
+             '{cloud-agent-next:sandboxes.v1.use}', $3, now() + interval '30 days')`,
+          [holder.accountId, randomBytes(32), badPass2]
+        )
+      )
+    ).toBe('23514');
+
+    // 5. Inconsistent legacy row whose stored audience disagrees with its scope misses lookup.
+    const mismatchedHash = randomBytes(32);
+    const badPass3 = await insertGatePass(owner, holder.accountId, 'pat_create');
+    await owner.query(
+      `INSERT INTO uts.personal_access_tokens
+         (account_id, name, token_hash, last_four, audience, scope, gate_pass_id, expires_at)
+       VALUES ($1, 'legacy-bad-aud', $2, 'abcd', 'uts', 'kilo-gateway:inference', $3, now() + interval '30 days')`,
+      [holder.accountId, mismatchedHash, badPass3]
+    );
+    expect(await lookupPat(patStore, mismatchedHash, INFERENCE_TARGET)).toBeNull();
+
+    // 6. Raw uts_app SQL insert cannot forge SSO provenance from a non-SSO browser session.
+    const nonSsoSession = await webSession();
+    expect(
+      await sqlStateOf(async () => {
+        await app.query('BEGIN');
+        try {
+          const pass = await app.query<{ id: string }>(
+            `INSERT INTO uts.gate_passes (account_id, browser_session_id, tier, action,
+               satisfied_by, expires_at, status, consumed_at)
+             VALUES ($1, $2, 'b', 'pat_create', '{recent_sign_in}', now() + interval '10 minutes',
+               'consumed', now())
+             RETURNING id`,
+            [nonSsoSession.accountId, nonSsoSession.browserSessionId]
+          );
+          await app.query(
+            `INSERT INTO uts.personal_access_tokens
+               (account_id, name, token_hash, last_four, audience, scope, scopes, org_id,
+                sso_organization_id, sso_connection_id, gate_pass_id, expires_at)
+             VALUES ($1, 'forged-sso', $2, 'abcd', 'kilo-gateway', 'kilo-gateway:inference',
+               '{kilo-gateway:inference}', $3, 'org_workos_forged', 'conn_forged', $4, now() + interval '30 days')`,
+            [nonSsoSession.accountId, randomBytes(32), ssoOrgId, pass.rows[0].id]
+          );
+          await app.query('COMMIT');
+        } catch (err) {
+          await app.query('ROLLBACK');
+          throw err;
+        }
+      })
+    ).toBe('23514');
   });
 });

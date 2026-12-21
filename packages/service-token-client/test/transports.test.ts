@@ -1,6 +1,8 @@
+import type * as StsContracts from '@kilocode/sts-contracts';
 import {
   PendingIdentityDenialError,
   StsTransportError,
+  verifyBrokerCallerProof,
   type MintRequest,
   type MintResult,
 } from '@kilocode/sts-contracts';
@@ -8,19 +10,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MINT_BATCH_WINDOW_MS } from '../src/client';
 import { ServiceTokenError } from '../src/errors';
 import { createHttpServiceTokens, HTTP_ATTEMPT_TIMEOUT_MS } from '../src/http';
-import { createWorkerServiceTokens, workerServiceTokensFor } from '../src/worker';
+import {
+  brokerProofFromEnv,
+  createWorkerServiceTokens,
+  workerServiceTokensFor,
+} from '../src/worker';
+
+const BROKER_KEY = 'o11y-broker-key-that-is-long-enough-0123456789';
+const PROOF = {
+  brokerProof: { key: BROKER_KEY, caller: 'o11y', environment: 'production' },
+} as const;
 
 const WEB = { audience: 'web', scope: 'web:sts.canary' };
 const INGEST = { audience: 'usage-ingest', scope: 'usage-ingest:sts.canary' };
 
-function issued(request: MintRequest): MintResult {
+function issued(request: MintRequest, token = 'header.payload.signature'): MintResult {
   return {
     status: 'ok',
     tokens: request.tokens.map(({ audience, scope }) => ({
       status: 'issued',
       audience,
       scope,
-      token: 'header.payload.signature',
+      token,
       jti: 'jti-1',
       expiresAt: Math.floor(Date.now() / 1000) + 300,
     })),
@@ -57,16 +68,35 @@ afterEach(() => {
 });
 
 describe('createWorkerServiceTokens', () => {
+  it.each(['EdDSA', 'ML-DSA-87'])('preserves the full %s JWS through mint and cache', async alg => {
+    // The client transports opaque tokens. The receiver must get the exact signed bytes.
+    const algorithm = alg === 'EdDSA' ? 'Ed25519' : alg;
+    const pair = await crypto.subtle.generateKey(algorithm, false, ['sign', 'verify']);
+    if (!('privateKey' in pair)) throw new Error('expected a signing key pair');
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const header = encode({ alg, kid: 'test', typ: 'at+jwt' });
+    const payload = encode({ aud: WEB.audience, scope: WEB.scope });
+    const input = Buffer.from(`${header}.${payload}`);
+    const signature = await crypto.subtle.sign(algorithm, pair.privateKey, input);
+    const token = `${header}.${payload}.${Buffer.from(signature).toString('base64url')}`;
+    const tokens = createWorkerServiceTokens(
+      { mintTokens: async request => issued(request, token) },
+      PROOF
+    );
+    expect(await settle(tokens.get(WEB))).toBe(token);
+    expect(await tokens.get(WEB)).toBe(token);
+  });
+
   it('mints through the binding and disposes the RPC result', async () => {
     const dispose = vi.fn();
     const mintTokens = vi.fn(async (request: MintRequest) => ({
       ...issued(request),
       [Symbol.dispose]: dispose,
     }));
-    const tokens = createWorkerServiceTokens({ mintTokens });
+    const tokens = createWorkerServiceTokens({ mintTokens }, PROOF);
 
     expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
-    expect(mintTokens).toHaveBeenCalledWith({ tokens: [WEB] });
+    expect(mintTokens).toHaveBeenCalledWith({ tokens: [WEB] }, expect.any(String));
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 
@@ -74,7 +104,7 @@ describe('createWorkerServiceTokens', () => {
     'classifies a %s binding answer as malformed, never a raw TypeError',
     async answer => {
       const mintTokens = vi.fn(async () => answer as unknown as MintResult);
-      const tokens = createWorkerServiceTokens({ mintTokens });
+      const tokens = createWorkerServiceTokens({ mintTokens }, PROOF);
 
       const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
       expect(error).toBeInstanceOf(ServiceTokenError);
@@ -88,9 +118,48 @@ describe('createWorkerServiceTokens', () => {
 
   it('reuses one client for one binding and keeps separate bindings apart', () => {
     const binding = { mintTokens: vi.fn(async (request: MintRequest) => issued(request)) };
-    const first = workerServiceTokensFor(binding);
-    expect(workerServiceTokensFor(binding)).toBe(first);
-    expect(workerServiceTokensFor({ mintTokens: binding.mintTokens })).not.toBe(first);
+    const first = workerServiceTokensFor(binding, PROOF);
+    expect(workerServiceTokensFor(binding, PROOF)).toBe(first);
+    expect(workerServiceTokensFor({ mintTokens: binding.mintTokens }, PROOF)).not.toBe(first);
+  });
+
+  it('sends a caller proof the contracts verifier accepts', async () => {
+    const calls: Array<[MintRequest, string]> = [];
+    const mintTokens = vi.fn(async (request: MintRequest, proof: string) => {
+      calls.push([request, proof]);
+      return issued(request);
+    });
+    const tokens = createWorkerServiceTokens(
+      { mintTokens },
+      {
+        brokerProof: brokerProofFromEnv(
+          { STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY },
+          'o11y',
+          'production'
+        ),
+      }
+    );
+
+    expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
+    expect(calls).toHaveLength(1);
+    expect(calls[0][0]).toEqual({ tokens: [WEB] });
+    await expect(
+      verifyBrokerCallerProof(BROKER_KEY, 'mintTokens', 'production', 'o11y', calls[0][1])
+    ).resolves.toBe(true);
+  });
+
+  it('throws at construction on a malformed broker key', () => {
+    const mintTokens = vi.fn(async (request: MintRequest) => issued(request));
+    expect(() =>
+      brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: 'short' }, 'o11y', 'production')
+    ).toThrow(/STS_BROKER_CALLER_HMAC_KEY is malformed/);
+    expect(() =>
+      createWorkerServiceTokens(
+        { mintTokens },
+        { brokerProof: { key: 'short', caller: 'o11y', environment: 'production' } }
+      )
+    ).toThrow(/STS_BROKER_CALLER_HMAC_KEY is malformed/);
+    expect(mintTokens).not.toHaveBeenCalled();
   });
 });
 
@@ -743,5 +812,74 @@ describe('failure codes', () => {
       deniedReason: 'invalid_request',
       code: 'configuration',
     });
+  });
+});
+
+describe('token-signer deadline contract', () => {
+  it('derives HTTP and Worker timeouts and the mint reserve from TOKEN_SIGNER_DEADLINE_MS', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return { ...actual, TOKEN_SIGNER_DEADLINE_MS: 7_000 };
+    });
+    try {
+      const http = await import('../src/http');
+      const worker = await import('../src/worker');
+      expect(http.HTTP_ATTEMPT_TIMEOUT_MS).toBe(20_000 + 7_000 + 5_000);
+      expect(worker.WORKER_ATTEMPT_TIMEOUT_MS).toBe(7_000 + 5_000);
+
+      let signal: AbortSignal | undefined;
+      const tokens = http.createHttpServiceTokens({
+        stsUrl: 'https://sts.test',
+        getIdentityToken: () => 'identity-token',
+        fetch: (async (_url, init) => {
+          signal = init?.signal ?? undefined;
+          if (signal === undefined) throw new Error('the request carried no signal');
+          return stalledResponse(signal);
+        }) as typeof fetch,
+      });
+      const reading = tokens.get(WEB).catch((caught: unknown) => caught);
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+      expect(signal).toBeInstanceOf(AbortSignal);
+      // The request timeout is the 7 s deadline plus 5 s of transit, not a fixed 10 s.
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(signal?.aborted).toBe(true);
+      expect(await reading).toBeInstanceOf(ServiceTokenError);
+
+      // The mint reserve is also derived: with a pending identity token the attempt gives up
+      // 7 s before its deadline (24.5 s in), not at the old hardcoded 5 s reserve (26.5 s in).
+      const pendingToken = Promise.withResolvers<string>();
+      const getIdentityToken = vi.fn(() => pendingToken.promise);
+      const fetchFn = vi.fn<typeof fetch>();
+      const identityTokens = http.createHttpServiceTokens({
+        stsUrl: 'https://sts.test',
+        getIdentityToken,
+        fetch: fetchFn,
+      });
+      let identityError: unknown = null;
+      void identityTokens.get(WEB).catch((caught: unknown) => {
+        identityError = caught;
+      });
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+      expect(getIdentityToken).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(24_498);
+      expect(identityError).toBeNull();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(identityError).toMatchObject({
+        reason: 'unavailable',
+        code: 'timeout',
+        cause: {
+          name: 'StsTransportError',
+          code: 'timeout',
+          message: 'the STS identity token was not ready in time for a mint',
+        },
+      });
+      expect(fetchFn).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
   });
 });

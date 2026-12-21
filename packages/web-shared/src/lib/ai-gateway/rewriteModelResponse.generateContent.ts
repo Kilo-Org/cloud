@@ -1,30 +1,20 @@
 import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
-import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isModelRewriteExempt } from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
 import {
   getGenerateContentTokens,
   type GenerateContentTokenCounts,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.generateContent';
 import {
-  createStreamProgressLogger,
-  KEEP_ALIVE_COMMENT,
-  logTerminalStreamEvent,
-  partialCapturedBody,
   rewriteJsonResponse,
   rewriteSseStream,
   rewriteResponseMetadata,
   rewriteUsageFromTokens,
-  startFirstByteKeepAlive,
-  type FirstByteKeepAlive,
   type ResponseIdRewrite,
   type ResponseMetadata,
   type ResponseUsage,
   type ResponseUsageContext,
   type RewriteResponseParams,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
-import type { EventSourceMessage } from 'eventsource-parser';
-import { createParser } from 'eventsource-parser';
-import { NextResponse } from 'next/server';
 
 type GenerateContentBody = ResponseMetadata & {
   responseId?: unknown;
@@ -60,15 +50,16 @@ function rewriteGenerateContentBody(
   rewriteGenerateContentResponseId(body, responseIds);
 }
 
-export async function rewriteModelResponse_GenerateContent({
-  response,
-  usageContext,
-  responseIds,
-  capture,
-  reasoningEffort,
-  vercelRequestId,
-  keepAliveUntilFirstByte,
-}: RewriteResponseParams) {
+export async function rewriteModelResponse_GenerateContent(params: RewriteResponseParams) {
+  const {
+    response,
+    usageContext,
+    responseIds,
+    capture,
+    reasoningEffort,
+    vercelRequestId,
+    streamObserver,
+  } = params;
   const headers = getOutputHeaders(response);
 
   if (headers.get('content-type')?.includes('application/json')) {
@@ -87,104 +78,22 @@ export async function rewriteModelResponse_GenerateContent({
     });
   }
 
-  // Accumulate the raw upstream text for request logging while the stream is
-  // being processed anyway, so it doesn't have to be processed a second time.
-  // Shared with the stream's cancel() callback so a client disconnect still
-  // logs the partially received response body.
-  const capturedChunks: string[] | null = capture ? [] : null;
-  let keepAlive: FirstByteKeepAlive | null = null;
-  const stream = new ReadableStream<string>({
-    async start(streamController) {
-      const reader = response.body?.getReader();
-      if (!reader) {
-        streamController.close();
-        capture?.setBody('');
-        return;
-      }
-      keepAlive = startFirstByteKeepAlive(streamController, {
-        enabled: keepAliveUntilFirstByte,
-        response,
-      });
-      const controller = keepAlive?.output ?? streamController;
-
-      // Gemini streams have no [DONE] sentinel: the stream ends, or an error event ends it.
-      const doneReceived = false;
-      let terminalEventReceived = false;
-      let generationId: string | undefined;
-      const progress = createStreamProgressLogger();
-      const parser = createParser({
-        onEvent(event: EventSourceMessage) {
-          if (terminalEventReceived) {
-            return;
-          }
-          progress.eventProcessed();
-          const json = JSON.parse(event.data) as GenerateContentBody;
-
-          if (
-            generationId === undefined &&
-            typeof json.responseId === 'string' &&
-            json.responseId
-          ) {
-            generationId = json.responseId;
-            capture?.setGenerationId(generationId);
-            logExceptInTest('[rewriteModelResponse] received generation ID', {
-              kind: 'generate_content',
-              generationId,
-            });
-          }
-          rewriteGenerateContentBody(json, usageContext, responseIds);
-
-          controller.enqueue('data: ' + JSON.stringify(json) + '\n\n');
-          terminalEventReceived = json.error != null;
-          if (terminalEventReceived) {
-            logTerminalStreamEvent('generate_content', 'error', generationId, vercelRequestId);
-          }
-        },
-        onComment() {
-          if (terminalEventReceived) {
-            return;
-          }
-          controller.enqueue(KEEP_ALIVE_COMMENT);
-        },
-      });
-
-      await rewriteSseStream(
-        reader,
-        parser,
-        controller,
-        () => doneReceived,
-        () => terminalEventReceived,
-        responseReadError =>
-          'data: ' +
-          JSON.stringify({
-            error: {
-              code: 503,
-              message: responseReadError.message,
-              status: 'UNAVAILABLE',
-              error_type: responseReadError.errorType,
-            },
-          }) +
-          '\n\n',
-        () => progress.stop(),
-        vercelRequestId,
-        capture,
-        capturedChunks,
-        reasoningEffort,
-        keepAlive
-      );
-    },
-    cancel() {
-      keepAlive?.stop();
-      capture?.setReadError(
-        new Error('response stream was cancelled'),
-        partialCapturedBody(capturedChunks)
-      );
-    },
-  });
-
-  return new NextResponse(stream, {
-    status: response.status,
-    statusText: response.statusText,
+  return rewriteSseStream({
+    responseParams: params,
     headers,
+    kind: 'generate_content',
+    // Gemini streams end at EOF or an error event; they have no [DONE] sentinel.
+    acceptsDone: false,
+    onEvent(_event, { send, captureGenerationId }, parsed) {
+      const json = parsed as GenerateContentBody;
+      if (json.error != null) streamObserver?.onError(json.error);
+      if (typeof json.responseId === 'string') captureGenerationId(json.responseId);
+      rewriteGenerateContentBody(json, usageContext, responseIds);
+      send(json);
+      return json.error != null ? 'error' : undefined;
+    },
+    makeReadError: ({ message, errorType }) => ({
+      error: { code: 503, message, status: 'UNAVAILABLE', error_type: errorType },
+    }),
   });
 }

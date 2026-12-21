@@ -276,6 +276,24 @@ describe('code review worker client, responses', () => {
 
     await expect(ACTIONS.statusRead.call(client)).resolves.toBeNull();
   });
+
+  test('sends the caller terminal reason in a cancel request', async () => {
+    answer('cancel');
+    const { client } = await loadClient({});
+
+    await client.codeReviewWorkerClient.cancelReview(
+      REVIEW_ID,
+      'Cancelled by user',
+      undefined,
+      'user_cancelled'
+    );
+
+    const [, init] = mockFetch.mock.calls[0] ?? [];
+    expect(JSON.parse(String(init?.body))).toEqual({
+      reason: 'Cancelled by user',
+      terminalReason: 'user_cancelled',
+    });
+  });
 });
 
 describe('code review worker client, sts', () => {
@@ -300,14 +318,14 @@ describe('code review worker client, sts', () => {
     }
   );
 
-  test('the four scopes are those of the E4 scope handoff', async () => {
+  test('the four scopes are the canonical @kilocode/sts-contracts exports', async () => {
     const { client } = await loadClient({});
-    expect(client.CODE_REVIEW_WORKER_SCOPES).toEqual({
-      dispatch: { audience: 'code-review', scope: 'code-review:review.dispatch' },
-      statusRead: { audience: 'code-review', scope: 'code-review:review.status-read' },
-      cancel: { audience: 'code-review', scope: 'code-review:review.cancel' },
-      retryFresh: { audience: 'code-review', scope: 'code-review:review.retry-fresh' },
-    });
+    // Same module registry as the freshly loaded client, so identity means the same export.
+    const canonical = await import('@kilocode/sts-contracts');
+    expect(client.CODE_REVIEW_WORKER_SCOPES.dispatch).toBe(canonical.STS_CODE_REVIEW_DISPATCH);
+    expect(client.CODE_REVIEW_WORKER_SCOPES.statusRead).toBe(canonical.STS_CODE_REVIEW_STATUS_READ);
+    expect(client.CODE_REVIEW_WORKER_SCOPES.cancel).toBe(canonical.STS_CODE_REVIEW_CANCEL);
+    expect(client.CODE_REVIEW_WORKER_SCOPES.retryFresh).toBe(canonical.STS_CODE_REVIEW_RETRY_FRESH);
   });
 
   test('sts needs no worker token', async () => {

@@ -1,10 +1,8 @@
-import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { SandboxStatusSnapshot } from '@/routers/cloud-agent-next-schemas';
 import { Button } from '@/components/ui/button';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { formatSnapshotTime } from './snapshot-display';
-import { subscribeSandboxStatus } from './sandbox-status-push';
+import { useSandboxStatus } from './sandbox-status-push';
 
 /**
  * The wakeup bar reads once per mount and then follows the pushed snapshot on
@@ -34,16 +32,7 @@ export function ChatWakeup({
     ...query,
     retry: false,
   });
-  const [sandbox, setSandbox] = useState<SandboxStatusSnapshot | null>(null);
-  useEffect(
-    () =>
-      subscribeSandboxStatus({
-        scopeId: sandboxScopeId ?? sessionId,
-        onSnapshot: setSandbox,
-        onDisconnected: () => undefined,
-      }),
-    [sandboxScopeId, sessionId]
-  );
+  const sandbox = useSandboxStatus(sandboxScopeId ?? sessionId);
   const cancel = useMutation({
     mutationFn: async (id: string) => {
       const result = organizationId

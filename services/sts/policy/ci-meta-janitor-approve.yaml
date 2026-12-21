@@ -15,6 +15,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: meta-janitor-approve
   refs: [refs/heads/main]
+  requireRefProtected: true
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main]
   events: [issue_comment]
 secrets: []

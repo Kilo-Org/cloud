@@ -14,27 +14,16 @@
  * (`unsupported`) from a transient transport failure worth retrying
  * (`transport`).
  */
-import { RETRYABLE_RELAY_CODES } from './instance-model-catalog';
+import {
+  parseListCommandPayload,
+  runListCommand,
+  unsupportedCommandErrors,
+} from './command-result';
 import { listDirectoriesV1Schema } from './schemas';
 import type { ListDirectoriesV1 } from './schemas';
-import {
-  CommandDeliveredError,
-  UserWebCommandError,
-  type UserWebConnection,
-} from './user-web-connection';
+import type { UserWebConnection } from './user-web-connection';
 
 export type { ListDirectoriesV1 } from './schemas';
-
-/**
- * Delivered error strings that mean the CLI cannot serve this command at all.
- * An old CLI rejects the unknown command before parsing the request, and a
- * newer CLI rejects a malformed request body. Both are permanent for this
- * command and must not be retried.
- */
-const UNSUPPORTED_DELIVERED_ERRORS = new Set([
-  'unknown command: list_directories',
-  'invalid list_directories request',
-]);
 
 export type ListDirectoriesResult =
   | { ok: true; path: string; directories: ListDirectoriesV1['directories'] }
@@ -69,32 +58,25 @@ export async function listDirectoriesOnConnection(
   connectionId: string,
   path?: string
 ): Promise<ListDirectoriesResult> {
-  let raw: unknown;
-  try {
-    raw = await connection.sendCommandToConnection({
-      command: 'list_directories',
-      data: { protocolVersion: 1, ...(path ? { path } : {}) },
-      expectedConnectionId: connectionId,
-    });
-  } catch (error) {
-    if (error instanceof CommandDeliveredError) {
-      return UNSUPPORTED_DELIVERED_ERRORS.has(error.message)
-        ? { ok: false, reason: 'unsupported' }
-        : { ok: false, reason: 'transport', cause: error };
-    }
-    if (error instanceof UserWebCommandError) {
-      return RETRYABLE_RELAY_CODES.has(error.code)
-        ? { ok: false, reason: 'transport', cause: error }
-        : { ok: false, reason: 'unsupported' };
-    }
-    return { ok: false, reason: 'transport', cause: error };
-  }
-
-  try {
-    const parsed = listDirectoriesV1Schema.safeParse(raw);
-    if (!parsed.success) return { ok: false, reason: 'invalid' };
-    return { ok: true, path: parsed.data.path, directories: parsed.data.directories };
-  } catch (error) {
-    return { ok: false, reason: 'transport', cause: error };
-  }
+  const outcome = await runListCommand<{
+    path: string;
+    directories: ListDirectoriesV1['directories'];
+  }>({
+    send: () =>
+      connection.sendCommandToConnection({
+        command: 'list_directories',
+        data: { protocolVersion: 1, ...(path ? { path } : {}) },
+        expectedConnectionId: connectionId,
+      }),
+    unsupportedDeliveredErrors: unsupportedCommandErrors(
+      'list_directories',
+      'invalid list_directories request'
+    ),
+    parse: parseListCommandPayload(listDirectoriesV1Schema, data => ({
+      path: data.path,
+      directories: data.directories,
+    })),
+  });
+  if (!outcome.ok) return outcome;
+  return { ok: true, ...outcome.value };
 }

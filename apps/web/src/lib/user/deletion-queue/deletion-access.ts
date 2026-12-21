@@ -9,7 +9,12 @@ import {
 } from '@kilocode/db/schema';
 import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
+import {
+  reserveBlockedOpenAiIdentities,
+  type PreparedOpenAiIdentityHasher,
+} from '../blocked-openai-identities';
 import {
   captureDeletedUserAuthority,
   revokeInternalReadProxyForSubjects,
@@ -24,6 +29,13 @@ export function accountDeletedAuthorityEvent(actorId: string | null) {
   } as const;
 }
 
+/**
+ * Runs after the caller commits the transaction. Invalidation inside the
+ * transaction would let a concurrent connector lookup read the pre-commit
+ * account row and repopulate the cache after the generation was already bumped.
+ */
+export type PostCommitInvalidation = () => void;
+
 export async function disableUserAccessForDeletion(
   tx: DrizzleTransaction,
   params: {
@@ -31,8 +43,20 @@ export async function disableUserAccessForDeletion(
     requestedByKiloUserId: string | null;
     nowIso: string;
     prepared?: boolean;
+    hashOpenAiIdentity?: PreparedOpenAiIdentityHasher | null;
   }
-): Promise<void> {
+): Promise<PostCommitInvalidation> {
+  const [user] = await tx
+    .select({
+      id: kilocode_users.id,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, params.userId))
+    .for('update');
+  if (user) await reserveBlockedOpenAiIdentities(tx, user, params.hashOpenAiIdentity ?? null);
+
   await tx
     .update(kilocode_users)
     .set({
@@ -89,4 +113,5 @@ export async function disableUserAccessForDeletion(
       accountDeletedAuthorityEvent(params.requestedByKiloUserId).body.actor
     );
   }
+  return () => invalidateOpenAiChatGptConnectorCache(params.userId);
 }

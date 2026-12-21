@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { UTS_SIGNIN_MODE_PARAM, UTS_SIGNIN_MODE_SIGNUP } from '@kilocode/uts-contracts';
 import {
   browserProblemResponse,
+  browserResetResponse,
   browserSessionResponse,
   browserSessionSetup,
   isAppOriginRequest,
@@ -216,7 +217,11 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       await getBrowserSessionStateWithAuthority();
     authorityRead = scopedAuthorityRead;
     if (state.status === 'signed_in') return liveRedirect();
-    if (state.status === 'ended') endedSession = true;
+    endedSession = state.status === 'signed_out' && state.retirement !== undefined;
+    // Competing sign-ins never resolve on a retry: only resetting this browser recovers it.
+    if (authorityRead?.kind === 'unavailable' && authorityRead.competing) {
+      return browserResetResponse(setup.appOrigin);
+    }
     if (state.status === 'unavailable') {
       return browserProblemResponse({
         status: 503,
@@ -237,6 +242,9 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   let started: { location: string; setCookie: string } | undefined;
   try {
     const selected = authorityRead ?? (await readBrowserAuthority(cookieHeader, secure));
+    if (selected.kind === 'unavailable' && selected.competing) {
+      return browserResetResponse(setup.appOrigin);
+    }
     if (reauth.length > 0 && selected.kind === 'unavailable') {
       return browserProblemResponse({
         status: 503,

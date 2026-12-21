@@ -6,10 +6,6 @@ import { TRPCError } from '@trpc/server';
 import { and, eq, isNull } from 'drizzle-orm';
 import { lockOrganizationHierarchyMutations } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 
-export const childOrganizationSettings = {
-  suppress_trial_messaging: true,
-};
-
 export async function lockCurrentOrganizationHierarchy(
   tx: DrizzleTransaction,
   organizationId: string,
@@ -177,6 +173,7 @@ export async function createChildOrganization(
       .select({
         plan: organizations.plan,
         anthropic_user_profile_id: organizations.anthropic_user_profile_id,
+        parent_organization_id: organizations.parent_organization_id,
       })
       .from(organizations)
       .where(and(eq(organizations.id, parentOrganizationId), isNull(organizations.deleted_at)))
@@ -187,6 +184,13 @@ export async function createChildOrganization(
       throw new TRPCError({
         code: 'NOT_FOUND',
         message: 'Parent organization not found',
+      });
+    }
+
+    if (parentOrganization.parent_organization_id) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'Cannot add child organizations to an organization that is already a child',
       });
     }
 
@@ -202,13 +206,11 @@ export async function createChildOrganization(
         settings: {
           enable_usage_limits: false,
           code_indexing_enabled: true,
-          ...childOrganizationSettings,
         },
         ...(typeof parent === 'string' ? undefined : parent.directoryBinding),
       })
       .returning();
 
-    await validateParentOrganizationChange(createdOrganization.id, parentOrganizationId, tx);
     return createdOrganization;
   });
 

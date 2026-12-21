@@ -7,6 +7,7 @@ import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test/render-with-providers';
+import { act } from '@/test/renderer';
 import { i18n } from '@/i18n';
 
 import { UsageContent } from './usage-content';
@@ -54,6 +55,9 @@ vi.mock('@/components/empty-state', () => ({
   StateAction: 'StateAction',
 }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
+vi.mock('@/components/usage/compute-charges-section', () => ({
+  ComputeChargesSection: 'ComputeChargesSection',
+}));
 vi.mock('@/components/usage/usage-bar-chart', () => ({ UsageBarChart: 'UsageBarChart' }));
 vi.mock('@/components/usage/usage-breakdown-list', () => ({
   UsageBreakdownList: 'UsageBreakdownList',
@@ -151,6 +155,34 @@ describe('Usage totals grid accessibility', () => {
 
     const text = renderer.root.findAllByType('Text').map(node => node.props.children);
     expect(text).not.toContain(i18n.t('usage.historyPartialNotice', { date: 'date:2026-11-10' }));
+    unmount();
+  });
+});
+
+describe('UsageContent view switcher', () => {
+  it('mounts compute charges only after its tab is chosen', async () => {
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+
+    expect(
+      renderer.root.findAll(node => Object.is(node.type, 'ComputeChargesSection'))
+    ).toHaveLength(0);
+
+    const viewTabs = renderer.root.find(
+      node =>
+        Object.is(node.type, 'SegmentedControl') &&
+        node.props.accessibilityLabel === i18n.t('usage.viewPicker')
+    );
+    expect(viewTabs.props.semantics).toBe('tabs');
+
+    act(() => {
+      (viewTabs.props.onChange as (value: string) => void)('compute');
+    });
+
+    expect(
+      renderer.root.findAll(node => Object.is(node.type, 'ComputeChargesSection'))
+    ).toHaveLength(1);
     unmount();
   });
 });

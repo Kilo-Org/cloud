@@ -317,6 +317,97 @@ describe('runAnthropicUserProfileCleanup', () => {
     expect(mockList.mock.calls).toEqual([[null], [null], ['page-2']]);
   });
 
+  it('queues a page of candidates in one batched transaction and detaches every blocked user', async () => {
+    const [unlinkedA, unlinkedB, blockedId] = [profileId(), profileId(), profileId()];
+    const blockedUsers = [
+      await insertTestUser({
+        anthropic_user_profile_id: blockedId,
+        blocked_at: daysAgo(60).toISOString(),
+      }),
+      await insertTestUser({
+        anthropic_user_profile_id: blockedId,
+        blocked_at: daysAgo(45).toISOString(),
+      }),
+    ];
+    listsProfiles(
+      makeProfile({ id: unlinkedA }),
+      makeProfile({ id: blockedId }),
+      makeProfile({ id: unlinkedB })
+    );
+    const transactionSpy = jest.spyOn(db, 'transaction');
+
+    try {
+      const counts = await runAnthropicUserProfileCleanup({ now: NOW });
+
+      expect(counts).toMatchObject({
+        candidates: 3,
+        queuedUnlinked: 2,
+        queuedUserBlocked: 1,
+        deleted: 3,
+        failed: 0,
+      });
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
+      for (const user of blockedUsers) {
+        expect(await userProfileOf(user.id)).toBeNull();
+      }
+      const logs = await deletionLogs();
+      expect(logs).toHaveLength(3);
+      expect(logs.find(log => log.user_profile_id === blockedId)).toMatchObject({
+        reason: 'user_blocked',
+        kilo_user_id: [...blockedUsers].map(user => user.id).sort()[0],
+      });
+      expect(
+        logs
+          .filter(log => log.user_profile_id !== blockedId)
+          .map(log => [log.user_profile_id, log.reason])
+          .sort()
+      ).toEqual(
+        [
+          [unlinkedA, 'unlinked'],
+          [unlinkedB, 'unlinked'],
+        ].sort()
+      );
+    } finally {
+      transactionSpy.mockRestore();
+    }
+  });
+
+  it('rechecks locked references and queued rows inside the batch transaction', async () => {
+    const [keptId, alreadyQueuedId] = [profileId(), profileId()];
+    listsProfiles(makeProfile({ id: keptId }), makeProfile({ id: alreadyQueuedId }));
+    const originalTransaction = db.transaction.bind(db);
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async callback => {
+      // Both changes land after the unlocked candidate pre-filter but before the batch locks rows.
+      await insertTestUser({ anthropic_user_profile_id: keptId });
+      await db.insert(anthropic_user_profile_deletions).values({
+        user_profile_id: alreadyQueuedId,
+        reason: 'unlinked',
+      });
+      return originalTransaction(callback);
+    });
+
+    try {
+      const counts = await runAnthropicUserProfileCleanup({ now: NOW });
+
+      expect(counts).toMatchObject({
+        candidates: 2,
+        queuedUnlinked: 0,
+        queuedUserBlocked: 0,
+        deleted: 1,
+      });
+      expect(mockDelete).toHaveBeenCalledWith(alreadyQueuedId);
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
+      const [keptUser] = await db
+        .select({ id: kilocode_users.id })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.anthropic_user_profile_id, keptId));
+      expect(keptUser).toBeDefined();
+      expect(await deletionLogs()).toMatchObject([{ user_profile_id: alreadyQueuedId }]);
+    } finally {
+      transactionSpy.mockRestore();
+    }
+  });
+
   it('follows the page cursor and starts over after the last page', async () => {
     const [first, second] = [profileId(), profileId()];
     mockList

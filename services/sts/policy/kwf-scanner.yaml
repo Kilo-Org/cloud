@@ -10,9 +10,17 @@ identity:
   kind: gcp-oidc
   serviceAccountEmail: kwf-scanner@kilocode.iam.gserviceaccount.com
   subject: '106644449633204944029'
-secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]
+secrets: [KWF_ORCAROUTER_API_KEY, KWF_SLACK_ALERT_WEBHOOK_URL]
 scopes:
   - uts:bot-token.mint
+  - internal-read-proxy:axiom.read
+  - internal-read-proxy:billing.read
+  - internal-read-proxy:db.explain
+  - internal-read-proxy:sentry.read
+  - internal-read-proxy:posthog.read
+  - internal-read-proxy:pylon.read
+  - internal-read-proxy:perf-profile.read
+
 # Three disjoint single-repo entries so STS mechanically requires `repositories` in every request
 # and never mints a multi-repo token.
 dynamic:
@@ -21,17 +29,19 @@ dynamic:
     repositories:
       - Kilo-Org/cloud
     permissions:
+      actions: read
       contents: read
       pull_requests: read
-    maxPerHour: 30
+    maxPerHour: 60
   - grant: github-app-token
     installation: kwf-readonly
     repositories:
       - Kilo-Org/bouncer
     permissions:
+      actions: read
       contents: read
       pull_requests: read
-    maxPerHour: 30
+    maxPerHour: 60
   - grant: github-app-token
     installation: kwf-readonly
     repositories:
@@ -39,4 +49,4 @@ dynamic:
     permissions:
       contents: read
       pull_requests: read
-    maxPerHour: 30
+    maxPerHour: 60

@@ -158,6 +158,41 @@ describe('authorizeMobile and the optional widget signer', () => {
     expect(url.searchParams.has('provider')).toBe(false);
     expect(url.searchParams.has('sso')).toBe(false);
     expect(url.searchParams.has('domain')).toBe(false);
+    expect(url.searchParams.has('login_hint')).toBe(false);
+  });
+
+  it('passes the SSO address as login_hint beside its domain', async () => {
+    mocks.supported.mockResolvedValue(false);
+
+    await authorizeMobile(signal(), {
+      kind: 'sso',
+      domain: 'kilocode.ai',
+      loginHint: 'igor@kilocode.ai',
+    });
+
+    const raw = mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank';
+    expect(raw).toContain('sso=true&domain=kilocode.ai&login_hint=igor%40kilocode.ai');
+  });
+
+  it('passes a typed address as login_hint without starting SSO', async () => {
+    mocks.supported.mockResolvedValue(false);
+
+    await authorizeMobile(signal(), { kind: 'email', loginHint: 'user@example.com' });
+
+    const raw = mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank';
+    expect(raw).toContain('login_hint=user%40example.com');
+    const url = new URL(raw);
+    expect(url.searchParams.has('sso')).toBe(false);
+    expect(url.searchParams.has('provider')).toBe(false);
+  });
+
+  it('omits a blank login_hint', async () => {
+    mocks.supported.mockResolvedValue(false);
+
+    await authorizeMobile(signal(), { kind: 'email', loginHint: '  ' });
+
+    const url = new URL(mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank');
+    expect(url.searchParams.has('login_hint')).toBe(false);
   });
 
   it('discards the signing key and grant of a session the caller never persisted', async () => {

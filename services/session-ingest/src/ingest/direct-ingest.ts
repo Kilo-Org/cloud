@@ -2,6 +2,11 @@ import { and, eq } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 
+import {
+  isDurableObjectRetryDeadline,
+  isTransientDurableObjectFailure,
+  isTransientR2Failure,
+} from '@kilocode/worker-utils';
 import { getSessionIngestDO, type IngestResult } from '../dos/SessionIngestDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import type { AttentionSignal } from '../dos/session-ingest-attention';
@@ -18,8 +23,9 @@ import {
   STAGING_MAX_BYTES,
 } from '../util/ingest-limits';
 import { readBoundedStream } from './bounded-stream-reader';
-import { parseDirectIngestConfig, selectDirectIngestUser } from './direct-ingest-rollout';
+import { parseDirectIngestConfig } from './direct-ingest-rollout';
 import { applyMetadataChanges } from './metadata';
+import { closedTurnsFromItems, recordClosedTurns } from './closed-turns';
 import { stripScopedUploadMutations } from './scoped-upload';
 import {
   StageAndEnqueueError,
@@ -45,15 +51,16 @@ export type DirectIngestRequest = {
   executionContext?: DirectIngestContext;
 };
 
-export type DirectIngestResponse =
+export type DirectIngestResponse = { headers?: Record<string, string> } & (
   | { status: 200; body: { success: true } }
   | { status: 400; body: { success: false; error: 'malformed_json' } }
   | { status: 404; body: { success: false; error: 'session_not_found' } }
-  | { status: 413; body: { success: false; error: 'payload_too_large' } };
+  | { status: 413; body: { success: false; error: 'payload_too_large' } }
+  | { status: 503; body: { success: false; error: 'Service temporarily unavailable' } }
+);
 
 type LegacyReason =
   | 'gate_config'
-  | 'gate_percent'
   | 'no_content_length'
   | 'invalid_content_length'
   | 'empty_body'
@@ -187,21 +194,6 @@ export async function handleDirectIngestRequest(
   if (!configResult.ok) {
     console.error({ event: 'direct_ingest_config_error', reason: configResult.reason });
     return legacyWithBoundedBody('gate_config', unknownMetrics());
-  }
-
-  let selection;
-  try {
-    selection = await selectDirectIngestUser(configResult.config, request.kiloUserId);
-  } catch (error) {
-    console.error({
-      event: 'direct_ingest_config_error',
-      reason: 'bucket_failure',
-      error: errorMessage(error),
-    });
-    return legacyWithBoundedBody('gate_config', unknownMetrics());
-  }
-  if (!selection.selected) {
-    return legacyWithBoundedBody('gate_percent', unknownMetrics());
   }
 
   const contentLength = parseContentLength(request.contentLength);
@@ -377,13 +369,36 @@ export async function handleDirectIngestRequest(
     return { status: 404, body: { success: false, error: 'session_not_found' } };
   }
 
+  // A close is the only record of its turn, and a later close replaces the DO's close row, so
+  // the closed-turn write cannot be best-effort. It runs before the response, after the
+  // metadata it reads the organization from. The metadata projection stays best-effort, as on
+  // every direct ingest: the DO does not re-emit a committed change on replay, so a fallback
+  // could not restore it. If the turn insert fails, the post-commit tasks still run (their
+  // signals are not re-emitted either) and the batch then goes to the queue, whose consumer
+  // retries the write; the key records each turn once.
+  const closedTurns = closedTurnsFromItems(validation.items, request.ingestedAt);
+  let closedTurnFailure: { error: unknown } | undefined;
+  if (closedTurns.length > 0) {
+    await runMetadataProjection(request, ingestResult.changes);
+    closedTurnFailure = await recordClosedTurns(
+      request.env.HYPERDRIVE.connectionString,
+      request.kiloUserId,
+      request.sessionId,
+      closedTurns,
+      request.expectedOrganizationId
+    ).then(
+      () => undefined,
+      (error: unknown) => ({ error })
+    );
+  }
+
   // §4.10: the agent_notification branch of runDirectPostCommitTasks intentionally
   // re-throws RPC/transport errors so the dispatch marker stays `pending`. Wrap the
   // whole post-commit promise so `waitUntil` (or an awaited caller) only sees a logged
   // failure — ingest itself never fails because of a dispatch error.
   const postCommitPromise = runDirectPostCommitTasks(
     request,
-    ingestResult.changes,
+    closedTurns.length > 0 ? [] : ingestResult.changes,
     ingestResult.attentionSignals ?? []
   ).catch(error => {
     console.error({
@@ -393,10 +408,23 @@ export async function handleDirectIngestRequest(
       error: errorMessage(error),
     });
   });
-  if (request.executionContext) {
+  // Before a fallback the tasks finish first: the queue replay re-emits a signal whose marker
+  // is still pending, so a concurrent dispatch could send it twice.
+  if (request.executionContext && !closedTurnFailure) {
     request.executionContext.waitUntil(postCommitPromise);
   } else {
     await postCommitPromise;
+  }
+  if (closedTurnFailure) {
+    return fallbackAfterDirectFailure(
+      request,
+      r2Key,
+      buffered.bytes,
+      { declaredBytes: contentLength, actualBytes, items: validation.validItemCount },
+      startedAt,
+      closedTurnFailure.error,
+      'closed_turn_write'
+    );
   }
   logEvent('info', {
     event: 'direct_ingest_ok',
@@ -437,11 +465,21 @@ async function legacy(
       });
       return { status: 413, body: { success: false, error: 'payload_too_large' } };
     }
+    const failureStage = error instanceof StageAndEnqueueError ? error.stage : 'staging_upload';
+    const outcome = transientFailureOutcome(error);
+    if (outcome !== null) {
+      console.warn({ event: 'direct_ingest_unavailable', stage: failureStage, outcome });
+      return {
+        status: 503,
+        body: { success: false, error: 'Service temporarily unavailable' },
+        headers: { 'cache-control': 'no-store', 'retry-after': '5' },
+      };
+    }
     logEvent('warn', {
       event: 'direct_ingest_legacy',
       ...eventBase(request, options.startedAt, options.metrics),
       reason: options.reason,
-      failureStage: error instanceof StageAndEnqueueError ? error.stage : 'staging_upload',
+      failureStage,
       error: errorMessage(error),
     });
     throw error;
@@ -460,17 +498,28 @@ async function fallbackAfterDirectFailure(
   bytes: Uint8Array,
   metrics: DirectIngestMetrics,
   startedAt: number,
-  directError: unknown
+  directError: unknown,
+  directStage: DirectFailureStage = 'do_rpc'
 ): Promise<DirectIngestResponse> {
   try {
     if (!(await stageAndEnqueue(request.env, directFallbackQueueParams(request, r2Key), bytes))) {
       return { status: 404, body: { success: false, error: 'session_not_found' } };
     }
   } catch (error) {
+    const failureStage = error instanceof StageAndEnqueueError ? error.stage : 'staging_upload';
+    const outcome = transientFailureOutcome(error);
+    if (outcome !== null) {
+      console.warn({ event: 'direct_ingest_unavailable', stage: failureStage, outcome });
+      return {
+        status: 503,
+        body: { success: false, error: 'Service temporarily unavailable' },
+        headers: { 'cache-control': 'no-store', 'retry-after': '5' },
+      };
+    }
     logFallback(request, metrics, startedAt, error, undefined, directError);
     throw error;
   }
-  logFallback(request, metrics, startedAt, directError, 'do_rpc');
+  logFallback(request, metrics, startedAt, directError, directStage);
   return { status: 200, body: { success: true } };
 }
 
@@ -702,15 +751,18 @@ function directFallbackQueueParams(request: DirectIngestRequest, r2Key: string) 
   };
 }
 
+/** The direct step whose failure sent a batch to the queue. */
+type DirectFailureStage = 'do_rpc' | 'closed_turn_write';
+
 function logFallback(
   request: DirectIngestRequest,
   metrics: DirectIngestMetrics,
   startedAt: number,
   error: unknown,
-  stage?: 'do_rpc',
+  stage?: DirectFailureStage,
   directError?: unknown
 ) {
-  const failureStage: 'do_rpc' | StageAndEnqueueFailureStage =
+  const failureStage: DirectFailureStage | StageAndEnqueueFailureStage =
     stage ?? (error instanceof StageAndEnqueueError ? error.stage : 'staging_upload');
   logEvent('warn', {
     event: 'direct_ingest_fallback',
@@ -719,6 +771,22 @@ function logFallback(
     error: errorMessage(error),
     ...(directError === undefined ? {} : { directError: errorMessage(directError) }),
   });
+}
+
+type TransientFailureOutcome = 'timeout' | 'transient_failure';
+
+function transientFailureOutcome(error: unknown): TransientFailureOutcome | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (current === null || typeof current !== 'object') return null;
+    if (isDurableObjectRetryDeadline(current)) return 'timeout';
+    if (isTransientDurableObjectFailure(current) || isTransientR2Failure(current)) {
+      return 'transient_failure';
+    }
+    if (!('cause' in current)) return null;
+    current = current.cause;
+  }
+  return null;
 }
 
 function unknownMetrics(): DirectIngestMetrics {

@@ -1,20 +1,28 @@
 import type { Context } from 'hono';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { z } from 'zod';
-import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
+import { FEED_REFRESH_AFTER_MS, MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils';
-import { getWorkerDb } from '@kilocode/db/client';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import {
+  admitsInteractiveOrganizationCredential,
+  readInteractiveOrganizationAccess,
+} from '@kilocode/worker-utils/organization-sso';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { createUtsUserGate, userBearerFamily, type UtsUserRoute } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
+import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
 import type { HostedTenant } from '../hosted-tenant.js';
 import { logger } from '../logger.js';
 import { requestContext } from '../request-context.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
+import {
+  interactiveOrganizationSsoDb,
+  interactiveOrganizationSsoProof,
+} from '../interactive-session-sso.js';
 
 const CLI_CLIENT = 'kilo-cli';
 const procedures: Readonly<Record<string, 'read' | 'write' | 'delete'>> = {
@@ -170,6 +178,12 @@ function operation(
 const headers = { 'Cache-Control': 'no-store' };
 const refusal = (status: number, message: string) => new Response(message, { status, headers });
 const organization = z.uuid();
+const STREAM_REVALIDATION_MS = 30_000;
+
+/** Starts a lookup immediately while turning a synchronous throw into a rejection. */
+async function lookup<T>(start: () => T | Promise<T>): Promise<T> {
+  return start();
+}
 
 function logRefusal(label: string, reason: string) {
   logger
@@ -228,7 +242,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
   }
   const ctx = requestContext(c);
   try {
-    const feedEnv = { environment: c.env.ENVIRONMENT, feed: c.env.UTS_FEED };
+    const feedEnv = cloudAgentFeedEnv(c.env);
     const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
     const decision =
       requestOrg === undefined
@@ -241,39 +255,75 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     if (decision.kind !== 'uts' || decision.caller.clientId !== CLI_CLIENT) {
       return refusal(403, 'Credential does not permit this hosted operation');
     }
+    // The verifier tolerates clock skew, so a token that expired within that window still reaches
+    // this point. Reject it before spending any database or secret read on the request.
+    if (decision.claims.exp <= Math.floor(Date.now() / 1000)) {
+      return refusal(401, 'Invalid or expired token');
+    }
     const { userId, org } = decision.caller;
-    const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+    const connectionString = c.env.HYPERDRIVE.connectionString;
+    const stream = url.pathname === '/kilo/event' || url.pathname === '/kilo/cloud-agent/event';
+    const interactive = isInteractiveUserUtsGrant(decision.claims);
+    // An interactive user token acting for an organization answers to that organization's live
+    // SSO policy. The hosted CLI's personal operations carry no organization and are unaffected.
+    const ssoProof = interactiveOrganizationSsoProof(decision.claims);
+    const ssoOptions =
+      org !== null && interactive ? { organizationId: org, ...ssoProof } : undefined;
+    const organizationAdmitted = async (): Promise<boolean> => {
+      if (org === null) return true;
+      const db = interactiveOrganizationSsoDb(connectionString);
+      if (interactive) {
+        return (
+          (await readInteractiveOrganizationAccess(db, {
+            kiloUserId: userId,
+            organizationId: org,
+            ...ssoProof,
+          })) === 'admitted'
+        );
+      }
+      return await hasEffectiveOrganizationAccess(db, { kiloUserId: userId, organizationId: org });
+    };
+    // Streams answer for their whole lifetime, so admission checks live membership and policy too.
+    const organizationLookup =
+      org === null
+        ? undefined
+        : stream
+          ? organizationAdmitted
+          : ssoOptions === undefined
+            ? undefined
+            : async () =>
+                await admitsInteractiveOrganizationCredential(
+                  interactiveOrganizationSsoDb(connectionString),
+                  ssoOptions
+                );
+    // The lookups are independent: overlap their round trips. Each starts through an async
+    // boundary, so a synchronous throw settles as that lookup's rejection instead of escaping
+    // before allSettled attaches. allSettled keeps each failure as an outcome; the original
+    // precedence is applied below.
+    const [accountResult, orgResult, secretResult] = await Promise.allSettled([
+      lookup(() => findKiloUserPepper(connectionString, userId)),
+      organizationLookup === undefined ? undefined : lookup(organizationLookup),
+      lookup(() => readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', ctx)),
+    ]);
+    if (accountResult.status === 'rejected') throw accountResult.reason;
+    const account = accountResult.value;
     if (!account || account.blocked) {
       logAuthFailure(route.label, 'account_unavailable');
       return refusal(401, 'Invalid or expired token');
     }
-    // An interactive user token acting for an organization answers to that organization's live
-    // SSO policy. The hosted CLI's personal operations carry no organization and are unaffected.
-    if (org !== null && isInteractiveUserUtsGrant(decision.claims)) {
-      let admitted: boolean;
-      try {
-        admitted = await admitsInteractiveOrganizationCredential(
-          getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
-          {
-            organizationId: org,
-            amr: decision.claims.amr,
-            ...(decision.claims.org !== undefined && {
-              tokenOrganizationId: decision.claims.org,
-            }),
-            ...(decision.claims.sso_org !== undefined && {
-              ssoOrganizationId: decision.claims.sso_org,
-            }),
-          }
+    if (organizationLookup !== undefined) {
+      if (orgResult.status === 'rejected') {
+        logAuthFailure(
+          route.label,
+          stream ? 'organization_access_unavailable' : 'sso_policy_unavailable'
         );
-      } catch {
-        logAuthFailure(route.label, 'sso_policy_unavailable');
         return refusal(
           503,
           'Hosted authentication is temporarily unavailable; retry the operation'
         );
       }
-      if (!admitted) {
-        logRefusal(route.label, 'sso_required');
+      if (!orgResult.value) {
+        logRefusal(route.label, stream ? 'organization_access_refused' : 'sso_required');
         return refusal(403, 'Credential does not permit this hosted operation');
       }
     }
@@ -283,7 +333,8 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     const now = new Date();
     const expiresInSeconds = decision.claims.exp - Math.floor(now.getTime() / 1000);
     if (expiresInSeconds <= 0) return refusal(401, 'Invalid or expired token');
-    const secret = await readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', ctx);
+    if (secretResult.status === 'rejected') throw secretResult.reason;
+    const secret = secretResult.value;
     if (!secret) {
       logAuthFailure(route.label, 'signing_secret_unavailable');
       return refusal(503, 'Hosted authentication is temporarily unavailable; retry the operation');
@@ -309,8 +360,20 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       },
     });
     const tenant: HostedTenant = { organizationId: org ?? null };
-    const stream = url.pathname === '/kilo/event' || url.pathname === '/kilo/cloud-agent/event';
     if (!stream) return { userId, token: control.token, tenant, bindStream: undefined };
+    const liveAccess = throttledLiveAccess(async () => {
+      try {
+        const [liveAccount, orgAccess] = await Promise.all([
+          findKiloUserPepper(connectionString, userId),
+          organizationAdmitted(),
+        ]);
+        return (
+          liveAccount !== null && liveAccount !== undefined && !liveAccount.blocked && orgAccess
+        );
+      } catch {
+        return false;
+      }
+    });
     // The stream outlives this admission: recheck the verified token against the revocation feed,
     // which must stay fresh within 60 s, without verifying the bearer again.
     const { kid } = decodeProtectedHeader(token);
@@ -329,13 +392,36 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
         bindStream(
           response,
           decision.claims.exp * 1000,
-          async () => (await gate.checkTokenRecord(record, feedEnv, waitUntil)).ok
+          async () =>
+            (await gate.checkTokenRecord(record, feedEnv, waitUntil)).ok && (await liveAccess())
         ),
     };
   } catch {
     logAuthFailure(route.label, 'credential_exchange_failed');
     return refusal(503, 'Hosted authentication is temporarily unavailable; retry the operation');
   }
+}
+
+function throttledLiveAccess(check: () => Promise<boolean>): () => Promise<boolean> {
+  let inFlight: Promise<boolean> | undefined;
+  let lastStartedAt = Date.now();
+  let failed = false;
+  return () => {
+    if (failed) return Promise.resolve(false);
+    if (inFlight !== undefined) return inFlight;
+    if (Date.now() - lastStartedAt < STREAM_REVALIDATION_MS) return Promise.resolve(true);
+    lastStartedAt = Date.now();
+    inFlight = check()
+      .catch(() => false)
+      .then(ok => {
+        if (!ok) failed = true;
+        return ok;
+      })
+      .finally(() => {
+        inFlight = undefined;
+      });
+    return inFlight;
+  };
 }
 
 function bindStream(
@@ -348,6 +434,9 @@ function bindStream(
   let stopped = false;
   let expiry: ReturnType<typeof setTimeout>;
   let recheck: ReturnType<typeof setTimeout>;
+  let recheckInFlight: Promise<boolean> | undefined;
+  let lastRecheckAt = Date.now();
+  let recheckFailed = false;
   function stop() {
     if (stopped) return false;
     stopped = true;
@@ -355,6 +444,22 @@ function bindStream(
     clearTimeout(recheck);
     void reader.cancel().catch(() => undefined);
     return true;
+  }
+  function throttledActive(): Promise<boolean> {
+    if (recheckFailed) return Promise.resolve(false);
+    if (recheckInFlight !== undefined) return recheckInFlight;
+    if (Date.now() - lastRecheckAt < FEED_REFRESH_AFTER_MS) return Promise.resolve(true);
+    lastRecheckAt = Date.now();
+    recheckInFlight = active()
+      .catch(() => false)
+      .then(ok => {
+        if (!ok) recheckFailed = true;
+        return ok;
+      })
+      .finally(() => {
+        recheckInFlight = undefined;
+      });
+    return recheckInFlight;
   }
   return new Response(
     new ReadableStream<Uint8Array>(
@@ -364,17 +469,17 @@ function bindStream(
             if (stop()) controller.close();
           };
           const check = async () => {
-            if (!(await active().catch(() => false))) close();
-            if (!stopped) recheck = setTimeout(check, 1000);
+            if (!(await throttledActive())) close();
+            if (!stopped) recheck = setTimeout(check, FEED_REFRESH_AFTER_MS);
           };
           expiry = setTimeout(close, Math.max(0, expiresAt - Date.now()));
-          recheck = setTimeout(check, 1000);
+          recheck = setTimeout(check, FEED_REFRESH_AFTER_MS);
         },
         async pull(controller) {
           try {
             const result = await reader.read();
             if (stopped) return;
-            if (result.done || Date.now() >= expiresAt || !(await active())) {
+            if (result.done || Date.now() >= expiresAt || !(await throttledActive())) {
               if (stop()) controller.close();
             } else if (!stopped) {
               if (!(result.value instanceof Uint8Array))

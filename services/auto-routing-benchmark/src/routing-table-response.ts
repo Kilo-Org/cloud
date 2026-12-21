@@ -1,6 +1,6 @@
 import type { AutoRouter, RoutingTable } from '@kilocode/auto-routing-contracts';
 import { formatError } from '@kilocode/worker-utils';
-import { getLatestRoutingTable } from './db';
+import { getLatestRoutingTable, getLatestRoutingTablePublication } from './db';
 
 type RoutingTableResponseEnv = Pick<Env, 'AUTO_ROUTING_CONFIG' | 'BENCH_DB'>;
 
@@ -15,10 +15,15 @@ export function routingTableVersionKvKey(router: AutoRouter): string {
 }
 
 type LatestRoutingTable = { table: RoutingTable; publishedAt: string } | null;
+type LatestPublication = { version: string; publishedAt: string } | null;
+
+function publicationOf(latest: LatestRoutingTable): LatestPublication {
+  return latest ? { version: latest.table.version, publishedAt: latest.publishedAt } : null;
+}
 
 /** A re-save of an unchanged version still moves `publishedAt`, which the body carries. */
-function publicationToken(latest: LatestRoutingTable): string | null {
-  return latest ? `${latest.table.version} ${latest.publishedAt}` : null;
+function publicationToken(latest: LatestPublication): string | null {
+  return latest ? `${latest.version} ${latest.publishedAt}` : null;
 }
 
 /**
@@ -37,19 +42,25 @@ const POINTER_SYNC_ATTEMPTS = 5;
  * Write the pointer for `latest`, then re-read D1 and rewrite it until both agree. Every
  * writer re-reads after its own write, so whichever write lands last is checked against
  * D1 after it, and an older pointer written by a racing reader or publish is replaced.
+ * When `latest` is absent, clearing the pointer already settles the cache: an empty
+ * pointer only causes a miss, so it is removed without another D1 read.
  * Returns the token the pointer was confirmed at.
  */
 async function confirmPointer(
   env: RoutingTableResponseEnv,
   router: AutoRouter,
-  latest: LatestRoutingTable
+  latest: LatestPublication
 ): Promise<string | null> {
   const key = routingTableVersionKvKey(router);
   let token = publicationToken(latest);
+  if (token === null) {
+    await env.AUTO_ROUTING_CONFIG.delete(key);
+    return null;
+  }
   for (let attempt = 0; attempt < POINTER_SYNC_ATTEMPTS; attempt++) {
     if (token === null) await env.AUTO_ROUTING_CONFIG.delete(key);
     else await env.AUTO_ROUTING_CONFIG.put(key, token);
-    const current = publicationToken(await getLatestRoutingTable(env.BENCH_DB, router));
+    const current = publicationToken(await getLatestRoutingTablePublication(env.BENCH_DB, router));
     if (current === token) return token;
     token = current;
   }
@@ -62,13 +73,22 @@ async function confirmPointer(
  * write. A failure is logged rather than thrown, so the publish still flushes the
  * gateway key. The cached body is then deleted, because the pointer may still name it;
  * the next read finds no body, reads D1 and repairs the pointer.
+ *
+ * `latest` skips the initial D1 read and must only be a publication this caller just
+ * wrote: a publication read earlier can be stale, and the hint is written to KV before
+ * the confirmation re-read can correct it.
  */
 export async function syncRoutingTableVersionPointer(
   env: RoutingTableResponseEnv,
-  router: AutoRouter
+  router: AutoRouter,
+  latest?: LatestRoutingTable
 ): Promise<void> {
   try {
-    await confirmPointer(env, router, await getLatestRoutingTable(env.BENCH_DB, router));
+    const publication =
+      latest === undefined
+        ? await getLatestRoutingTablePublication(env.BENCH_DB, router)
+        : publicationOf(latest);
+    await confirmPointer(env, router, publication);
   } catch (error) {
     console.warn(
       JSON.stringify({
@@ -145,9 +165,11 @@ export async function loadRoutingTableResponse(
     publishedAt: latest?.publishedAt ?? null,
   });
   if (!cache.available) return body;
-  const token = publicationToken(latest);
+  const publication = publicationOf(latest);
+  const token = publicationToken(publication);
   try {
-    const confirmed = token === cache.pointer ? token : await confirmPointer(env, router, latest);
+    const confirmed =
+      token === cache.pointer ? token : await confirmPointer(env, router, publication);
     if (token !== null && confirmed === token) {
       await env.AUTO_ROUTING_CONFIG.put(routingTableResponseKvKey(router), body, {
         expirationTtl: RESPONSE_BODY_TTL_SECONDS,

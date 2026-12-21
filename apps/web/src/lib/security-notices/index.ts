@@ -40,6 +40,7 @@ import { dispatchAccountSecurityPush } from '@kilocode/web-shared/lib/notificati
 
 import { runAfterResponse } from '@/lib/after-response';
 import { classifyDeviceSessionClient } from '@/lib/auth/device-session-client';
+import { NEW_SIGN_IN_NOTICE_INTERVAL_MS } from '@/lib/auth/sign-in-context';
 import { approximateLocation, describeUserAgent } from '@/lib/auth/sign-in-method-change-request';
 
 export type SecurityNoticeEvent =
@@ -98,14 +99,6 @@ type SecurityNoticeType = SecurityNoticeEvent['type'];
 
 /** The one `transactional_email_log` type every notice claims its key under. */
 const SECURITY_NOTICE_EMAIL_TYPE = 'security_notice';
-
-/**
- * At most one new-sign-in notice per user per hour: the sign-in check's own
- * cap claims at most one per rolling hour from the same `occurredAt`, so two
- * notices it allows are always at least an hour apart and fall in different
- * fixed hour buckets.
- */
-const NEW_SIGN_IN_BUCKET_MS = 60 * 60 * 1000;
 
 /** The longest device or location label the push carries; the dispatch schema enforces it. */
 const PUSH_LABEL_MAX_LENGTH = 120;
@@ -193,7 +186,7 @@ function securityNoticeIdempotencyKey(
       case 'sign_in_reset_by_support':
         return [event.rotationId];
       case 'new_sign_in':
-        return [timeBucket(request.occurredAt, NEW_SIGN_IN_BUCKET_MS)];
+        return [timeBucket(request.occurredAt, NEW_SIGN_IN_NOTICE_INTERVAL_MS)];
     }
   })();
   const digest = createHash('sha256')

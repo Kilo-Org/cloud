@@ -1,4 +1,4 @@
-import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import { stsFeedAuthFromEnv, type UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import { handleLatencyIngest } from './ingest.js';
 import { readLatencyIngestSecret, type LatencyIngestSecretsEnv } from './secrets.js';
 
@@ -25,6 +25,7 @@ export default {
       log: line => console.log(JSON.stringify(line)),
       environment: env.WORKER_ENV,
       feed: env.UTS_FEED,
+      feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, 'latency-ingest'),
       readNextAuthSecret: async () => {
         try {
           return await readLatencyIngestSecret(env, 'NEXTAUTH_SECRET', ctx);

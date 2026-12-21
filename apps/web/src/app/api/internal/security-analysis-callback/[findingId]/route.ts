@@ -85,7 +85,7 @@ export async function POST(
       );
     }
 
-    const rawPayload: unknown = await req.json();
+    const rawPayload: unknown = await req.json().catch(() => null);
     const parsedPayload = ExecutionCallbackPayloadSchema.safeParse(rawPayload);
     if (!parsedPayload.success) {
       return NextResponse.json({ error: 'Invalid callback payload' }, { status: 400 });

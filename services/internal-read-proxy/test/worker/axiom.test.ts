@@ -49,7 +49,11 @@ function binding(hasSecret: boolean): NonNullable<Env['STS']> {
 
 async function postApl(body: unknown, fetchImpl: typeof fetch, hasSecret = true) {
   const subject = `axiom-${crypto.randomUUID()}`;
-  const testEnv = { ...env, STS: binding(hasSecret) };
+  const testEnv = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    ...env,
+    STS: binding(hasSecret),
+  };
 
   const authDeps = fakeAuthDeps({}, subject);
   const ctx = createExecutionContext();
@@ -143,6 +147,27 @@ describe('Axiom APL query route', () => {
       status: 'ok',
       rows: [['[secret]', '[secret]', 42, 'hello']],
     });
+  });
+
+  it.each([
+    ['kilo', 'irp', 'x'].join('_'),
+    ['kilo', 'pat', 'x'].join('_'),
+    ['kilo', 'bot', 'x'].join('_'),
+    ['xaat', 'fixture'].join('-'),
+    ['xapt', 'fixture'].join('-'),
+    ['sntrys', 'fixture'].join('_'),
+    ['sntryu', 'fixture'].join('_'),
+    ['phx', 'fixture'].join('_'),
+    ['postgres:', '//example.test'].join(''),
+  ])('rejects credential prefix %s before dispatching upstream', async prefix => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const { status, result } = await postApl(
+      { ...BODY, apl: `['vercel'] | where message == '${prefix}'` },
+      fetchImpl
+    );
+    expect(status).toBe(400);
+    expect(result).toMatchObject({ status: 'invalid_request' });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('rejects crafted unterminated block comments without rescanning', async () => {
@@ -293,9 +318,36 @@ describe('Axiom APL query route', () => {
     });
   });
 
+  it.each(['cloudflare-workers-uts', 'byok-encryption'] as const)(
+    'allows newly enabled operational dataset %s',
+    async dataset => {
+      const fetchImpl = vi.fn<typeof fetch>(async () =>
+        Response.json({
+          datasetNames: [dataset],
+          status: { rowsMatched: 1, isPartial: false, isEstimate: false },
+          tables: [
+            {
+              sources: [{ name: dataset }],
+              fields: [{ name: 'count_', type: 'int' }],
+              columns: [[1]],
+            },
+          ],
+        })
+      );
+      const { status, result } = await postApl(
+        { ...BODY, apl: `['${dataset}'] | summarize count()` },
+        fetchImpl
+      );
+      expect(status).toBe(200);
+      expect(result).toMatchObject({ status: 'ok', rowCount: 1, rows: [[1]] });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }
+  );
+
   it.each([
     "['vercel'] | join (externaldata(id:string)[]) on id",
     "['supabase-production'] | count",
+    "['supabase-identity-store'] | count",
     "['vercel'] | union ['cloudflare-logpush'], ['supabase-production']",
     "['vercel'] | join kind=inner (['supabase-production'] | project id) on id",
     "['vercel'] | lookup ['supabase-production'] on id",

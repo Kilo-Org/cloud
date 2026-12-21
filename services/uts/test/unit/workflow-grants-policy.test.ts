@@ -1,4 +1,6 @@
 import {
+  SANDBOX_V1_SCOPES,
+  readSandboxV1Allowlist,
   UTS_WORKFLOW_PURPOSES,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   utsScopeEntry,
@@ -7,6 +9,8 @@ import { describe, expect, it } from 'vitest';
 import { workflowGrantScopeRefusal } from '../../src/scopes/policy';
 import {
   WorkflowTokenPolicySchema,
+  factoryGrantBinding,
+  factoryWorkflowBinding,
   workflowTokenLifetimeSeconds,
   workflowTokenPolicies,
   workflowTokenPoliciesFor,
@@ -38,6 +42,66 @@ describe('workflow-token policies', () => {
 
   it('turn on with valid policies', () => {
     expect(load([policy])).toEqual({ status: 'on', policies: [policy] });
+  });
+
+  it('admits Factory only for its one exact Sandbox use scope', () => {
+    const factory = {
+      workload: 'factory',
+      purpose: 'factory-workflow',
+      scopes: [SANDBOX_V1_SCOPES.use],
+    };
+    expect(load([policy, factory])).toEqual({ status: 'on', policies: [policy, factory] });
+    for (const edit of [
+      { workload: 'web' },
+      { purpose: 'code-review' },
+      { scopes: [SCOPE] },
+      { scopes: [SANDBOX_V1_SCOPES.config] },
+      { scopes: [...factory.scopes, SANDBOX_V1_SCOPES.read] },
+      { scopes: [...factory.scopes, ...factory.scopes] },
+    ])
+      expect(load([{ ...factory, ...edit }]).status).toBe('misconfigured');
+  });
+
+  it('rejects drift in persisted Factory grants, even when a policy still permits use', () => {
+    const factory = {
+      workspaceId: crypto.randomUUID(),
+      workflowId: crypto.randomUUID(),
+      activationVersion: crypto.randomUUID(),
+      repository: 'kilo-org/fixture',
+    };
+    const grant = {
+      environment: 'development' as const,
+      sandboxV1EnabledIds: readSandboxV1Allowlist('user'),
+      purpose: 'factory-workflow',
+      requestingWorkload: 'factory',
+      accountId: 'user',
+      scopes: [SANDBOX_V1_SCOPES.use],
+      orgId: ORG,
+      factory,
+    };
+    expect(factoryWorkflowBinding(grant)).toEqual(factory);
+    expect(
+      factoryWorkflowBinding({ ...grant, sandboxV1EnabledIds: readSandboxV1Allowlist(ORG) })
+    ).toEqual(factory);
+    for (const edit of [
+      { purpose: 'git-forge' },
+      { requestingWorkload: 'web' },
+      { environment: 'production' as const },
+      { orgId: null },
+      { orgId: '' },
+      { accountId: 'other' },
+      { sandboxV1EnabledIds: undefined },
+      { scopes: [SANDBOX_V1_SCOPES.config] },
+      { scopes: [...grant.scopes, SCOPE] },
+      { factory: null },
+      { factory: { ...factory, repository: 'https://github.com/org/repo' } },
+    ])
+      expect(factoryWorkflowBinding({ ...grant, ...edit })).toBeNull();
+    const rolledBack = { ...grant, sandboxV1EnabledIds: undefined };
+    expect(factoryWorkflowBinding(rolledBack)).toBeNull();
+    expect(factoryGrantBinding(rolledBack)).toEqual(factory);
+    expect(factoryGrantBinding({ ...rolledBack, orgId: '' })).toBeNull();
+    expect(factoryGrantBinding({ ...rolledBack, requestingWorkload: 'web' })).toBeNull();
   });
 
   it('memoizes the last (raw, scopes) without leaking across registries', () => {

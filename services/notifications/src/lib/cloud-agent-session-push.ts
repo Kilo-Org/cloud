@@ -132,6 +132,17 @@ async function dispatchSessionPush(
   preferenceColumn: (prefs: UserNotificationPreferences) => boolean,
   deps: DispatchCloudAgentSessionPushDeps
 ): Promise<SendCloudAgentSessionNotificationResult> {
+  // Preferences depend only on the user id, so start that read alongside the
+  // session lookup instead of paying for two sequential round trips. Attach a
+  // no-op rejection handler so an early return (missing session or
+  // organization access) or a session failure never leaks an unhandled
+  // rejection; awaiting `preferencesPromise` below still observes the error.
+  const preferencesPromise = (async () => {
+    const row = await deps.readPreferences(userId);
+    return row ?? DEFAULT_USER_NOTIFICATION_PREFERENCES;
+  })();
+  void preferencesPromise.catch(() => {});
+
   const session = await deps.getSession(userId, cliSessionId);
 
   if (!session) {
@@ -150,8 +161,7 @@ async function dispatchSessionPush(
   // existing failure reason on this RPC).
   let prefs: UserNotificationPreferences;
   try {
-    const row = await deps.readPreferences(userId);
-    prefs = row ?? DEFAULT_USER_NOTIFICATION_PREFERENCES;
+    prefs = await preferencesPromise;
   } catch {
     return { dispatched: false, reason: 'dispatch_failed' };
   }

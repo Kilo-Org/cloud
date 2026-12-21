@@ -51,6 +51,7 @@ export function EnvironmentSandboxField({
         Sandbox size
       </Label>
       <SandboxSelect
+        organizationId={organizationId}
         value={value}
         choices={getEligibleAllocationChoices(capabilities)}
         unavailableReason={undefined}

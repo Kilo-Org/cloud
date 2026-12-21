@@ -82,7 +82,12 @@ const { handleFetch } = jest.requireActual<{
 const { handleQueue } = jest.requireActual<{
   handleQueue: (
     batch: { queue: string; messages: QueueMessage[]; ackAll: jest.Mock; retryAll: jest.Mock },
-    env: { USAGE_WRITER_URL: string; STS_ENVIRONMENT: 'development'; STS: StsBinding }
+    env: {
+      USAGE_WRITER_URL: string;
+      STS_ENVIRONMENT: 'development';
+      STS: StsBinding;
+      STS_BROKER_CALLER_HMAC_KEY: string;
+    }
   ) => Promise<void>;
 }>('../../../../services/usage-ingest/src/consume-usage');
 
@@ -92,7 +97,7 @@ const actualRecordExaUsage =
 const queued: unknown[] = [];
 const requestedUrls: string[] = [];
 
-const DEPLOYMENT_ENV = ['USAGE_RECORD_AUTH', 'VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+const DEPLOYMENT_ENV = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
 const savedDeploymentEnv = Object.fromEntries(
   DEPLOYMENT_ENV.map(name => [name, process.env[name]])
 );
@@ -101,7 +106,6 @@ let sts: UsageRecordSts;
 beforeAll(async () => {
   // No Vercel labels: the local deployment verifies the local issuer; production requires STS.
   for (const name of ['VERCEL_ENV', 'VERCEL_TARGET_ENV']) delete process.env[name];
-  process.env.USAGE_RECORD_AUTH = 'sts';
   sts = await usageRecordSts();
 });
 
@@ -162,7 +166,6 @@ beforeEach(() => {
     ...process.env,
     EXA_API_KEY: 'synthetic-exa-key',
     USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
-    USAGE_PUBLISHER_AUTH: 'legacy',
   });
   afterCallbacks = [];
   queued.length = 0;
@@ -242,6 +245,7 @@ describe('Exa usage fallback through the usage queue', () => {
         USAGE_WRITER_URL: `${WRITER_ORIGIN}/api/internal/usage/record`,
         STS_ENVIRONMENT: 'development',
         STS: sts.binding,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       }
     );
 

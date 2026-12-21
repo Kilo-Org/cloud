@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MINTING_FOLDER_PATH } from '@kilocode/sts-contracts';
+import { MINTING_FOLDER } from '../../src/constants';
 import type { ManagerConfig } from '../../src/env';
 import { InfisicalClient, type CrudEntry } from '../../src/infisical/client';
 import { valueReferencesSecret } from '../../src/secret-crud/gates';
@@ -735,5 +737,127 @@ describe('InfisicalClient hasSecretForCrud and ensureFolderForCrud', () => {
       status: 'unreachable',
     });
     expect(mintingCalls).toEqual([]);
+  });
+});
+
+describe('InfisicalClient minting-folder containment', () => {
+  afterEach(stubOfflineNetwork);
+
+  const secret = (secretKey: string, secretPath: string, secretValue: string) => ({
+    id: `${secretPath}:${secretKey}`,
+    secretKey,
+    secretPath,
+    secretValue,
+    version: 1,
+    type: 'shared',
+    secretValueHidden: false,
+  });
+
+  it('derives MINTING_FOLDER from the shared contract', () => {
+    expect(MINTING_FOLDER).toBe(MINTING_FOLDER_PATH);
+  });
+
+  it('skips /ci/minting and its descendants while enumerating CRUD metadata', async () => {
+    const tree: Record<string, string[]> = {
+      '/': ['ci'],
+      '/ci': ['minting', 'minting-other', 'ok'],
+      '/ci/minting': ['nested'],
+      '/ci/minting/nested': [],
+      '/ci/minting-other': [],
+      '/ci/ok': [],
+    };
+    const calls = standInStep(call => {
+      if (call.url.pathname === '/api/v1/folders') {
+        const path = call.url.searchParams.get('path') ?? '';
+        return Response.json({ folders: (tree[path] ?? []).map(name => ({ name })) });
+      }
+      if (call.url.pathname === '/api/v4/secrets') {
+        return Response.json({ secrets: [] });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    await expect(client.listMetadataForCrud('development')).resolves.toEqual({
+      status: 'fresh',
+      secrets: [],
+      hidden: 0,
+    });
+
+    const listed = calls
+      .filter(call => call.url.pathname === '/api/v1/folders')
+      .map(call => call.url.searchParams.get('path'));
+    const read = calls
+      .filter(call => call.url.pathname === '/api/v4/secrets')
+      .map(call => call.url.searchParams.get('secretPath'));
+    expect(listed).toContain('/ci/minting-other');
+    expect(read).toContain('/ci/minting-other');
+    expect(listed).not.toContain('/ci/minting');
+    expect(read).not.toContain('/ci/minting');
+    expect(listed.some(path => path?.startsWith('/ci/minting/'))).toBe(false);
+    expect(read.some(path => path?.startsWith('/ci/minting/'))).toBe(false);
+  });
+
+  it('drops minting paths from non-minting CRUD reads and keeps siblings', async () => {
+    standInStep(call => {
+      if (call.url.pathname === '/api/v4/secrets') {
+        return Response.json({
+          secrets: [
+            secret('MINT', '/ci/minting', 'm1'),
+            secret('MINT_SUB', '/ci/minting/nested', 'm2'),
+            secret('SIBLING', '/ci/minting-other', 's'),
+            secret('OK', '/ci/ok', 'o'),
+          ],
+        });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    const read = await client.readFolderForCrud('development', '/ci');
+    expect(read.status).toBe('fresh');
+    if (read.status !== 'fresh') throw new Error('expected a fresh read');
+    expect(read.entries.map(entry => entry.name)).toEqual(['SIBLING', 'OK']);
+  });
+
+  it('drops minting paths and descendants from non-minting recursive reads', async () => {
+    standInStep(call => {
+      if (call.url.pathname === '/api/v4/secrets') {
+        return Response.json({
+          secrets: [
+            secret('MINT', '/ci/minting', 'm1'),
+            secret('MINT_SUB', '/ci/minting/nested', 'm2'),
+            secret('SIBLING', '/ci/minting-other', 's'),
+            secret('OK', '/ci/ok', 'o'),
+          ],
+        });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    const read = await client.readFolder('/ci', null);
+    expect(read.status).toBe('fresh');
+    if (read.status !== 'fresh') throw new Error('expected a fresh read');
+    expect(read.entries.map(entry => entry.name)).toEqual(['SIBLING', 'OK']);
+  });
+
+  it('reads a minting credential non-recursively from MINTING_FOLDER', async () => {
+    const calls = standInStep(call => {
+      if (call.url.pathname === '/api/v4/secrets') {
+        return Response.json({
+          secrets: [
+            secret('TOKEN', '/ci/minting', 'secret-value'),
+            secret('NESTED', '/ci/minting/nested', 'nested-value'),
+          ],
+        });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    await expect(client.readMintingSecret('TOKEN')).resolves.toEqual({
+      status: 'ok',
+      value: 'secret-value',
+    });
+    const secretCall = calls.find(call => call.url.pathname === '/api/v4/secrets');
+    expect(secretCall?.url.searchParams.get('secretPath')).toBe('/ci/minting');
+    expect(secretCall?.url.searchParams.get('recursive')).toBe('false');
   });
 });

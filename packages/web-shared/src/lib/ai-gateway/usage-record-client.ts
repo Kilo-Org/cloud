@@ -1,16 +1,8 @@
 import 'server-only';
 
 import { captureException } from '@sentry/nextjs';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
-import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
-import { STS_WEB_USAGE_RECORD_REGION_HANDOFF } from '@kilocode/sts-contracts';
-import {
-  REGION_HANDOFF_TOKEN_WAIT_MS,
-  webInternalSenderCredential,
-  type WebInternalSenderCredential,
-} from '@kilocode/web-shared/lib/web-internal-sts';
 import type { UsageRecordInsertResult } from './processUsage.types';
+import { postUsageRegionHandoff, prepareUsageRegionHandoff } from './usage-region-handoff';
 import {
   UsageRecordResponseSchema,
   toUsageRecordWireBody,
@@ -83,57 +75,25 @@ function isRetryableError(error: unknown): boolean {
 export async function recordUsageInPrimaryRegion(
   payload: UsageRecordRequest
 ): Promise<RemoteUsageRecordOutcome> {
-  // `WEB_INTERNAL_SENDER_AUTH`: the internal secret unless set to `sts` (or the deployment is
-  // confirmed production), then a `web:usage.region-handoff.record` STS token for this deployment's
-  // canonical web origin only. Without one the caller writes locally. A cold mint waits at most
-  // `REGION_HANDOFF_TOKEN_WAIT_MS`, taken out of the first attempt's budget, so the whole handoff
-  // stays within the attempts' timeouts.
-  const startedAt = Date.now();
-  let credential: WebInternalSenderCredential;
-  try {
-    credential = await webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
-      legacySecret: readInternalApiSecret,
-      tokenWait: REGION_HANDOFF_TOKEN_WAIT_MS,
-      url: APP_URL,
-    });
-  } catch {
-    return { kind: 'unavailable', reason: 'internal_api_secret_unavailable' };
+  // The mint wait is taken out of the first attempt's budget, so the whole handoff stays
+  // within the attempts' timeouts.
+  const prepared = await prepareUsageRegionHandoff(USAGE_RECORD_PATH);
+  if (prepared.kind === 'unavailable') {
+    return { kind: 'unavailable', reason: prepared.reason };
   }
-  if (credential.kind === 'unavailable') {
-    return {
-      kind: 'unavailable',
-      reason:
-        credential.reason === 'secret_missing'
-          ? 'missing_internal_api_secret'
-          : `credential_${credential.reason}`,
-    };
-  }
-  if (!APP_URL) {
-    return { kind: 'unavailable', reason: 'missing_app_url' };
-  }
-  if (!parseInternalServiceUrl(APP_URL)) {
-    return { kind: 'unavailable', reason: 'unsupported_app_url' };
-  }
+  const { handoff } = prepared;
 
-  const url = new URL(USAGE_RECORD_PATH, APP_URL).toString();
   const body = JSON.stringify(toUsageRecordWireBody(payload));
   let lastReason = 'unknown';
-  const firstAttemptTimeoutMs = Math.max(1, ATTEMPT_TIMEOUT_MS - (Date.now() - startedAt));
+  const firstAttemptTimeoutMs = ATTEMPT_TIMEOUT_MS - handoff.elapsedMs;
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          [credential.header]: credential.value,
-          'x-usage-write-source': 'region_handoff',
-        },
+      const response = await postUsageRegionHandoff({
+        handoff,
         body,
-        signal: AbortSignal.timeout(attempt === 1 ? firstAttemptTimeoutMs : ATTEMPT_TIMEOUT_MS),
-        cache: 'no-store',
-        // A token is for this origin only: a redirect fails rather than hop to another host.
-        redirect: 'error',
+        timeoutMs: attempt === 1 ? firstAttemptTimeoutMs : ATTEMPT_TIMEOUT_MS,
+        headers: { 'x-usage-write-source': 'region_handoff' },
       });
 
       if (!response.ok) {

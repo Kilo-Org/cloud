@@ -9,6 +9,11 @@ import {
   readContextAuth,
 } from '@kilocode/web-shared/lib/trpc/init';
 import { logTRPCError } from '@kilocode/web-shared/lib/trpc/error-utils';
+import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
+import {
+  isBrowserSessionCredential,
+  type PrivilegedCredentialKind,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   organizationRestAccessContext,
   StaffRequestRefusal,
@@ -24,6 +29,21 @@ import {
   CodebaseIndexingDeleteRequestSchema,
   deleteCodeIndexFiles,
 } from '@/routers/code-indexing/code-indexing-router';
+
+function isJsonContentType(headers: Headers): boolean {
+  const contentType = headers.get('content-type');
+  if (contentType === null) return false;
+  const [mediaType] = contentType.split(';', 1);
+  return mediaType.trim().toLowerCase() === 'application/json';
+}
+
+function isBrowserSessionAuth(
+  auth: { credential?: PrivilegedCredentialKind },
+  request: NextRequest
+): boolean {
+  if (isBrowserSessionCredential(auth.credential)) return true;
+  return auth.credential === undefined && !request.headers.has('authorization');
+}
 
 /**
  * POST /api/code-indexing/delete
@@ -87,6 +107,24 @@ export async function POST(request: NextRequest) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent authority denied' });
     }
     await assertMinimumAppVersion(request.headers);
+
+    if (isBrowserSessionAuth(auth, request)) {
+      if (!isAppOriginRequest(request.headers)) {
+        return NextResponse.json(
+          { error: 'Cross-origin request refused', message: 'Cross-origin request refused' },
+          { status: 403 }
+        );
+      }
+      if (!isJsonContentType(request.headers)) {
+        return NextResponse.json(
+          {
+            error: 'Content-Type must be application/json',
+            message: 'Content-Type must be application/json',
+          },
+          { status: 415 }
+        );
+      }
+    }
 
     const input = CodebaseIndexingDeleteRequestSchema.safeParse(body);
     if (!input.success) {

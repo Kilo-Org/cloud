@@ -1,10 +1,7 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import type { Organization } from '@kilocode/db/schema';
 import type { EnabledByokProvider } from '@kilocode/web-shared/lib/ai-gateway/byok';
-import {
-  getByokCredentials,
-  getEnabledByokProviders,
-} from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { getEnabledByokProviders } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import {
   getDirectByokCatalogModelId,
   getDirectByokModel,
@@ -41,7 +38,6 @@ jest.mock(
   })
 );
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
-  getByokCredentials: jest.fn(),
   getEnabledByokProviders: jest.fn(async () => []),
 }));
 jest.mock(
@@ -108,6 +104,41 @@ beforeEach(() => {
   jest.mocked(getEnhancedOpenRouterModels).mockResolvedValue({
     data: [{ id: 'moonshotai/kimi-k2.6' }],
   } as never);
+});
+
+describe('Organization Auto tier eligibility', () => {
+  test.each([
+    { name: 'explicitly empty list', settings: { model_allow_list: [] }, allowed: false },
+    {
+      name: 'new models disabled before the first sync',
+      settings: { disable_new_models: true, model_allow_list: ['a/x'] },
+      allowed: false,
+    },
+    {
+      name: 'uninitialized legacy restriction',
+      settings: { model_deny_list: ['a/x'] },
+      allowed: false,
+    },
+    {
+      name: 'normalized overlap',
+      settings: { model_allow_list: ['a/x:free'], model_deny_list: ['a/x'] },
+      allowed: true,
+    },
+    { name: 'pending catalog additions', settings: { model_allow_list: ['a/x'] }, allowed: true },
+    {
+      name: 'known exclusion',
+      settings: { model_allow_list: ['a/x'], model_deny_list: ['b/y'] },
+      allowed: false,
+    },
+    { name: 'provider ceiling', settings: { provider_allow_list: [] }, allowed: false },
+  ])('$name', async ({ settings, allowed }) => {
+    const result = await validateOrganizationAutoTarget(
+      organization(settings),
+      'kilo-auto/balanced'
+    );
+    expect(result.kind).toBe(allowed ? 'ok' : 'error');
+    expect(getEnhancedOpenRouterModels).not.toHaveBeenCalled();
+  });
 });
 
 describe('validateOrganizationAutoTarget catalog load client', () => {
@@ -179,7 +210,6 @@ describe('validateOrganizationAutoTarget with direct BYOK targets', () => {
         apiKind: 'chat_completions',
       })
     ).resolves.toEqual({ kind: 'ok', modelId: 'synthetic/hf:moonshotai/kimi-k2.6' });
-    expect(jest.mocked(getByokCredentials)).not.toHaveBeenCalled();
   });
 
   test('rejects a target when the organization has no enabled key for its provider', async () => {

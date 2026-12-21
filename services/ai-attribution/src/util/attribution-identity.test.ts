@@ -1,10 +1,12 @@
 import type { WorkerDb } from '@kilocode/db/client';
-import { kilocode_users } from '@kilocode/db/schema';
+import { kilocode_users, organization_sso_domains } from '@kilocode/db/schema';
+import type { admitsInteractiveOrganizationCredentialFromRow } from '@kilocode/worker-utils/organization-sso';
 
-const mockAdmitsInteractiveOrganizationCredential = jest.fn();
+const mockAdmitsInteractiveOrganizationCredentialFromRow = jest.fn();
 jest.mock('@kilocode/worker-utils/organization-sso', () => ({
-  admitsInteractiveOrganizationCredential: (...args: unknown[]) =>
-    mockAdmitsInteractiveOrganizationCredential(...args),
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/worker-utils/organization-sso'),
+  admitsInteractiveOrganizationCredentialFromRow: (...args: unknown[]) =>
+    mockAdmitsInteractiveOrganizationCredentialFromRow(...args),
 }));
 
 import {
@@ -21,23 +23,104 @@ type AccountRow = {
   apiTokenPepper: string | null;
 };
 
+type OrganizationRow = {
+  id?: string;
+  deletedAt?: string | null;
+  domains?: string[];
+  parentOrganizationId?: string | null;
+  parentId?: string | null;
+  parentDeletedAt?: string | null;
+  parentDomains?: string[];
+  parentParentOrganizationId?: string | null;
+  workosOrganizationId?: string | null;
+  parentWorkosOrganizationId?: string | null;
+};
+
+type AuthorityRow = {
+  id: string;
+  domain: string;
+  matchedDomain: string;
+  parentOrganizationId: string | null;
+  workosOrganizationId: string | null;
+};
+
+type DatabaseRows = {
+  account?: AccountRow[];
+  membership?: { role: string }[];
+  organization?: OrganizationRow;
+  authorities?: AuthorityRow[];
+};
+
 /**
- * Stands in for the two reads the rule makes: the account row from `kilocode_users`, and
- * the membership row that `findOrganizationMemberRole` resolves. A missing membership row is
- * what a removed member, a never-member and a soft-deleted organization all look like.
+ * Stands in for the combined account, membership and organization reads. The default shape is the
+ * light identity row; interactive SSO reads also carry the organization and parent SSO fields.
  */
-function database(rows: { account?: AccountRow[]; membership?: { role: string }[] }) {
-  const select = () => ({
-    from: (table: unknown) => {
-      const selected = table === kilocode_users ? (rows.account ?? []) : (rows.membership ?? []);
-      const limit = async () => selected;
-      return {
-        where: () => ({ limit }),
-        innerJoin: () => ({ where: () => ({ limit }) }),
-      };
-    },
-  });
-  return { select } as unknown as Pick<WorkerDb, 'select'>;
+function database(rows: DatabaseRows) {
+  const calls = {
+    selects: 0,
+    selections: [] as string[][],
+    joins: [] as unknown[][],
+  };
+  const select = (selection?: Record<string, unknown>) => {
+    calls.selects += 1;
+    calls.selections.push(Object.keys(selection ?? {}));
+    const joined: unknown[] = [];
+    calls.joins.push(joined);
+    let table: unknown;
+    const result = () => {
+      if (table === kilocode_users) {
+        const account = (rows.account ?? [])[0];
+        if (account === undefined) return [];
+        const membership = rows.membership?.[0];
+        const organization = rows.organization ?? {};
+        return [
+          {
+            ...account,
+            organizationRole: membership?.role ?? null,
+            organizationDeletedAt: organization.deletedAt ?? null,
+            id: organization.id ?? ORGANIZATION_ID,
+            domains: organization.domains ?? [],
+            parentOrganizationId: organization.parentOrganizationId ?? null,
+            parentId: organization.parentId ?? null,
+            parentDeletedAt: organization.parentDeletedAt ?? null,
+            parentDomains: organization.parentDomains ?? [],
+            parentParentOrganizationId: organization.parentParentOrganizationId ?? null,
+            workosOrganizationId: organization.workosOrganizationId ?? null,
+            parentWorkosOrganizationId: organization.parentWorkosOrganizationId ?? null,
+          },
+        ];
+      }
+      if (table === organization_sso_domains) return rows.authorities ?? [];
+      return [];
+    };
+    const chain: Record<string, unknown> = {
+      from: (value: unknown) => {
+        table = value;
+        return chain;
+      },
+      leftJoin: (value: unknown) => {
+        joined.push(value);
+        return chain;
+      },
+      innerJoin: (value: unknown) => {
+        joined.push(value);
+        return chain;
+      },
+      where: () => chain,
+      limit: () => Promise.resolve(result()),
+      then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+        Promise.resolve(result()).then(resolve, reject),
+    };
+    return chain;
+  };
+  return { select, calls } as unknown as Pick<WorkerDb, 'select'> & { calls: typeof calls };
+}
+
+function organizationSsoAdmission(): typeof admitsInteractiveOrganizationCredentialFromRow {
+  const actual = jest.requireActual<{
+    admitsInteractiveOrganizationCredentialFromRow: typeof admitsInteractiveOrganizationCredentialFromRow;
+  }>('@kilocode/worker-utils/organization-sso');
+  return actual.admitsInteractiveOrganizationCredentialFromRow;
 }
 
 const activeMember = (pepper: string | null): AccountRow[] => [
@@ -68,7 +151,7 @@ const refused = (refusal: string) => ({ admitted: false, refusal });
 
 describe('findAttributionIdentityVerdict', () => {
   beforeEach(() => {
-    mockAdmitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
+    mockAdmitsInteractiveOrganizationCredentialFromRow.mockReset().mockResolvedValue(true);
   });
 
   it('admits an active member of the claimed organization with its live role', async () => {
@@ -123,7 +206,7 @@ describe('findAttributionIdentityVerdict', () => {
     );
   });
 
-  it('reports the credential before the membership lookup', async () => {
+  it('reports the credential before the membership check', async () => {
     const db = database({ account: activeMember('pepper-current'), membership: [] });
 
     await expect(
@@ -159,6 +242,19 @@ describe('findAttributionIdentityVerdict', () => {
     await expect(
       findAttributionIdentityVerdict(db, legacyClaims('pepper-current'))
     ).resolves.toEqual(refused('membership_missing'));
+  });
+
+  it('refuses a membership in a soft-deleted organization as membership_missing', async () => {
+    const db = database({
+      account: activeMember(null),
+      membership: [{ role: 'member' }],
+      organization: { deletedAt: '2026-10-31T00:00:00.000Z' },
+    });
+
+    await expect(findAttributionIdentityVerdict(db, utsClaims)).resolves.toEqual(
+      refused('membership_missing')
+    );
+    expect(mockAdmitsInteractiveOrganizationCredentialFromRow).not.toHaveBeenCalled();
   });
 
   it.each(['owner', 'member'])('admits a UTS token held by a live %s', async role => {
@@ -213,16 +309,24 @@ describe('findAttributionIdentityVerdict', () => {
   });
 
   it('refuses an interactive UTS token the live SSO policy does not admit', async () => {
-    mockAdmitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    mockAdmitsInteractiveOrganizationCredentialFromRow.mockResolvedValue(false);
     const db = database({ account: activeMember(null), membership: [{ role: 'member' }] });
 
     await expect(findAttributionIdentityVerdict(db, utsClaims)).resolves.toEqual(
       refused('sso_required')
     );
-    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
-      organizationId: ORGANIZATION_ID,
-      amr: undefined,
-    });
+    expect(mockAdmitsInteractiveOrganizationCredentialFromRow).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        organizationId: ORGANIZATION_ID,
+        amr: undefined,
+        organization: expect.objectContaining({
+          id: ORGANIZATION_ID,
+          domains: [],
+          parentId: null,
+        }),
+      })
+    );
   });
 
   it('admits an interactive UTS token that signed in through SSO', async () => {
@@ -231,10 +335,10 @@ describe('findAttributionIdentityVerdict', () => {
     await expect(
       findAttributionIdentityVerdict(db, { ...utsClaims, amr: ['sso'] })
     ).resolves.toEqual(admitted('member'));
-    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
-      organizationId: ORGANIZATION_ID,
-      amr: ['sso'],
-    });
+    expect(mockAdmitsInteractiveOrganizationCredentialFromRow).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ organizationId: ORGANIZATION_ID, amr: ['sso'] })
+    );
   });
 
   it('does not consult the policy for a workload token', async () => {
@@ -243,12 +347,12 @@ describe('findAttributionIdentityVerdict', () => {
     await expect(
       findAttributionIdentityVerdict(db, { ...utsClaims, interactive: false })
     ).resolves.toEqual(admitted('member'));
-    expect(mockAdmitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+    expect(mockAdmitsInteractiveOrganizationCredentialFromRow).not.toHaveBeenCalled();
   });
 
   it('binds sso_org: mismatched signer is sso_required, matching and legacy admitted', async () => {
     const db = database({ account: activeMember(null), membership: [{ role: 'member' }] });
-    mockAdmitsInteractiveOrganizationCredential.mockImplementation(
+    mockAdmitsInteractiveOrganizationCredentialFromRow.mockImplementation(
       async (_db: unknown, params: { ssoOrganizationId?: string }) =>
         params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
     );
@@ -261,12 +365,15 @@ describe('findAttributionIdentityVerdict', () => {
         ssoOrganizationId: 'org_other',
       })
     ).resolves.toEqual(refused('sso_required'));
-    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
-      organizationId: ORGANIZATION_ID,
-      amr: ['sso'],
-      tokenOrganizationId: ORGANIZATION_ID,
-      ssoOrganizationId: 'org_other',
-    });
+    expect(mockAdmitsInteractiveOrganizationCredentialFromRow).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        organizationId: ORGANIZATION_ID,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION_ID,
+        ssoOrganizationId: 'org_other',
+      })
+    );
 
     await expect(
       findAttributionIdentityVerdict(db, {
@@ -284,5 +391,134 @@ describe('findAttributionIdentityVerdict', () => {
         tokenOrganizationId: ORGANIZATION_ID,
       })
     ).resolves.toEqual(admitted('member'));
+  });
+
+  it('runs a legacy token as one query without parent or SSO-domain reads', async () => {
+    const db = database({
+      account: activeMember('pepper-current'),
+      membership: [{ role: 'member' }],
+    });
+
+    await expect(
+      findAttributionIdentityVerdict(db, legacyClaims('pepper-current'))
+    ).resolves.toEqual(admitted('member'));
+    expect(db.calls.selects).toBe(1);
+    expect(db.calls.selections[0]).not.toContain('domains');
+    expect(db.calls.selections[0]).not.toContain('parentId');
+    expect(db.calls.joins[0]).toHaveLength(2);
+  });
+
+  it('runs a workload token as one query without parent or SSO-domain reads', async () => {
+    const db = database({ account: activeMember(null), membership: [{ role: 'member' }] });
+
+    await expect(
+      findAttributionIdentityVerdict(db, { ...utsClaims, interactive: false })
+    ).resolves.toEqual(admitted('member'));
+    expect(db.calls.selects).toBe(1);
+    expect(db.calls.selections[0]).not.toContain('domains');
+    expect(db.calls.selections[0]).not.toContain('parentId');
+    expect(db.calls.joins[0]).toHaveLength(2);
+  });
+
+  it('runs an interactive token on an organization without SSO domains as one query', async () => {
+    mockAdmitsInteractiveOrganizationCredentialFromRow.mockImplementation(
+      organizationSsoAdmission()
+    );
+    const db = database({
+      account: activeMember(null),
+      membership: [{ role: 'member' }],
+      organization: { domains: [] },
+    });
+
+    await expect(findAttributionIdentityVerdict(db, utsClaims)).resolves.toEqual(
+      admitted('member')
+    );
+    expect(db.calls.selects).toBe(1);
+    expect(db.calls.selections[0]).toContain('domains');
+    expect(db.calls.selections[0]).toContain('parentId');
+    expect(db.calls.joins[0]).toHaveLength(3);
+  });
+
+  it('runs an interactive token on an SSO organization as at most two queries', async () => {
+    mockAdmitsInteractiveOrganizationCredentialFromRow.mockImplementation(
+      organizationSsoAdmission()
+    );
+    const db = database({
+      account: activeMember(null),
+      membership: [{ role: 'member' }],
+      organization: { domains: ['example.test'] },
+      authorities: [
+        {
+          id: ORGANIZATION_ID,
+          domain: 'example.test',
+          matchedDomain: 'example.test',
+          parentOrganizationId: null,
+          workosOrganizationId: null,
+        },
+      ],
+    });
+
+    await expect(
+      findAttributionIdentityVerdict(db, {
+        ...utsClaims,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION_ID,
+      })
+    ).resolves.toEqual(admitted('member'));
+    expect(db.calls.selects).toBe(2);
+  });
+
+  it('evaluates the SSO policy with the joined organization canonical id for an uppercase claim', async () => {
+    mockAdmitsInteractiveOrganizationCredentialFromRow.mockImplementation(
+      organizationSsoAdmission()
+    );
+    const canonicalOrganizationId = '00000000-0000-4000-8000-0000000000ab';
+    const db = database({
+      account: activeMember(null),
+      membership: [{ role: 'member' }],
+      organization: { id: canonicalOrganizationId, domains: ['example.test'] },
+      authorities: [
+        {
+          id: canonicalOrganizationId,
+          domain: 'example.test',
+          matchedDomain: 'example.test',
+          parentOrganizationId: null,
+          workosOrganizationId: null,
+        },
+      ],
+    });
+
+    await expect(
+      findAttributionIdentityVerdict(db, {
+        ...utsClaims,
+        organizationId: canonicalOrganizationId.toUpperCase(),
+        amr: ['sso'],
+      })
+    ).resolves.toEqual(admitted('member'));
+    expect(db.calls.selects).toBe(2);
+  });
+
+  it('reports a soft-deleted parent to the SSO policy as sso_required', async () => {
+    mockAdmitsInteractiveOrganizationCredentialFromRow.mockImplementation(
+      organizationSsoAdmission()
+    );
+    const db = database({
+      account: activeMember(null),
+      membership: [{ role: 'member' }],
+      organization: {
+        parentOrganizationId: 'org-parent',
+        parentId: 'org-parent',
+        parentDeletedAt: '2026-10-31T00:00:00.000Z',
+      },
+    });
+
+    await expect(
+      findAttributionIdentityVerdict(db, {
+        ...utsClaims,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION_ID,
+      })
+    ).resolves.toEqual(refused('sso_required'));
+    expect(db.calls.selects).toBe(1);
   });
 });

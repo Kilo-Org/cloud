@@ -7,6 +7,9 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./assertion-keys": "./src/assertion-keys.ts",
+    "./scopes": "./src/scopes.ts",
+    "./service-names": "./src/service-names.ts",
     "./testing": "./src/testing.ts"
   },
   "scripts": {

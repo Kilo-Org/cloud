@@ -7,6 +7,7 @@ jest.mock('@/lib/usage-partitions', () => ({
   provisionComputeUsageChargePartitions: jest.fn(),
   provisionEnkryptUsagePartitions: jest.fn(),
   provisionExaUsageLogPartitions: jest.fn(),
+  provisionManualRequestLabelPartitions: jest.fn(),
   provisionUsageDailyPartitions: jest.fn(),
   provisionUsageHourlyPartitions: jest.fn(),
 }));
@@ -17,6 +18,7 @@ import {
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
+  provisionManualRequestLabelPartitions,
   provisionUsageDailyPartitions,
   provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
@@ -37,6 +39,10 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
     });
     jest.mocked(provisionEnkryptUsagePartitions).mockResolvedValue({
       created: ['enkrypt_usage_v2_2026_11'],
+      errors: [],
+    });
+    jest.mocked(provisionManualRequestLabelPartitions).mockResolvedValue({
+      created: ['manual_request_labels_2026_11'],
       errors: [],
     });
     jest.mocked(provisionUsageHourlyPartitions).mockResolvedValue({
@@ -63,6 +69,7 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
     expect(provisionExaUsageLogPartitions).not.toHaveBeenCalled();
     expect(provisionComputeUsageChargePartitions).not.toHaveBeenCalled();
     expect(provisionEnkryptUsagePartitions).not.toHaveBeenCalled();
+    expect(provisionManualRequestLabelPartitions).not.toHaveBeenCalled();
     expect(provisionUsageHourlyPartitions).not.toHaveBeenCalled();
     expect(provisionUsageDailyPartitions).not.toHaveBeenCalled();
   });
@@ -77,6 +84,7 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
     expect(provisionExaUsageLogPartitions).toHaveBeenCalledWith(db);
     expect(provisionComputeUsageChargePartitions).toHaveBeenCalledWith(db);
     expect(provisionEnkryptUsagePartitions).toHaveBeenCalledWith(db);
+    expect(provisionManualRequestLabelPartitions).toHaveBeenCalledWith(db);
     expect(provisionUsageHourlyPartitions).toHaveBeenCalledWith(db);
     expect(provisionUsageDailyPartitions).toHaveBeenCalledWith(db);
     expect(response.status).toBe(200);
@@ -86,6 +94,7 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
         'exa_usage_log_2026_11',
         'compute_usage_charge_2026_11',
         'enkrypt_usage_v2_2026_11',
+        'manual_request_labels_2026_11',
         'usage_hourly_2026_11',
         'usage_daily_2026_11',
       ],
@@ -112,6 +121,15 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
       created: ['enkrypt_usage_v2_2026_11'],
       errors: [{ name: 'enkrypt_usage_v2_2026_12', error: enkryptError }],
     });
+    jest.mocked(provisionManualRequestLabelPartitions).mockResolvedValue({
+      created: ['manual_request_labels_2026_11'],
+      errors: [
+        {
+          name: 'manual_request_label_attempts_2026_11',
+          error: new Error('attempt partition failed'),
+        },
+      ],
+    });
     jest.mocked(provisionUsageHourlyPartitions).mockResolvedValue({
       created: ['usage_hourly_2026_11'],
       errors: [{ name: 'usage_hourly_2026_12', error: usageHourlyError }],
@@ -127,12 +145,14 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
       })
     );
 
+    expect(response.status).toBe(500);
     await expect(response.json()).resolves.toEqual({
       success: false,
       created: [
         'exa_usage_log_2026_11',
         'compute_usage_charge_2026_11',
         'enkrypt_usage_v2_2026_11',
+        'manual_request_labels_2026_11',
         'usage_hourly_2026_11',
         'usage_daily_2026_11',
       ],
@@ -140,11 +160,12 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
         'Failed to create partition exa_usage_log_2026_12: Exa partition failed',
         'Failed to create partition compute_usage_charge_2026_12: compute partition failed',
         'Failed to create partition enkrypt_usage_v2_2026_12: Enkrypt partition failed',
+        'Failed to create partition manual_request_label_attempts_2026_11: attempt partition failed',
         'Failed to create partition usage_hourly_2026_12: hourly usage partition failed',
         'Failed to create partition usage_daily_2026_12: daily usage partition failed',
       ],
     });
-    expect(captureException).toHaveBeenCalledTimes(5);
+    expect(captureException).toHaveBeenCalledTimes(6);
     expect(captureException).toHaveBeenCalledWith(enkryptError, {
       tags: { source: 'usage-partition-maintenance', partition: 'enkrypt_usage_v2_2026_12' },
     });

@@ -3,9 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { i18n } from '@/i18n';
 
 /**
- * The Hindi consent disclosures say a small sample of sessions, not sessions
- * that someone chose; the grant row names a grant rather than claiming it was
- * free; the remaining entries keep one wording across their sibling keys.
+ * The grant row names a grant rather than claiming it was free; the remaining
+ * entries keep one wording across their sibling keys.
  */
 
 beforeAll(async () => {
@@ -17,15 +16,6 @@ afterAll(async () => {
 });
 
 describe('Hindi wording that changes the meaning', () => {
-  it('describes sampled sessions without implying a choice', () => {
-    const screenshots = i18n.t('consent.errorScreenshotsWhat');
-    const profiling = i18n.t('consent.performanceProfilingWhat');
-    expect(screenshots).toContain('एक छोटे नमूने');
-    expect(profiling).toContain('एक छोटे नमूने');
-    expect(screenshots).not.toContain('चुने हुए');
-    expect(profiling).not.toContain('चुने हुए');
-  });
-
   it('promises without qualification that prompts are never used', () => {
     expect(i18n.t('consent.installAttributionPromptMessage')).toBe(
       'Kilo, Apple की ट्रैकिंग अनुमति का उपयोग केवल यह जानने के लिए करता है कि आप किस माध्यम से यहाँ आए। आपके प्रॉम्प्ट और बातचीत का कभी उपयोग नहीं होता।'

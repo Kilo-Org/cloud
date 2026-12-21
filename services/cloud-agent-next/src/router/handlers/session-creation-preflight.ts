@@ -1,14 +1,13 @@
 import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db/client';
+import { hasLegacyRsaProfileEnvelope } from '../../kms-envelope.js';
 import {
   awsNetworkSecretReferences,
   recordEnvironmentSecretRead,
 } from '../../environment-secret-reads.js';
 import {
   ENVIRONMENT_SETUP_LIMITS,
-  getBuiltinAgentSettings,
-  getModelContextLimits,
-  getWebSearchPreference,
+  getCloudAgentUserSettings,
   hasBuiltinAgentSettings,
   hasModelContextLimits,
   isAgentWritableSetupRunStatus,
@@ -19,6 +18,7 @@ import {
   profileMcpServersToClientRecord,
   ProfileNotFoundError,
   sameRepositoryIdentity,
+  type AutoGitSettings,
   type BuiltinAgentSettings,
   type EnvironmentForSession,
   type EnvironmentInlineArgs,
@@ -31,6 +31,7 @@ import {
   type WebSearchPreference,
 } from '@kilocode/cloud-agent-profile';
 import { repoFullNameFromGitUrl } from '@kilocode/worker-utils/git-url';
+import { sameOrganizationId } from '../../shared/organization-id.js';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import {
@@ -51,7 +52,11 @@ import {
   assertRepositoryAccessBeforeSessionCreation,
 } from '../../session/validate-repository-access.js';
 import type { Env, TRPCContext } from '../../types.js';
-import { isBuiltinMode } from '../schemas.js';
+import {
+  allowsRepositoryAgentMode,
+  isModeAvailableForRuntimeAgents,
+  validateModeForRuntimeAgents,
+} from '../../shared/agent-modes.js';
 import { resolveHostedWorkspaceRepositories } from './hosted-workspace-repositories.js';
 import { assertOrganizationMembership } from './organization-membership.js';
 import { assertRequestedRepositories } from './requested-environment-repositories.js';
@@ -67,7 +72,6 @@ import {
 } from '../../session/organization-admission.js';
 import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../../internal-service-auth.js';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
-import { isRepositoryAgentOrigin } from '../../shared/agent-modes.js';
 import { logger } from '../../logger.js';
 import { NETWORK_SECRET_LIMITS } from '@kilocode/worker-utils/network-secrets';
 
@@ -119,6 +123,21 @@ function environmentOwnerForSession(
   return organizationId
     ? { type: 'organization', id: organizationId }
     : { type: 'user', id: ctx.userId };
+}
+
+export type CredentialScopeContext = Pick<
+  TRPCContext,
+  'hostedTenant' | 'legacyTokenOrganizationId' | 'utsSessionReaderOrganizationId' | 'botWorkGrant'
+>;
+
+/** Credentials bound to one organization never apply the user's personal default. */
+export function isOrganizationScopedCredential(ctx: CredentialScopeContext): boolean {
+  return (
+    (ctx.hostedTenant !== undefined && ctx.hostedTenant.organizationId !== null) ||
+    ctx.legacyTokenOrganizationId !== undefined ||
+    ctx.utsSessionReaderOrganizationId !== undefined ||
+    (ctx.botWorkGrant !== undefined && ctx.botWorkGrant.binding.organizationId != null)
+  );
 }
 
 /**
@@ -254,7 +273,7 @@ function shouldResolveProfile(
 }
 
 async function resolveProfileForSessionCreateRequest(
-  ctx: Pick<TRPCContext, 'env' | 'userId'>,
+  ctx: Pick<TRPCContext, 'env' | 'userId'> & CredentialScopeContext,
   input: SessionCreateRequest,
   environment: EnvironmentSessionLayer | undefined,
   db?: WorkerDb
@@ -267,6 +286,7 @@ async function resolveProfileForSessionCreateRequest(
       profileId: input.profile?.id,
       owner,
       userId,
+      includePersonalDefault: !isOrganizationScopedCredential(ctx),
       repoFullName: repoFullNameForBindingLookup(input),
       platform:
         input.repository.type === 'gitlab'
@@ -378,59 +398,69 @@ function assertResolvedConfigurationWithinSessionLimits(
   }
 }
 
-async function loadBuiltinAgentSettingsForSession(
+type UserSettingsForSession = {
+  builtinAgents: BuiltinAgentSettings;
+  modelContextLimits: ModelContextLimits;
+  webSearchPreference: WebSearchPreference;
+  autoGit: AutoGitSettings | undefined;
+};
+
+/**
+ * Reads every personal Cloud Agent preference in one primary-key SELECT.
+ * Web search and automatic git only apply where the session can use them:
+ * organization workspaces ignore the personal web search choice, and
+ * automation origins keep their own explicit git defaults.
+ *
+ * A failed read never declines the session (completion-rate policy). It keeps
+ * publication off until a later read succeeds, so a saved opt-out can never be
+ * bypassed by a database error.
+ */
+async function loadUserSettingsForSession(
   ctx: Pick<TRPCContext, 'env' | 'userId'>,
+  options: { includeWebSearch: boolean; includeAutoGit: boolean },
   db?: WorkerDb
-): Promise<BuiltinAgentSettings> {
+): Promise<UserSettingsForSession> {
   try {
-    return await getBuiltinAgentSettings(db ?? getPgDb(ctx.env), ctx.userId);
+    const settings = await getCloudAgentUserSettings(db ?? getPgDb(ctx.env), ctx.userId);
+    return {
+      builtinAgents: settings.builtinAgents,
+      modelContextLimits: settings.modelContextLimits,
+      webSearchPreference: options.includeWebSearch ? settings.webSearchPreference : 'default',
+      autoGit: options.includeAutoGit ? settings.autoGit : undefined,
+    };
   } catch (error) {
+    const errorClass = error instanceof Error ? error.name : typeof error;
     logger
-      .withFields({
-        userId: ctx.userId,
-        errorClass: error instanceof Error ? error.name : typeof error,
-      })
+      .withFields({ userId: ctx.userId, errorClass })
       .warn('Unable to load built-in agent preferences; using defaults');
-    return {};
-  }
-}
-
-async function loadModelContextLimitsForSession(
-  ctx: Pick<TRPCContext, 'env' | 'userId'>,
-  db?: WorkerDb
-): Promise<ModelContextLimits> {
-  try {
-    return await getModelContextLimits(db ?? getPgDb(ctx.env), ctx.userId);
-  } catch (error) {
     logger
-      .withFields({
-        userId: ctx.userId,
-        errorClass: error instanceof Error ? error.name : typeof error,
-      })
+      .withFields({ userId: ctx.userId, errorClass })
       .warn('Unable to load model context limit preferences; using defaults');
-    return {};
-  }
-}
-
-async function loadWebSearchPreferenceForSession(
-  ctx: Pick<TRPCContext, 'env' | 'userId'>,
-  db?: WorkerDb
-): Promise<WebSearchPreference> {
-  try {
-    return await getWebSearchPreference(db ?? getPgDb(ctx.env), ctx.userId);
-  } catch (error) {
-    logger
-      .withFields({
-        userId: ctx.userId,
-        errorClass: error instanceof Error ? error.name : typeof error,
-      })
-      .warn('Unable to load web search preferences; using defaults');
-    return 'default';
+    if (options.includeWebSearch) {
+      logger
+        .withFields({ userId: ctx.userId, errorClass })
+        .warn('Unable to load web search preferences; using defaults');
+    }
+    if (options.includeAutoGit) {
+      logger
+        .withFields({
+          event: 'cloud_agent_auto_git_preferences_read_failed',
+          userId: ctx.userId,
+          errorClass,
+        })
+        .warn('Unable to load automatic git preferences; keeping publication off');
+    }
+    return {
+      builtinAgents: {},
+      modelContextLimits: {},
+      webSearchPreference: 'default',
+      autoGit: options.includeAutoGit ? { autoCommit: false, autoBranch: true } : undefined,
+    };
   }
 }
 
 export async function resolveEffectiveSessionConfiguration(
-  ctx: Pick<TRPCContext, 'env' | 'userId'>,
+  ctx: Pick<TRPCContext, 'env' | 'userId'> & CredentialScopeContext,
   input: SessionCreateRequest,
   policy: ProfileResolutionPolicy,
   db?: WorkerDb,
@@ -450,16 +480,23 @@ export async function resolveEffectiveSessionConfiguration(
     launch: launchRepositoryIdentity(input.repository),
     requested: input.requestedEnvironment,
   });
-  const [resolved, builtinAgents, modelContextLimits, webSearchPreference] = await Promise.all([
+  const createdOnPlatform = input.options?.createdOnPlatform;
+  const [resolved, userSettings] = await Promise.all([
     environment !== null || shouldResolveProfile(input, policy)
       ? resolveProfileForSessionCreateRequest(ctx, input, environment?.layer, db)
       : Promise.resolve(null),
-    loadBuiltinAgentSettingsForSession(ctx, db),
-    loadModelContextLimitsForSession(ctx, db),
-    input.options?.kilocodeOrganizationId
-      ? Promise.resolve('default' as const)
-      : loadWebSearchPreferenceForSession(ctx, db),
+    loadUserSettingsForSession(
+      ctx,
+      {
+        includeWebSearch: !input.options?.kilocodeOrganizationId,
+        includeAutoGit:
+          createdOnPlatform !== undefined &&
+          IMPLICIT_PROFILE_RESOLUTION_ORIGINS.has(createdOnPlatform),
+      },
+      db
+    ),
   ]);
+  const { builtinAgents, modelContextLimits, webSearchPreference, autoGit } = userSettings;
 
   // Drafts cannot use an environment snapshot, so their setup commands run in the session.
   const resolvedRequest = applyProfileResolution(
@@ -481,6 +518,12 @@ export async function resolveEffectiveSessionConfiguration(
       .warn('Stored profile agents omitted from the session: their ids belong to the CLI');
   }
   assertResolvedConfigurationWithinSessionLimits(resolvedRequest.profile?.resolved);
+  if (ctx.env.KMS_GCP && hasLegacyRsaProfileEnvelope(resolvedRequest.profile?.resolved)) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'Legacy RSA credential envelopes are not accepted for new sessions',
+    });
+  }
   // The reference, the allocation and the setup binding travel beside the
   // merged configuration; a client cannot set them.
   const {
@@ -491,6 +534,15 @@ export async function resolveEffectiveSessionConfiguration(
   } = resolvedRequest;
   let effectiveRequest: SessionCreateRequest = {
     ...withoutEnvironment,
+    ...(autoGit
+      ? {
+          finalization: {
+            ...withoutEnvironment.finalization,
+            autoCommit: withoutEnvironment.finalization?.autoCommit ?? autoGit.autoCommit,
+            autoBranch: withoutEnvironment.finalization?.autoBranch ?? autoGit.autoBranch,
+          },
+        }
+      : {}),
     ...(environment ? { environment: environment.reference } : {}),
     ...(environment?.sandboxAllocation
       ? { environmentSandboxAllocation: environment.sandboxAllocation }
@@ -588,14 +640,12 @@ export function assertModeAvailableForProfile(
   allowRepositoryAgent: boolean
 ): void {
   // Automation repositories are cloned later; Kilo resolves their agent files at execution.
-  if (isBuiltinMode(mode) || allowRepositoryAgent) return;
-  const slugs = new Set((profile.runtimeAgents ?? []).map(a => a.slug));
-  if (slugs.has(mode)) return;
-
-  throw new TRPCError({
-    code: 'BAD_REQUEST',
-    message: `Mode "${mode}" is not a built-in slug and does not match any runtimeAgents on this session`,
+  const error = validateModeForRuntimeAgents(mode, profile.runtimeAgents, {
+    allowRepositoryAgent,
   });
+  if (!error) return;
+
+  throw new TRPCError({ code: 'BAD_REQUEST', message: error });
 }
 
 /**
@@ -609,9 +659,9 @@ export function resolveContinuationMode(
   requestedMode: string,
   resolvedProfile: SessionProfileBundle
 ): { mode: string; modeFallback: boolean } {
-  if (isBuiltinMode(requestedMode)) return { mode: requestedMode, modeFallback: false };
-  const slugs = new Set((resolvedProfile.runtimeAgents ?? []).map(a => a.slug));
-  if (slugs.has(requestedMode)) return { mode: requestedMode, modeFallback: false };
+  if (isModeAvailableForRuntimeAgents(requestedMode, resolvedProfile.runtimeAgents)) {
+    return { mode: requestedMode, modeFallback: false };
+  }
   return { mode: 'code', modeFallback: true };
 }
 
@@ -640,6 +690,8 @@ type SessionCreationContext = Pick<
   | 'executionCtx'
   | 'internalServiceWorkload'
   | 'hostedTenant'
+  | 'legacyTokenOrganizationId'
+  | 'utsSessionReaderOrganizationId'
 > &
   Partial<Pick<TRPCContext, 'request' | 'utsPrepareBearer'>>;
 type EndpointValidator = (request: SessionCreateRequest) => void | Promise<void>;
@@ -731,7 +783,7 @@ export async function preflightSessionCreation(
     if (
       request.parentCloudAgentSessionId !== authority.parentSessionId ||
       authority.ownerId !== ctx.userId ||
-      (request.options?.kilocodeOrganizationId ?? null) !== authority.organizationId
+      !sameOrganizationId(request.options?.kilocodeOrganizationId, authority.organizationId)
     ) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent parent binding mismatch' });
     }
@@ -904,11 +956,15 @@ export async function preflightSessionCreation(
       runtime: { ...resolvedRequest.runtime, egressAudit: true },
     };
   }
+  const createdOnPlatform = resolvedRequest.options?.createdOnPlatform;
   assertModeAvailableForProfile(
     resolvedRequest.agent.mode,
     resolvedRequest.profile?.resolved ?? {},
     procedure === 'prepareSession' &&
-      isRepositoryAgentOrigin(resolvedRequest.options?.createdOnPlatform)
+      allowsRepositoryAgentMode({
+        createdOnPlatform,
+        billingOrigin: ctx.cloudAgentAuthority ? 'cloud-agent' : createdOnPlatform,
+      })
   );
   await validateEndpoint?.(resolvedRequest);
 

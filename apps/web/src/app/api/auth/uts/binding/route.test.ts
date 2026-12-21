@@ -76,10 +76,12 @@ function bind(headers: HeadersInit) {
 
 beforeEach(() => {
   jest.resetAllMocks();
-  jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'ended', retirement: 'none' });
+  jest
+    .mocked(getBrowserSessionState)
+    .mockResolvedValue({ status: 'signed_out', retirement: 'none' });
   jest
     .mocked(getBrowserSessionStateWithAuthority)
-    .mockResolvedValue({ state: { status: 'ended', retirement: 'none' } });
+    .mockResolvedValue({ state: { status: 'signed_out', retirement: 'none' } });
   jest
     .mocked(browserSessionSetup)
     .mockImplementation((_runtime, _fetch, mode) => (mode === 'existing' ? serving : null));

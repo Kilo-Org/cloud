@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Tervetuloa",
+    "subtitle": "Kirjaudu sisään jatkaaksesi Kiloon.",
     "logo": "Kilo-logo",
-    "openSignInPageInBrowser": "Avaa kirjautumissivu selaimessa",
     "organizationUsesSso": "Organisaatiosi käyttää kertakirjautumista.",
     "continueWithSso": "Jatka kertakirjautumisella",
     "useDifferentEmail": "Käytä eri sähköpostiosoitetta",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Jos osoitteella voi kirjautua, koodi saapuu minuutin kuluessa.",
     "verifyCode": "Vahvista koodi",
     "resendCode": "Lähetä koodi uudelleen",
-    "termsPrefix": "Jatkamalla hyväksyt ",
-    "termsInSentence": "Palveluehdot",
-    "terms": "Käyttöehdot",
-    "termsConnector": " ja ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Lisää kirjautumisvaihtoehtoja",
     "passkeyCancelled": "Pääsyavaimella kirjautuminen peruutettiin. Yritä uudelleen.",
     "passkeyNotFound": "Tälle laitteelle ei ole tallennettu yhtään pääsyavainta. Kirjaudu sen sijaan Applella, Googlella tai sähköpostillasi.",
@@ -258,7 +253,8 @@
     "codeSent": "Koodi lähetetty",
     "pleaseEnterEmail": "Anna sähköpostiosoitteesi.",
     "signInCodeField": "Kirjautumiskoodi",
-    "or": "tai"
+    "or": "tai",
+    "termsLeadIn": "Jatkamalla hyväksyt:"
   },
   "pendingLink": {
     "description": "Sähköpostiosoite {{email}} on jo käytössä toisella tilillä. Lisää {{provider}} kirjautumalla jollakin sen kirjautumistavoista.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Kirjautumistavat",
-      "unlink": "Poista linkitys",
-      "unlinkProvider": "Poista palvelun {{provider}} linkitys",
-      "unlinkTitle": "Poistetaanko palvelun {{provider}} linkitys?",
-      "unlinkMessage": "Et voi enää kirjautua palvelulla {{provider}}. Muut kirjautumistapasi säilyvät ennallaan.",
-      "unlinked": "Palvelun {{provider}} linkitys poistettu",
-      "lastMethod": "Et voi poistaa linkitystä ainoasta kirjautumistavastasi. Linkitä ensin toinen kirjautumistapa.",
-      "notLinked": "Palvelua {{provider}} ei ole enää linkitetty tiliisi.",
       "linkAnother": "Linkitä toinen palveluntarjoaja",
       "linkAnotherSubtitle": "Avaa linkitettyjen tilien sivun osoitteessa kilo.ai",
       "emptyTitle": "Ei kirjautumistapoja",
@@ -431,7 +420,6 @@
       "testIncomplete": "Palveluntarjoaja päätti testin ennen sen valmistumista. Yritä uudelleen.",
       "testUnsupportedProvider": "Tätä palveluntarjoajaa ei enää tueta. Poista avain.",
       "testUnreadableKey": "Tallennettua avainta ei voitu lukea. Yritä myöhemmin uudelleen.",
-      "testDeprecatedProvider": "Tämä palveluntarjoaja on vanhentunut, joten sen avainta ei voi testata.",
       "keyManagedByCodingPlan": "Koodaustilaus hallinnoi tämän palveluntarjoajan avainta, ja avain on vain luku -tilassa. Peruuta koodaustilaus, jotta voit lisätä oman avaimen.",
       "providerUnavailable": "Tämä palveluntarjoaja ei ole vielä saatavilla, joten sille ei voi lisätä avainta.",
       "testFailed": "Avaimen testaus epäonnistui. Yritä uudelleen.",
@@ -448,7 +436,6 @@
       "privateKeyBlockRequired": "Liitä koko avainlohko BEGIN-riviltä END-riville.",
       "privateKeyEncrypted": "Tämä avainlohko on suojattu salalauseella. Liitä palvelutilin avain, jossa ei ole salalausetta.",
       "names": {
-        "codestral": "Vain vanha Codestral",
         "openai": "OpenAI-API",
         "openaiChatgpt": "OpenAI (Kirjaudu ChatGPT-tilillä)",
         "xiaomi": "Xiaomi (käytön mukaan)",
@@ -3337,11 +3324,9 @@
     "aiProvidersTitle": "AI-mallien tarjoajat",
     "gatewayTitle": "Kilo Gateway (taustajärjestelmämme)",
     "crashReportingTitle": "Kaatumisraportointi",
-    "crashReportingNote": "Kaatumisraportit eivät sisällä näyttökuvia, ellei valinnainen jakaminen ole käytössä (katso alta). Emme koskaan tallenna näyttösi näkymähierarkiaa.",
+    "crashReportingNote": "Kaatumisraportit eivät koskaan sisällä näyttökuvia tai näyttösi näkymähierarkiaa.",
     "productAnalyticsTitle": "Tuoteanalytiikka",
     "productAnalyticsNote": "Tuoteanalytiikkaan ei lähetetä kehote- tai keskustelusisältöä.",
-    "errorScreenshotsTitle": "Virhetilanteiden näyttökuvat ja istuntojen toisto",
-    "errorScreenshotsNote": "Teksti ja kuvat peitetään laitteellasi ennen kuin mitään lähetetään.",
     "installAttributionTitle": "Asennuslähteen tunnistus",
     "voiceTranscriptionTitle": "Puheentunnistus",
     "retentionPrefix": "Tarkat tiedot säilytysajoista, oikeuksistasi ja yhteydenotosta:",
@@ -3379,12 +3364,6 @@
     "productAnalyticsWhat": "Sovelluksen tapahtumat (avaukset, katsotut näkymät, ominaisuuksien käyttö), laitetyyppi, sovellusversio.",
     "productAnalyticsWhy": "Sovelluksen suorituskyvyn mittaamiseen ja ominaisuuksien käytön ymmärtämiseen.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Peitetyt näyttökuvat virhetilanteista ja peitetyt tallenteet pienen otoksen istunnoista.",
-    "errorScreenshotsWhy": "Sen selvittämiseen, mitä sovellus näytti virhetilanteessa.",
-    "performanceProfilingTitle": "Suorituskyvyn profilointi",
-    "performanceProfilingWhat": "CPU-profiileja pienen otoksen istunnoista, mukaan lukien funktionimet ja kutsupinot.",
-    "performanceProfilingWhy": "Sovellusta hidastavan koodin etsimiseen ja korjaamiseen.",
-    "performanceProfilingNote": "Profiilit tallentavat funktionimet ja kutsupinot, ei koskaan kehotteitasi tai keskustelujen sisältöä.",
     "installAttributionWhat": "Asennuslähde ja kampanjatunnisteet.",
     "installAttributionWhy": "Sen selvittämiseen, mistä kanavista uudet käyttäjät tulevat.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3876,8 @@
     "signInTimedOut": "Kirjautuminen aikakatkaistiin. Yritä uudelleen.",
     "tooManySignInAttempts": "Liian monta kirjautumisyritystä. Odota hetki ja yritä uudelleen.",
     "emailLinkSent": "Lähetimme kirjautumislinkin sähköpostiisi. Avaa se kirjautuaksesi sisään tai valitse ”$t(login.moreSignInOptions)”.",
-    "emailCodesStopped": "Kirjautumiskoodit eivät ole tilapäisesti käytettävissä tälle sähköpostille. Käytä saapuneissa olevaa kirjautumislinkkiä tai valitse ”$t(login.moreSignInOptions)”."
+    "emailCodesStopped": "Kirjautumiskoodit eivät ole tilapäisesti käytettävissä tälle sähköpostille. Käytä saapuneissa olevaa kirjautumislinkkiä tai valitse ”$t(login.moreSignInOptions)”.",
+    "grantLimit": "Liian monta aktiivista kirjautumista. Kirjaudu ulos laitteelta osoitteessa app.kilo.ai/account/sessions ja yritä uudelleen noin 20 minuutin kuluttua."
   },
   "models": {
     "auto": {
@@ -4978,7 +4958,23 @@
     "historyPartialNotice": "Käyttö ennen päivämäärää {{date}} ei ole vielä saatavilla, joten nämä summat voivat olla puutteellisia.",
     "historyNotBuiltNotice": "Käyttöhistoria ei ole vielä saatavilla.",
     "viewDetails": "Näytä käytön tiedot",
-    "orgSelfEntryTitle": "Sinun käyttösi"
+    "orgSelfEntryTitle": "Sinun käyttösi",
+    "viewPicker": "Käyttönäkymä",
+    "compute": {
+      "title": "Laskentakulut",
+      "groupPicker": "Laskentakulujen ryhmittely",
+      "byDay": "Päivän mukaan",
+      "bySession": "Istunnon mukaan",
+      "payerPersonal": "Henkilökohtainen tili",
+      "payerNotice": "Maksaja: {{payer}}. Mallikulut on lueteltu erikseen. Päivämäärät ovat UTC-aikaa.",
+      "emptyTitle": "Tällä aikavälillä ei ole laskentakuluja.",
+      "truncated": "Lisää kuluja on saatavilla. Valitse lyhyempi aikaväli nähdäksesi ne.",
+      "sharedSession": "Jaettu tai kohdistamaton laskenta",
+      "unassignedMember": "Kohdistamaton",
+      "page": "Sivu {{page}} · enintään 100 riviä",
+      "previous": "Edellinen",
+      "next": "Seuraava"
+    }
   },
   "integrations": {
     "title": "Integraatiot",
@@ -5178,17 +5174,20 @@
         "description": "Tunnistaa yritykset ohittaa ohjeet tai murtaa mallin rajoitukset (jailbreak)."
       },
       "pii": {
-        "label": "Henkilötiedot ja salaisuudet"
+        "label": "Henkilötiedot ja salaisuudet",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-avaimet",
+      "contactInformation": "Yhteystiedot",
       "personalData": {
         "label": "Henkilötiedot",
         "description": "Nimet, sähköpostiosoitteet, puhelinnumerot."
       },
       "secrets": {
         "label": "Salaisuudet",
-        "description": "API-avaimet, tokenit, salasanat."
+        "description": "API-avaimet, tokenit."
       }
     }
   },
@@ -5243,5 +5242,24 @@
       "notifications": "ilmoitukset|hälytykset|push-ilmoitukset",
       "privacy": "analytiikka|seuranta"
     }
+  },
+  "codingPlans": {
+    "title": "Koodaussuunnitelmat",
+    "profileSubtitle": "Näytä Koodaussuunnitelmiesi tilaukset",
+    "intro": "Palveluntarjoajien suunnitelmat, jotka maksetaan Kilo-krediiteillä.",
+    "emptyTitle": "Ei Koodaussuunnitelmia",
+    "emptyDescription": "Tilaamasi Koodaussuunnitelmat näkyvät täällä.",
+    "sectionLive": "Aktiiviset suunnitelmat",
+    "sectionEnded": "Päättyneet suunnitelmat",
+    "statusCanceled": "Peruutettu",
+    "priceMonthly": "{{amount}} kuukaudessa",
+    "priceForDays": "{{amount}} {{days}} päivän välein",
+    "billingDateEndedAt": "Päättyi",
+    "billingDateGraceExpires": "Lisäaika päättyy",
+    "billingDateAccessEnds": "Käyttöoikeus päättyy",
+    "billingDateRenewsAt": "Uusiutuu",
+    "attentionPastDue": "Maksun on oltava kunnossa ennen {{date}}.",
+    "attentionPendingCancellation": "Käyttöoikeus pysyy aktiivisena {{date}} asti.",
+    "staleRefresh": "Koodaussuunnitelmiesi päivittäminen epäonnistui."
   }
 }

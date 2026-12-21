@@ -1,9 +1,11 @@
-import { and, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
+import { UTS_TICKET_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
+import { and, eq, isNull, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { writeSessionAudit } from '../bff/session-audit';
 import { byteaParameter } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
 import { accounts, deviceSessions, refreshGrants, tickets } from '../db/schema';
+import { personalGrantSsoDecision, type PersonalGrantSso } from '../grants/personal-sso';
 import { consumeProof, roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
@@ -12,6 +14,7 @@ import {
   orgAuthorityRole,
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
+import { liveRefreshGrant, scopedTicketTargetAllowed } from './predicates';
 import type {
   IssueTicketInput,
   IssueScopeTicketInput,
@@ -21,47 +24,51 @@ import type {
 
 const issued = z.object({ expires_at: z.string() });
 
+/** The one ticket lifetime in SQL. */
+export const ticketLifetimeInterval = sql`make_interval(secs => ${UTS_TICKET_LIFETIME_SECONDS})`;
+
+export { scopedTicketTargetAllowed };
+
 export function issueGrantTicket(
   tx: UtsDb,
   input: IssueTicketInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso
 ): Promise<IssueTicketResult> {
-  return issue(tx, input, null, authority);
+  return issue(tx, input, null, authority, personal);
 }
 
 export function issueScopedGrantTicket(
   tx: UtsDb,
   input: IssueScopeTicketInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso
 ): Promise<IssueScopeTicketResult> {
-  return issue(tx, input, input, authority);
+  return issue(tx, input, input, authority, personal);
 }
 
 async function issue(
   tx: UtsDb,
   input: IssueTicketInput,
   scoped: IssueScopeTicketInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso
 ): Promise<IssueScopeTicketResult>;
 async function issue(
   tx: UtsDb,
   input: IssueTicketInput,
   scoped: null,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso
 ): Promise<IssueTicketResult>;
 async function issue(
   tx: UtsDb,
   input: IssueTicketInput,
   scoped: IssueScopeTicketInput | null,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso
 ): Promise<IssueScopeTicketResult> {
-  if (
-    scoped &&
-    (input.clientId !== 'kilo-mobile' ||
-      input.audience !== 'cloud-agent-stream' ||
-      input.purpose !== 'stream' ||
-      scoped.scope !== 'kilo-api:cloud-agent.sessions.read')
-  ) {
+  if (scoped && !scopedTicketTargetAllowed(scoped)) {
     return { outcome: 'invalid_target' };
   }
   const [row] = await tx
@@ -76,12 +83,7 @@ async function issue(
         eq(refreshGrants.tokenHash, byteaParameter(input.tokenHash)),
         eq(refreshGrants.id, input.grantId),
         eq(refreshGrants.clientId, input.clientId),
-        eq(refreshGrants.status, 'active'),
-        eq(deviceSessions.status, 'active'),
-        eq(accounts.status, 'active'),
-        gt(refreshGrants.expiresAt, sql`now()`),
-        gt(refreshGrants.idleExpiresAt, sql`now()`),
-        isNull(refreshGrants.parentGrantId)
+        liveRefreshGrant
       )
     );
   if (!row) return { outcome: 'invalid_grant' };
@@ -93,7 +95,7 @@ async function issue(
   };
   if (
     !scoped &&
-    (grant.selectedSsoActivation !== null ||
+    ((grant.orgId !== null && grant.selectedSsoActivation !== null) ||
       grant.allowedScopes.includes('kilo-api:cloud-agent.pending-interactions.read'))
   ) {
     return { outcome: 'invalid_grant' };
@@ -133,6 +135,9 @@ async function issue(
     orgId ??= requestedOrgId;
     if (orgId !== null) {
       authorityForBoundRow(orgId, authority);
+      await lockSelectedOrgAuthority(tx, grant.accountId, authority);
+    } else {
+      // Personal scoped ticket: the subject-wide prepared-hold fence still applies.
       await lockSelectedOrgAuthority(tx, grant.accountId);
     }
     if (
@@ -143,14 +148,30 @@ async function issue(
   } else {
     if (grant.orgId !== null) {
       authorityForBoundRow(grant.orgId, authority);
-      await lockSelectedOrgAuthority(tx, grant.accountId);
+      await lockSelectedOrgAuthority(tx, grant.accountId, authority);
       if (!selectedOrgAuthorityIsCurrent(authority, proof)) return { outcome: 'invalid_grant' };
+    } else {
+      // Personal ticket: the grant/account snapshot above is unlocked, so run the subject-wide
+      // prepared-hold fence (shared subject lock) before the insert, as redeem does.
+      await lockSelectedOrgAuthority(tx, grant.accountId);
     }
     if (!grant.allowedScopes.some(scope => scope.startsWith(`${input.audience}:`)))
       return { outcome: 'invalid_target' };
   }
+  if (grant.orgId === null) {
+    const decision = personalGrantSsoDecision(personal, proof, {
+      flow: 'ticket',
+      clientKind: 'first_party',
+      grantId: grant.id,
+    });
+    if (!decision.ok)
+      return {
+        outcome:
+          orgId !== null && decision.reason === 'domain_sso' ? 'org_denied' : 'invalid_grant',
+      };
+  }
   const hash = byteaParameter(input.ticketHash);
-  const maxLifetime = sql`now() + interval '60 seconds'`;
+  const maxLifetime = sql`now() + ${ticketLifetimeInterval}`;
   const expiry = scoped
     ? sql`least(${maxLifetime}, ${grant.expiresAt}::timestamptz, ${grant.idleExpiresAt}::timestamptz)`
     : maxLifetime;

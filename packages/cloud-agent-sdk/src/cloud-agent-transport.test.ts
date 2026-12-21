@@ -457,6 +457,44 @@ describe('CloudAgentTransport event routing', () => {
     transport.destroy();
   });
 
+  it('defers replay completion until the batch completing bootstrap exits', async () => {
+    const events: string[] = [];
+    let batchDepth = 0;
+    const factory = createCloudAgentTransport({
+      sessionId: cloudAgentId('ses-1'),
+      kiloSessionId: kiloId('ses-1'),
+      api: createMockApi(),
+      getTicket: () => 'test-ticket',
+      fetchSnapshot: () => Promise.resolve(emptySnapshot),
+      websocketBaseUrl: 'ws://localhost:9999',
+    });
+    const transport = factory({
+      batch<T>(fn: () => T): T {
+        batchDepth += 1;
+        events.push('batch-start');
+        try {
+          return fn();
+        } finally {
+          batchDepth -= 1;
+          events.push('batch-end');
+        }
+      },
+      onChatEvent() {},
+      onServiceEvent() {},
+      onReplayComplete: () => events.push(`replay-complete@${batchDepth}`),
+    });
+    try {
+      transport.connect();
+      await flushPromises();
+      sendRaw(createEvent('connected', { bootstrapPending: true }));
+      events.length = 0;
+      sendRaw(createEvent('bootstrap.complete', {}));
+      expect(events).toEqual(['batch-start', 'batch-end', 'replay-complete@0']);
+    } finally {
+      transport.destroy();
+    }
+  });
+
   it('does not publish a historical overload after a later successful turn', async () => {
     const { transport, state, stateNotifications, stateErrors, replayComplete } =
       createTransportWithSinks();

@@ -2,6 +2,7 @@ import {
   UTS_AUTHORIZE_PATH,
   UTS_EMAIL_CODE_PATH,
   UTS_EMAIL_LINK_PATH,
+  UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
   UTS_EMAIL_START_PATH,
   UTS_SIGNED_IN_PATH,
   UTS_SIGNIN_CHOICE_PARAM,
@@ -16,6 +17,8 @@ import {
   flowBinder,
   logSignInOutcome,
   lazyImportRefusal,
+  logStepUp,
+  offeredStepUpProviders,
   provedSignupJa4,
   readForm,
   refusalPage,
@@ -27,6 +30,9 @@ import {
   upstreamFailurePage,
 } from '../flows';
 import {
+  EMAIL_RECOVERY_CODE_PATH,
+  EMAIL_RECOVERY_FIELD,
+  EMAIL_RECOVERY_START_PATH,
   EMAIL_ROUTE,
   EMAIL_ROUTE_FIELD,
   appSignInHref,
@@ -34,6 +40,7 @@ import {
   emailCheckPage,
   emailLinkLandingPage,
   escapeHtml,
+  existingMethodsPage,
   messagePage,
   page,
   ssoChoicePage,
@@ -55,8 +62,9 @@ import {
   plainReturnPath,
 } from '../device/continuation';
 import { mailAddress, maskedAddress } from './address';
-import { emailHashes, newCode } from './codes';
+import { emailHashes, emailHashOf, newCode } from './codes';
 import { sendSignInEmail } from './delivery';
+import { issueMailboxProof, openMailboxRecovery, readMailboxRecovery } from './recovery';
 import type { RedeemedEmail, ResolvedEmailSignIn } from '../providers/store';
 import { TURNSTILE_RESPONSE_FIELD } from './turnstile';
 import { startSso } from '../sso/routes';
@@ -134,7 +142,9 @@ async function emailBinderHashes(request: Request): Promise<Uint8Array[]> {
   return await Promise.all(binders.slice(-MAX_EMAIL_BINDERS).map(binder => sha256(binder)));
 }
 
-const EMAIL_COOKIE_MAX_AGE_SECONDS = 600;
+const EMAIL_COOKIE_MAX_AGE_SECONDS = UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS;
+/** The challenge lifetime in the minutes the message text names. */
+const EMAIL_CHALLENGE_MINUTES = UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS / 60;
 
 /**
  * The code entry. The code's POST redirects to the sign-in's `returnTo`, so the page's
@@ -149,14 +159,22 @@ export function codeEntryPage(
   message: string | null,
   status = 200,
   nextHref: string | null = null,
-  returnTo: string | null = null
+  returnTo: string | null = null,
+  recovery?: { deadline?: Date }
 ) {
   const address = maskedAddress(email);
-  const intro = withCode
-    ? `We sent a sign-in link and a six-digit code to ${address}. Open the link, or enter the code here. Both work for 10 minutes.`
-    : `We sent a sign-in link to ${address}. It works for 10 minutes.`;
+  const duration =
+    recovery?.deadline === undefined
+      ? `for ${EMAIL_CHALLENGE_MINUTES} minutes`
+      : `in this browser until ${recovery.deadline.toISOString().slice(11, 19)} UTC`;
+  const intro =
+    recovery !== undefined && recovery.deadline === undefined
+      ? 'Enter the code from your email.'
+      : withCode
+        ? `We sent a sign-in link and a six-digit code to ${address}. Open the link, or enter the code here. Both work ${duration}.`
+        : `We sent a sign-in link to ${address}. It works ${duration}.`;
   const form = withCode
-    ? `<form method="post" action="${UTS_EMAIL_CODE_PATH}" id="email-code-form">
+    ? `<form method="post" action="${recovery === undefined ? UTS_EMAIL_CODE_PATH : EMAIL_RECOVERY_CODE_PATH}" id="email-code-form">
 <input type="hidden" name="email" value="${escapeHtml(email)}">
 ${returnTo === null ? '' : `<input type="hidden" name="return_to" value="${escapeHtml(returnTo)}">\n`}<div class="field">
 <label for="email-code">Code</label>
@@ -233,12 +251,37 @@ function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
   return left.length === right.length && left.every((byte, index) => byte === right[index]);
 }
 
+/** A retryable review failure left the link unconsumed, so the same POST can retry it. */
+function linkReviewRetryPage(
+  token: string,
+  environment: Parameters<typeof appSignInHref>[0]
+): Response {
+  const response = page(
+    'Sign in to Kilo',
+    'message',
+    `<p class="notice notice-error" role="alert">Sign-in is not available right now. Try again in a moment.</p>
+<form method="post" action="${UTS_EMAIL_LINK_PATH}" id="email-link-retry-form">
+<input type="hidden" name="step" value="review">
+<input type="hidden" name="token" value="${escapeHtml(token)}">
+<button type="submit">Try again</button>
+</form>
+<p><a href="${escapeHtml(appSignInHref(environment))}" class="back-link">Start sign-in again</a></p>`,
+    503
+  );
+  response.headers.set('Retry-After', '2');
+  return response;
+}
+
 export async function handleEmailRequest(
   request: Request,
   pathname: string,
   methods: SignInMethods
 ): Promise<Response | null> {
+  const recoveryStart = pathname === EMAIL_RECOVERY_START_PATH;
+  const recoveryCode = pathname === EMAIL_RECOVERY_CODE_PATH;
   if (
+    !recoveryStart &&
+    !recoveryCode &&
     pathname !== UTS_EMAIL_START_PATH &&
     pathname !== UTS_EMAIL_CODE_PATH &&
     pathname !== UTS_EMAIL_LINK_PATH
@@ -274,15 +317,30 @@ export async function handleEmailRequest(
   if (form === null) return jsonResponse({ error: 'invalid_request' }, 400);
   const network = requestNetwork(request);
 
-  if (pathname === UTS_EMAIL_START_PATH) {
+  if (recoveryStart || pathname === UTS_EMAIL_START_PATH) {
     const returnTo = returnPathOf(form.get('return_to'));
+    const restartPath = returnTo === UTS_SIGNED_IN_PATH ? appSignInHref(environment) : returnTo;
+    if (recoveryStart !== form.has(EMAIL_RECOVERY_FIELD))
+      return jsonResponse({ error: 'invalid_request' }, 400);
+    const recovery = await readMailboxRecovery(
+      request,
+      form.getAll(EMAIL_RECOVERY_FIELD),
+      hashKey,
+      returnTo
+    );
+    if (recovery.kind === 'invalid' || (recovery.kind === 'bound' && methods.resolve === undefined))
+      return restartRecovery(restartPath);
     const email = mailAddress(form.get('email'));
     if (email === null) {
       return messagePage('Sign in to Kilo', 'Enter a valid email address.', 400, returnTo);
     }
     const sso = methods.settings.sso;
     // The email route (the check step and the recovery form) has decided already: no lookup.
-    if (sso.status === 'on' && form.get(EMAIL_ROUTE_FIELD) !== EMAIL_ROUTE) {
+    if (
+      recovery.kind === 'ordinary' &&
+      sso.status === 'on' &&
+      form.get(EMAIL_ROUTE_FIELD) !== EMAIL_ROUTE
+    ) {
       if (methods.ssoDispatchOf === undefined) return unavailablePage(true, returnTo);
       // The lookup tells how the domain takes SSO, so every lookup, hit or miss, counts in the
       // lookup window first: its own window, so the start it may lead to still has its own slot.
@@ -306,7 +364,14 @@ export async function handleEmailRequest(
       }
     }
     const checkPage = (siteKey: string, refused: boolean) =>
-      emailCheckPage({ email, returnTo, deviceCode: form.get('device_code'), siteKey, refused });
+      emailCheckPage({
+        email,
+        returnTo,
+        deviceCode: form.get('device_code'),
+        siteKey,
+        refused,
+        ...(recovery.kind === 'bound' ? { mailboxRecovery: recovery.selector } : {}),
+      });
     const token = form.get(TURNSTILE_RESPONSE_FIELD);
     // No token (the widget had not finished, failed or never loaded): the check step, which
     // stores and sends nothing, so it counts no write.
@@ -358,6 +423,7 @@ export async function handleEmailRequest(
           returnTo: storedReturnTo,
           clientIp: network.clientIp,
           turnstilePassed: delivery.kind === 'mailgun',
+          ...(recovery.kind === 'bound' ? { recovery: recovery.transfer } : {}),
         })
       );
     } catch (error) {
@@ -367,21 +433,39 @@ export async function handleEmailRequest(
       await logSignInOutcome(request, 'email', null, stored.outcome, methods.clientGeoHashKey);
       return rateLimitedPage(stored.retryAfterSeconds, returnTo);
     }
+    if (stored.outcome === 'invalid_recovery') return restartRecovery(restartPath);
     if (stored.outcome !== 'stored') {
       await logSignInOutcome(request, 'email', null, stored.outcome, methods.clientGeoHashKey);
       return refusalPage(stored.outcome, returnTo);
     }
-    const sent = await sendSignInEmail(methods.store, delivery.mailer, stored, {
-      issuer: endpoints.issuer,
-      email,
-      emailHash,
-      sendLimitHash,
-      linkToken,
-      code,
-    });
+    const sent = await sendSignInEmail(
+      methods.store,
+      delivery.mailer,
+      stored,
+      {
+        issuer: endpoints.issuer,
+        email,
+        emailHash,
+        sendLimitHash,
+        linkToken,
+        code,
+        ...(recovery.kind === 'bound' ? { recovery: true } : {}),
+      },
+      methods.background
+    );
     if (sent !== 'sent') {
-      console.error(JSON.stringify({ event: 'uts.signin.mail_failed', result: sent }));
-      return upstreamFailurePage(sent === 'retryable', returnTo);
+      console.error(
+        JSON.stringify({
+          event: 'uts.signin.mail_failed',
+          result: sent.outcome,
+          ...(sent.reason === undefined ? {} : { reason: sent.reason }),
+        })
+      );
+      if (recovery.kind === 'ordinary')
+        return upstreamFailurePage(sent.outcome === 'retryable', plainReturnPath(returnTo));
+      const failed = restartRecovery(restartPath, sent.outcome === 'retryable' ? 503 : 502);
+      failed.headers.append('Set-Cookie', recovery.clearCookie);
+      return failed;
     }
     const plainReturn = plainReturnPath(returnTo);
     const response = codeEntryPage(
@@ -391,8 +475,10 @@ export async function handleEmailRequest(
       null,
       200,
       changeMethodHref(plainReturn),
-      plainReturn
+      plainReturn,
+      recovery.kind === 'bound' ? { deadline: stored.expiresAt } : undefined
     );
+    if (recovery.kind === 'bound') response.headers.append('Set-Cookie', recovery.clearCookie);
     // Ties the email to this browser: its link signs in here without the other-browser warning.
     response.headers.append(
       'Set-Cookie',
@@ -401,7 +487,7 @@ export async function handleEmailRequest(
     return response;
   }
 
-  if (pathname === UTS_EMAIL_CODE_PATH) {
+  if (recoveryCode || pathname === UTS_EMAIL_CODE_PATH) {
     // Every entry reaches the primary and can compare a guess: the entry window bounds it per
     // writer, before the network's durable hourly cap the statement charges.
     const entryRetryAfter = anonymousWriteRetryAfter(network.clientIp, 'email_code_entry');
@@ -425,6 +511,21 @@ export async function handleEmailRequest(
       // the form's validated return path keeps its client origin and its way back.
       const returnTo = returnPathOf(form.get('return_to'));
       const plainReturn = plainReturnPath(returnTo);
+      const binderHashes = recoveryCode ? await emailBinderHashes(request) : [];
+      let recoveryDeadline: Date | undefined;
+      if (binderHashes.length > 0) {
+        try {
+          const emailHash = await emailHashOf(hashKey, email);
+          recoveryDeadline = await methods.store(store =>
+            store.readRecoveryDeadline({ emailHash, binderHashes })
+          );
+        } catch (error) {
+          return unavailablePage(
+            classifyFailure(error, 'email_code_deadline') === 'retryable',
+            plainReturn
+          );
+        }
+      }
       return codeEntryPage(
         email,
         true,
@@ -432,7 +533,8 @@ export async function handleEmailRequest(
         'Enter the six-digit code from the email.',
         400,
         changeMethodHref(plainReturn),
-        plainReturn
+        plainReturn,
+        recoveryCode ? { deadline: recoveryDeadline } : undefined
       );
     }
     const rawFormReturn = form.get('return_to');
@@ -453,6 +555,7 @@ export async function handleEmailRequest(
           sessionTokenHash,
           network,
           binderHashes,
+          purpose: recoveryCode ? 'mailbox_recovery' : 'sign_in',
           // A code typed in a browser that did not start its email returns to this form's own
           // path: the start's stored path may name another browser's authorization request.
           unboundReturnTo: formReturn ?? UTS_SIGNED_IN_PATH,
@@ -511,7 +614,8 @@ export async function handleEmailRequest(
           : 'That code is not right. If no code is waiting, request a new email.',
         400,
         formReturn === null ? null : changeMethodHref(formReturn),
-        formReturn
+        formReturn,
+        recoveryCode ? { deadline: result.bound ? result.recoveryDeadline : undefined } : undefined
       );
     }
     // A caller without the start's binder reads a stopped or locked code exactly like an
@@ -527,7 +631,8 @@ export async function handleEmailRequest(
         'That code is not right. If no code is waiting, request a new email.',
         400,
         formReturn === null ? null : changeMethodHref(formReturn),
-        formReturn
+        formReturn,
+        recoveryCode ? {} : undefined
       );
     }
     if (result.outcome === 'codes_stopped')
@@ -557,65 +662,50 @@ export async function handleEmailRequest(
   }
   const linkHash = await sha256(token);
   const binder = flowBinder(request, emailCookieName(linkHash));
-  if (step.data === 'review') {
+  const reviewing = step.data === 'review';
+  // A review from the browser that asked for this email already proved it holds the binder
+  // cookie (and the POST above proved same-origin): complete the sign-in in one store operation
+  // instead of reading the link and then opening a second one to consume it. Without a binder
+  // the review stays read-only, so another browser sees the confirmation warning first.
+  if (reviewing && binder === null) {
     let read;
     try {
       read = await methods.store(store => store.readEmailLink(linkHash));
     } catch (error) {
-      if (classifyFailure(error, 'email_link_page') === 'retryable') {
-        // The token is unconsumed at review, so the same POST can retry it; a GET link cannot.
-        const response = page(
-          'Sign in to Kilo',
-          'message',
-          `<p class="notice notice-error" role="alert">Sign-in is not available right now. Try again in a moment.</p>
-<form method="post" action="${UTS_EMAIL_LINK_PATH}" id="email-link-retry-form">
-<input type="hidden" name="step" value="review">
-<input type="hidden" name="token" value="${escapeHtml(token)}">
-<button type="submit">Try again</button>
-</form>
-<p><a href="${escapeHtml(appSignInHref(environment))}" class="back-link">Start sign-in again</a></p>`,
-          503
-        );
-        response.headers.set('Retry-After', '2');
-        return response;
-      }
+      if (classifyFailure(error, 'email_link_page') === 'retryable')
+        return linkReviewRetryPage(token, environment);
       return unavailablePage(false, null, null, appSignInHref(environment));
     }
     if (read === null) return refusalPage('invalid_link', null, null, appSignInHref(environment));
-    const sameBrowser = binder !== null && sameBytes(await sha256(binder), read.binderHash);
-    // The browser that asked for this email already proved it holds the binder cookie (and the
-    // POST above proved same-origin): complete the sign-in now instead of asking for a second,
-    // identical confirmation click. Only another browser gets the confirmation page.
-    if (!sameBrowser) {
-      return linkConfirmPage(
-        token,
-        read.email,
-        clientReturnOrigin(plainReturnPath(read.returnTo), environment)
-      );
-    }
+    if (read.recovery) return restartRecovery(appSignInHref(environment));
+    return linkConfirmPage(
+      token,
+      read.email,
+      clientReturnOrigin(plainReturnPath(read.returnTo), environment)
+    );
   }
+  const binderHash = binder === null ? null : await sha256(binder);
   const sessionToken = randomCredential();
   const sessionTokenHash = await sha256(sessionToken);
   let result;
   try {
-    result = await methods.store(async store =>
+    result = await methods.store(store =>
       store.completeEmailLink({
         environment,
         linkHash,
-        binderHash: binder === null ? null : await sha256(binder),
-        otherBrowser: form.get('other_browser') === 'confirmed',
+        binderHash,
+        otherBrowser: reviewing ? false : form.get('other_browser') === 'confirmed',
         sessionTokenHash,
         network,
         ...(methods.resolve === undefined ? {} : { redeemOnly: true }),
       })
     );
   } catch (error) {
-    return unavailablePage(
-      classifyFailure(error, 'email_link') === 'retryable',
-      null,
-      null,
-      appSignInHref(environment)
-    );
+    const retryable = classifyFailure(error, 'email_link') === 'retryable';
+    // The review's transaction rolls back and leaves the link unconsumed, so the same POST can
+    // retry it even though the landing script already stripped the token from the address bar.
+    if (reviewing && retryable) return linkReviewRetryPage(token, environment);
+    return unavailablePage(retryable, null, null, appSignInHref(environment));
   }
   if (result.outcome === 'redeemed_email') {
     const resolved = await completeRedeemedEmail(request, methods, result, 'email_link', {
@@ -663,32 +753,29 @@ export async function handleEmailRequest(
   await logSignInOutcome(request, 'email_link', null, result.outcome, methods.clientGeoHashKey);
   if (result.outcome === 'confirm_other_browser') {
     // Re-render the confirmation page here, where the user already is, instead of sending
-    // them back to reopen the email. The stored row still names the address; without it
-    // (expired between the two reads) the old message is the only honest answer.
+    // them back to reopen the email. The completion outcome carries the locked row's address.
+    return linkConfirmPage(
+      token,
+      result.email,
+      clientReturnOrigin(plainReturnPath(result.returnTo), environment)
+    );
+  }
+  if (reviewing && binderHash !== null && result.outcome === 'invalid_link') {
+    // A recovery link is refused outside the browser that started it (`invalid_link` rather
+    // than `confirm_other_browser`): restart recovery as the read-only review would.
     let read;
     try {
       read = await methods.store(store => store.readEmailLink(linkHash));
     } catch (error) {
       return unavailablePage(
-        classifyFailure(error, 'email_link') === 'retryable',
+        classifyFailure(error, 'email_link_page') === 'retryable',
         null,
         null,
         appSignInHref(environment)
       );
     }
-    if (read === null) {
-      return messagePage(
-        'Sign in to Kilo',
-        'This sign-in link was requested in another browser. Open the link from the email again to confirm.',
-        409,
-        appSignInHref(environment)
-      );
-    }
-    return linkConfirmPage(
-      token,
-      read.email,
-      clientReturnOrigin(plainReturnPath(result.returnTo), environment)
-    );
+    if (read?.recovery && !sameBytes(binderHash, read.binderHash))
+      return restartRecovery(appSignInHref(environment));
   }
   return refusalPage(
     result.outcome,
@@ -698,65 +785,176 @@ export async function handleEmailRequest(
   );
 }
 
+function restartRecovery(returnTo: string, status: 409 | 502 | 503 = 409) {
+  const response = messagePage(
+    'Sign in to Kilo',
+    status === 503
+      ? 'Sign-in is temporarily unavailable. Start again with your original sign-in provider.'
+      : 'Email recovery cannot finish here. Start again with your original sign-in provider.',
+    status,
+    plainReturnPath(returnTo)
+  );
+  if (status === 503) response.headers.set('Retry-After', '2');
+  return response;
+}
+
 async function completeRedeemedEmail(
   request: Request,
   methods: SignInMethods,
   proof: RedeemedEmail,
   method: ResolvedEmailSignIn['method'],
-  session: Omit<ResolvedEmailSignIn, 'proof' | 'method' | 'expectedAccount'>
+  session: Pick<ResolvedEmailSignIn, 'environment' | 'network' | 'sessionTokenHash'>
 ) {
+  const observedAt = new Date().toISOString();
   const resolve = methods.resolve;
   if (resolve === undefined) throw new Error('Redeemed email has no resolver');
+  const restartPath =
+    proof.returnTo === UTS_SIGNED_IN_PATH ? appSignInHref(session.environment) : proof.returnTo;
   try {
-    let expectedAccount = await methods.store(store =>
-      store.localSignInOwner('email', proof.email)
-    );
-    if (expectedAccount === undefined) {
-      const resolved = await resolve({ provider: 'email', subject: proof.email });
-      if (resolved.outcome !== 'ready') {
-        // A verified mailbox with no account gets the create card with no second email. The card
-        // skips its own Turnstile only when the redeemed challenge's start passed one: a native
-        // start proved the device instead, so its card still runs the check.
-        if (resolved.outcome === 'missing' && methods.create !== undefined) {
-          const vercelJa4 = await provedSignupJa4(request, methods, proof.returnTo);
-          const pending = await methods.store(store =>
-            store.beginSignUp({
-              environment: methods.config.environment,
-              provider: 'email',
-              subject: proof.email,
-              email: proof.email,
-              emailProven: true,
-              method,
-              turnstilePassed: proof.turnstilePassed,
-              returnTo: proof.returnTo,
-              clientId: null,
-              hostedDomain: null,
-              name: null,
-              imageUrl: null,
-              ...(vercelJa4 === undefined ? {} : { vercelJa4 }),
-            })
-          );
-          return signUpRedirect(pending);
+    if (proof.mailboxRecovery !== undefined) {
+      if (methods.email.status !== 'on') return restartRecovery(restartPath);
+      const recovery = await openMailboxRecovery(methods.email.hashKey, proof.mailboxRecovery);
+      if (!recovery) return restartRecovery(restartPath);
+      const local = await methods.store(store => store.localSignInOwner('email', proof.email));
+      if (local !== undefined && local !== recovery.accountId) return restartRecovery(restartPath);
+      const resolved = await resolve(
+        { provider: recovery.provider, subject: recovery.subject },
+        {
+          observedAt: recovery.observedAt,
+          mailboxRecovery: { accountId: recovery.accountId, email: proof.email },
         }
-        return lazyImportRefusal(
-          resolved.outcome,
-          proof.returnTo,
-          proof.email,
-          false,
-          'signup_unavailable',
-          methods.settings.sso.status === 'on'
+      );
+      if (
+        resolved.outcome === 'retry' ||
+        resolved.outcome === 'mailbox_unverified' ||
+        (resolved.outcome === 'ready' && resolved.mailboxRecovery !== true)
+      )
+        return restartRecovery(restartPath, 503);
+      if (resolved.outcome !== 'ready' || resolved.accountId !== recovery.accountId)
+        return restartRecovery(restartPath);
+      const signedIn = await methods.store(store =>
+        store.finishResolvedEmail({
+          ...session,
+          proof,
+          method,
+          expectedAccount: recovery.accountId,
+          recoveryObservedAt: recovery.observedAt,
+        })
+      );
+      return signedIn.outcome === 'signed_in' ? signedIn : restartRecovery(restartPath);
+    }
+    const settle = (expectedAccount?: string) =>
+      methods.store(store =>
+        store.finishResolvedEmail({
+          ...session,
+          proof,
+          method,
+          ...(expectedAccount === undefined ? {} : { expectedAccount }),
+        })
+      );
+    // The store finds the local email owner itself and settles in one transaction; without a
+    // local owner it reports `account_missing` before opening one, and Web resolves the account.
+    const settled = await settle();
+    if (settled.outcome !== 'account_missing') return settled;
+    const resolved = await resolve(
+      { provider: 'email', subject: proof.email },
+      { oauthStepUp: true }
+    );
+    if (resolved.outcome === 'mailbox_step_up') {
+      // The proof finishes on the next provider callback in this browser, so only the browser
+      // that started the email may hold it: a forwarded link or code must not bind another
+      // person's mailbox to the account whose provider the confirming browser signs in with.
+      if (!proof.bound) {
+        logStepUp('oauth_step_up_unbound', 'email');
+        return messagePage(
+          'Sign in to Kilo',
+          'Start again and open a new email link or enter a new code in the same browser where you started signing in, or sign in with a method your Kilo account already uses.',
+          409,
+          plainReturnPath(proof.returnTo) || appSignInHref(session.environment)
         );
       }
-      expectedAccount = resolved.accountId;
+      const offered = offeredStepUpProviders(methods, resolved.providers);
+      const mail = methods.email;
+      if (offered.length === 0 || mail.status !== 'on') {
+        logStepUp('oauth_step_up_unavailable', 'email');
+        return messagePage(
+          'Sign in to Kilo',
+          'Email sign-in cannot continue here because no existing sign-in method is available. Start again and sign in with a method your Kilo account already uses.',
+          409,
+          plainReturnPath(proof.returnTo) || appSignInHref(session.environment)
+        );
+      }
+      // The provider callback that finishes this sign-in has no sealed value to open, so the
+      // device code opens here into this browser's continuation.
+      const dest = await openReturnPath(mail.hashKey, proof.returnTo);
+      const returnTo = returnPathOf(dest.returnTo);
+      const proofCookie = await issueMailboxProof(mail.hashKey, {
+        accountId: resolved.accountId,
+        email: proof.email,
+        method,
+        observedAt,
+        returnTo,
+      });
+      if (proofCookie === null) return unavailablePage(false, plainReturnPath(dest.returnTo));
+      const response = existingMethodsPage({
+        tone: 'status',
+        status: 200,
+        notice:
+          'Your email address is confirmed. To finish signing in, continue with a sign-in method your Kilo account already uses, in this browser within 10 minutes.',
+        providers: offered,
+        returnTo,
+        back:
+          proof.returnTo === UTS_SIGNED_IN_PATH
+            ? appSignInHref(session.environment)
+            : changeMethodHref(plainReturnPath(dest.returnTo)),
+      });
+      response.headers.append('Set-Cookie', proofCookie);
+      for (const cookie of dest.cookies) response.headers.append('Set-Cookie', cookie);
+      logStepUp('oauth_step_up', 'email');
+      return response;
     }
-    return await methods.store(store =>
-      store.finishResolvedEmail({ ...session, proof, method, expectedAccount })
-    );
+    if (resolved.outcome !== 'ready') {
+      // A verified mailbox with no account gets the create card with no second email. The card
+      // skips its own Turnstile only when the redeemed challenge's start passed one: a native
+      // start proved the device instead, so its card still runs the check.
+      if (resolved.outcome === 'missing' && methods.create !== undefined) {
+        const vercelJa4 = await provedSignupJa4(request, methods, proof.returnTo);
+        const pending = await methods.store(store =>
+          store.beginSignUp({
+            environment: methods.config.environment,
+            provider: 'email',
+            subject: proof.email,
+            email: proof.email,
+            emailProven: true,
+            method,
+            turnstilePassed: proof.turnstilePassed,
+            returnTo: proof.returnTo,
+            clientId: null,
+            hostedDomain: null,
+            name: null,
+            imageUrl: null,
+            ...(vercelJa4 === undefined ? {} : { vercelJa4 }),
+          })
+        );
+        return signUpRedirect(pending);
+      }
+      return lazyImportRefusal(
+        resolved.outcome,
+        proof.returnTo,
+        proof.email,
+        false,
+        'signup_unavailable',
+        methods.settings.sso.status === 'on',
+        undefined,
+        resolved.outcome === 'refused' ? resolved.reason : undefined
+      );
+    }
+    return await settle(resolved.accountId);
   } catch (error) {
-    return unavailablePage(
-      classifyFailure(error, 'email_settlement') === 'retryable',
-      plainReturnPath(proof.returnTo)
-    );
+    const retryable = classifyFailure(error, 'email_settlement') === 'retryable';
+    return proof.mailboxRecovery === undefined
+      ? unavailablePage(retryable, plainReturnPath(proof.returnTo))
+      : restartRecovery(restartPath, retryable ? 503 : 409);
   }
 }
 

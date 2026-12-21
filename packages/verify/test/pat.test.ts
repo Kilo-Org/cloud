@@ -264,9 +264,105 @@ describe('offline check', () => {
       ok: true,
       credential: 'pat',
       issuerKind: 'uts',
-      caller: { kind: 'pat', subject: 'user-1', patId: 'pat-1', org: null },
+      caller: {
+        kind: 'pat',
+        subject: 'user-1',
+        patId: 'pat-1',
+        org: null,
+        scopes: [SCOPE],
+        ssoOrg: null,
+      },
     });
     expect(lookup.hashes).toEqual([await hashPat(pat)]);
+  });
+
+  it('verifies multi-scope PATs with SSO provenance and isolates scopes per audience', async () => {
+    const multi = createPatString();
+    lookup.records.set(
+      await hashPat(multi),
+      record({
+        audience: 'kilo-gateway',
+        scope: 'kilo-gateway:inference',
+        scopes: ['kilo-gateway:inference', SCOPE, OTHER_SCOPE],
+        org: 'org-1',
+        ssoOrg: 'org_workos_1',
+      })
+    );
+    expect(await verify(multi, { scope: SCOPE, org: 'org-1' })).toMatchObject({
+      ok: true,
+      credential: 'pat',
+      caller: {
+        kind: 'pat',
+        subject: 'user-1',
+        patId: 'pat-1',
+        org: 'org-1',
+        scopes: ['kilo-gateway:inference', SCOPE, OTHER_SCOPE],
+        ssoOrg: 'org_workos_1',
+      },
+    });
+    expect(await verify(multi, { scope: OTHER_SCOPE, org: 'org-1' })).toMatchObject({
+      ok: true,
+      credential: 'pat',
+    });
+    const wrongAud = createPatString();
+    lookup.records.set(
+      await hashPat(wrongAud),
+      record({
+        audience: 'kilo-gateway',
+        scope: 'kilo-gateway:inference',
+        scopes: ['kilo-gateway:inference'],
+      })
+    );
+    expect(await verify(wrongAud, { scope: SCOPE })).toMatchObject({
+      ok: false,
+      status: 403,
+      reason: 'audience',
+    });
+    const missingScope = createPatString();
+    lookup.records.set(
+      await hashPat(missingScope),
+      record({ scope: OTHER_SCOPE, scopes: [OTHER_SCOPE] })
+    );
+    expect(await verify(missingScope, { scope: SCOPE })).toMatchObject({
+      ok: false,
+      status: 403,
+      reason: 'scope_mismatch',
+    });
+
+    // Inconsistent record where primary `scope` is absent from `scopes` fails closed with 503.
+    const inconsistent = createPatString();
+    lookup.records.set(await hashPat(inconsistent), record({ scopes: [OTHER_SCOPE] }));
+    expect(await verify(inconsistent, { scope: OTHER_SCOPE })).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'pat_lookup_unavailable',
+    });
+  });
+
+  it('normalizes malformed resolver replies into 503 unavailable with backoff instead of crashing or negative-caching', async () => {
+    const malformed = createPatString();
+    let calls = 0;
+    const badInstance = await harness({
+      pat: {
+        workload: 'session-ingest',
+        lookup: async () => {
+          calls++;
+          return { status: 'unexpected_status' } as unknown as PatLookupResult;
+        },
+      },
+    });
+    expect(await verify(malformed, {}, badInstance)).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'pat_lookup_unavailable',
+    });
+    // Backoff suppresses an immediate retry (not negative-cached as 401 pat_not_found).
+    expect(await verify(malformed, {}, badInstance)).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'pat_lookup_unavailable',
+    });
+    expect(calls).toBe(1);
   });
 });
 

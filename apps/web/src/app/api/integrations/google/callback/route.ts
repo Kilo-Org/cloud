@@ -1,9 +1,12 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
+import { TRPCError } from '@trpc/server';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { buildInteractiveOrganizationSsoContext } from '@/lib/integrations/oauth/common';
 import { requireKiloClawAccess } from '@/lib/kiloclaw/access-gate';
 import { requireOrganizationKiloClawComputeEntitlement } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getInstanceById } from '@/lib/kiloclaw/instance-registry';
@@ -98,10 +101,13 @@ function oauthSentryContext(searchParams: URLSearchParams): {
  */
 export async function GET(request: NextRequest) {
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-    if (authFailedResponse) {
+    const auth = await getUserFromAuth({
+      adminOnly: false,
+    });
+    if (auth.authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
     }
+    const { user, signedOrganizationId } = auth;
 
     const searchParams = request.nextUrl.searchParams;
     const state = searchParams.get('state');
@@ -132,8 +138,32 @@ export async function GET(request: NextRequest) {
       return NextResponse.redirect(new URL('/claw/settings?error=unauthorized', APP_URL));
     }
 
+    if (
+      signedOrganizationId !== undefined &&
+      (verifiedState.owner.type !== 'org' ||
+        verifiedState.owner.id.toLowerCase() !== signedOrganizationId.toLowerCase())
+    ) {
+      return NextResponse.json(
+        { error: 'org_mismatch' },
+        { status: 403, headers: { 'cache-control': 'no-store' } }
+      );
+    }
+
     if (verifiedState.owner.type === 'org') {
       await ensureMemberOrganizationAccess(user, verifiedState.owner.id);
+      try {
+        await assertOrganizationSso(
+          buildInteractiveOrganizationSsoContext(auth),
+          verifiedState.owner.id.toLowerCase()
+        );
+      } catch (error) {
+        if (error instanceof TRPCError && error.code === 'FORBIDDEN') {
+          return NextResponse.redirect(
+            new URL(buildGoogleRedirectPath(verifiedState, 'error=unauthorized'), APP_URL)
+          );
+        }
+        throw error;
+      }
     } else if (verifiedState.owner.id !== user.id) {
       return NextResponse.redirect(new URL('/claw/settings?error=unauthorized', APP_URL));
     }

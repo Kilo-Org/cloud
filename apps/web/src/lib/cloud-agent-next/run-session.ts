@@ -325,7 +325,6 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
   const wsManager = createWebSocketManager({
     url: wsUrl,
     ticket,
-    ...(streamReference !== undefined && { singleUseTicket: true }),
     onEvent: (event: CloudAgentEvent) => {
       processor.processEvent(event);
 
@@ -409,6 +408,10 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
 
   await streamDone;
   wsManager.disconnect();
+  if (streamTimeoutRef.id) {
+    clearTimeout(streamTimeoutRef.id);
+    streamTimeoutRef.id = undefined;
+  }
 
   console.log(
     `${logPrefix} Stream completed. statusMessages=${log.entries().length}, dropped=${log.droppedCount()}, hasResult=${!!completionResult}`

@@ -13,6 +13,10 @@ import {
   reconcileWorkGrants,
 } from '@/lib/agent-config/db/unattended-work-grants';
 import {
+  clearCodeReviewActionRequiredRuntimeState,
+  lockAgentConfigForOwner,
+} from '@/lib/agent-config/db/agent-config-lock';
+import {
   eq,
   and,
   or,
@@ -54,6 +58,7 @@ import type {
 import type { CloudAgentCodeReview, CloudAgentCodeReviewAttempt } from '@kilocode/db/schema';
 import type { CodeReviewCouncilResult, CodeReviewTerminalReason } from '@kilocode/db/schema-types';
 import { CodeReviewPublicationStatus } from '@kilocode/db/schema-types';
+import { isInFlightReviewStatus } from '@kilocode/app-shared/code-review';
 import { isCodeReviewActionRequiredReason } from '../action-required-shared';
 import {
   gitLabReviewInstanceCondition,
@@ -149,9 +154,19 @@ function providerRepositoryCondition(id: string | null | undefined) {
       : eq(cloud_agent_code_reviews.provider_repository_id, id);
 }
 
+export type PreviousReviewLookupOptions = {
+  /**
+   * Prompt continuation is automatic-only, so the previous-review lookup
+   * excludes manual rows by default. The fixed-thread binding can also follow a
+   * manual review that published to the provider.
+   */
+  includeManualReviews?: boolean;
+};
+
 function reviewScopeConditions(
   scope: ReviewScope,
-  gitLabLegacyReview?: GitLabLegacyReviewIdentity
+  gitLabLegacyReview?: GitLabLegacyReviewIdentity,
+  options: PreviousReviewLookupOptions = {}
 ) {
   const identity = and(
     providerRepositoryCondition(scope.providerRepositoryId),
@@ -179,7 +194,7 @@ function reviewScopeConditions(
     ...(scope.platformIntegrationId
       ? [
           eq(cloud_agent_code_reviews.platform_integration_id, scope.platformIntegrationId),
-          isNull(cloud_agent_code_reviews.manual_config),
+          options.includeManualReviews ? undefined : isNull(cloud_agent_code_reviews.manual_config),
         ]
       : []),
   ];
@@ -269,13 +284,12 @@ export type CancelledReviewRow = {
 
 type CodeReviewDatabase = typeof db | DrizzleTransaction;
 
-const RETRYABLE_PARENT_REVIEW_STATUSES = ['queued', 'running'];
-
 function canCreateInfraRetryAttempt(review: { status: string; terminal_reason: string | null }) {
   return (
     review.terminal_reason !== 'superseded' &&
     !isCodeReviewActionRequiredReason(review.terminal_reason) &&
-    RETRYABLE_PARENT_REVIEW_STATUSES.includes(review.status)
+    isInFlightReviewStatus(review.status) &&
+    review.status !== 'pending'
   );
 }
 
@@ -1802,17 +1816,26 @@ export async function recordGitLabRunningStatus(params: {
   }
 }
 
-export async function updateCodeReviewStatusIfNonTerminal(
+export type CommittedCodeReviewUsage = Pick<
+  CloudAgentCodeReview,
+  'cli_session_id' | 'completed_at' | 'model' | 'total_tokens_in' | 'total_tokens_out'
+>;
+
+export type CodeReviewCompletionUpdate =
+  | { updated: false }
+  | { updated: true; committedUsage: CommittedCodeReviewUsage };
+
+async function updateCodeReviewStatusIfNonTerminalReturningUsage(
   reviewId: string,
   status: CodeReviewStatus,
-  updates: CodeReviewStatusUpdates = {},
+  updates: CodeReviewStatusUpdates,
   dispatchReservationId?: string,
   captureOperation?: string
-): Promise<boolean> {
+): Promise<CommittedCodeReviewUsage | null> {
   try {
     const updateData = buildCodeReviewStatusUpdateData(status, updates);
 
-    const updated = await db
+    const [updated] = await db
       .update(cloud_agent_code_reviews)
       .set(updateData)
       .where(
@@ -1824,9 +1847,15 @@ export async function updateCodeReviewStatusIfNonTerminal(
             : undefined
         )
       )
-      .returning({ id: cloud_agent_code_reviews.id });
+      .returning({
+        cli_session_id: cloud_agent_code_reviews.cli_session_id,
+        completed_at: cloud_agent_code_reviews.completed_at,
+        model: cloud_agent_code_reviews.model,
+        total_tokens_in: cloud_agent_code_reviews.total_tokens_in,
+        total_tokens_out: cloud_agent_code_reviews.total_tokens_out,
+      });
 
-    return updated.length > 0;
+    return updated ?? null;
   } catch (error) {
     captureException(error, {
       tags: { operation: captureOperation ?? 'updateCodeReviewStatusIfNonTerminal' },
@@ -1838,6 +1867,46 @@ export async function updateCodeReviewStatusIfNonTerminal(
     });
     throw error;
   }
+}
+
+export async function updateCodeReviewStatusIfNonTerminal(
+  reviewId: string,
+  status: CodeReviewStatus,
+  updates: CodeReviewStatusUpdates = {},
+  dispatchReservationId?: string,
+  captureOperation?: string
+): Promise<boolean> {
+  return (
+    (await updateCodeReviewStatusIfNonTerminalReturningUsage(
+      reviewId,
+      status,
+      updates,
+      dispatchReservationId,
+      captureOperation
+    )) !== null
+  );
+}
+
+/**
+ * Completion-specific status claim. Returns the committed usage fields from the
+ * same `UPDATE ... RETURNING` so the callback never re-reads the review row to
+ * learn the session and completion timestamp it just wrote.
+ */
+export async function updateCodeReviewStatusIfNonTerminalForCompletion(
+  reviewId: string,
+  status: CodeReviewStatus,
+  updates: CodeReviewStatusUpdates = {},
+  dispatchReservationId?: string,
+  captureOperation?: string
+): Promise<CodeReviewCompletionUpdate> {
+  const committedUsage = await updateCodeReviewStatusIfNonTerminalReturningUsage(
+    reviewId,
+    status,
+    updates,
+    dispatchReservationId,
+    captureOperation
+  );
+  return committedUsage ? { updated: true, committedUsage } : { updated: false };
 }
 
 export async function releaseQueuedReviewClaim(
@@ -2442,12 +2511,38 @@ const ACTIVE_PUBLISHER_UNIQUE_CONSTRAINT = 'UQ_code_reviews_active_publisher_ins
  * the caller reports the pull request as already in progress.
  */
 export async function resetCodeReviewForRetry(
-  reviewId: string
+  reviewId: string,
+  claim?: {
+    /** Latest attempt the caller checked; a newer attempt refuses the reset. */
+    expectedLatestAttemptId?: string;
+    /** The attempt count must be below this before the restart creates another. */
+    attemptLimit: number;
+  }
 ): Promise<ResetCodeReviewForRetryResult> {
   try {
     // Status CAS: only reset reviews still in a retriggable terminal state. A concurrent
     // retrigger that already flipped the row to 'pending' (or any other state) matches zero
     // rows, so the caller can reject the duplicate without dispatching twice.
+    const claimConditions = claim
+      ? [
+          sql`(
+            SELECT count(*)
+            FROM ${cloud_agent_code_review_attempts}
+            WHERE ${cloud_agent_code_review_attempts.code_review_id} = ${cloud_agent_code_reviews.id}
+          ) < ${claim.attemptLimit}`,
+          ...(claim.expectedLatestAttemptId === undefined
+            ? []
+            : [
+                sql`(
+                  SELECT ${cloud_agent_code_review_attempts.id}
+                  FROM ${cloud_agent_code_review_attempts}
+                  WHERE ${cloud_agent_code_review_attempts.code_review_id} = ${cloud_agent_code_reviews.id}
+                  ORDER BY ${cloud_agent_code_review_attempts.attempt_number} DESC
+                  LIMIT 1
+                ) = ${claim.expectedLatestAttemptId}`,
+              ]),
+        ]
+      : [];
     const reset = await db
       .update(cloud_agent_code_reviews)
       .set({
@@ -2478,7 +2573,8 @@ export async function resetCodeReviewForRetry(
           sql`NOT (${cloud_agent_code_reviews.platform} = 'gitlab' AND ${cloud_agent_code_reviews.gitlab_instance_url} IS NULL AND ${providerPublishingCondition()})`,
           // Null-safe: 'superseded' reviews stay retired even though 'cancelled' is in
           // the retriggable status list.
-          sql`${cloud_agent_code_reviews.terminal_reason} IS DISTINCT FROM 'superseded'`
+          sql`${cloud_agent_code_reviews.terminal_reason} IS DISTINCT FROM 'superseded'`,
+          ...claimConditions
         )
       )
       .returning({ id: cloud_agent_code_reviews.id });
@@ -2987,9 +3083,19 @@ export async function disableBitbucketCodeReviewerForIntegration(input: {
     const { cancelled, retirements } = await db.transaction(async tx => {
       const lockKey = bitbucketCodeReviewerLifecycleLockKey(input.integrationId);
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
+      await lockAgentConfigForOwner(
+        tx,
+        { type: 'org', id: input.organizationId },
+        'code_review',
+        'bitbucket'
+      );
       const [config] = await tx
         .update(agent_configs)
-        .set({ is_enabled: false, updated_at: new Date().toISOString() })
+        .set({
+          is_enabled: false,
+          runtime_state: clearCodeReviewActionRequiredRuntimeState(),
+          updated_at: new Date().toISOString(),
+        })
         .where(
           and(
             eq(agent_configs.owned_by_organization_id, input.organizationId),
@@ -3063,10 +3169,15 @@ export function cancelActiveReviewsForPRInTransaction(
  * Finds the most recent completed review in an exact, integration-scoped review
  * scope with a different SHA. Returns the previous HEAD SHA and session ID from
  * the same row.
+ *
+ * Prompt continuation is automatic-only (the default). The fixed-thread binding
+ * passes `includeManualReviews` because a manual review that publishes to GitHub
+ * can follow an earlier manual review.
  */
 export async function findPreviousCompletedReview(
   scope: IntegrationReviewScope & { gitLabLegacyReview?: GitLabLegacyReviewIdentity },
-  excludeSha: string
+  excludeSha: string,
+  options: PreviousReviewLookupOptions = {}
 ): Promise<{ head_sha: string; session_id: string | null } | null> {
   try {
     const [review] = await db
@@ -3077,7 +3188,7 @@ export async function findPreviousCompletedReview(
       .from(cloud_agent_code_reviews)
       .where(
         and(
-          ...reviewScopeConditions(scope, scope.gitLabLegacyReview),
+          ...reviewScopeConditions(scope, scope.gitLabLegacyReview, options),
           ne(cloud_agent_code_reviews.head_sha, excludeSha),
           eq(cloud_agent_code_reviews.status, 'completed')
         )

@@ -131,6 +131,13 @@ async function feed(revokedSids: readonly string[]) {
       if (bytes === undefined) throw new Error('no such list');
       return bytes;
     },
+    async lists(hashes) {
+      return hashes.map(hash => {
+        const bytes = lists.get(hash);
+        if (bytes === undefined) throw new Error('no such list');
+        return bytes;
+      });
+    },
   };
   const signers = await keySet();
   const jwks = { keys: [...signers.keys, { ...exported, kid, alg: 'EdDSA', use: 'sig' }] };
@@ -287,8 +294,8 @@ describe('home-widget exchange: issue', () => {
 });
 
 describe('home-widget exchange: refresh and re-exchange', () => {
-  it('refreshes the widget grant with the ordinary refresh grant, for the widget scope only', async () => {
-    const key = await dpopKey();
+  it.each(['EdDSA', 'ES256', 'ES384'] as const)('refreshes a %s widget grant', async alg => {
+    const key = await dpopKey(alg);
     const widgetGrantId = crypto.randomUUID();
     const widgetToken = firstPartyRefreshToken(widgetGrantId, randomCredential());
     const grants = fakeGrants({
@@ -310,6 +317,7 @@ describe('home-widget exchange: refresh and re-exchange', () => {
     expect(body.refresh_token).toBeUndefined();
     const refresh = grants.calls[0].input as FirstPartyRefreshInput;
     expect(refresh.grantId).toBe(widgetGrantId);
+    expect(Buffer.from(refresh.proof.jkt)).toEqual(key.thumbprint);
     const verified = await verifyAt(
       body.access_token,
       KILO_API_AUDIENCE,
@@ -425,7 +433,7 @@ describe('home-widget exchange: refusals before the statement', () => {
       400,
       'unauthorized_client',
     ],
-    ['an unknown client', { client_id: 'kilo-unknown' }, 401, 'invalid_client'],
+    ['an unknown client', { client_id: 'kilo-unknown' }, 400, 'invalid_client'],
     [
       'a refresh token as the requested type',
       { requested_token_type: UTS_REFRESH_TOKEN_TYPE_URN },

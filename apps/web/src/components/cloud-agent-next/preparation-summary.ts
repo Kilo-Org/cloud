@@ -1,4 +1,5 @@
 import {
+  PREPARATION_STEP_KEYS,
   isPreparationCancellation,
   type PreparationAttempt,
   type PreparationStepSnapshot,
@@ -17,7 +18,9 @@ export type PreparationRowSummary =
   | { kind: 'completed'; duration?: string }
   | { kind: 'stopped'; duration?: string }
   | { kind: 'failed'; error?: string }
-  | { kind: 'incomplete'; text: string };
+  | { kind: 'incomplete'; text: string }
+  /** A completed cold start that reports a deliberate reset; never a failure. */
+  | { kind: 'reset'; text: string };
 
 export function summarizePreparationAttempt(attempt: PreparationAttempt): PreparationRowSummary {
   // A terminal failure outranks the incomplete-restore step: a skipped diff
@@ -33,9 +36,17 @@ export function summarizePreparationAttempt(attempt: PreparationAttempt): Prepar
   }
   // A completed (or still-running) attempt can carry the named incomplete-restore
   // step; surface it before the completion collapse so the fact stays visible.
-  const incomplete = attempt.steps.find(step => step.key === 'restore_incomplete');
+  const incomplete = attempt.steps.find(
+    step => step.key === PREPARATION_STEP_KEYS.restoreIncomplete
+  );
   if (incomplete) {
     return { kind: 'incomplete', text: incomplete.safeError ?? incomplete.label };
+  }
+  // A confirmed release reports its fresh start on the first interactive
+  // resume. The step is informational: the attempt still completed.
+  const reset = attempt.steps.find(step => step.key === PREPARATION_STEP_KEYS.workspaceReset);
+  if (reset) {
+    return { kind: 'reset', text: reset.latestDetail ?? reset.label };
   }
   if (attempt.status === 'completed') {
     return { kind: 'completed', duration: formatAttemptDuration(attempt) };
@@ -73,6 +84,7 @@ export function preparationSummaryLine(attempt: PreparationAttempt): string {
 
 function preparationSummaryTitle(summary: PreparationRowSummary): string {
   if (summary.kind === 'incomplete') return summary.text;
+  if (summary.kind === 'reset') return summary.text;
   if (summary.kind === 'failed') return 'Preparation failed';
   if (summary.kind === 'stopped') return 'Preparation stopped';
   if (summary.kind === 'completed') return 'Environment prepared';
@@ -89,7 +101,10 @@ export function phaseDisplayText(step: PreparationStepSnapshot): string {
   let detail = step.latestDetail ?? humanizePhaseLabel(step);
   // Older preparation history includes rollout, cached-settings and build
   // diagnostics after this label. Successful snapshot use needs no warning.
-  if (step.key === 'environment_snapshot' && detail.startsWith('Using environment snapshot')) {
+  if (
+    step.key === PREPARATION_STEP_KEYS.environmentSnapshot &&
+    detail.startsWith('Using environment snapshot')
+  ) {
     detail = 'Using environment snapshot';
   }
   if (step.snapshotCapturedAt === undefined) return detail;

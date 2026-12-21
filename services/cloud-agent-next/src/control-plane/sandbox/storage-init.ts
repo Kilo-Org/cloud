@@ -7,18 +7,22 @@ import {
   type ProviderAdapter,
   type SandboxProviderConfiguration,
 } from '../../sandbox-control/provider.js';
-import { vercelProviderLocatorSchema } from '../../sandbox-control/vercel-provider.js';
 import { agentSandboxProviderSchema, type AgentSandboxProvider } from '../../types.js';
 import migrations from './drizzle/migrations';
 import { initialAllocationState, reduceAllocation, type AllocationState } from './allocation.js';
-import { readStoredRoutes, failStoredRoutesOnRestart, storedRouteGrantLost } from './routes.js';
+import {
+  readStoredRoutes,
+  failStoredRoutesOnRestart,
+  storedRouteRequiresRetirementWithoutGrants,
+} from './routes.js';
 import { readAllocationRow, rowToState, updateAllocationState } from './allocation-store.js';
 import { cutoverPin, type LegacyCutover } from './provider-pin.js';
 import type { Platform } from './platform.js';
-import { listScopeGrants, retireScopeGrants } from './scope-grants.js';
+import { retireScopeGrants, scopeGrantsRequireColdStartRetirement } from './scope-grants.js';
 import { type SessionPeers } from './session-peers.js';
 import { armSandboxAlarmOnColdStart, type SandboxAlarmOwners } from './sandbox-alarm.js';
 import { type StoredProviderPin } from './provider-adapters.js';
+import { invalidateAcceptedHandlesCache } from './accepted-handles.js';
 
 const GENERATION_KEY = 'control_plane_generation';
 const GENERATION = 2;
@@ -31,10 +35,8 @@ export type StorageInitOwners = SandboxAlarmOwners & {
   provider: {
     /** Builds the adapter for `pin` without adopting it, so a failure leaves storage untouched. */
     build(pin: StoredProviderPin): ProviderAdapter;
-    /** Adopts `pin` and its adapter, built from the pin when none is given. */
-    use(pin: StoredProviderPin, adapter?: ProviderAdapter): void;
-    /** Writes the pin column, which exists once the allocation row does. */
-    store(pin: StoredProviderPin): Promise<void>;
+    /** Stores `pin` and adopts it with its adapter, built from the pin when none is given. */
+    bind(pin: StoredProviderPin, adapter?: ProviderAdapter): Promise<void>;
     /** Adopts the stored pin and returns it. */
     restore(): Promise<StoredProviderPin>;
   };
@@ -66,10 +68,10 @@ export async function initializeStorage(
     const pin = cutoverPin(platform.sandboxId, cutover);
     const provider = owners.provider.build(pin);
     await storage.deleteAll();
+    invalidateAcceptedHandlesCache(storage);
     await storage.put(GENERATION_KEY, GENERATION);
     await migrate(db, migrations);
     for (const [key, value] of retainedBilling) await storage.put(key, value);
-    owners.provider.use(pin, provider);
     const state: AllocationState = {
       ...initialAllocationState(),
       ...(cutover.providerRef === null
@@ -83,23 +85,24 @@ export async function initializeStorage(
           }),
     };
     await owners.allocation.adopt(state);
-    await owners.provider.store(pin);
+    await owners.provider.bind(pin, provider);
     await armSandboxAlarmOnColdStart(platform, storage, db, owners, state);
     return;
   }
   await migrate(db, migrations);
-  storage.kv.delete('session_disk_snapshot:v1');
-  storage.kv.delete('session_disk_allocation:v1');
+  for (const key of ['session_disk_snapshot:v1', 'session_disk_allocation:v1']) {
+    if (storage.kv.get(key) !== undefined) storage.kv.delete(key);
+  }
   const row = await readAllocationRow(db);
   if (row === null) return;
   const pin = await owners.provider.restore();
   let state = rowToState(row);
   const routes = readStoredRoutes(db);
-  if (
+  const needsColdStartRetirement =
     (pin.containment && (!pin.containment.kilocode || !pin.containment.github)) ||
-    listScopeGrants(db).some(grant => grant.containmentEnabled === false) ||
-    routes.some(route => storedRouteGrantLost(db, route))
-  ) {
+    routes.some(storedRouteRequiresRetirementWithoutGrants) ||
+    scopeGrantsRequireColdStartRetirement(db, routes);
+  if (needsColdStartRetirement) {
     // Per-route snapshots do not identify which sibling's aliases the runtime installed.
     const now = Date.now();
     const stopped = reduceAllocation(
@@ -155,7 +158,6 @@ async function readLegacyCutover(storage: DurableObjectStorage): Promise<LegacyC
     const kind = agentSandboxProviderSchema.safeParse(kindRaw);
     if (kind.success) provider = kind.data;
   }
-  const locator = vercelProviderLocatorSchema.safeParse(locatorRaw);
   let providerRef: string | null = null;
   let allocationName: string | null = null;
   if (isRecord(allocationRaw)) {
@@ -171,7 +173,6 @@ async function readLegacyCutover(storage: DurableObjectStorage): Promise<LegacyC
     providerRef,
     allocationName,
     configuration,
-    vercelLocator: locator.success ? locator.data : null,
     billing: (() => {
       if (billingRaw === undefined) return null;
       try {

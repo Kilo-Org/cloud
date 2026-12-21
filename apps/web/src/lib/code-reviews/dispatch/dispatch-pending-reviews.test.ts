@@ -602,13 +602,13 @@ describe('tryDispatchPendingReviews', () => {
     );
   });
 
-  it('keeps organization concurrency at 20 reviews', async () => {
+  it('keeps organization concurrency at 50 reviews', async () => {
     const recentTimestamp = minutesAgo(1);
     const owner = { type: 'org', id: testOrganizationId } satisfies ReviewOwner;
     await setTestOrganizationBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
 
     await db.insert(cloud_agent_code_reviews).values([
-      ...Array.from({ length: 18 }, () =>
+      ...Array.from({ length: 48 }, () =>
         reviewValues({
           owner,
           status: 'running',
@@ -636,7 +636,7 @@ describe('tryDispatchPendingReviews', () => {
     expect(result).toEqual({
       dispatched: 2,
       notDispatched: 0,
-      activeCount: 20,
+      activeCount: 50,
     });
     expect(mockDispatchReview).toHaveBeenCalledTimes(2);
     expect(mockPrepareReviewPayload).toHaveBeenCalledTimes(2);
@@ -2109,7 +2109,7 @@ describe('tryDispatchPendingReviews', () => {
         updatedAt: recentTimestamp,
         startedAt: recentTimestamp,
       }),
-      ...Array.from({ length: 19 }, () =>
+      ...Array.from({ length: 49 }, () =>
         reviewValues({
           owner,
           status: 'queued',
@@ -2135,7 +2135,7 @@ describe('tryDispatchPendingReviews', () => {
     expect(result).toEqual({
       dispatched: 0,
       notDispatched: 0,
-      activeCount: 20,
+      activeCount: 50,
     });
     expect(mockDispatchReview).not.toHaveBeenCalled();
   });
@@ -2241,7 +2241,7 @@ describe('tryDispatchPendingReviews', () => {
     const owner = { type: 'org', id: testOrganizationId } satisfies ReviewOwner;
 
     await db.insert(cloud_agent_code_reviews).values([
-      ...Array.from({ length: 20 }, () =>
+      ...Array.from({ length: 50 }, () =>
         reviewValues({
           owner,
           status: 'running',
@@ -2267,7 +2267,7 @@ describe('tryDispatchPendingReviews', () => {
     expect(result).toEqual({
       dispatched: 0,
       notDispatched: 0,
-      activeCount: 20,
+      activeCount: 50,
     });
     expect(mockDispatchReview).not.toHaveBeenCalled();
   });

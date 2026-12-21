@@ -13,6 +13,7 @@ import { type CloudWakeup, type CloudWakeupReply } from '../../shared/cloud-wake
 import { isRecord } from '../../shared/kilo-event.js';
 import { type ProviderAdapter } from '../../sandbox-control/provider.js';
 import { logger } from '../../logger.js';
+import { localCredentialIssuer } from '../../uts-local-credentials.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { commandFailureDiagnostic } from '../../sandbox-control/command-failure-diagnostic.js';
 import {
@@ -41,7 +42,13 @@ import {
 } from './routes.js';
 import type { WorkspaceProcesses } from './workspace-processes.js';
 import type { Platform } from './platform.js';
-import { startWorkspaceStop, type StopOwners } from './workspace-stop.js';
+import {
+  beginFactoryWorkspaceStop,
+  beginWorkspaceLeaseStop,
+  startWorkspaceStop,
+  type StopOwners,
+} from './workspace-stop.js';
+import { workspaceReconnectAdmission } from './workspace-lease.js';
 import { confirmRepositoryLaunch } from './repository-launch.js';
 import { type SessionPeers } from './session-peers.js';
 import {
@@ -58,7 +65,7 @@ import {
 } from './workspace-spec.js';
 import {
   acknowledgeSandboxProcessSignal,
-  liveSandboxProcesses,
+  hasLiveSandboxProcesses,
   markSandboxProcessRunning,
   readSandboxProcess,
   recordSandboxProcessExit,
@@ -436,7 +443,10 @@ export async function handleWrapperFrame(
         platform.waitUntil(
           serveRecentHistory({
             frame,
-            readRoute: sessionId => readRoute(db, sessionId),
+            readRoute: async sessionId =>
+              readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only'
+                ? null
+                : readRoute(db, sessionId),
             readRecent: route => workspaceHistoryReader(platform, ws).readRecent(route),
             send: result => owners.wrapper.send(ws, result),
           })
@@ -471,7 +481,10 @@ export async function handleWrapperFrame(
         platform.waitUntil(
           serveHistoryPage({
             frame,
-            readRoute: sessionId => readRoute(db, sessionId),
+            readRoute: async sessionId =>
+              readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only'
+                ? null
+                : readRoute(db, sessionId),
             authorizeWorkspaceSession: (route, target) =>
               withTimeout(
                 workspaceHistoryReader(platform, ws).authorize(route, target),
@@ -521,7 +534,7 @@ async function acceptHeartbeat(
         source: 'heartbeat',
       });
   }
-  const processBusy = liveSandboxProcesses(db).length > 0;
+  const processBusy = hasLiveSandboxProcesses(db);
   await platform.dispatch({
     type: 'heartbeat',
     at,
@@ -531,13 +544,16 @@ async function acceptHeartbeat(
   });
   if (frame.active || frame.workspaceBusy === true || processBusy)
     owners.snapshots.fence(frame.active ? 'active' : 'workspace_busy');
-  const disk = readWorkspaceSnapshotAllocation(db);
+  const freshOnly = readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only';
+  const disk = freshOnly ? undefined : readWorkspaceSnapshotAllocation(db);
   if (
     !frame.active &&
     frame.workspaceBusy !== true &&
     !processBusy &&
-    disk?.allocationId === state.allocationId &&
-    state.connectionId !== null
+    disk !== undefined &&
+    disk.allocationId === state.allocationId &&
+    state.connectionId !== null &&
+    disk.idleConnectionId !== state.connectionId
   ) {
     writeWorkspaceSnapshotAllocation(db, {
       ...disk,
@@ -753,14 +769,14 @@ export async function finishWrapperHello(
   decision: ProviderHelloDecision
 ): Promise<void> {
   const { frame, credential } = admission;
-  const attachment = owners.wrapper.attachment(ws);
+  let attachment = owners.wrapper.attachment(ws);
   if (ws.readyState !== WebSocket.OPEN || attachment?.connectionId !== undefined) return;
   if (admission.deadlineAt !== undefined && admission.deadlineAt <= Date.now()) {
     owners.wrapper.expireUnbound(Date.now());
     await platform.reschedule();
     return;
   }
-  const admittedAllocation = await owners.allocation.read();
+  let admittedAllocation = await owners.allocation.read();
   if (
     owners.provider.adapter() !== admission.provider ||
     admittedAllocation.providerRef !== admission.providerRef ||
@@ -792,7 +808,82 @@ export async function finishWrapperHello(
     ws.close(1013, 'Provider validation is temporarily unavailable');
     return;
   }
-  const disk = readWorkspaceSnapshotAllocation(db);
+  if (
+    requiresSandboxV1(db) &&
+    owners.provider.durable() &&
+    (admittedAllocation.kind === 'connected' || admittedAllocation.kind === 'disconnected') &&
+    admittedAllocation.allocationId !== null
+  ) {
+    const computeAdmission = await workspaceReconnectAdmission(
+      platform,
+      db,
+      owners,
+      admittedAllocation.allocationId
+    );
+    if (!computeAdmission.ok) {
+      if (computeAdmission.retryable === true) {
+        ws.close(1013, 'Workspace compute admission is temporarily unavailable');
+        return;
+      }
+      owners.wrapper.send(ws, { type: 'shutdown', reason: 'hello_rejected' });
+      ws.close(1008, 'Workspace compute admission denied');
+      const current = await owners.allocation.read();
+      if (
+        current.allocationId === admittedAllocation.allocationId &&
+        (current.kind === 'connected' || current.kind === 'disconnected')
+      ) {
+        if (readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined) {
+          await beginFactoryWorkspaceStop(
+            platform,
+            db,
+            owners,
+            admittedAllocation.allocationId,
+            computeAdmission.reason === 'workflow_not_authorized' ? true : undefined
+          );
+        } else {
+          await beginWorkspaceLeaseStop(platform, db, owners, admittedAllocation.allocationId);
+        }
+        await platform.reschedule();
+      }
+      return;
+    }
+    if (
+      ws.readyState !== WebSocket.OPEN ||
+      owners.wrapper.attachment(ws)?.connectionId !== undefined
+    )
+      return;
+    if (admission.deadlineAt !== undefined && admission.deadlineAt <= Date.now()) {
+      owners.wrapper.expireUnbound(Date.now());
+      await platform.reschedule();
+      return;
+    }
+    const currentAllocation = await owners.allocation.read();
+    const currentAttachment = owners.wrapper.attachment(ws);
+    if (
+      owners.provider.adapter() !== admission.provider ||
+      currentAllocation.providerRef !== admission.providerRef ||
+      currentAllocation.connectionId !== admission.connectionId ||
+      (currentAllocation.kind !== 'connected' && currentAllocation.kind !== 'disconnected') ||
+      currentAllocation.allocationId !== admittedAllocation.allocationId ||
+      currentAttachment?.credential !== credential ||
+      currentAttachment?.helloDeadlineAt !== admission.deadlineAt ||
+      !(await validateAllocationCredential(
+        platform,
+        owners,
+        frame.allocationId,
+        credential,
+        currentAttachment?.runtimeHarness
+      ))
+    ) {
+      ws.close(1008, 'Provider admission changed');
+      return;
+    }
+    attachment = currentAttachment;
+    admittedAllocation = currentAllocation;
+  }
+  const freshOnly = readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only';
+  const disk = freshOnly ? undefined : readWorkspaceSnapshotAllocation(db);
+  const workspaceSnapshots = !freshOnly && frame.workspaceSnapshots === true;
   if (
     disk?.allocationId === frame.allocationId &&
     disk.restore !== undefined &&
@@ -858,7 +949,7 @@ export async function finishWrapperHello(
       wrapperId: frame.wrapperId,
       ...(attachment?.runtimeCapability ? { runtimeCapability: attachment.runtimeCapability } : {}),
       ...(frame.heartbeatAck ? { heartbeatAck: true } : {}),
-      ...(frame.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
+      ...(workspaceSnapshots ? { workspaceSnapshots: true } : {}),
       ...(frame.redactsNamedSecrets ? { redactsNamedSecrets: true } : {}),
       ...(frame.installsSkillsSh ? { installsSkillsSh: true } : {}),
       ...(frame.startCommands ? { startCommands: true } : {}),
@@ -866,14 +957,18 @@ export async function finishWrapperHello(
       ...(frame.transferGrants ? { transferGrants: true } : {}),
       ...(frame.previewTunnel ? { previewTunnel: true } : {}),
       ...(frame.supportsGitSigning ? { supportsGitSigning: true } : {}),
+      ...(frame.autoGit ? { autoGit: true } : {}),
+      ...(frame.sandboxTerminals ? { sandboxTerminals: true } : {}),
       ...(attachment?.workspaceConfiguration ? { workspaceConfiguration: true } : {}),
+      ...(attachment?.freshAllocation ? { freshAllocation: true } : {}),
       ...(attachment?.runtimeInstructions ? { runtimeInstructions: true } : {}),
       ...(attachment?.runtimeWebSearch ? { runtimeWebSearch: true } : {}),
       ...(attachment?.reviewPublication ? { reviewPublication: true } : {}),
+      ...(attachment?.reviewExpectedHead ? { reviewExpectedHead: true } : {}),
       ...(attachment?.cloudWakeups ? { cloudWakeups: true } : {}),
       ...runtimeHarnessField(attachment?.runtimeHarness),
     },
-    platform.env().RUNTIME_HANDLE_ISSUER === 'uts',
+    localCredentialIssuer(platform.env().RUNTIME_HANDLE_ISSUER) === 'uts',
     other => owners.pending.disconnect(other)
   );
   owners.pending.keepUploadsOn(ws);
@@ -884,8 +979,12 @@ export async function finishWrapperHello(
     wrapperId: frame.wrapperId,
     connectionId,
     advertised: frame.workspaceSnapshots === true,
-    accepted: frame.workspaceSnapshots === true,
-    reason: frame.workspaceSnapshots === true ? 'accepted' : 'not_advertised',
+    accepted: workspaceSnapshots,
+    reason: freshOnly
+      ? 'fresh_allocation_only'
+      : workspaceSnapshots
+        ? 'accepted'
+        : 'not_advertised',
   });
   // Welcome first, then route effects: a re-prepared route resends
   // `session.prepare`, which must not arrive before the welcome.
@@ -893,10 +992,11 @@ export async function finishWrapperHello(
     type: 'welcome',
     protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
     ...(frame.heartbeatAck ? { heartbeatAck: true } : {}),
-    ...(frame.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
+    ...(workspaceSnapshots ? { workspaceSnapshots: true } : {}),
     ...(frame.sandboxV1 ? { sandboxV1: true } : {}),
     ...(frame.assistantOutcomeSubtype ? { assistantOutcomeSubtype: true } : {}),
     ...(frame.gitFailureEvidence ? { gitFailureEvidence: true } : {}),
+    ...(frame.autoGit ? { autoGit: true } : {}),
   });
   if (frame.processes !== undefined) {
     const reconciliation = reconcileSandboxProcesses(
@@ -930,7 +1030,7 @@ export async function finishWrapperHello(
     connectionId,
     wrapperId: frame.wrapperId,
   });
-  if (requiresSandboxV1(db) && liveSandboxProcesses(db).length > 0)
+  if (requiresSandboxV1(db) && hasLiveSandboxProcesses(db))
     await touchActivity(platform, owners, Date.now());
   // Only after the connection is committed may the DO send frames that can
   // produce an immediate reply (a signal can exit the process).

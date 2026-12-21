@@ -160,10 +160,51 @@ describe('createEgressServer', () => {
       expect(server.headersTimeout).toBeLessThan(server.keepAliveTimeout);
       // A git push must not be cut off by a total request deadline.
       expect(server.requestTimeout).toBe(0);
+      // A connection flood is bounded per instance.
+      expect(server.maxConnections).toBe(1024);
     } finally {
       await close(server);
     }
   });
+
+  it('closes the connection instead of draining an unread body on a refused request', async () => {
+    // The handler refuses without reading the body at all.
+    const { server } = await start(async () =>
+      Response.json({ error: 'unauthenticated' }, { status: 401 })
+    );
+    const address = server.address() as AddressInfo;
+    const socket = connect(address.port, '127.0.0.1');
+    socket.on('error', () => undefined);
+    const chunks: Buffer[] = [];
+    const closed = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error('socket stayed open; body was drained')),
+        3_000
+      );
+      socket.on('data', chunk => chunks.push(Buffer.from(chunk)));
+      socket.once('close', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    try {
+      await once(socket, 'connect');
+      // Announce a large body but send only a few bytes, then stop: a server that drains will
+      // keep the socket open waiting for the rest; a correct server closes after the refusal.
+      socket.write(
+        'POST /git-token-service/api.github.com/graphql HTTP/1.1\r\n' +
+          'Host: 127.0.0.1\r\nContent-Length: 100000\r\nContent-Type: application/octet-stream\r\n' +
+          'Connection: keep-alive\r\n\r\nhello'
+      );
+      await closed;
+      const raw = Buffer.concat(chunks).toString('latin1');
+      expect(raw).toContain('401');
+      expect(raw.toLowerCase()).toContain('connection: close');
+    } finally {
+      socket.destroy();
+      await close(server);
+    }
+  }, 5_000);
 
   it('cuts off a caller that sends the request head slowly', async () => {
     const timedOut = Promise.withResolvers<void>();

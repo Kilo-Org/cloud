@@ -4,6 +4,7 @@ import { clearAccountStorage } from '@/src/shared/account-storage';
 import { removeAccountScopedAgentsQueries } from '@/src/shared/side-panel-query-options';
 import { clearPerConversationAtoms } from './agent-chat-atoms';
 import { clearStoredDrafts } from './agent-draft-storage';
+import { clearRemoteMcpSessionPool } from './remote-mcp-client';
 
 /*
  * Every store that belongs to the signed-in account: its storage.local keys,
@@ -19,6 +20,7 @@ export const clearAccountScopedState = async (
   try {
     await clearAccountStorage(storage, subject);
   } finally {
+    clearRemoteMcpSessionPool();
     clearPerConversationAtoms();
     await clearStoredDrafts();
     removeAccountScopedAgentsQueries(queryClient);

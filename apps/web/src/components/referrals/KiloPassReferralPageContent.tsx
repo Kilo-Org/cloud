@@ -9,6 +9,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/app-shared/commerce';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
 
@@ -144,14 +145,10 @@ function rewardStatusPresentation(status: KiloPassReferralRewardStatus): StatusP
   }
 }
 
-function isTerminalKiloPassStatus(status: string): boolean {
-  return status === 'canceled' || status === 'incomplete_expired';
-}
-
 export function getKiloPassReferralEligibilityPresentation(
   subscriptionContext: KiloPassReferralSubscriptionContext
 ): EligibilityPresentation {
-  if (!subscriptionContext || isTerminalKiloPassStatus(subscriptionContext.status)) {
+  if (!subscriptionContext || isKiloPassSubscriptionEndedStatus(subscriptionContext.status)) {
     return {
       title: 'Any Kilo user can refer! Redeem your reward with an active Kilo Pass.',
       description: null,

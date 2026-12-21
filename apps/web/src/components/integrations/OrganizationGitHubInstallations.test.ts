@@ -4,6 +4,7 @@ import { OrganizationGitHubInstallations } from './OrganizationGitHubInstallatio
 
 let mockRole: 'workflow' | 'agent_only' | null | undefined = 'workflow';
 let mockStatus = 'connected';
+let mockEgressEnabled: boolean | undefined;
 const previousReact = Reflect.get(globalThis, 'React');
 beforeAll(() => Object.assign(globalThis, { React }));
 afterAll(() => {
@@ -13,7 +14,9 @@ afterAll(() => {
 
 jest.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams() }));
 jest.mock('@/app/api/organizations/hooks', () => ({
-  useOrganizationWithMembers: () => ({ data: { name: 'Test org', settings: {} } }),
+  useOrganizationWithMembers: () => ({
+    data: { name: 'Test org', settings: { github_egress_enabled: mockEgressEnabled } },
+  }),
 }));
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
   useModelSelectorList: () => ({ data: { data: [] }, isLoading: false }),
@@ -77,6 +80,18 @@ jest.mock('@tanstack/react-query', () => ({
   useMutation: () => ({ mutate: jest.fn(), mutateAsync: jest.fn(), isPending: false }),
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
 }));
+
+test.each([true, false, undefined])(
+  'shows both shared IPs only when GitHub egress is enabled (%s)',
+  enabled => {
+    mockEgressEnabled = enabled;
+    const html = renderToStaticMarkup(
+      React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+    );
+    const addresses = html.match(/<li[^>]*>\d+\.\d+\.\d+\.\d+<\/li>/g) ?? [];
+    expect(addresses).toHaveLength(enabled ? 2 : 0);
+  }
+);
 
 test('workflow model help remains scoped to GitHub bot usage', () => {
   mockRole = 'workflow';

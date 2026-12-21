@@ -1,12 +1,9 @@
 import { z } from 'zod';
 import { awsStackProxyGrantSchema } from '@kilocode/worker-utils/aws-stack-proxy';
 import { egressPolicySchema, type EgressMode } from '@kilocode/worker-utils/egress-allowlist';
-import {
-  egressRequestSupported,
-  type EgressRequest,
-} from '@kilocode/worker-utils/sandbox-provider-capabilities';
+import type { EgressRequest } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
-import { ByocVercelProviderError, type ByocVercelSource } from '../../byoc/vercel-provider.js';
+import type { ByocSource } from '../../byoc/owner.js';
 import type { SandboxBillingInput } from '../../container-usage-context.js';
 import type { NetworkSecretGrant } from '../../network-secrets/grants.js';
 import {
@@ -15,14 +12,20 @@ import {
 } from '../../sandbox-control/credential-containment.js';
 import {
   buildNativeEgressAllowlist,
+  isolatedRepositoryWorkerOrigin,
   nativeEgressAllowlistSchema,
 } from '../../sandbox-control/egress-policy.js';
 import {
   ProviderCreationError,
   type SandboxProviderConfiguration,
 } from '../../sandbox-control/provider.js';
-import type { VercelProviderLocator } from '../../sandbox-control/vercel-provider.js';
-import { sandboxKindMatchesKey, type SandboxKind } from '../../sandbox-placement.js';
+import { ProviderLifecycleError } from '../../sandbox-control/provider-failure.js';
+import {
+  isEgressEligibleSandbox,
+  sandboxKindMatchesKey,
+  type SandboxKind,
+} from '../../sandbox-placement.js';
+import { isolatedReadOnlyRepositorySchema } from '../../shared/isolated-repository.js';
 import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
 import { agentSandboxProviderSchema, type AgentSandboxProvider, type Env } from '../../types.js';
 import { readProviderPinJson } from './allocation-store.js';
@@ -37,17 +40,17 @@ type ProviderPinDatabase = ReturnType<typeof drizzle>;
 type PinContext = { sandboxId: string; env: Env };
 
 export type EnsureAllocationInput = {
-  byoc?: ByocVercelSource;
+  byoc?: ByocSource;
   provider?: AgentSandboxProvider;
   allocationName?: string;
   configuration?: SandboxProviderConfiguration;
-  locator?: VercelProviderLocator;
   billing?: SandboxBillingInput;
   containment?: CredentialContainmentRequirements;
   sandboxKind?: SandboxKind;
   egressMode?: EgressMode;
   egressAllowlist?: string[];
   egressAudit?: boolean;
+  isolatedReadOnlyRepository?: string;
 };
 
 export type LegacyCutover = {
@@ -55,7 +58,6 @@ export type LegacyCutover = {
   providerRef: string | null;
   allocationName: string | null;
   configuration: SandboxProviderConfiguration | null;
-  vercelLocator: VercelProviderLocator | null;
   billing: SandboxBillingInput | null;
 };
 
@@ -78,19 +80,47 @@ export function pinFromInput(
   );
   if (!parsedProvider.success) throw new ProviderCreationError('invalid_configuration');
   const provider = parsedProvider.data;
-  if (!egressRequestAllowed(sandboxId, provider, input.sandboxKind, policy.data)) {
+  if (
+    !isEgressEligibleSandbox({
+      provider,
+      sandboxId,
+      sandboxKind: input.sandboxKind,
+      egressMode: policy.data.egressMode,
+      egressAudit: policy.data.egressAudit,
+    })
+  ) {
     throw new ProviderCreationError('invalid_configuration');
   }
   const { requiresCustomerCredential } = PROVIDER_DESCRIPTORS[provider];
+  const isolatedRepository = isolatedReadOnlyRepositorySchema
+    .optional()
+    .safeParse(input.isolatedReadOnlyRepository);
+  if (
+    !isolatedRepository.success ||
+    (isolatedRepository.data !== undefined &&
+      (provider !== 'cloudflare-containers' ||
+        input.sandboxKind !== undefined ||
+        !sandboxId.startsWith('ses-') ||
+        (input.allocationName !== undefined && input.allocationName !== sandboxId) ||
+        (input.configuration !== undefined && input.configuration.provider !== provider) ||
+        input.byoc !== undefined ||
+        repositoryUrl !== undefined ||
+        networkSecrets.length !== 0 ||
+        cloudAgentMcp === true ||
+        policy.data.egressMode !== undefined ||
+        policy.data.egressAudit === true ||
+        !isolatedRepositoryWorkerOrigin(env.WORKER_URL)))
+  ) {
+    throw new ProviderCreationError('invalid_configuration');
+  }
   if (input.byoc && !requiresCustomerCredential)
     throw new Error('This provider does not accept customer credentials');
   if (requiresCustomerCredential && !input.byoc)
-    throw new ByocVercelProviderError('byoc_credential_missing');
+    throw new ProviderLifecycleError('byoc_credential_missing');
   return {
     provider,
     allocationName: input.allocationName ?? sandboxId,
     configuration: input.configuration ?? { provider },
-    locator: input.locator ?? null,
     billing: input.byoc ? null : (input.billing ?? null),
     containment: getWorktreeCredentialContainment(),
     ...(input.sandboxKind ? { sandboxKind: input.sandboxKind } : {}),
@@ -107,6 +137,9 @@ export function pinFromInput(
         }),
     ...(input.byoc ? { byoc: input.byoc } : {}),
     ...(policy.data.egressAudit === true ? { egressAudit: true } : {}),
+    ...(isolatedRepository.data === undefined
+      ? {}
+      : { isolatedReadOnlyRepository: isolatedRepository.data }),
     // Only an EC2 stack proxy needs the list: it terminates TLS for these hosts in open mode too.
     ...(provider === 'aws-ec2' && networkSecrets.length > 0
       ? {
@@ -138,11 +171,34 @@ export async function readProviderPin(
   pin.networkSecretHosts = awsStackProxyGrantSchema.shape.networkSecretHosts.parse(
     pin.networkSecretHosts
   );
+  if (
+    pin.isolatedReadOnlyRepository !== undefined &&
+    (!isolatedReadOnlyRepositorySchema.safeParse(pin.isolatedReadOnlyRepository).success ||
+      pin.provider !== 'cloudflare-containers' ||
+      pin.configuration?.provider !== 'cloudflare-containers' ||
+      pin.sandboxKind !== undefined ||
+      !sandboxId.startsWith('ses-') ||
+      pin.allocationName !== sandboxId ||
+      pin.byoc !== undefined ||
+      pin.egressAllowlist !== undefined ||
+      pin.egressAudit === true ||
+      (pin.networkSecretHosts?.length ?? 0) !== 0)
+  ) {
+    throw new ProviderCreationError('invalid_configuration');
+  }
   const request: EgressRequest = {
     egressMode: pin.egressAllowlist === undefined ? undefined : 'allowlist',
     egressAudit: pin.egressAudit,
   };
-  if (!egressRequestAllowed(sandboxId, pin.provider, pin.sandboxKind, request)) {
+  if (
+    !isEgressEligibleSandbox({
+      provider: pin.provider,
+      sandboxId,
+      sandboxKind: pin.sandboxKind,
+      egressMode: request.egressMode,
+      egressAudit: request.egressAudit,
+    })
+  ) {
     throw new ProviderCreationError('invalid_configuration');
   }
   return pin;
@@ -152,7 +208,6 @@ export function cutoverPin(sandboxId: string, cutover: LegacyCutover): StoredPro
     provider: cutover.provider,
     allocationName: cutover.allocationName ?? sandboxId,
     configuration: cutover.configuration ?? { provider: cutover.provider },
-    locator: cutover.vercelLocator,
     billing: cutover.billing,
     containment: null,
   };
@@ -162,21 +217,7 @@ export function defaultPin(sandboxId: string, provider: AgentSandboxProvider): S
     provider,
     allocationName: sandboxId,
     configuration: { provider },
-    locator: null,
     billing: null,
     containment: null,
   };
-}
-/** An egress request needs a provider that enforces it and an isolated sandbox. */
-function egressRequestAllowed(
-  sandboxId: string,
-  provider: AgentSandboxProvider,
-  sandboxKind: SandboxKind | undefined,
-  request: EgressRequest
-): boolean {
-  if (request.egressMode !== 'allowlist' && request.egressAudit !== true) return true;
-  return (
-    egressRequestSupported(provider, request) &&
-    (sandboxKind === undefined ? sandboxId.startsWith('ses-') : sandboxKind === 'isolated')
-  );
 }

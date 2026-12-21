@@ -5,6 +5,10 @@
  * Supports both organization and personal user code reviews.
  */
 
+import {
+  isRetriggerableReviewStatus,
+  isTerminalReviewStatus,
+} from '@kilocode/app-shared/code-review';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -382,9 +386,7 @@ export const codeReviewRouter = createTRPCRouter({
         }
 
         const cliSessionId = review.cli_session_id;
-        const isTerminal = ['completed', 'failed', 'cancelled', 'interrupted'].includes(
-          review.status
-        );
+        const isTerminal = isTerminalReviewStatus(review.status);
         const shouldLoadBillingUsage = isTerminal && cliSessionId !== null;
         // `council_result` is written only once, at terminal completion (no streaming), so
         // there's nothing to load while a council review is in flight — skip the query on the
@@ -563,8 +565,8 @@ export const codeReviewRouter = createTRPCRouter({
           : {}),
       };
 
-      // Don't allow cancelling already completed/failed/cancelled/interrupted reviews
-      if (['completed', 'failed', 'cancelled', 'interrupted'].includes(review.status)) {
+      // Don't allow cancelling already terminal reviews
+      if (isTerminalReviewStatus(review.status)) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: `Cannot cancel a review that is already ${review.status}`,
@@ -579,7 +581,8 @@ export const codeReviewRouter = createTRPCRouter({
           const cancelResult = await codeReviewWorkerClient.cancelReview(
             input.reviewId,
             'Cancelled by user',
-            latestAttempt?.id
+            latestAttempt?.id,
+            'user_cancelled'
           );
           if (!cancelResult.success && review.status === 'queued' && !review.session_id) {
             logExceptInTest(
@@ -666,8 +669,7 @@ export const codeReviewRouter = createTRPCRouter({
         }
 
         // Allow retriggering failed, cancelled, and interrupted reviews
-        const retriggableStatuses = ['failed', 'cancelled', 'interrupted'];
-        if (!retriggableStatuses.includes(review.status)) {
+        if (!isRetriggerableReviewStatus(review.status)) {
           throw new TRPCError({
             code: 'BAD_REQUEST',
             message: `Cannot retrigger a review that is ${review.status}. Only failed, cancelled, or interrupted reviews can be retriggered.`,

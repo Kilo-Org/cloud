@@ -14,6 +14,7 @@ import {
   type StoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   createDirectByokReferenceResolver,
   getDirectByokModel,
@@ -23,21 +24,13 @@ import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/pro
 import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import { gatewaySettingsIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
-import {
-  getRuntimeOrganizationFeatures,
-  isOrganizationFeatureEnabled,
-  organizationFeaturesRefreshFailed,
-  organizationFeaturesServedColdDefault,
-} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { byokOnlyIneligibleCandidates } from './byok-only-candidates';
 import { getOrganizationGatewaySettings } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import { isDeniedByProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
-import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { ORGANIZATION_BOT_ID } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
-import {
-  normalizeInferenceProviderId,
-  openRouterToVercelInferenceProviderId,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import { autoProviderPreferences, createBatchedProviderLookup } from './model-provider-access';
+import type { ProviderLookup } from '@kilocode/web-shared/lib/model-allow.server';
 import {
   getModelNonTrainingProviderSlugsIndex,
   type ModelNonTrainingProviderSlugsIndex,
@@ -87,33 +80,16 @@ export function candidateModelIdsFromTable(
   return [...new Set(fromTable.filter(id => !isVirtualAutoModelId(id)))];
 }
 
-export function deniedModelIdsForCandidates(
-  policy: EffectiveOrganizationModelPolicy,
-  candidateIds: ReadonlyArray<string>,
-  isAllowed: (modelId: string) => boolean
-): string[] {
-  const normalizedDeny = new Set(
-    policy.memberGrant.mode === 'organization_baseline'
-      ? policy.organizationModelDenyList.map(normalizeModelId)
-      : []
-  );
-  const denied = new Set(normalizedDeny);
-  for (const candidate of new Set(candidateIds.filter(id => !isVirtualAutoModelId(id)))) {
-    if (normalizedDeny.has(normalizeModelId(candidate)) || !isAllowed(candidate)) {
-      denied.add(candidate);
-    }
-  }
-  return [...denied];
-}
-
 export type PolicyEvaluationMemo = {
   getDecision: (modelId: string) => Promise<EffectiveModelDecision>;
   getDirectByokCatalogModelIds: () => Promise<ReadonlySet<string>>;
+  providerLookup?: ProviderLookup;
 };
 
 /** Shares per-candidate policy decisions and direct-BYOK enumeration across concurrent denial branches. */
 export function createPolicyEvaluationMemo(
-  policy: EffectiveOrganizationModelPolicy
+  policy: EffectiveOrganizationModelPolicy,
+  providerLookup?: ProviderLookup
 ): PolicyEvaluationMemo {
   const decisions = new Map<string, Promise<EffectiveModelDecision>>();
   let directByokCatalogModelIds: Promise<ReadonlySet<string>> | undefined;
@@ -121,7 +97,9 @@ export function createPolicyEvaluationMemo(
     getDecision: modelId => {
       let decision = decisions.get(modelId);
       if (!decision) {
-        decision = getEffectiveModelDecision(policy, modelId);
+        decision = providerLookup
+          ? getEffectiveModelDecision(policy, modelId, providerLookup)
+          : getEffectiveModelDecision(policy, modelId);
         decisions.set(modelId, decision);
       }
       return decision;
@@ -131,8 +109,13 @@ export function createPolicyEvaluationMemo(
         policy.customLlmGrantee.organizationId,
         policy
       )),
+    ...(providerLookup && { providerLookup }),
   };
 }
+
+// Bound both policy work and the /decide payload for a small pin. Only off-table hints
+// count: all routing-table candidates and any unknown worker pick are always evaluated.
+const MAX_OFF_TABLE_PIN_HINTS = 64;
 
 export async function collectDeniedAutoRoutingModelIds(
   policy: EffectiveOrganizationModelPolicy,
@@ -140,11 +123,42 @@ export async function collectDeniedAutoRoutingModelIds(
   memo?: PolicyEvaluationMemo
 ): Promise<string[]> {
   if (!policyNeedsCandidateEvaluation(policy)) return [];
-  return deniedAutoRoutingCandidates(
-    policy,
-    candidateModelIdsFromTable(await getCachedRoutingTable(router)),
-    memo
-  );
+  const usesOrganizationBaseline =
+    policy.memberGrant.mode === 'organization_baseline' ||
+    (policy.memberGrant.mode === 'selected' && policy.memberGrant.includeOrganizationBaseline);
+  const allowList = usesOrganizationBaseline ? policy.organizationModelAllowList : undefined;
+  const [table, catalog] = await Promise.all([
+    getCachedRoutingTable(router),
+    // The index includes exact variant IDs even for models with no non-training providers.
+    // This prefilter is best-effort; the gateway still checks a pick outside the cached table.
+    allowList ? getModelNonTrainingProviderSlugsIndex().catch(() => undefined) : undefined,
+  ]);
+  const candidates = new Set(candidateModelIdsFromTable(table));
+  if (usesOrganizationBaseline) {
+    // The worker may have a newer table. Evaluate inherited denials and pinned catalog
+    // exclusions through the same policy so selected grants and exemptions still win.
+    const limit = allowList ? candidates.size + MAX_OFF_TABLE_PIN_HINTS : Infinity;
+    for (const ids of [policy.organizationModelDenyList, catalog?.keys() ?? []]) {
+      for (const id of ids) {
+        if (candidates.size >= limit) break;
+        const trimmedId = id.trim();
+        const baseId = normalizeModelId(id);
+        if (
+          trimmedId &&
+          !allowList?.has(baseId) &&
+          !isVirtualAutoModelId(id) &&
+          !isByokPrivateModelId(trimmedId.toLowerCase())
+        ) {
+          candidates.add(id);
+          // Worker exclusions match exact IDs. Its table may name the base even when the
+          // gateway snapshot only lists a variant.
+          if (allowList && candidates.size < limit && baseId !== id && baseId.trim())
+            candidates.add(baseId);
+        }
+      }
+    }
+  }
+  return deniedAutoRoutingCandidates(policy, [...candidates], memo);
 }
 
 /**
@@ -208,15 +222,15 @@ function organizationKeyServing(
 export async function deniedAutoRoutingCandidates(
   policy: EffectiveOrganizationModelPolicy,
   candidateIds: ReadonlyArray<string>,
-  memo: PolicyEvaluationMemo = createPolicyEvaluationMemo(policy)
+  memo?: PolicyEvaluationMemo
 ): Promise<string[]> {
-  // A policy that needs no evaluation has an unrestricted member grant, and the organization
-  // deny list applies to baseline grants only, so it denies nothing.
   if (!policyNeedsCandidateEvaluation(policy)) return [];
 
   const uniqueCandidates = [...new Set(candidateIds.filter(id => !isVirtualAutoModelId(id)))];
+  const effectiveMemo =
+    memo ?? createPolicyEvaluationMemo(policy, createBatchedProviderLookup(uniqueCandidates));
   const allowed = new Set<string>();
-  const denied: string[] = [];
+  const directByokCandidates: string[] = [];
   const allowedForInferenceProviderUserByok: string[] = [];
   const organizationId = policy.customLlmGrantee.organizationId;
   let isNonTrialEnterprise: Promise<boolean> | undefined;
@@ -226,28 +240,34 @@ export async function deniedAutoRoutingCandidates(
   const keyServing = organizationKeyServing(policy, organizationId);
   await Promise.all(
     uniqueCandidates.map(async modelId => {
-      const decision = await memo.getDecision(modelId);
-      if (decision.allowed) {
-        if (
-          !(await kiloRoutesExhausted(modelId, decision.eligibleProviderRoutes)) ||
-          (await keyServing(modelId, decision))
-        ) {
-          allowed.add(modelId);
-        } else {
-          denied.push(modelId);
-        }
+      const decision = await effectiveMemo.getDecision(modelId);
+      if (
+        decision.allowed &&
+        (!(await kiloRoutesExhausted(modelId, decision.eligibleProviderRoutes)) ||
+          (await keyServing(modelId, decision)))
+      ) {
+        allowed.add(modelId);
         return;
       }
-      denied.push(modelId);
-      if (allowsInferenceProviderUserByok(decision)) {
+      // A key cannot override a baseline model block. A selected grant can still admit a
+      // catalog-mode key's provider even when it admits none of the snapshot's providers.
+      if (
+        policy.memberGrant.mode === 'organization_baseline' &&
+        decision.denialSource === 'organization_model'
+      ) {
+        return;
+      }
+      directByokCandidates.push(modelId);
+      if (!decision.allowed && allowsInferenceProviderUserByok(decision)) {
         allowedForInferenceProviderUserByok.push(modelId);
       }
     })
   );
-  const directByokCatalogModelIds =
-    denied.length > 0 ? await memo.getDirectByokCatalogModelIds() : new Set<string>();
-  for (const modelId of denied) {
-    if (directByokCatalogModelIds.has(modelId)) allowed.add(modelId);
+  if (directByokCandidates.length > 0) {
+    const directByokCatalogModelIds = await effectiveMemo.getDirectByokCatalogModelIds();
+    for (const modelId of directByokCandidates) {
+      if (directByokCatalogModelIds.has(modelId)) allowed.add(modelId);
+    }
   }
   for (const modelId of await modelsServedByOrganizationInferenceProviderUserByok(
     policy.customLlmGrantee.organizationId,
@@ -255,7 +275,8 @@ export async function deniedAutoRoutingCandidates(
   )) {
     allowed.add(modelId);
   }
-  return deniedModelIdsForCandidates(policy, uniqueCandidates, modelId => allowed.has(modelId));
+  // The worker matches exact ids (including variants), while policy normalizes model access.
+  return uniqueCandidates.filter(modelId => !allowed.has(modelId));
 }
 
 export type PrivacyCandidateOptions = {
@@ -281,22 +302,11 @@ async function dataCollectionRequiredCandidates(
   options: PrivacyCandidateOptions
 ): Promise<string[]> {
   const { zdr = false, policy = null, requestProvider, apiKind } = options;
-  const memo = options.memo ?? (policy ? createPolicyEvaluationMemo(policy) : null);
+  const memo =
+    options.memo ??
+    (policy ? createPolicyEvaluationMemo(policy, createBatchedProviderLookup(candidateIds)) : null);
   const privacy = zdr ? { zdr } : { data_collection: 'deny' as const };
-  const requestOnly = requestProvider?.only?.length
-    ? new Set(requestProvider.only.map(provider => normalizeInferenceProviderId(provider)))
-    : undefined;
-  // Endpoint-specific ignores such as `deepinfra/turbo` leave the provider's other endpoints eligible.
-  const requestIgnored = new Set(
-    (requestProvider?.ignore ?? [])
-      .filter(provider => !provider.includes('/'))
-      .map(provider => normalizeInferenceProviderId(provider))
-  );
-  const requestIgnoredVercel = new Set(
-    [...requestIgnored].map(openRouterToVercelInferenceProviderId)
-  );
-  const matchesProviderSet = (set: ReadonlySet<string>, provider: string) =>
-    set.has(provider) || set.has(openRouterToVercelInferenceProviderId(provider));
+  const preferences = autoProviderPreferences(requestProvider);
   const evaluatePolicyProviders = policy !== null && policyNeedsCandidateEvaluation(policy);
   let isNonTrialEnterprise: Promise<boolean> | undefined;
   const kiloRoutesExhausted = policy
@@ -313,14 +323,14 @@ async function dataCollectionRequiredCandidates(
         apiKind,
         allowDirectByok: false,
         allowGatewayByok: false,
-        requestIgnoredProviders: requestIgnoredVercel,
+        requestIgnoredProviders: preferences.ignoredVercel,
       })
     : null;
   const managedByokKeyServing = policy
     ? organizationKeyServing(policy, policy.customLlmGrantee.organizationId, {
         apiKind,
         allowDirectByok: false,
-        requestIgnoredProviders: requestIgnoredVercel,
+        requestIgnoredProviders: preferences.ignoredVercel,
       })
     : null;
 
@@ -343,12 +353,9 @@ async function dataCollectionRequiredCandidates(
       }
 
       const policyCompliantNotIgnored = [...compliantProviders].filter(
-        provider =>
-          (!policyOnly || policyOnly.has(provider)) && !matchesProviderSet(requestIgnored, provider)
+        provider => (!policyOnly || policyOnly.has(provider)) && !preferences.ignores(provider)
       );
-      const surviving = policyCompliantNotIgnored.filter(
-        provider => !requestOnly || matchesProviderSet(requestOnly, provider)
-      );
+      const surviving = policyCompliantNotIgnored.filter(preferences.allows);
       if (surviving.length === 0) {
         // `applyVercelSettings` ignores request `provider.only` for an org's Vercel inference-provider
         // BYOK key while still forwarding `data_collection` / `zdr`.
@@ -403,13 +410,13 @@ export async function collectDataCollectionRequiredAutoRoutingModelIds(
   );
 }
 
-// The gateway evaluation for named candidates, served to the auto-routing worker's CLI path.
-// A CLI request carries no provider privacy of its own, so only the organization's
-// data-collection setting can deny data-collection-required models.
-export type GatewayDeniedModelsRequest = AutoRoutingDeniedModelsRequest & {
+// Only built-in previews can be personal here. The CLI policy endpoint remains organization-only.
+export type GatewayDeniedModelsRequest = Omit<AutoRoutingDeniedModelsRequest, 'organizationId'> & {
   organizationBot?: boolean;
-  apiKind?: GatewayChatApiKind;
-};
+} & (
+    | { organizationId: string; apiKind?: never }
+    | { organizationId: string | null; apiKind: GatewayChatApiKind }
+  );
 
 async function mayNameCatalogModeKeyModel(model: string): Promise<boolean> {
   if (isByokPrivateModelId(model.toLowerCase())) return true;
@@ -433,30 +440,35 @@ async function resolveCatalogModeCandidateIds(
   );
 }
 
-export async function deniedAutoRoutingModelIdsForMember(
-  request: GatewayDeniedModelsRequest
-): Promise<string[]> {
+async function policyForCaller(request: GatewayDeniedModelsRequest) {
+  if (!request.organizationId) return null;
   // An organization bot key is not a member: organization-level policy only.
-  const policy = request.organizationBot
-    ? await resolveOrganizationDefaultModelPolicy({ organizationId: request.organizationId })
-    : await resolveOrganizationMemberModelPolicy({
+  return request.organizationBot
+    ? resolveOrganizationDefaultModelPolicy({ organizationId: request.organizationId })
+    : resolveOrganizationMemberModelPolicy({
         organizationId: request.organizationId,
         kiloUserId: request.userId,
         fromDb: readDb,
       });
+}
+
+export async function deniedAutoRoutingModelIdsForMember(
+  request: GatewayDeniedModelsRequest
+): Promise<string[]> {
+  const policy = await policyForCaller(request);
   const candidateIds = [...new Set(request.modelIds.filter(id => !isVirtualAutoModelId(id)))];
   const owner = byokOwner(request.userId, request.organizationId);
   let storedKeys: Promise<StoredByokKeys> | undefined;
   const loadStoredByokKeys = () => (storedKeys ??= getStoredByokKeys(readDb, owner));
   const servedIds = await resolveCatalogModeCandidateIds(candidateIds, loadStoredByokKeys);
   const uniqueServedIds = [...new Set(servedIds)];
-  const servedIdSet = new Set(uniqueServedIds);
-  const memo = createPolicyEvaluationMemo(policy);
+  const providerLookup = createBatchedProviderLookup(uniqueServedIds);
+  const memo = policy ? createPolicyEvaluationMemo(policy, providerLookup) : undefined;
   const [deniedByPolicy, deniedByPrivacy, deniedByGatewaySettings, configuredUnavailable] =
     await Promise.all([
-      deniedAutoRoutingCandidates(policy, uniqueServedIds, memo),
+      policy ? deniedAutoRoutingCandidates(policy, uniqueServedIds, memo) : [],
       isDataCollectionExplicitlyDisallowed(
-        getEffectiveProviderPrivacy(undefined, policy.dataCollection)
+        getEffectiveProviderPrivacy(undefined, policy?.dataCollection)
       )
         ? dataCollectionRequiredAutoRoutingCandidates(uniqueServedIds, {
             policy,
@@ -464,11 +476,13 @@ export async function deniedAutoRoutingModelIdsForMember(
             memo,
           })
         : [],
-      gatewaySettingsDeniedCandidatesForMember(
+      routeDeniedCandidatesForMember(
         request,
         policy,
         uniqueServedIds,
-        loadStoredByokKeys
+        loadStoredByokKeys,
+        memo,
+        providerLookup
       ),
       getConfiguredUnavailableModelIdSet(),
     ]);
@@ -479,46 +493,44 @@ export async function deniedAutoRoutingModelIdsForMember(
     ...deniedByGatewaySettings,
     ...deniedByUnavailable,
   ]);
-  return [
-    ...new Set([
-      ...deniedByPolicy.filter(id => !servedIdSet.has(id)),
-      ...candidateIds.filter((_, index) => deniedServed.has(servedIds[index])),
-    ]),
-  ];
+  return candidateIds.filter((_, index) => deniedServed.has(servedIds[index]));
 }
 
-async function gatewaySettingsDeniedCandidatesForMember(
+async function routeDeniedCandidatesForMember(
   request: GatewayDeniedModelsRequest,
-  policy: EffectiveOrganizationModelPolicy,
+  policy: EffectiveOrganizationModelPolicy | null,
   candidateIds: ReadonlyArray<string>,
-  loadStoredByokKeys: () => Promise<StoredByokKeys>
+  loadStoredByokKeys: () => Promise<StoredByokKeys>,
+  memo?: PolicyEvaluationMemo,
+  providerLookup?: ProviderLookup
 ): Promise<string[]> {
+  const { organizationId, userId, apiKind } = request;
+  const effectivePrivacy = getEffectiveProviderPrivacy(undefined, policy?.dataCollection);
+  const botId = request.organizationBot ? ORGANIZATION_BOT_ID : undefined;
+  // Built-in previews already refused a disabled gateway before requesting candidate checks.
+  // Saved custom pools (CLI) keep their existing policy and region checks only.
+  if (apiKind) {
+    return byokOnlyIneligibleCandidates(
+      {
+        apiKind,
+        policy,
+        requestProvider: undefined,
+        effectivePrivacy,
+        ...(memo && { getModelDecision: memo.getDecision }),
+        ...(providerLookup && { providerLookup }),
+        caller: { userId, organizationId: organizationId ?? undefined, botId },
+        loadStoredByokKeys,
+      },
+      async () => candidateIds
+    );
+  }
   const [organization] = await readDb
-    .select({ plan: organizations.plan, settings: organizations.settings })
+    .select({ id: organizations.id, plan: organizations.plan, settings: organizations.settings })
     .from(organizations)
-    .where(and(eq(organizations.id, request.organizationId), isNull(organizations.deleted_at)))
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
     .limit(1);
   if (!organization) return [];
-  const features = await getRuntimeOrganizationFeatures();
-  const gatewaySettings = getOrganizationGatewaySettings(features, {
-    id: request.organizationId,
-    plan: organization.plan,
-    settings: organization.settings,
-  });
-  const storedRestricted =
-    organization.plan === 'enterprise' &&
-    Boolean(organization.settings?.disable_openrouter || organization.settings?.data_region);
-  const featuresUnavailable =
-    organizationFeaturesServedColdDefault() ||
-    (organizationFeaturesRefreshFailed() &&
-      !isOrganizationFeatureEnabled(features, 'gateway_settings', request.organizationId));
-  const { openRouterDisabled, dataRegion } =
-    !gatewaySettings.openRouterDisabled && storedRestricted && featuresUnavailable
-      ? {
-          openRouterDisabled: true,
-          dataRegion: organization.settings?.data_region ?? null,
-        }
-      : gatewaySettings;
+  const { openRouterDisabled, dataRegion } = getOrganizationGatewaySettings(organization);
   if (!openRouterDisabled) return [];
   let isNonTrialEnterprise: Promise<boolean> | undefined;
   return gatewaySettingsIneligibleCandidates(
@@ -529,17 +541,15 @@ async function gatewaySettingsDeniedCandidatesForMember(
       policy,
       settings: organization.settings,
       requestProvider: undefined,
-      effectivePrivacy: getEffectiveProviderPrivacy(undefined, policy.dataCollection),
+      effectivePrivacy,
+      ...(memo && { getModelDecision: memo.getDecision }),
+      ...(providerLookup && { providerLookup }),
       isNonTrialEnterprise: () =>
         (isNonTrialEnterprise ??=
           organization.plan === 'enterprise'
-            ? isNonTrialEnterpriseOrganization(request.organizationId, readDb)
+            ? isNonTrialEnterpriseOrganization(organizationId, readDb)
             : Promise.resolve(false)),
-      caller: {
-        userId: request.userId,
-        organizationId: request.organizationId,
-        ...(request.organizationBot ? { botId: ORGANIZATION_BOT_ID } : {}),
-      },
+      caller: { userId, organizationId, ...(botId && { botId }) },
       loadStoredByokKeys,
     },
     // An alias runs as its pin or stored target, which are candidates of their own.

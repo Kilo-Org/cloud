@@ -116,6 +116,59 @@ describe('runtime harness selection', () => {
     expect(env).toEqual(original);
   });
 
+  it('disables the Flow plugin in both inline v2 config environments', () => {
+    const result = kilo2RuntimeEnvironment({ KILO_CONFIG_CONTENT: '{}' });
+    for (const key of ['KILO_CONFIG_CONTENT', 'OPENCODE_CONFIG_CONTENT']) {
+      expect(JSON.parse(result[key] ?? '{}').plugins).toEqual(['-kilocode.flow']);
+    }
+    expect(result.OPENCODE_CONFIG_CONTENT).toBe(result.KILO_CONFIG_CONTENT);
+  });
+
+  it('keeps configured plugins and the Cloud wakeup plugin beside one Flow removal', () => {
+    const wakeup = {
+      package: 'file:///runtime/cloud-wakeup',
+      options: { url: 'https://wakeups.example/wakeups' },
+    };
+    const configured = [
+      'existing-plugin',
+      { package: 'existing-package', options: { enabled: true } },
+    ];
+    const result = kilo2RuntimeEnvironment({
+      KILO_CONFIG_CONTENT: JSON.stringify({ plugins: [...configured, '-kilocode.flow'] }),
+      KILO_CLOUD_WAKEUP_PLUGIN: JSON.stringify(wakeup),
+      KILO_CLOUD_WAKEUP_SECRET: 'fixture-secret',
+    });
+    for (const key of ['KILO_CONFIG_CONTENT', 'OPENCODE_CONFIG_CONTENT']) {
+      const parsed = JSON.parse(result[key] ?? '{}');
+      expect(parsed).toMatchObject({
+        plugins: [...configured, wakeup, '-kilocode.flow'],
+        permission: { 'cloud-wakeup': 'allow' },
+      });
+      expect(JSON.stringify(parsed)).not.toContain('fixture-secret');
+    }
+    expect(result.OPENCODE_CONFIG_CONTENT).toBe(result.KILO_CONFIG_CONTENT);
+    expect(result.KILO_CLOUD_WAKEUP_PLUGIN).toBeUndefined();
+    expect(kilo2RuntimeEnvironment(result)).toEqual(result);
+  });
+
+  it('never copies a wakeup secret from plugin options into v2 config', () => {
+    const result = kilo2RuntimeEnvironment({
+      KILO_CONFIG_CONTENT: '{}',
+      KILO_CLOUD_WAKEUP_PLUGIN: JSON.stringify({
+        package: 'file:///runtime/cloud-wakeup',
+        options: { url: 'https://wakeups.example/wakeups', secret: 'legacy-secret' },
+      }),
+    });
+    expect(JSON.parse(result.KILO_CONFIG_CONTENT).plugins).toEqual([
+      {
+        package: 'file:///runtime/cloud-wakeup',
+        options: { url: 'https://wakeups.example/wakeups' },
+      },
+      '-kilocode.flow',
+    ]);
+    expect(result.OPENCODE_CONFIG_CONTENT).not.toContain('legacy-secret');
+  });
+
   it('uses the v2 background subagent default without changing the v1 environment', () => {
     const env = { KILO_EXPERIMENTAL_BACKGROUND_SUBAGENTS: 'false', KILO_CONFIG_CONTENT: '{}' };
     expect(kilo2RuntimeEnvironment(env).KILO_EXPERIMENTAL_BACKGROUND_SUBAGENTS).toBeUndefined();

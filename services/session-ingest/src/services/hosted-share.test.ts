@@ -1,3 +1,10 @@
+import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import {
+  decodeSessionTranscriptClaims,
+  SESSION_TRANSCRIPT_CLAIMS_HEADER,
+  type SessionTranscriptClaims,
+} from '@kilocode/worker-utils/cloud-agent-session-sync';
+import { decodeJwt } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { testSts } from '../sts-test-fixture';
 import {
@@ -14,22 +21,66 @@ const SHARED_AT = Date.parse('2026-08-19T10:00:00.000Z');
 
 function envWith(binding: Fetcher | undefined): HostedShareEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: testSts({ NEXTAUTH_SECRET: SECRET }),
     ...(binding === undefined ? {} : { SESSION_SYNC: binding }),
+  };
+}
+
+function stsEnvWith(
+  binding: Fetcher,
+  mintTokens: (request: MintRequest) => Promise<MintResult>
+): HostedShareEnv {
+  return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    STS: { ...testSts({ NEXTAUTH_SECRET: SECRET }), mintTokens } as HostedShareEnv['STS'],
+    SESSION_SYNC: binding,
     WORKER_ENV: 'production',
   };
 }
 
+function issuingMint(token = 'sts-token') {
+  return async (request: MintRequest): Promise<MintResult> => ({
+    status: 'ok',
+    tokens: request.tokens.map(({ audience, scope }) => ({
+      status: 'issued',
+      audience,
+      scope,
+      token,
+      jti: 'jti',
+      expiresAt: Math.floor(Date.now() / 1000) + 600,
+    })),
+  });
+}
+
 function state(revision: number, position: number) {
-  return { version: 1, sessionID: SESSION_ID, deleted: false, position, revision };
+  return {
+    version: 1,
+    sessionID: SESSION_ID,
+    deleted: false,
+    position,
+    revision,
+  };
 }
 
 function entity(kind: string, id: string, revision: number, value: unknown) {
-  return { kind, id, revision, value };
+  return {
+    kind,
+    id,
+    revision,
+    value,
+  };
 }
 
 function page(entities: unknown[], revision: number, position: number) {
-  return { version: 1, sessionID: SESSION_ID, revision, position, entities, next: null };
+  return {
+    version: 1,
+    sessionID: SESSION_ID,
+    revision,
+    position,
+    entities,
+    next: null,
+  };
 }
 
 function sessionEntityWith(revision: number, title: string) {
@@ -79,14 +130,23 @@ function sessionSyncBinding(options: {
   binding: Fetcher;
   paths: string[];
   signals: Array<AbortSignal | null | undefined>;
+  headers: Array<Record<string, string>>;
 } {
   const paths: string[] = [];
   const signals: Array<AbortSignal | null | undefined> = [];
+  const headers: Array<Record<string, string>> = [];
   const binding = {
     fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input instanceof Request ? input.url : input));
       paths.push(url.pathname);
       signals.push(init?.signal);
+      headers.push(
+        init?.headers !== undefined &&
+          !Array.isArray(init.headers) &&
+          !(init.headers instanceof Headers)
+          ? { ...init.headers }
+          : {}
+      );
       if (url.pathname === `/v1/sessions/${SESSION_ID}`) {
         return Response.json(state(6, 2));
       }
@@ -108,7 +168,12 @@ function sessionSyncBinding(options: {
       return Response.json({ error: { code: 'not_found', message: 'not found' } }, { status: 404 });
     },
   } as unknown as Fetcher;
-  return { binding, paths, signals };
+  return {
+    binding,
+    paths,
+    signals,
+    headers,
+  };
 }
 
 const identity = { sessionId: SESSION_ID, userId: USER_ID, organizationId: null };
@@ -292,6 +357,139 @@ describe('hosted share transcript', () => {
       })
     ).resolves.toEqual({ kind: 'unavailable', reason: 'unconfigured' });
   });
+});
+
+describe('hosted share production transcript credentials', () => {
+  it('sends the STS bearer and claims header in production', async () => {
+    const { binding, headers } = sessionSyncBinding({ withLateBatch: false });
+
+    await expect(
+      readHostedSessionRevision(stsEnvWith(binding, issuingMint()), identity)
+    ).resolves.toBe(6);
+
+    const sent = headers[0];
+    expect(sent?.authorization).toBe('Bearer sts-token');
+    const claims = decodeSessionTranscriptClaims(
+      sent?.[SESSION_TRANSCRIPT_CLAIMS_HEADER] ?? ''
+    ) as SessionTranscriptClaims;
+    expect(claims.sub).toBe(USER_ID);
+    expect(claims.sessionID).toBe(SESSION_ID);
+    expect(claims.env).toBe('production');
+    expect(claims.exp - claims.iat).toBe(60);
+  });
+
+  it('propagates the organization identity in the STS claims header', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    const { binding, headers } = sessionSyncBinding({ withLateBatch: false });
+
+    await expect(
+      readHostedSessionRevision(stsEnvWith(binding, issuingMint()), {
+        ...identity,
+        organizationId,
+      })
+    ).resolves.toBe(6);
+
+    const claims = decodeSessionTranscriptClaims(
+      headers[0]?.[SESSION_TRANSCRIPT_CLAIMS_HEADER] ?? ''
+    ) as SessionTranscriptClaims;
+    expect(claims.organizationID).toBe(organizationId);
+    expect(claims.sub).toBe(USER_ID);
+    expect(claims.sessionID).toBe(SESSION_ID);
+  });
+
+  it('sends the STS bearer and claims header on entities and blob subrequests', async () => {
+    const hash = 'e'.repeat(64);
+    const bytes = new Uint8Array([1, 2, 3]);
+    const fileMessage = entity('message', 'msg_file', 4, {
+      seq: 1,
+      message: {
+        id: 'msg_file',
+        type: 'user',
+        time: { created: 11 },
+        files: [{ mime: 'image/png', uri: `media:${hash}`, source: { type: 'inline' } }],
+      },
+    });
+    const asset = entity('asset', 'asset-file', 4, {
+      entity: { kind: 'message', id: 'msg_file' },
+      pointer: '/message/files/0',
+      reference: `media:${hash}`,
+      mime: 'image/png',
+      blob: { hash, bytes: bytes.byteLength },
+    });
+    const { binding, paths, headers } = sessionSyncBinding({
+      withLateBatch: false,
+      extraEntities: [fileMessage, asset],
+      blobs: { [`/v1/sessions/${SESSION_ID}/blobs/${hash}`]: bytes },
+    });
+
+    const read = await readHostedShareTranscript(stsEnvWith(binding, issuingMint()), {
+      ...identity,
+      ...publication,
+      includeNewMessages: false,
+      syncRevision: 4,
+    });
+
+    expect(read.kind).toBe('snapshot');
+    expect(paths).toContain(`/v1/sessions/${SESSION_ID}/entities`);
+    expect(paths).toContain(`/v1/sessions/${SESSION_ID}/blobs/${hash}`);
+    expect(headers.length).toBe(paths.length);
+    expect(headers.length).toBeGreaterThan(1);
+    for (const sent of headers) {
+      expect(sent.authorization).toBe('Bearer sts-token');
+      const claims = decodeSessionTranscriptClaims(
+        sent[SESSION_TRANSCRIPT_CLAIMS_HEADER] ?? ''
+      ) as SessionTranscriptClaims;
+      expect(claims.sessionID).toBe(SESSION_ID);
+      expect(claims.sub).toBe(USER_ID);
+    }
+  });
+
+  it('answers the unavailable share result when STS is retryably unavailable', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { binding, paths } = sessionSyncBinding({ withLateBatch: false });
+    const unavailable = async (): Promise<MintResult> => ({
+      status: 'unavailable',
+      retryAfterSeconds: 1,
+    });
+
+    await expect(
+      readHostedShareTranscript(stsEnvWith(binding, unavailable), {
+        ...identity,
+        ...publication,
+        includeNewMessages: false,
+        syncRevision: 4,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'unconfigured' });
+    expect(paths).toEqual([]);
+  });
+
+  it('keeps the legacy SessionTranscript credential by default', async () => {
+    const { binding, headers } = sessionSyncBinding({ withLateBatch: false });
+
+    await expect(readHostedSessionRevision(envWith(binding), identity)).resolves.toBe(6);
+    expect(headers[0]?.authorization).toMatch(/^SessionTranscript /);
+    expect(headers[0]?.[SESSION_TRANSCRIPT_CLAIMS_HEADER]).toBeUndefined();
+  });
+
+  it.each([
+    [undefined, 'production'],
+    ['staging', 'production'],
+    ['development', 'development'],
+  ] as const)(
+    'normalizes WORKER_ENV %s to the legacy credential env %s',
+    async (workerEnv, expected) => {
+      const { binding, headers } = sessionSyncBinding({ withLateBatch: false });
+      const env: HostedShareEnv = {
+        ...envWith(binding),
+        ...(workerEnv === undefined ? {} : { WORKER_ENV: workerEnv }),
+      };
+
+      await expect(readHostedSessionRevision(env, identity)).resolves.toBe(6);
+      const authorization = headers[0]?.authorization ?? '';
+      expect(authorization).toMatch(/^SessionTranscript /);
+      expect(decodeJwt(authorization.split(' ')[1] ?? '').env).toBe(expected);
+    }
+  );
 });
 
 describe('hosted share revision', () => {

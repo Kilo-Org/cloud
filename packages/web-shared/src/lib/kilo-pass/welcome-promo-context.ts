@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { kilo_pass_issuances, kilo_pass_subscriptions } from '@kilocode/db/schema';
-import { and, asc, eq, ne } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 
 import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -12,11 +12,6 @@ import { KILO_PASS_WELCOME_PROMO_FINGERPRINT_POLICY_ROLLOUT } from '@kilocode/we
 import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
 
 export type KiloPassWelcomePromoPolicy = 'account-history-only' | 'settled-payment-required';
-
-export type InitialWelcomePromoContext = {
-  createdAt: string;
-  eligibilityReason: KiloPassWelcomePromoEligibilityReason | null;
-};
 
 export function getKiloPassWelcomePromoPolicy(params: {
   paymentProvider: KiloPassPaymentProvider;
@@ -35,23 +30,6 @@ export function getKiloPassWelcomePromoPolicy(params: {
     : 'settled-payment-required';
 }
 
-export async function getInitialWelcomePromoContextForSubscription(
-  db: DrizzleConnection,
-  params: { subscriptionId: string }
-): Promise<InitialWelcomePromoContext | null> {
-  const initialIssuance = await db
-    .select({
-      createdAt: kilo_pass_issuances.created_at,
-      eligibilityReason: kilo_pass_issuances.initial_welcome_promo_eligibility_reason,
-    })
-    .from(kilo_pass_issuances)
-    .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, params.subscriptionId))
-    .orderBy(asc(kilo_pass_issuances.issue_month))
-    .limit(1);
-
-  return initialIssuance[0] ?? null;
-}
-
 export type MonthlyWelcomePromoAccountContext = {
   isFirstTimeSubscriberEver: boolean;
   welcomePromoPolicy: KiloPassWelcomePromoPolicy;
@@ -66,25 +44,53 @@ export async function getMonthlyWelcomePromoAccountContext(
     paymentProvider: KiloPassPaymentProvider;
   }
 ): Promise<MonthlyWelcomePromoAccountContext> {
-  const otherSubscription = await db
-    .select({ id: kilo_pass_subscriptions.id })
-    .from(kilo_pass_subscriptions)
-    .where(
-      and(
-        eq(kilo_pass_subscriptions.kilo_user_id, params.kiloUserId),
-        ne(kilo_pass_subscriptions.id, params.subscriptionId)
-      )
-    )
-    .limit(1);
+  const result = await db.execute<{
+    prior_subscription_id: string | null;
+    initial_issuance_created_at: string | Date | null;
+    initial_welcome_promo_eligibility_reason: KiloPassWelcomePromoEligibilityReason | null;
+  }>(sql`
+    select
+      prior_subscription.id as prior_subscription_id,
+      initial_issuance.created_at as initial_issuance_created_at,
+      initial_issuance.initial_welcome_promo_eligibility_reason
+        as initial_welcome_promo_eligibility_reason
+    from ${kilo_pass_subscriptions} as current_subscription
+    left join lateral (
+      select other_subscription.id
+      from ${kilo_pass_subscriptions} as other_subscription
+      where other_subscription.kilo_user_id = ${params.kiloUserId}
+        and other_subscription.id <> ${params.subscriptionId}
+      limit 1
+    ) as prior_subscription on true
+    left join lateral (
+      select
+        issuance.created_at,
+        issuance.initial_welcome_promo_eligibility_reason
+      from ${kilo_pass_issuances} as issuance
+      where issuance.kilo_pass_subscription_id = ${params.subscriptionId}
+      order by issuance.issue_month asc
+      limit 1
+    ) as initial_issuance ${
+      params.paymentProvider === KiloPassPaymentProvider.Stripe ? sql`on true` : sql`on false`
+    }
+    where current_subscription.id = ${params.subscriptionId}
+    limit 1
+  `);
+  const row = result.rows[0];
+  const initialIssuanceCreatedAt = row?.initial_issuance_created_at ?? null;
   const initialWelcomePromoContext =
-    params.paymentProvider === KiloPassPaymentProvider.Stripe
-      ? await getInitialWelcomePromoContextForSubscription(db, {
-          subscriptionId: params.subscriptionId,
-        })
-      : null;
+    initialIssuanceCreatedAt == null
+      ? null
+      : {
+          createdAt:
+            initialIssuanceCreatedAt instanceof Date
+              ? initialIssuanceCreatedAt.toISOString()
+              : initialIssuanceCreatedAt,
+          eligibilityReason: row?.initial_welcome_promo_eligibility_reason ?? null,
+        };
 
   return {
-    isFirstTimeSubscriberEver: otherSubscription.length === 0,
+    isFirstTimeSubscriberEver: row?.prior_subscription_id == null,
     welcomePromoPolicy: getKiloPassWelcomePromoPolicy({
       paymentProvider: params.paymentProvider,
       initialIssuanceCreatedAt: initialWelcomePromoContext?.createdAt ?? null,

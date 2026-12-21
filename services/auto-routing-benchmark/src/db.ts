@@ -13,7 +13,11 @@ import type {
   ProductionTokenProfile,
   RoutingTable,
 } from '@kilocode/auto-routing-contracts';
-import { benchmarkPairKey, RoutingTableSchema } from '@kilocode/auto-routing-contracts';
+import {
+  benchmarkPairKey,
+  resolveVariantIdentity,
+  RoutingTableSchema,
+} from '@kilocode/auto-routing-contracts';
 import type { BenchmarkPair } from '@kilocode/auto-routing-contracts';
 import { POLICY_SETTINGS } from '@kilocode/auto-routing-contracts';
 import type { BatchItem } from 'drizzle-orm/batch';
@@ -39,6 +43,7 @@ import { drizzle } from 'drizzle-orm/d1';
 import * as z from 'zod';
 import { settledPendingRecoveryCutoffIso } from './settled-pending-recovery';
 import {
+  activePlatformRequestedProfileSql,
   benchmarkConfig,
   benchmarkProfiles,
   benchmarkRuns,
@@ -46,6 +51,7 @@ import {
   configClassifierModels,
   configDeciderModels,
   modelSummaries,
+  PARKED_REQUESTED_AT,
   pendingDeciderOutputs,
   profileRemeasures,
   routingTableCandidates,
@@ -53,20 +59,21 @@ import {
   runLaneFailures,
   runModels,
 } from './db-schema';
+export { PARKED_REQUESTED_AT };
 import { pickClassifierWinner } from './winner';
-import {
-  parsePersistedReasoningEffort,
-  variantFromStorage,
-  variantToStorage,
-} from './reasoning-effort';
+import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import type { OfflineSweep } from './scoreboard/schema';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
 import {
+  PAID_CASE_UNUSABLE_REASON,
   platformCoverageStatements,
   recoverablePendingOutputPayloadSql,
   settledMissingSettlementId,
 } from './paid-case-store';
-import { SCHEDULER_SETTLED_RUN_PREDICATE } from './scheduler';
+import {
+  LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL,
+  SCHEDULER_SETTLED_RUN_PREDICATE,
+} from './scheduler';
 import { ACTIVE_MEASUREMENT_REVISION } from './measurement-revision';
 import {
   aliasReadinessClearSql,
@@ -185,6 +192,49 @@ export function mapRunRow(row: RunRow): BenchmarkRun {
   };
 }
 
+export type ConfigPolicyRow = Pick<
+  typeof benchmarkConfig.$inferSelect,
+  | 'router'
+  | 'accuracy_noise_band'
+  | 'min_accuracy'
+  | 'production_token_profile'
+  | 'switch_horizon_turns'
+  | 'policy_overrides'
+  | 'policy_computed'
+>;
+
+/**
+ * Policy-only config projection for callers that need policy settings and a
+ * saved-config availability check, but not the model catalog itself. The
+ * EXISTS checks are bounded primary-key lookups on (router, model).
+ */
+export async function getConfigPolicyRow(
+  db: D1Database,
+  router: AutoRouter = 'efficient'
+): Promise<ConfigPolicyRow | null> {
+  const orm = drizzle(db);
+  const [row] = await orm
+    .select({
+      router: benchmarkConfig.router,
+      accuracy_noise_band: benchmarkConfig.accuracy_noise_band,
+      min_accuracy: benchmarkConfig.min_accuracy,
+      production_token_profile: benchmarkConfig.production_token_profile,
+      switch_horizon_turns: benchmarkConfig.switch_horizon_turns,
+      policy_overrides: benchmarkConfig.policy_overrides,
+      policy_computed: benchmarkConfig.policy_computed,
+    })
+    .from(benchmarkConfig)
+    .where(
+      and(
+        eq(benchmarkConfig.router, router),
+        sql`EXISTS (SELECT 1 FROM config_classifier_models AS c WHERE c.router = ${router})`,
+        sql`EXISTS (SELECT 1 FROM config_decider_models AS d WHERE d.router = ${router})`
+      )
+    )
+    .limit(1);
+  return row ?? null;
+}
+
 export async function getConfigRows(
   db: D1Database,
   router: AutoRouter = 'efficient'
@@ -249,7 +299,7 @@ export async function replaceConfig(
   classifierModels: string[],
   deciderModels: ConfigDeciderModelRow[],
   router: AutoRouter = 'efficient'
-): Promise<void> {
+): Promise<unknown> {
   const orm = drizzle(db);
   const legacyFixedPolicy = rollbackSafeLegacyFixedPolicy(router);
   const stmts: [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]] = [
@@ -269,7 +319,8 @@ export async function replaceConfig(
           ...ROLLBACK_SAFE_LEGACY_LANE_BUDGETS,
           ...legacyFixedPolicy,
         },
-      }),
+      })
+      .returning({ policy_computed: benchmarkConfig.policy_computed }),
     orm.delete(configClassifierModels).where(eq(configClassifierModels.router, router)),
     orm.delete(configDeciderModels).where(eq(configDeciderModels.router, router)),
   ];
@@ -279,7 +330,11 @@ export async function replaceConfig(
   for (const batch of batchRows(deciderModels)) {
     stmts.push(orm.insert(configDeciderModels).values(batch.map(row => ({ ...row, router }))));
   }
-  await orm.batch(stmts);
+  const [saved] = (await orm.batch(stmts)) as unknown as [
+    { policy_computed?: unknown }[] | undefined,
+    ...unknown[],
+  ];
+  return saved?.[0]?.policy_computed ?? null;
 }
 
 /** Which registry queue a run drains: the platform decider list, or owner pools. */
@@ -453,6 +508,7 @@ export async function insertRun(
     engine_identity: string;
     measurement_revision?: number;
     purpose?: BenchmarkRunPurpose;
+    admission_marker?: string;
   },
   models: RunModelRow[],
   carriedSummaries: BenchmarkModelSummary[],
@@ -482,7 +538,7 @@ export async function insertRun(
     // run admitted by an older image during the deploy overlap stays NULL and is never
     // claimable, initializable or dispatchable — and is exactly what `--legacy-residue`
     // reports. A classifier run needs it too: nothing retires an unmarked classifier row.
-    admission_marker: crypto.randomUUID(),
+    admission_marker: run.admission_marker ?? crypto.randomUUID(),
   } satisfies typeof benchmarkRuns.$inferInsert;
 
   const dependents = [];
@@ -739,8 +795,10 @@ export const PRIOR_CASE_RESULTS_REUSE_SQL = `
         PARTITION BY source.case_id, source.rep
         ORDER BY run.started_at DESC, run.id DESC
       ) AS reuse_rank
-    FROM benchmark_runs AS run
-    CROSS JOIN case_results AS source
+    -- Drive from the slot-keyed index and probe the run by primary key: historical
+    -- runs are never scanned, only compatible source slots are sought.
+    FROM case_results AS source
+    CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id
       AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
       AND run.router = ? AND run.engine_identity = ?
@@ -784,8 +842,9 @@ export const PRIOR_PENDING_OUTPUTS_REUSE_SQL = `
         PARTITION BY source.case_id, source.rep
         ORDER BY run.started_at DESC, run.id DESC
       ) AS reuse_rank
-    FROM benchmark_runs AS run
-    CROSS JOIN pending_decider_outputs AS source
+    -- Drive from the slot-keyed pending index and probe the run by primary key.
+    FROM pending_decider_outputs AS source
+    CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id
       AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
       AND run.router = ? AND run.engine_identity = ?
@@ -898,7 +957,7 @@ export async function reuseDeciderCaseResults(
  * {@link PRIOR_CASE_RESULTS_REUSE_SQL}: successful exit, not timed out, above the case's
  * minimum revision, and not preceded by the profile's invalidation.
  */
-const ADOPT_CASE_RESULT_SQL = `
+export const ADOPT_CASE_RESULT_SQL = `
   INSERT INTO case_results (
     run_id, model, variant, case_id, route_key, score, latency_ms, cost_usd,
     input_tokens, cached_input_tokens, output_tokens, reasoning_tokens,
@@ -916,8 +975,10 @@ const ADOPT_CASE_RESULT_SQL = `
     candidate.prompt_revision
   FROM (
     SELECT source.*
-    FROM benchmark_runs AS run
-    CROSS JOIN case_results AS source
+    -- Slot-keyed source seek, then run primary-key probe. The uncorrelated
+    -- destination guard below skips the whole lookup when this run already holds it.
+    FROM case_results AS source
+    CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id
       AND run.kind = 'decider' AND run.status IN ('completed', 'failed', 'running')
       AND run.router = ?2 AND run.engine_identity = ?3
@@ -937,20 +998,26 @@ const ADOPT_CASE_RESULT_SQL = `
   ) AS candidate
   -- SQLite requires a WHERE between a derived-table alias and ON CONFLICT in
   -- INSERT…SELECT; without it the whole statement fails to prepare.
-  WHERE true
+  WHERE NOT EXISTS (
+    SELECT 1 FROM case_results AS destination
+    WHERE destination.run_id = ?1 AND destination.model = ?4
+      AND destination.variant = ?5 AND destination.case_id = ?7
+      AND destination.rep = ?6
+  )
   ON CONFLICT (run_id, model, variant, case_id, rep) DO NOTHING
 `;
 
 /** Pending-output twin of {@link ADOPT_CASE_RESULT_SQL}, for an ungraded durable output. */
-const ADOPT_PENDING_OUTPUT_SQL = `
+export const ADOPT_PENDING_OUTPUT_SQL = `
   INSERT INTO pending_decider_outputs (run_id, model, variant, case_id, rep, payload,
     prompt_revision)
   SELECT ?1, candidate.model, candidate.variant, candidate.case_id, candidate.rep,
     candidate.payload, candidate.prompt_revision
   FROM (
     SELECT source.*
-    FROM benchmark_runs AS run
-    CROSS JOIN pending_decider_outputs AS source
+    -- Slot-keyed pending source seek, then run primary-key probe.
+    FROM pending_decider_outputs AS source
+    CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id
       AND run.kind = 'decider' AND run.status IN ('completed', 'failed', 'running')
       AND run.router = ?2 AND run.engine_identity = ?3
@@ -980,8 +1047,15 @@ const ADOPT_PENDING_OUTPUT_SQL = `
     LIMIT 1
   ) AS candidate
   -- SQLite requires a WHERE between a derived-table alias and ON CONFLICT in
-  -- INSERT…SELECT; without it the whole statement fails to prepare.
-  WHERE true
+  -- INSERT…SELECT; without it the whole statement fails to prepare. The guard is
+  -- uncorrelated: adopting a graded result first in the same batch suppresses this
+  -- pending copy entirely (a destination PK seek that finds nothing left to do).
+  WHERE NOT EXISTS (
+    SELECT 1 FROM case_results AS destination
+    WHERE destination.run_id = ?1 AND destination.model = ?4
+      AND destination.variant = ?5 AND destination.case_id = ?7
+      AND destination.rep = ?6
+  )
   ON CONFLICT (run_id, model, variant, case_id, rep) DO NOTHING
 `;
 
@@ -1167,7 +1241,8 @@ export async function isPlatformPoolPair(
     .prepare(
       `SELECT 1 FROM benchmark_profiles
       WHERE router = ? AND model = ? AND variant = ? AND engine_identity = ?
-        AND repetitions = ? AND platform_requested = 1
+        AND repetitions = ?
+        AND ${activePlatformRequestedProfileSql('benchmark_profiles')}
       LIMIT 1`
     )
     .bind(
@@ -1218,6 +1293,8 @@ export async function ensureBenchmarkCutover(
   db: D1Database,
   nowIso: string = new Date().toISOString()
 ): Promise<string> {
+  const existing = await readBenchmarkCutover(db);
+  if (existing !== null) return existing;
   await db
     .prepare(
       'INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?) ON CONFLICT (id) DO NOTHING'
@@ -1230,13 +1307,6 @@ export async function ensureBenchmarkCutover(
   // out of `readBenchmarkCutover` (the caller then fails closed).
   return cutoverAt ?? nowIso;
 }
-
-/**
- * `requested_at` of work that is parked: earlier than any cutover, so the drain's
- * `requested_at >= cutover` filter never picks it up. An explicit admin requeue or a new
- * membership commit re-stamps it.
- */
-export const PARKED_REQUESTED_AT = '1970-01-01T00:00:00.000Z';
 
 /**
  * Park the registry claims of the given runs, without touching measurement rows or
@@ -1425,11 +1495,19 @@ export function restartPaidCaseRunStatement(
 /**
  * Settle the canonical case run when a result is saved: the terminal `settled` transition
  * and `result_usable` commit in the same D1 batch as the graded row, so a settled case run
- * can never exist without a usable result. Billing is charged just in time per model
- * request by the gateway, not here — no payer split, no charge row, no outbox.
+ * can never exist without a usable result. The same batch propagates the canonical terminal
+ * state to the matching request display rows incrementally, keyed by the partial case
+ * indexes (`IX_paid_benchmark_request_cases_case` / `..._failed_case`) rather than scanning a
+ * request. Billing is charged just in time per model request by the gateway, not here — no
+ * payer split, no charge row, no outbox.
+ *
+ * Paused requests are included in the display propagation: their rows must already reflect a
+ * terminal canonical slot before the owner resumes them. Completed and failed requests are
+ * terminal and keep their frozen display rows.
  *
  * Result indexes: [0] running→settled for this exact generation, [1] late-result usable
- * flag on an already terminal case.
+ * flag on an already terminal case, [2] display rows of live/paused requests move to their
+ * terminal state, [3] late `result_usable` promotion flips a failed display row to `done`.
  */
 export function completePaidCaseStatements(
   db: D1Database,
@@ -1443,6 +1521,19 @@ export function completePaidCaseStatements(
 ): D1PreparedStatement[] {
   const at = new Date(input.now ?? Date.now()).toISOString();
   const keyPredicate = `engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?`;
+  const keyBindings = [
+    input.key.engineIdentity,
+    input.key.model,
+    input.key.variant,
+    input.key.rep,
+    input.key.caseId,
+  ] as const;
+  const displayKeyPredicate = `rc.engine_identity = ? AND rc.model = ? AND rc.variant = ?
+    AND rc.rep = ? AND rc.case_id = ?`;
+  const liveRequestScalar = `EXISTS (
+    SELECT 1 FROM paid_benchmark_requests AS req
+    WHERE req.id = rc.request_id AND req.status IN ('preparing', 'active', 'paused')
+  )`;
   return [
     db
       .prepare(
@@ -1457,11 +1548,7 @@ export function completePaidCaseStatements(
         at,
         input.settlementId,
         input.resultUsable ? 1 : 0,
-        input.key.engineIdentity,
-        input.key.model,
-        input.key.variant,
-        input.key.rep,
-        input.key.caseId,
+        ...keyBindings,
         input.generation.runId,
         input.generation.token,
         input.generation.generation
@@ -1476,11 +1563,61 @@ export function completePaidCaseStatements(
       .bind(
         input.resultUsable ? 1 : 0,
         at,
-        input.key.engineIdentity,
-        input.key.model,
-        input.key.variant,
-        input.key.rep,
-        input.key.caseId,
+        ...keyBindings,
+        input.generation.runId,
+        input.generation.token,
+        input.generation.generation
+      ),
+    db
+      .prepare(
+        `UPDATE paid_benchmark_request_cases AS rc
+        SET status = CASE WHEN run.result_usable = 1 THEN 'done' ELSE 'failed' END,
+          reason = CASE WHEN run.result_usable = 1 THEN NULL
+            ELSE COALESCE(run.failure_reason, ?) END,
+          updated_at = ?
+        FROM benchmark_case_runs AS run
+        WHERE run.engine_identity = rc.engine_identity
+          AND run.model = rc.model AND run.variant = rc.variant
+          AND run.rep = rc.rep AND run.case_id = rc.case_id
+          AND ${displayKeyPredicate}
+          -- Older-generation display rows still follow the canonical slot once a newer
+          -- generation settles it; only rows from a newer generation stay untouched.
+          AND (rc.generation IS NULL OR rc.generation <= ?)
+          AND rc.status IN ('queued', 'running')
+          AND run.status IN ('settled', 'failed')
+          AND run.executor_run_id = ? AND run.executor_token = ? AND run.generation = ?
+          AND ${liveRequestScalar}`
+      )
+      .bind(
+        PAID_CASE_UNUSABLE_REASON,
+        at,
+        ...keyBindings,
+        input.generation.generation,
+        input.generation.runId,
+        input.generation.token,
+        input.generation.generation
+      ),
+    db
+      .prepare(
+        `UPDATE paid_benchmark_request_cases AS rc
+        SET status = 'done', reason = NULL, updated_at = ?
+        FROM benchmark_case_runs AS run
+        WHERE run.engine_identity = rc.engine_identity
+          AND run.model = rc.model AND run.variant = rc.variant
+          AND run.rep = rc.rep AND run.case_id = rc.case_id
+          AND ${displayKeyPredicate}
+          -- A usable canonical result is shared by every request that joined this slot,
+          -- including an older generation reclaimed by a newer one.
+          AND (rc.generation IS NULL OR rc.generation <= ?)
+          AND rc.status = 'failed'
+          AND run.status IN ('settled', 'failed') AND run.result_usable = 1
+          AND run.executor_run_id = ? AND run.executor_token = ? AND run.generation = ?
+          AND ${liveRequestScalar}`
+      )
+      .bind(
+        at,
+        ...keyBindings,
+        input.generation.generation,
         input.generation.runId,
         input.generation.token,
         input.generation.generation
@@ -1948,6 +2085,45 @@ export async function countCaseResultsByLane(
   return rows.results;
 }
 
+export type RunLaneAccountingReads = {
+  initialized: boolean;
+  laneCounts: LaneCaseCount[];
+  laneFailures: RunLaneFailureRow[];
+  expectations: Map<string, number>;
+  cancelled: Map<string, number>;
+  missingScheduled: Map<string, number> | undefined;
+};
+
+function laneCountMap(rows: readonly LaneCaseCount[]): Map<string, number> {
+  return new Map(
+    rows.map(row => [JSON.stringify([row.model, row.variant, row.rep]), Number(row.n)])
+  );
+}
+
+/** Every lane-accounting input a run needs, read in one D1 batch round trip. */
+export async function readRunLaneAccounting(
+  db: D1Database,
+  runId: string
+): Promise<RunLaneAccountingReads> {
+  const results = await db.batch([
+    db.prepare(COUNT_CASE_RESULTS_BY_LANE_SQL).bind(runId),
+    db.prepare(LIST_LANE_FAILURES_SQL).bind(runId),
+    db.prepare(LANE_CASE_EXPECTATIONS_SQL).bind(runId),
+    db.prepare(LANE_CANCELLED_CASE_COUNTS_SQL).bind(runId),
+    db.prepare('SELECT 1 AS ok FROM scheduler_runs WHERE run_id = ?').bind(runId),
+    db.prepare(LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL).bind(runId),
+  ]);
+  const rows = <T>(index: number): T[] =>
+    (results[index] as { results?: T[] } | undefined)?.results ?? [];
+  const laneCounts = rows<LaneCaseCount>(0);
+  const laneFailures = rows<RunLaneFailureRow>(1);
+  const expectations = laneCountMap(rows<LaneCaseCount>(2));
+  const cancelled = laneCountMap(rows<LaneCaseCount>(3));
+  const initialized = rows<{ ok: number }>(4).length > 0;
+  const missingScheduled = initialized ? laneCountMap(rows<LaneCaseCount>(5)) : undefined;
+  return { initialized, laneCounts, laneFailures, expectations, cancelled, missingScheduled };
+}
+
 export async function getCaseResults(db: D1Database, runId: string): Promise<CaseResultRow[]> {
   return drizzle(db).select().from(caseResults).where(eq(caseResults.run_id, runId));
 }
@@ -2003,34 +2179,54 @@ export async function getRoutingCaseResultsForEntries(
   db: D1Database,
   entries: readonly { entry: BenchmarkPair; runId: string }[]
 ): Promise<OfflineSweep['pairs']> {
+  if (entries.length === 0) return [];
   const pairs = new Map<string, OfflineSweep['pairs'][number]>();
   const orm = drizzle(db);
+  type RoutingCaseRow = {
+    model: string;
+    variant: string;
+    caseId: string;
+    routeKey: string | null;
+    rep: number;
+    score: number | null;
+    costUsd: number | null;
+    latencyMs: number;
+    error: string | null;
+  };
+  const queries = [];
   for (let offset = 0; offset < entries.length; offset += 30) {
     const chunk = entries.slice(offset, offset + 30);
-    const rows = await orm
-      .select({
-        model: caseResults.model,
-        variant: caseResults.variant,
-        caseId: caseResults.case_id,
-        routeKey: caseResults.route_key,
-        rep: caseResults.rep,
-        score: caseResults.score,
-        costUsd: caseResults.cost_usd,
-        latencyMs: caseResults.latency_ms,
-        error: caseResults.error,
-      })
-      .from(caseResults)
-      .where(
-        or(
-          ...chunk.map(({ entry, runId }) =>
-            and(
-              eq(caseResults.run_id, runId),
-              eq(caseResults.model, entry.model),
-              eq(caseResults.variant, variantToStorage(entry.variant))
+    queries.push(
+      orm
+        .select({
+          model: caseResults.model,
+          variant: caseResults.variant,
+          caseId: caseResults.case_id,
+          routeKey: caseResults.route_key,
+          rep: caseResults.rep,
+          score: caseResults.score,
+          costUsd: caseResults.cost_usd,
+          latencyMs: caseResults.latency_ms,
+          error: caseResults.error,
+        })
+        .from(caseResults)
+        .where(
+          or(
+            ...chunk.map(({ entry, runId }) =>
+              and(
+                eq(caseResults.run_id, runId),
+                eq(caseResults.model, entry.model),
+                eq(caseResults.variant, variantToStorage(entry.variant))
+              )
             )
           )
         )
-      );
+    );
+  }
+  const resultSets = (await orm.batch(
+    queries as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
+  )) as unknown as RoutingCaseRow[][];
+  for (const rows of resultSets) {
     for (const row of rows) {
       if (row.routeKey === null) continue;
       const variant = variantFromStorage(row.variant);
@@ -2105,19 +2301,32 @@ export async function countProbeCaseResults(
   params: { pairs: readonly ProbeCasePair[]; caseIds: readonly string[]; revision: number }
 ): Promise<ProbeCaseCount[]> {
   if (params.pairs.length === 0 || params.caseIds.length === 0) return [];
+  const seen = new Set<string>();
+  const uniquePairs: ProbeCasePair[] = [];
+  for (const pair of params.pairs) {
+    const key = `${pair.runId}\u0000${pair.model}\u0000${pair.variant}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniquePairs.push(pair);
+  }
   const caseIds = JSON.stringify(params.caseIds);
   const counts = new Map<string, ProbeCaseCount>();
-  for (let offset = 0; offset < params.pairs.length; offset += PROBE_CASE_PAIR_BATCH_SIZE) {
-    const batch = params.pairs.slice(offset, offset + PROBE_CASE_PAIR_BATCH_SIZE);
-    const { results } = await db
-      .prepare(probeCaseCountStatement(batch.length))
-      .bind(
-        ...batch.flatMap(pair => [pair.runId, pair.model, pair.variant]),
-        caseIds,
-        params.revision
-      )
-      .all<ProbeCaseCount>();
-    for (const row of results) {
+  const statements: D1PreparedStatement[] = [];
+  for (let offset = 0; offset < uniquePairs.length; offset += PROBE_CASE_PAIR_BATCH_SIZE) {
+    const batch = uniquePairs.slice(offset, offset + PROBE_CASE_PAIR_BATCH_SIZE);
+    statements.push(
+      db
+        .prepare(probeCaseCountStatement(batch.length))
+        .bind(
+          ...batch.flatMap(pair => [pair.runId, pair.model, pair.variant]),
+          caseIds,
+          params.revision
+        )
+    );
+  }
+  const results = await db.batch<ProbeCaseCount>(statements);
+  for (const result of results) {
+    for (const row of result.results) {
       counts.set(`${row.run_id}\u0000${row.model}\u0000${row.variant}`, row);
     }
   }
@@ -2493,35 +2702,64 @@ export async function getRunSummariesForRouter(
   return getSummaries(db, runId);
 }
 
+type RunListFilter = { router?: AutoRouter; kind?: BenchmarkKind; purpose?: BenchmarkRunPurpose };
+
+function benchmarkRunListWhere(filter: RunListFilter) {
+  return and(
+    eq(benchmarkRuns.router, filter.router ?? 'efficient'),
+    filter.kind ? eq(benchmarkRuns.kind, filter.kind) : undefined,
+    filter.purpose ? eq(benchmarkRuns.purpose, filter.purpose) : undefined
+  );
+}
+
+function benchmarkRunListQuery(
+  orm: ReturnType<typeof drizzle>,
+  limit: number,
+  filter: RunListFilter
+) {
+  return orm
+    .select()
+    .from(benchmarkRuns)
+    .where(benchmarkRunListWhere(filter))
+    .orderBy(desc(benchmarkRuns.started_at))
+    .limit(limit);
+}
+
+function benchmarkRunPageIdsQuery(
+  orm: ReturnType<typeof drizzle>,
+  limit: number,
+  filter: RunListFilter
+) {
+  return orm
+    .select({ id: benchmarkRuns.id })
+    .from(benchmarkRuns)
+    .where(benchmarkRunListWhere(filter))
+    .orderBy(desc(benchmarkRuns.started_at))
+    .limit(limit);
+}
+
+function runningRunIdsQuery(orm: ReturnType<typeof drizzle>, router: AutoRouter) {
+  return orm
+    .select({ id: benchmarkRuns.id })
+    .from(benchmarkRuns)
+    .where(and(eq(benchmarkRuns.router, router), eq(benchmarkRuns.status, 'running')))
+    .orderBy(asc(benchmarkRuns.started_at), asc(benchmarkRuns.id));
+}
+
 export async function listRuns(
   db: D1Database,
   limit: number,
   // Classifier, platform-decider and profile-decider runs interleave in one
   // table and profile runs are by far the most frequent, so the admin list
   // filters server-side instead of slicing a mixed page client-side.
-  filter: { router?: AutoRouter; kind?: BenchmarkKind; purpose?: BenchmarkRunPurpose } = {}
+  filter: RunListFilter = {}
 ): Promise<BenchmarkRun[]> {
-  const runRows = await drizzle(db)
-    .select()
-    .from(benchmarkRuns)
-    .where(
-      and(
-        eq(benchmarkRuns.router, filter.router ?? 'efficient'),
-        filter.kind ? eq(benchmarkRuns.kind, filter.kind) : undefined,
-        filter.purpose ? eq(benchmarkRuns.purpose, filter.purpose) : undefined
-      )
-    )
-    .orderBy(desc(benchmarkRuns.started_at))
-    .limit(limit);
+  const runRows = await benchmarkRunListQuery(drizzle(db), limit, filter);
   return runRows.map(mapRunRow);
 }
 
 export async function listRunningRunIds(db: D1Database, router: AutoRouter): Promise<string[]> {
-  const runs = await drizzle(db)
-    .select({ id: benchmarkRuns.id })
-    .from(benchmarkRuns)
-    .where(and(eq(benchmarkRuns.router, router), eq(benchmarkRuns.status, 'running')))
-    .orderBy(asc(benchmarkRuns.started_at), asc(benchmarkRuns.id));
+  const runs = await runningRunIdsQuery(drizzle(db), router);
   return runs.map(run => run.id);
 }
 
@@ -2547,6 +2785,8 @@ export async function listRunProgressCounts(
   runIds: readonly string[]
 ): Promise<RunProgressCountRow[]> {
   if (runIds.length === 0) return [];
+  // One grouped scan of case_results per running run: completed and failed
+  // counts come from the same index drive rather than two correlated subqueries.
   const rows = await drizzle(db)
     .select({
       runId: benchmarkRuns.id,
@@ -2559,17 +2799,15 @@ export async function listRunProgressCounts(
         SELECT COUNT(*) FROM ${runModels}
         WHERE ${runModels.run_id} = ${benchmarkRuns.id} AND ${runModels.enqueued} = 1
       )`,
-      completedCases: sql<number>`(
-        SELECT COUNT(*) FROM ${caseResults} WHERE ${caseResults.run_id} = ${benchmarkRuns.id}
-      )`,
-      failedCases: sql<number>`(
-        SELECT COUNT(*) FROM ${caseResults}
-        WHERE ${caseResults.run_id} = ${benchmarkRuns.id}
-          AND (${caseResults.error} IS NOT NULL OR ${caseResults.timed_out} = 1)
-      )`,
+      completedCases: count(caseResults.run_id),
+      failedCases: sql<number>`COALESCE(SUM(
+        CASE WHEN ${caseResults.error} IS NOT NULL OR ${caseResults.timed_out} = 1 THEN 1 ELSE 0 END
+      ), 0)`,
     })
     .from(benchmarkRuns)
-    .where(and(inArray(benchmarkRuns.id, [...runIds]), eq(benchmarkRuns.status, 'running')));
+    .leftJoin(caseResults, eq(caseResults.run_id, benchmarkRuns.id))
+    .where(and(inArray(benchmarkRuns.id, [...runIds]), eq(benchmarkRuns.status, 'running')))
+    .groupBy(benchmarkRuns.id);
   return rows.map(row => ({
     runId: row.runId,
     kind: row.kind,
@@ -2610,23 +2848,37 @@ export function listRunTotalsStatement(orm: ReturnType<typeof drizzle>, runIds: 
     .groupBy(caseResults.run_id);
 }
 
+function mapRunTotalsRow(row: {
+  runId: string;
+  totalCostUsd: number | string | null;
+  measuredCases: number | string;
+  erroredCases: number | string;
+}): RunTotalsRow {
+  return {
+    runId: row.runId,
+    totalCostUsd: row.totalCostUsd === null ? null : Number(row.totalCostUsd),
+    measuredCases: Number(row.measuredCases),
+    erroredCases: Number(row.erroredCases),
+  };
+}
+
 /**
- * Cost and case tallies for every run among `runIds` in one statement. Runs
- * without any graded case are absent from the result, and a run whose cases
- * reported no cost carries a null total.
+ * Cost and case tallies for every run among `runIds` in one statement per
+ * batch of ids. Runs without any graded case are absent from the result, and a
+ * run whose cases reported no cost carries a null total.
  */
 export async function listRunTotals(
   db: D1Database,
   runIds: readonly string[]
 ): Promise<RunTotalsRow[]> {
   if (runIds.length === 0) return [];
-  const rows = await listRunTotalsStatement(drizzle(db), runIds);
-  return rows.map(row => ({
-    runId: row.runId,
-    totalCostUsd: row.totalCostUsd === null ? null : Number(row.totalCostUsd),
-    measuredCases: Number(row.measuredCases),
-    erroredCases: Number(row.erroredCases),
-  }));
+  const orm = drizzle(db);
+  const totals: RunTotalsRow[] = [];
+  for (let i = 0; i < runIds.length; i += RUN_ID_FILTER_BATCH_SIZE) {
+    const rows = await listRunTotalsStatement(orm, runIds.slice(i, i + RUN_ID_FILTER_BATCH_SIZE));
+    totals.push(...rows.map(mapRunTotalsRow));
+  }
+  return totals;
 }
 
 /**
@@ -2661,6 +2913,110 @@ export async function listRunModelIds(
   // DISTINCT removes the duplicates of one run's variants; a run id belongs to
   // exactly one batch, so no list is assembled twice.
   return models;
+}
+
+export type AdminRunsPage = {
+  runs: BenchmarkRun[];
+  runningRunIds: string[];
+  progressCounts: RunProgressCountRow[];
+  totals: RunTotalsRow[];
+  models: Map<string, string[]>;
+};
+
+/**
+ * One admin run-list page: the page rows, every running run id of the router,
+ * per-run case_results aggregates, and the enqueued models/pairs of each page
+ * run — all in one D1 batch. The aggregate rows also feed live progress for the
+ * running page rows, so case_results is never scanned twice for the same run.
+ */
+export async function listAdminRunsPage(
+  db: D1Database,
+  limit: number,
+  filter: RunListFilter = {},
+  runningRouter: AutoRouter = filter.router ?? 'efficient'
+): Promise<AdminRunsPage> {
+  const orm = drizzle(db);
+  const pageRunIds = benchmarkRunPageIdsQuery(orm, limit, filter);
+  const totalsQuery = listRunTotalsStatementForIds(orm, pageRunIds);
+  const modelsQuery = orm
+    .select({ runId: runModels.run_id, model: runModels.model })
+    .from(runModels)
+    .where(and(sql`${runModels.run_id} IN (${pageRunIds})`, eq(runModels.enqueued, true)));
+  const [runRows, runningRuns, totalRows, modelRows] = (await orm.batch([
+    benchmarkRunListQuery(orm, limit, filter),
+    runningRunIdsQuery(orm, runningRouter),
+    totalsQuery,
+    modelsQuery,
+  ] as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]])) as unknown as [
+    RunRow[],
+    Array<{ id: string }>,
+    Array<{
+      runId: string;
+      totalCostUsd: number | string | null;
+      measuredCases: number | string;
+      erroredCases: number | string;
+    }>,
+    Array<{ runId: string; model: string }>,
+  ];
+  const totals = totalRows.map(mapRunTotalsRow);
+  const totalsByRunId = new Map(totals.map(row => [row.runId, row]));
+  const models = new Map<string, string[]>();
+  const enqueuedCounts = new Map<string, number>();
+  for (const row of modelRows) {
+    enqueuedCounts.set(row.runId, (enqueuedCounts.get(row.runId) ?? 0) + 1);
+    let list = models.get(row.runId);
+    if (!list) {
+      list = [];
+      models.set(row.runId, list);
+    }
+    if (!list.includes(row.model)) list.push(row.model);
+  }
+  const progressCounts: RunProgressCountRow[] = [];
+  for (const run of runRows) {
+    if (run.status !== 'running') continue;
+    const runTotals = totalsByRunId.get(run.id);
+    progressCounts.push({
+      runId: run.id,
+      kind: run.kind,
+      router: run.router,
+      repetitions: run.repetitions,
+      engineIdentity: run.engine_identity,
+      measurementRevision: run.measurement_revision,
+      enqueuedModels: enqueuedCounts.get(run.id) ?? 0,
+      completedCases: runTotals?.measuredCases ?? 0,
+      failedCases: runTotals?.erroredCases ?? 0,
+    });
+  }
+  return {
+    runs: runRows.map(mapRunRow),
+    runningRunIds: runningRuns.map(run => run.id),
+    progressCounts,
+    totals,
+    models,
+  };
+}
+
+/**
+ * Statement the admin run-list batch runs over a page: the same aggregate, but
+ * its run ids come from the page subquery because a batch cannot pass the
+ * just-read page ids into a later statement of the same round trip.
+ */
+function listRunTotalsStatementForIds(
+  orm: ReturnType<typeof drizzle>,
+  runIds: ReturnType<typeof benchmarkRunPageIdsQuery>
+) {
+  return orm
+    .select({
+      runId: caseResults.run_id,
+      totalCostUsd: sql<number | null>`SUM(${caseResults.cost_usd})`,
+      measuredCases: count(),
+      erroredCases: sql<number>`SUM(
+        CASE WHEN ${caseResults.error} IS NOT NULL OR ${caseResults.timed_out} = 1 THEN 1 ELSE 0 END
+      )`,
+    })
+    .from(caseResults)
+    .where(sql`${caseResults.run_id} IN (${runIds})`)
+    .groupBy(caseResults.run_id);
 }
 
 export type RunModelTotalsRow = {
@@ -2818,16 +3174,29 @@ export async function markProfilesRunningForRun(
   entries: readonly BenchmarkPair[],
   current: { router?: AutoRouter; engineIdentity: string; repetitions: number },
   nowIso: string = new Date().toISOString(),
-  options: { includeRemeasures?: boolean } = {}
+  options: {
+    includeRemeasures?: boolean;
+    /**
+     * Paid launches whose frozen plan has no covered slot for a pair may measure a parked
+     * platform pair at full user cost; platform and covered paid claims never may.
+     */
+    allowParkedPlatform?: boolean | ((entry: BenchmarkPair) => boolean);
+  } = {}
 ): Promise<BenchmarkPair[]> {
   if (entries.length === 0) return [];
   const orm = drizzle(db);
-  // Returns the entries this run actually claimed. An entry already claimed by
-  // another run updates 0 rows and is dropped, so the pair is measured once
-  // instead of being benchmarked (and billed) twice.
-  const claimed: BenchmarkPair[] = [];
-  for (const entry of entries) {
-    const result = await orm
+  const router = current.router ?? 'efficient';
+  const activePlatformRequested = activePlatformRequestedProfileCondition();
+  // Returns the entries this run actually claimed, in input order. An entry
+  // already claimed by another run updates 0 rows and is dropped, so the pair
+  // is measured once instead of being benchmarked (and billed) twice.
+  const claimed = new Array<boolean>(entries.length).fill(false);
+  const claimStatements = entries.map(entry => {
+    const allowParkedPlatform =
+      typeof options.allowParkedPlatform === 'function'
+        ? options.allowParkedPlatform(entry)
+        : options.allowParkedPlatform === true;
+    return orm
       .update(benchmarkProfiles)
       .set({
         status: 'running',
@@ -2840,43 +3209,98 @@ export async function markProfilesRunningForRun(
         and(
           eq(benchmarkProfiles.model, entry.model),
           eq(benchmarkProfiles.variant, variantToStorage(entry.variant)),
-          eq(benchmarkProfiles.router, current.router ?? 'efficient'),
+          eq(benchmarkProfiles.router, router),
           eq(benchmarkProfiles.engine_identity, current.engineIdentity),
           eq(benchmarkProfiles.repetitions, current.repetitions),
           or(
             eq(benchmarkProfiles.status, 'pending'),
             and(eq(benchmarkProfiles.status, 'running'), eq(benchmarkProfiles.run_id, runId))
-          )
+          ),
+          ...(allowParkedPlatform
+            ? []
+            : [sql`(${benchmarkProfiles.platform_requested} = 0 OR ${activePlatformRequested})`])
         )
       );
-    if ((result.meta.changes ?? 0) > 0) {
-      claimed.push(entry);
-      continue;
+  });
+  const claimResults = (await orm.batch(
+    claimStatements as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
+  )) as Array<{ meta: { changes?: number } }>;
+  // A paid launch never re-measures an already-served pair, and a remeasure it claimed
+  // would be orphaned by the guarded release that only returns `benchmark_profiles` rows.
+  // So a caller that proves it owns only fresh slots opts out of this fallback entirely.
+  const remeasureIndices: number[] = [];
+  for (let index = 0; index < entries.length; index++) {
+    if ((claimResults[index]?.meta.changes ?? 0) > 0) {
+      claimed[index] = true;
+    } else if (options.includeRemeasures !== false) {
+      remeasureIndices.push(index);
     }
-    // A paid launch never re-measures an already-served pair, and a remeasure it claimed
-    // would be orphaned by the guarded release that only returns `benchmark_profiles` rows.
-    // So a caller that proves it owns only fresh slots opts out of this fallback entirely.
-    if (options.includeRemeasures === false) continue;
-    const remeasure = await orm
-      .update(profileRemeasures)
-      .set({ run_id: runId, claimed_at: nowIso })
-      .where(
-        and(
-          eq(profileRemeasures.model, entry.model),
-          eq(profileRemeasures.variant, variantToStorage(entry.variant)),
-          eq(profileRemeasures.router, current.router ?? 'efficient'),
-          eq(profileRemeasures.engine_identity, current.engineIdentity),
-          eq(profileRemeasures.repetitions, current.repetitions),
-          isNull(profileRemeasures.run_id),
-          readyProfileForRemeasure()
-        )
-      );
-    if ((remeasure.meta.changes ?? 0) > 0) claimed.push(entry);
   }
-  return claimed;
+  if (remeasureIndices.length > 0) {
+    const remeasureStatements = remeasureIndices.flatMap(index => {
+      const entry = entries[index];
+      if (!entry) return [];
+      const allowParkedPlatform =
+        typeof options.allowParkedPlatform === 'function'
+          ? options.allowParkedPlatform(entry)
+          : options.allowParkedPlatform === true;
+      return [
+        orm
+          .update(profileRemeasures)
+          .set({ run_id: runId, claimed_at: nowIso })
+          .where(
+            and(
+              eq(profileRemeasures.model, entry.model),
+              eq(profileRemeasures.variant, variantToStorage(entry.variant)),
+              eq(profileRemeasures.router, router),
+              eq(profileRemeasures.engine_identity, current.engineIdentity),
+              eq(profileRemeasures.repetitions, current.repetitions),
+              isNull(profileRemeasures.run_id),
+              readyProfileForRemeasure(allowParkedPlatform)
+            )
+          ),
+      ];
+    });
+    const remeasureResults = (await orm.batch(
+      remeasureStatements as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
+    )) as Array<{ meta: { changes?: number } }>;
+    for (let index = 0; index < remeasureIndices.length; index++) {
+      const entryIndex = remeasureIndices[index];
+      if (entryIndex !== undefined && (remeasureResults[index]?.meta.changes ?? 0) > 0) {
+        claimed[entryIndex] = true;
+      }
+    }
+  }
+  return entries.filter((_, index) => claimed[index]);
 }
 
-function readyProfileForRemeasure() {
+function activePlatformRequestedProfileCondition() {
+  return sql`(
+    ${benchmarkProfiles.platform_requested} = 1
+    AND ${benchmarkProfiles.requested_at} > ${PARKED_REQUESTED_AT}
+    AND (
+      (
+        ${benchmarkProfiles.status} = 'ready'
+        AND ${benchmarkProfiles.run_id} IS NOT NULL
+        AND ${benchmarkProfiles.run_id} <> ''
+      )
+      OR COALESCE(
+        ${benchmarkProfiles.requested_at} >= (
+          SELECT cutover_at FROM benchmark_cutover WHERE id = 1
+        ),
+        1
+      ) = 1
+    )
+  )`;
+}
+
+function readyProfileForRemeasure(allowParkedPlatform = false) {
+  const activePlatformGuard = allowParkedPlatform
+    ? sql``
+    : sql`AND (
+        ${benchmarkProfiles.platform_requested} = 0
+        OR ${activePlatformRequestedProfileCondition()}
+      )`;
   return sql`EXISTS (
     SELECT 1 FROM ${benchmarkProfiles}
     WHERE ${benchmarkProfiles.router} = ${profileRemeasures.router}
@@ -2886,6 +3310,8 @@ function readyProfileForRemeasure() {
       AND ${benchmarkProfiles.repetitions} = ${profileRemeasures.repetitions}
       AND ${benchmarkProfiles.status} = 'ready'
       AND ${benchmarkProfiles.run_id} IS NOT NULL
+      AND ${benchmarkProfiles.run_id} <> ''
+      ${activePlatformGuard}
   )`;
 }
 
@@ -3046,7 +3472,7 @@ export function markProfilesReadyForRunStatement(
     .where(
       and(
         eq(benchmarkProfiles.run_id, runId),
-        eq(benchmarkProfiles.status, 'running'),
+        sql`${benchmarkProfiles.status} = 'running'`,
         aliasReadinessClearSql(readinessCutoffMs)
       )
     );
@@ -3067,47 +3493,53 @@ export async function markProfilesReadyForEntries(
   const cutoff = await sampleAliasReadinessCutoff(db);
   const orm = drizzle(db);
   const clear = aliasReadinessClearSql(cutoff);
-  const statements = [
-    orm
-      .update(benchmarkProfiles)
-      .set({
-        ...profileFailureResetAssignments,
-        status: 'ready',
-        updated_at: nowIso,
-        completed_at: nowIso,
-      })
-      .where(
-        and(
-          eq(benchmarkProfiles.run_id, runId),
-          eq(benchmarkProfiles.status, 'running'),
-          clear,
-          or(
-            ...entries.map(entry =>
-              and(
-                eq(benchmarkProfiles.model, entry.model),
-                eq(benchmarkProfiles.variant, variantToStorage(entry.variant))
+  // Each pair binds two variables per statement, so chunk entries to stay under
+  // D1's 100-variable ceiling while still publishing everything in one batch.
+  const statements: { toSQL: () => { sql: string; params: unknown[] } }[] = [];
+  for (let i = 0; i < entries.length; i += PROFILE_ENTRY_FILTER_BATCH_SIZE) {
+    const chunk = entries.slice(i, i + PROFILE_ENTRY_FILTER_BATCH_SIZE);
+    statements.push(
+      orm
+        .update(benchmarkProfiles)
+        .set({
+          ...profileFailureResetAssignments,
+          status: 'ready',
+          updated_at: nowIso,
+          completed_at: nowIso,
+        })
+        .where(
+          and(
+            eq(benchmarkProfiles.run_id, runId),
+            sql`${benchmarkProfiles.status} = 'running'`,
+            clear,
+            or(
+              ...chunk.map(entry =>
+                and(
+                  eq(benchmarkProfiles.model, entry.model),
+                  eq(benchmarkProfiles.variant, variantToStorage(entry.variant))
+                )
+              )
+            )
+          )
+        ),
+      orm
+        .delete(profileRemeasures)
+        .where(
+          and(
+            eq(profileRemeasures.run_id, runId),
+            clear,
+            or(
+              ...chunk.map(entry =>
+                and(
+                  eq(profileRemeasures.model, entry.model),
+                  eq(profileRemeasures.variant, variantToStorage(entry.variant))
+                )
               )
             )
           )
         )
-      ),
-    orm
-      .delete(profileRemeasures)
-      .where(
-        and(
-          eq(profileRemeasures.run_id, runId),
-          clear,
-          or(
-            ...entries.map(entry =>
-              and(
-                eq(profileRemeasures.model, entry.model),
-                eq(profileRemeasures.variant, variantToStorage(entry.variant))
-              )
-            )
-          )
-        )
-      ),
-  ];
+    );
+  }
   const [fence] = await db.batch([
     aliasReadinessFenceReadStatement(db, cutoff),
     ...statements.map(statement => {
@@ -3130,40 +3562,48 @@ export async function releaseProfileClaimsForEntries(
 ): Promise<void> {
   if (entries.length === 0) return;
   const orm = drizzle(db);
-  await orm.batch([
-    orm
-      .update(benchmarkProfiles)
-      .set({ status: 'pending', run_id: null, updated_at: new Date().toISOString() })
-      .where(
-        and(
-          eq(benchmarkProfiles.run_id, runId),
-          eq(benchmarkProfiles.status, 'running'),
-          or(
-            ...entries.map(entry =>
-              and(
-                eq(benchmarkProfiles.model, entry.model),
-                eq(benchmarkProfiles.variant, variantToStorage(entry.variant))
+  const nowIso = new Date().toISOString();
+  // Each pair binds two variables per statement, so chunk entries to stay under
+  // D1's 100-variable ceiling while still releasing everything in one batch.
+  const statements: BatchItem<'sqlite'>[] = [];
+  for (let i = 0; i < entries.length; i += PROFILE_ENTRY_FILTER_BATCH_SIZE) {
+    const chunk = entries.slice(i, i + PROFILE_ENTRY_FILTER_BATCH_SIZE);
+    statements.push(
+      orm
+        .update(benchmarkProfiles)
+        .set({ status: 'pending', run_id: null, updated_at: nowIso })
+        .where(
+          and(
+            eq(benchmarkProfiles.run_id, runId),
+            sql`${benchmarkProfiles.status} = 'running'`,
+            or(
+              ...chunk.map(entry =>
+                and(
+                  eq(benchmarkProfiles.model, entry.model),
+                  eq(benchmarkProfiles.variant, variantToStorage(entry.variant))
+                )
+              )
+            )
+          )
+        ),
+      orm
+        .delete(profileRemeasures)
+        .where(
+          and(
+            eq(profileRemeasures.run_id, runId),
+            or(
+              ...chunk.map(entry =>
+                and(
+                  eq(profileRemeasures.model, entry.model),
+                  eq(profileRemeasures.variant, variantToStorage(entry.variant))
+                )
               )
             )
           )
         )
-      ),
-    orm
-      .delete(profileRemeasures)
-      .where(
-        and(
-          eq(profileRemeasures.run_id, runId),
-          or(
-            ...entries.map(entry =>
-              and(
-                eq(profileRemeasures.model, entry.model),
-                eq(profileRemeasures.variant, variantToStorage(entry.variant))
-              )
-            )
-          )
-        )
-      ),
-  ]);
+    );
+  }
+  await orm.batch(statements as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]);
 }
 
 /**
@@ -3198,7 +3638,7 @@ export function markProfilesFailedForRunStatement(
   return orm
     .update(benchmarkProfiles)
     .set(profileFailureAssignments(failure, nowIso))
-    .where(and(eq(benchmarkProfiles.run_id, runId), eq(benchmarkProfiles.status, 'running')));
+    .where(and(eq(benchmarkProfiles.run_id, runId), sql`${benchmarkProfiles.status} = 'running'`));
 }
 
 /**
@@ -3244,7 +3684,7 @@ export function markProfilesFailedForEntriesStatement(
     .where(
       and(
         eq(benchmarkProfiles.run_id, runId),
-        eq(benchmarkProfiles.status, 'running'),
+        sql`${benchmarkProfiles.status} = 'running'`,
         or(
           ...entries.map(e =>
             and(eq(benchmarkProfiles.model, e.model), eq(benchmarkProfiles.variant, e.variant))
@@ -3464,8 +3904,9 @@ export async function listQueuedRemeasures(
           ? gte(profileRemeasures.requested_at, current.requestedAfter)
           : undefined,
         eq(benchmarkProfiles.status, 'ready'),
+        sql`${benchmarkProfiles.run_id} IS NOT NULL AND ${benchmarkProfiles.run_id} <> ''`,
         queue === 'platform'
-          ? eq(benchmarkProfiles.platform_requested, true)
+          ? activePlatformRequestedProfileCondition()
           : eq(benchmarkProfiles.user_requested, true)
       )
     )
@@ -3879,12 +4320,13 @@ export async function listReadyCurrentProfilesForEntries(
   if (entries.length === 0) return [];
   const models = [...new Set(entries.map(e => e.model))];
   const orm = drizzle(db);
+  type ReadyProfileRow = { model: string; variant: string; run_id: string | null };
   // One bound variable per model. The platform decider list is unbounded, so
   // chunk rather than let a long list trip D1's ceiling.
-  const rows: Array<{ model: string; variant: string; run_id: string | null }> = [];
+  const queries = [];
   for (let i = 0; i < models.length; i += PROFILE_ENTRY_FILTER_BATCH_SIZE) {
-    rows.push(
-      ...(await orm
+    queries.push(
+      orm
         .select({
           model: benchmarkProfiles.model,
           variant: benchmarkProfiles.variant,
@@ -3899,9 +4341,13 @@ export async function listReadyCurrentProfilesForEntries(
             eq(benchmarkProfiles.engine_identity, current.engineIdentity),
             eq(benchmarkProfiles.repetitions, current.repetitions)
           )
-        ))
+        )
     );
   }
+  const resultSets = (await orm.batch(
+    queries as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
+  )) as unknown as ReadyProfileRow[][];
+  const rows = resultSets.flat();
   const wanted = new Set(entries.map(e => exactPairKey(e.model, e.variant)));
   return rows
     .filter(row => wanted.has(exactPairKey(row.model, variantFromStorage(row.variant))))
@@ -3928,15 +4374,19 @@ export async function getSummariesForRuns(
   // requeue — chunk it rather than let it trip D1's ceiling and freeze the
   // published table behind a swallowed error.
   const ids = [...runIds];
-  const summaries: BenchmarkModelSummaryWithRun[] = [];
+  const queries = [];
   for (let i = 0; i < ids.length; i += PROFILE_ENTRY_FILTER_BATCH_SIZE) {
-    const rows = await orm
-      .select()
-      .from(modelSummaries)
-      .where(inArray(modelSummaries.run_id, ids.slice(i, i + PROFILE_ENTRY_FILTER_BATCH_SIZE)));
-    summaries.push(...rows.map(mapSummaryRowWithRun));
+    queries.push(
+      orm
+        .select()
+        .from(modelSummaries)
+        .where(inArray(modelSummaries.run_id, ids.slice(i, i + PROFILE_ENTRY_FILTER_BATCH_SIZE)))
+    );
   }
-  return summaries;
+  const resultSets = (await orm.batch(
+    queries as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
+  )) as unknown as ModelSummaryRow[][];
+  return resultSets.flat().map(mapSummaryRowWithRun);
 }
 
 /**
@@ -4021,7 +4471,9 @@ export async function releaseProfileClaims(db: D1Database, runId: string): Promi
     orm
       .update(benchmarkProfiles)
       .set({ status: 'pending', run_id: null, updated_at: new Date().toISOString() })
-      .where(and(eq(benchmarkProfiles.run_id, runId), eq(benchmarkProfiles.status, 'running'))),
+      .where(
+        and(eq(benchmarkProfiles.run_id, runId), sql`${benchmarkProfiles.status} = 'running'`)
+      ),
     orm
       .update(profileRemeasures)
       .set({ run_id: null, claimed_at: null })
@@ -4054,13 +4506,8 @@ export async function listStaleRunningDeciderRuns(
 export type PriorModelResult = {
   engineIdentity: string;
   repetitions: number;
-  /** Canonical variant (null = default). Prefer this for carry matching. */
+  /** Canonical variant (null = default). */
   variant: string | null;
-  /**
-   * Legacy effort mirror from run_models. Still exposed so older callers and
-   * legacy-row tests can inspect it; carry matching uses `variant`.
-   */
-  reasoningEffort: string | null;
   summaries: BenchmarkModelSummary[];
 };
 
@@ -4080,78 +4527,102 @@ export async function getLatestSummariesByModel(
   kind: BenchmarkKind,
   router: AutoRouter = 'efficient'
 ): Promise<Map<string, PriorModelResult>> {
-  const results = await drizzle(db)
-    .select({
-      run_id: modelSummaries.run_id,
-      model: modelSummaries.model,
-      variant: modelSummaries.variant,
-      route_key: modelSummaries.route_key,
-      accuracy: modelSummaries.accuracy,
-      avg_cost_usd: modelSummaries.avg_cost_usd,
-      avg_input_tokens: modelSummaries.avg_input_tokens,
-      avg_cached_input_tokens: modelSummaries.avg_cached_input_tokens,
-      avg_output_tokens: modelSummaries.avg_output_tokens,
-      avg_reasoning_tokens: modelSummaries.avg_reasoning_tokens,
-      avg_latency_ms: modelSummaries.avg_latency_ms,
-      p50_latency_ms: modelSummaries.p50_latency_ms,
-      p95_latency_ms: modelSummaries.p95_latency_ms,
-      cases: modelSummaries.cases,
-      costed_cases: modelSummaries.costed_cases,
-      errors: modelSummaries.errors,
-      timeouts: modelSummaries.timeouts,
-      route_accuracy: modelSummaries.route_accuracy,
-      carried: modelSummaries.carried,
-      engine_identity: benchmarkRuns.engine_identity,
-      repetitions: benchmarkRuns.repetitions,
-      reasoning_effort: runModels.reasoning_effort,
-    })
-    .from(modelSummaries)
-    .innerJoin(benchmarkRuns, eq(benchmarkRuns.id, modelSummaries.run_id))
-    .leftJoin(
-      runModels,
-      and(
-        eq(runModels.run_id, modelSummaries.run_id),
-        eq(runModels.model, modelSummaries.model),
-        eq(runModels.variant, modelSummaries.variant)
+  // Rank in SQL so only the winning run's rows cross the D1 boundary; loading every
+  // historical completed run's summaries and filtering in the Worker is unbounded.
+  const results = await db
+    .prepare(
+      `WITH pair_runs AS (
+        SELECT DISTINCT ms.model, ms.variant, r.id AS run_id, r.started_at,
+          r.engine_identity, r.repetitions
+        FROM benchmark_runs AS r
+        JOIN model_summaries AS ms ON ms.run_id = r.id
+        WHERE r.router = ? AND r.kind = ? AND r.status = 'completed'
+      ),
+      ranked_runs AS (
+        SELECT pair_runs.*,
+          ROW_NUMBER() OVER (
+            PARTITION BY pair_runs.model, pair_runs.variant
+            ORDER BY pair_runs.started_at DESC, pair_runs.run_id DESC
+          ) AS latest_rank
+        FROM pair_runs
       )
+      SELECT ranked.run_id, ranked.model, ranked.variant, ms.route_key,
+        ms.accuracy, ms.avg_cost_usd, ms.avg_input_tokens,
+        ms.avg_cached_input_tokens, ms.avg_output_tokens,
+        ms.avg_reasoning_tokens, ms.avg_latency_ms, ms.p50_latency_ms,
+        ms.p95_latency_ms, ms.cases, ms.costed_cases, ms.errors,
+        ms.timeouts, ms.route_accuracy, ms.carried,
+        ranked.engine_identity, ranked.repetitions
+      FROM ranked_runs AS ranked
+      JOIN model_summaries AS ms
+        ON ms.run_id = ranked.run_id AND ms.model = ranked.model
+        AND ms.variant = ranked.variant
+      WHERE ranked.latest_rank = 1`
     )
-    .where(
-      and(
-        eq(benchmarkRuns.router, router),
-        eq(benchmarkRuns.kind, kind),
-        eq(benchmarkRuns.status, 'completed')
-      )
-    )
-    .orderBy(desc(benchmarkRuns.started_at));
+    .bind(router, kind)
+    .all<{
+      run_id: string;
+      model: string;
+      variant: string;
+      route_key: string;
+      accuracy: number;
+      avg_cost_usd: number | null;
+      avg_input_tokens: number | null;
+      avg_cached_input_tokens: number | null;
+      avg_output_tokens: number | null;
+      avg_reasoning_tokens: number | null;
+      avg_latency_ms: number;
+      p50_latency_ms: number | null;
+      p95_latency_ms: number | null;
+      cases: number;
+      costed_cases: number | null;
+      errors: number;
+      timeouts: number;
+      route_accuracy: number | null;
+      carried: number | boolean;
+      engine_identity: string;
+      repetitions: number;
+    }>();
 
-  const latestRunByPair = new Map<string, string>();
-  for (const row of results) {
-    const pairKey = exactPairKey(row.model, variantFromStorage(row.variant));
-    if (!latestRunByPair.has(pairKey)) latestRunByPair.set(pairKey, row.run_id);
-  }
   const byPair = new Map<string, PriorModelResult>();
-  for (const row of results) {
+  for (const row of results.results) {
     const appVariant = variantFromStorage(row.variant);
     const pairKey = exactPairKey(row.model, appVariant);
-    if (latestRunByPair.get(pairKey) !== row.run_id) continue;
+    const summary = mapSummaryRow({
+      run_id: row.run_id,
+      model: row.model,
+      variant: row.variant,
+      route_key: row.route_key,
+      accuracy: row.accuracy,
+      avg_cost_usd: row.avg_cost_usd,
+      avg_input_tokens: row.avg_input_tokens,
+      avg_cached_input_tokens: row.avg_cached_input_tokens,
+      avg_output_tokens: row.avg_output_tokens,
+      avg_reasoning_tokens: row.avg_reasoning_tokens,
+      avg_latency_ms: row.avg_latency_ms,
+      p50_latency_ms: row.p50_latency_ms,
+      p95_latency_ms: row.p95_latency_ms,
+      cases: row.cases,
+      costed_cases: row.costed_cases,
+      errors: row.errors,
+      timeouts: row.timeouts,
+      route_accuracy: row.route_accuracy,
+      carried: Boolean(row.carried),
+    });
     const existing = byPair.get(pairKey);
     if (existing) {
-      existing.summaries.push(mapSummaryRow(row));
+      existing.summaries.push(summary);
     } else {
       byPair.set(pairKey, {
         engineIdentity: row.engine_identity,
         repetitions: row.repetitions,
         variant: appVariant,
-        // Prefer the summary/run_models variant; fall back to legacy effort for
-        // rows migrated before variant was written independently.
-        reasoningEffort: row.reasoning_effort ?? appVariant,
-        summaries: [mapSummaryRow(row)],
+        summaries: [summary],
       });
     }
   }
   return byPair;
 }
-
 type RoutingTableRow = typeof routingTables.$inferSelect;
 type RoutingTableCandidateRow = typeof routingTableCandidates.$inferSelect;
 
@@ -4181,10 +4652,9 @@ export function routingTableToRows(
   const candidateRows: RoutingTableCandidateRow[] = [];
   for (const [routeKey, candidates] of Object.entries(table.routes)) {
     candidates.forEach((c, rank) => {
-      // New tables emit canonical variant keys. Preserve legacy effort identity
-      // when persisting an older table.
-      const effortKey = c.reasoningEffort ?? null;
-      const variantKey = c.variant ?? effortKey;
+      // Canonical variant is the sole identity persisted; legacy in-memory
+      // `reasoningEffort` is the fallback when `variant` is nullish.
+      const variantKey = resolveVariantIdentity(c);
       candidateRows.push({
         run_id: table.version,
         route_key: routeKey,
@@ -4194,7 +4664,7 @@ export function routingTableToRows(
         cases: c.cases ?? null,
         avg_cost_usd: c.avgCostUsd,
         meets_threshold: c.meetsThreshold,
-        reasoning_effort: effortKey,
+        reasoning_effort: null,
         variant: variantToStorage(variantKey),
         pricing: c.pricing ?? null,
         estimated_request_cost_usd: c.estimatedRequestCostUsd ?? null,
@@ -4218,8 +4688,6 @@ export function rowsToRoutingTable(
   });
   for (const row of sorted) {
     routeMap[row.route_key] ??= [];
-    // Retain legacy effort-only reads; canonical rows always expose variant.
-    const effort = parsePersistedReasoningEffort(row.reasoning_effort);
     routeMap[row.route_key].push({
       model: row.model,
       accuracy: row.accuracy,
@@ -4234,9 +4702,7 @@ export function rowsToRoutingTable(
       ...(row.estimated_request_cost_usd != null
         ? { estimatedRequestCostUsd: row.estimated_request_cost_usd }
         : {}),
-      ...(effort !== null
-        ? { reasoningEffort: effort }
-        : { variant: variantFromStorage(row.variant) }),
+      variant: variantFromStorage(row.variant),
     });
   }
   return {
@@ -4337,6 +4803,48 @@ export async function recordPublishedDesiredPairs(
   return result.meta.changes ?? 0;
 }
 
+function parseRoutingTable(
+  tableRow: RoutingTableRow,
+  candidateRows: RoutingTableCandidateRow[]
+): RoutingTable | null {
+  const assembled = rowsToRoutingTable(tableRow, candidateRows);
+  const parsed = RoutingTableSchema.safeParse(assembled);
+  if (!parsed.success) {
+    console.warn(
+      JSON.stringify({
+        event: 'routing_table_invalid',
+        run_id: tableRow.run_id,
+        error: parsed.error.message,
+      })
+    );
+    return null;
+  }
+  return parsed.data;
+}
+
+/**
+ * Latest publication identity of a router, read without loading the routing table's
+ * candidate rows or validating its routes. Pointer sync only needs `version publishedAt`;
+ * the table row's metadata must still parse, so a row with invalid metadata is treated as
+ * absent by pointer sync. Response loading validates the full table, and a null publication
+ * clears any pointer written for a route-invalid table.
+ */
+export async function getLatestRoutingTablePublication(
+  db: D1Database,
+  router: AutoRouter = 'efficient'
+): Promise<{ version: string; publishedAt: string } | null> {
+  const tableRow = await drizzle(db)
+    .select()
+    .from(routingTables)
+    .where(eq(routingTables.router, router))
+    .orderBy(desc(routingTables.published_at))
+    .limit(1)
+    .get();
+
+  if (!tableRow || parseRoutingTable(tableRow, []) === null) return null;
+  return { version: tableRow.run_id, publishedAt: tableRow.published_at };
+}
+
 export async function getLatestRoutingTable(
   db: D1Database,
   router: AutoRouter = 'efficient'
@@ -4363,21 +4871,11 @@ export async function getLatestRoutingTable(
     .where(eq(routingTableCandidates.run_id, tableRow.run_id))
     .orderBy(routingTableCandidates.route_key, routingTableCandidates.rank);
 
-  const assembled = rowsToRoutingTable(tableRow, candidateRows);
-  const parsed = RoutingTableSchema.safeParse(assembled);
-  if (!parsed.success) {
-    console.warn(
-      JSON.stringify({
-        event: 'routing_table_invalid',
-        run_id: tableRow.run_id,
-        error: parsed.error.message,
-      })
-    );
-    return null;
-  }
+  const table = parseRoutingTable(tableRow, candidateRows);
+  if (table === null) return null;
 
   return {
-    table: parsed.data,
+    table,
     publishedAt: tableRow.published_at,
     desiredPairs: tableRow.desired_pairs ?? null,
   };

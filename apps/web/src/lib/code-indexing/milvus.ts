@@ -97,35 +97,31 @@ export async function ensureCollectionExists(
     ],
   });
 
-  await client.createIndex({
+  await client.createIndexes({
     collection_name: collectionName,
-    field_name: 'vector',
-    index_type: 'AUTOINDEX',
-    metric_type: 'COSINE',
-  });
-
-  await client.createIndex({
-    collection_name: collectionName,
-    field_name: 'organization_id',
-    index_type: 'INVERTED',
-  });
-
-  await client.createIndex({
-    collection_name: collectionName,
-    field_name: 'project_id',
-    index_type: 'INVERTED',
-  });
-
-  await client.createIndex({
-    collection_name: collectionName,
-    field_name: 'git_branch',
-    index_type: 'INVERTED',
-  });
-
-  await client.createIndex({
-    collection_name: collectionName,
-    field_name: 'file_path',
-    index_type: 'INVERTED',
+    indexes: [
+      {
+        field_name: 'vector',
+        index_type: 'AUTOINDEX',
+        metric_type: 'COSINE',
+      },
+      {
+        field_name: 'organization_id',
+        index_type: 'INVERTED',
+      },
+      {
+        field_name: 'project_id',
+        index_type: 'INVERTED',
+      },
+      {
+        field_name: 'git_branch',
+        index_type: 'INVERTED',
+      },
+      {
+        field_name: 'file_path',
+        index_type: 'INVERTED',
+      },
+    ],
   });
 
   // Load collection into memory for searching

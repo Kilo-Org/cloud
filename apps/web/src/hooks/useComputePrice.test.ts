@@ -1,5 +1,8 @@
 import { useComputePrice } from './useComputePrice';
 
+jest.mock('./useComputePolicy', () => ({
+  useComputePolicy: () => ({ policy: 'charged', admitted: true }),
+}));
 let mockRates: { instance: string; hourlyUsd: number | null; available: boolean }[] | undefined;
 
 jest.mock('@tanstack/react-query', () => ({
@@ -40,7 +43,7 @@ describe('useComputePrice', () => {
 
   it('omits the price for providers that bill compute themselves', () => {
     expect(
-      useComputePrice()({ provider: { id: 'vercel', account: 'byoc' }, instanceType: 'small' })
+      useComputePrice()({ provider: { id: 'aws-ec2', account: 'byoc' }, instanceType: 'm7i.large' })
     ).toBeUndefined();
   });
 });

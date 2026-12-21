@@ -2,6 +2,7 @@ import {
   STS_GITHUB_APP_RELAY,
   STS_GITHUB_APP_RELAY_INSTALLATIONS,
   TOKEN_CLOCK_SKEW_SECONDS,
+  TOKEN_SIGNER_DEADLINE_MS,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 
@@ -10,6 +11,9 @@ export const REFRESH_INTERVAL_MS = 4 * 60 * 1000;
 
 /** A bundle older than two refresh intervals is served marked stale, whatever its flag says. */
 export const STALE_AFTER_MS = 2 * REFRESH_INTERVAL_MS;
+
+/** A retained last-good value stops serving after this long; its name is served missing instead. */
+export const RETAINED_LAST_GOOD_MAX_MS = 24 * 60 * 60 * 1000;
 
 /**
  * A stored manager read this young fills an empty bundle object without a new read. One minute
@@ -60,6 +64,12 @@ export const BUNDLE_OBJECT_DEADLINE_MS = 20_000;
 
 /** Bound on one provider discovery or key-set fetch while verifying a workload token. */
 export const PROVIDER_FETCH_TIMEOUT_MS = 5_000;
+
+/** Fly machine tokens name their Org in the issuer: `https://oidc.fly.io/<org>`. */
+export const FLY_OIDC_ISSUER_PREFIX = 'https://oidc.fly.io/';
+
+/** GitHub Actions job tokens use one fixed issuer. */
+export const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';
 
 /** Google service-account ID tokens use one fixed issuer and key set. */
 export const GCP_OIDC_ISSUER = 'https://accounts.google.com';
@@ -118,15 +128,16 @@ export const VERIFIER_RETRY_AFTER_SECONDS = 30;
 /** A bundle object call failed (an error, a reset or the deadline): the caller retries after this. */
 export const BUNDLE_OBJECT_RETRY_AFTER_SECONDS = 30;
 
+/**
+ * A bundle object call whose connection dropped outright: the isolation the platform lost is
+ * reconnectable at once, so an unconditional Worker RPC read retries after this instead of 30 s.
+ * The secrets client's own first backoff is also 5 s, so this hint never makes a cold isolate
+ * retry sooner than its backoff already allows; repeated failures keep doubling past it.
+ */
+export const BUNDLE_OBJECT_NETWORK_LOSS_RETRY_AFTER_SECONDS = 5;
+
 /** A mint request is at most 8 audience and scope pairs; anything above this is refused unread. */
 export const TOKEN_REQUEST_MAX_BODY_BYTES = 4 * 1024;
-
-/**
- * STS stops waiting for the token signer after this long and answers `unavailable`. A mint signs at
- * most 8 tokens and appends one row, with no call out of the object, so 5 s covers a cold start of
- * the object in the EU with room to spare; a caller cannot cancel an RPC (see serveBundle).
- */
-export const TOKEN_SIGNER_DEADLINE_MS = 5_000;
 
 /**
  * A failed mint (signer error, deadline, failed audit append): the caller retries after this. A
@@ -139,6 +150,12 @@ export const TOKEN_SIGNER_RETRY_AFTER_SECONDS = 10;
  * The lookup reads two rows with no call out of the object, like a mint's signer hop.
  */
 export const SECRET_CRUD_CHALLENGE_DEADLINE_MS = 5_000;
+
+/**
+ * STS stops waiting for one approval-ledger Durable Object RPC after this long; a wedged cached
+ * stub rejects instead of hanging the Worker or stretching a delete gate past its budget.
+ */
+export const SECRET_CRUD_LEDGER_DEADLINE_MS = 5_000;
 
 /**
  * A signer hop that takes at least this long is logged with its workload, shard, elapsed and
@@ -236,7 +253,7 @@ export const TOKEN_AUDIT_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
  * directly; the refresher drops it from its `/ci` copy, and no
  * policy may name a secret in `MINTING_SECRET_NAMES`, so no bundle can carry one.
  */
-export const MINTING_FOLDER = '/ci/minting';
+export { MINTING_FOLDER_PATH as MINTING_FOLDER } from '@kilocode/sts-contracts';
 
 /**
  * The account-owned Cloudflare API token that creates deploy tokens (`sts-minting-<environment>`,
@@ -259,6 +276,26 @@ export const GITHUB_APP_PRIVATE_KEY_SECRET = 'KILOCODE_MAINTAINER_APP_PRIVATE_KE
 export const KWF_READONLY_APP_PRIVATE_KEY_SECRET = 'KWF_READONLY_APP_PRIVATE_KEY';
 
 /**
+ * The KWF publisher App's private key, PEM-encoded, in `MINTING_FOLDER`. Never grantable in any
+ * bundle; STS signs the publisher App JWT with it alone.
+ */
+export const KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET = 'KWF_PUBLISHER_APP_PRIVATE_KEY';
+
+/**
+ * The dedicated kilocode release-committer App's private key, PEM-encoded, in `MINTING_FOLDER`.
+ * Never grantable in any bundle; STS signs the release-committer App JWT for `publish.yml` alone.
+ */
+export const KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY_SECRET =
+  'KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY';
+
+/**
+ * The dedicated `kilo-env-sync` App's private key, PEM-encoded, in `MINTING_FOLDER`. Never
+ * grantable in any bundle; STS signs `kilo-env-sync` App JWTs (`actions_variables` only) with it
+ * alone.
+ */
+export const KILO_ENV_SYNC_APP_PRIVATE_KEY_SECRET = 'KILO_ENV_SYNC_APP_PRIVATE_KEY';
+
+/**
  * Passwords of the dedicated `kilo_lease_issuer` database logins for direct-mode targets, stored
  * in `MINTING_FOLDER` and never grantable in any bundle policy.
  */
@@ -269,6 +306,9 @@ export const MINTING_SECRET_NAMES: readonly string[] = [
   CLOUDFLARE_MINTING_TOKEN_SECRET,
   GITHUB_APP_PRIVATE_KEY_SECRET,
   KWF_READONLY_APP_PRIVATE_KEY_SECRET,
+  KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET,
+  KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY_SECRET,
+  KILO_ENV_SYNC_APP_PRIVATE_KEY_SECRET,
   DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
   DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
 ];
@@ -290,6 +330,24 @@ export const GITHUB_APP_INSTALLATIONS = {
     owner: STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-readonly'].owner,
     slug: STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-readonly'].appSlug,
     privateKeySecret: KWF_READONLY_APP_PRIVATE_KEY_SECRET,
+  },
+  'kwf-publisher': {
+    clientId: STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-publisher'].clientId,
+    owner: STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-publisher'].owner,
+    slug: STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-publisher'].appSlug,
+    privateKeySecret: KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET,
+  },
+  'kilo-release-committer': {
+    clientId: STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-release-committer'].clientId,
+    owner: STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-release-committer'].owner,
+    slug: STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-release-committer'].appSlug,
+    privateKeySecret: KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY_SECRET,
+  },
+  'kilo-env-sync': {
+    clientId: STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-env-sync'].clientId,
+    owner: STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-env-sync'].owner,
+    slug: STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-env-sync'].appSlug,
+    privateKeySecret: KILO_ENV_SYNC_APP_PRIVATE_KEY_SECRET,
   },
 } as const;
 
@@ -317,13 +375,101 @@ export const GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES = 4 * 1024;
 /** A mint row stays this long: the hourly limit is the only reader. */
 export const GITHUB_APP_TOKEN_ROW_RETENTION_MS = 60 * 60 * 1000;
 
-/** GitHub's expiry may lead the requested one-hour cap by this much (clock skew). */
-export const GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_MS = 2 * 60 * 1000;
+/** A Cloudflare permission group a deploy grant may list, its canonical name, and the resource it applies to. */
+export type CloudflareDeployGroupPin = {
+  id: string;
+  name: string;
+  scope: 'account' | 'zone';
+};
 
-/** A Cloudflare permission group a deploy grant may list, and the resource it applies to. */
-export type CloudflareDeployGroupPin = { id: string; scope: 'account' | 'zone' };
+/**
+ * The permission-group catalog every Cloudflare deploy pin derives from: one canonical name for
+ * each id Cloudflare lists, so policies, validation and mint checks cannot drift apart.
+ */
+export const CLOUDFLARE_DEPLOY_PERMISSION_GROUPS = {
+  workersScriptsWrite: {
+    id: 'e086da7e2179491d91ee5f35b3ca210a',
+    name: 'Workers Scripts Write',
+    scope: 'account',
+  },
+  workersContainersWrite: {
+    id: 'bdbcd690c763475a985e8641dddc09f7',
+    name: 'Workers Containers Write',
+    scope: 'account',
+  },
+  workersRoutesWrite: {
+    id: '28f4b596e7d643029c524985477ae49a',
+    name: 'Workers Routes Write',
+    scope: 'zone',
+  },
+  workersRoutesRead: {
+    id: '2072033d694d415a936eaeb94e6405b8',
+    name: 'Workers Routes Read',
+    scope: 'zone',
+  },
+  zoneRead: {
+    id: 'c8fed203ed3043cba015a93ad1616f1f',
+    name: 'Zone Read',
+    scope: 'zone',
+  },
+  // Kilo-Org/cloud's deploys (README "Cloudflare deploy tokens", cloud deploy policies). Taken
+  // 2026-11-27 from Cloudflare's global permission-group list as published in
+  // alchemy-run/alchemy packages/cloudflare/src/ApiToken/PermissionGroups.ts, which gives the
+  // three ids above exactly; setup step 3 confirms them against this account's list, and the
+  // first mint deletes a token whose returned name for an id differs.
+  queuesWrite: {
+    id: '366f57075ffc42689627bcf8242a1b6d',
+    name: 'Queues Write',
+    scope: 'account',
+  },
+  d1Write: {
+    id: '09b2857d1c31407795e75e3fed8617a1',
+    name: 'D1 Write',
+    scope: 'account',
+  },
+  workersR2StorageWrite: {
+    id: 'bf7481a1826f439697cb59a20b22293e',
+    name: 'Workers R2 Storage Write',
+    scope: 'account',
+  },
+  vectorizeWrite: {
+    id: '64156ba5be47441096c83c7fc17c488b',
+    name: 'Vectorize Write',
+    scope: 'account',
+  },
+  vectorizeRead: {
+    id: '1799edaae5db489294430e20d9b519e0',
+    name: 'Vectorize Read',
+    scope: 'account',
+  },
+  workersAiRead: {
+    id: 'a92d2450e05d4e7bb7d0a64968f83d11',
+    name: 'Workers AI Read',
+    scope: 'account',
+  },
+  workersAiWrite: {
+    id: 'bacc64e0f6c34fc0883a1223f938a104',
+    name: 'Workers AI Write',
+    scope: 'account',
+  },
+} as const satisfies Record<string, CloudflareDeployGroupPin>;
 
-export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID = '28f4b596e7d643029c524985477ae49a';
+export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID =
+  CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.workersRoutesWrite.id;
+
+/**
+ * The production zones a Cloudflare deploy grant may list, keyed by canonical zone name. Both
+ * `allowedZones.production` and `namedZones` derive from this one table so a zone id cannot drift
+ * between the allowlist and the named-zone checks (`kiloapps.io` Custom Domains, `kilo-sts.dev`).
+ */
+export const CLOUDFLARE_PRODUCTION_ZONES = {
+  'kiloapps.io': '9f7103cbcadbe93a052c120f231e8507',
+  'kiloapps.ai': '1417bcc629d528e478b1da6615ea3799', // cloud-agent-next's zone route; Igor, 2026-11-27
+  'kiloclaw.ai': '3edc43fcb932d0f7678af035a2dc1faf',
+  'kilosessions.ai': '947a49e543b03ac79e48ac4d37159165',
+  'kilousercontent.com': 'c37507f74abf24160449831e998a03cc',
+  'kilo-sts.dev': '9015982a6cbafaed20fc9ed84b5fdaca', // dedicated STS zone; ci-deploy-sts only
+} as const;
 
 /**
  * What every Cloudflare deploy grant is checked against, by id, copied from `GET
@@ -338,21 +484,53 @@ export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID = '28f4b596e7d643029c52498
  *   Workers AI Read and Write on the account).
  * - `allowedZones`: per STS environment, the only zones a grant of that environment may list.
  *   A local run lists none.
+ * - `namedZones`: canonical zone names to their pinned ids, for the Custom Domain and reserved
+ *   `kilo-sts.dev` checks. A missing binding fails those checks closed.
  * - `scriptsWriteGroupId`: the account-wide `Workers Scripts Write` group. A scoped mint omits
  *   this group and uses `perWorkerScriptsGroup` on the selected script tags instead.
  * - `perWorkerScriptsGroup`: Cloudflare's `Individual Workers Editor` group, whose resource is
  *   `{"com.cloudflare.api.account.<account>": {"com.cloudflare.edge.worker.script.<tag>": "*"}}`.
  *   A policy declares tags, not this group, so only the mint adds it.
- * While `forbiddenGroupIds` or `allowedGroups` is empty the deploy-token object mints nothing
- * once `CF_DEPLOY_ACCOUNT_ID` is set, so setup step 5 cannot take effect before step 3.
+ * - `reservedScriptTags`: immutable script tags owned by one dedicated `ci-deploy-*` workload
+ *   each, keyed by tag. The loader refuses a grant that maps a reserved tag under any other
+ *   workload or script name, and the deploy-token object refuses (and the reaper withdraws)
+ * a mint that selects one outside its owner, so a policy or a direct stub call cannot deploy
+ * STS, UTS, UTS-Feed, audit-relay, internal-read-proxy or cloud-agent-next from another workload's scoped token.
+ * The object also refuses and withdraws an account-wide Workers Scripts Write grant (`scriptsWriteGroupId` with no
+ *   `scriptTags`, or with no tags selected) for every workload except the sole two
+ *   `ACCOUNT_WIDE_SCRIPTS_WORKLOADS` exceptions below: `ci-deploy-o11y` (Cloudflare 10164 on
+ *   Pipelines bindings) and `ci-deploy-kilo-bench` (cross-repo deploy whose second Worker has
+ *   no script tag yet) remain account-wide until T6-A1/A2 tags their Workers, so their tokens
+ *   can still in principle replace a reserved Worker; reserved tags do not close that
+ *   accepted residual for those two workloads.
+ * While `forbiddenGroupIds`, `allowedGroups` or `reservedScriptTags` is empty the deploy-token
+ * object mints nothing once `CF_DEPLOY_ACCOUNT_ID` is set, so setup step 5 cannot take effect
+ * before step 3.
  */
 export type CloudflareDeployPins = {
   forbiddenGroupIds: readonly string[];
   allowedGroups: readonly CloudflareDeployGroupPin[];
   allowedZones: Readonly<Record<StsEnvironment, readonly string[]>>;
+  namedZones: Readonly<Record<string, string>>;
   scriptsWriteGroupId: string;
   perWorkerScriptsGroup: { id: string; name: string };
+  reservedScriptTags: Readonly<
+    Record<string, { readonly script: string; readonly ownerWorkload: string }>
+  >;
 };
+
+/**
+ * The sole workloads that may hold account-wide Workers Scripts Write with no `scriptTags`
+ * (`allowsAccountWideScripts` in `policy/schema.ts` additionally pins each one's identity and
+ * `intendedScripts`): `ci-deploy-o11y` (Cloudflare 10164 on Pipelines bindings) and
+ * `ci-deploy-kilo-bench` (cross-repo deploy; only one of its Workers has a script tag). Remove
+ * each entry when T6-A1/A2 tags its Workers and its grant gains `scriptTags`. The deploy-token
+ * object checks this same list, so no other workload can mint or keep an account-wide token.
+ */
+export const ACCOUNT_WIDE_SCRIPTS_WORKLOADS: readonly string[] = [
+  'ci-deploy-o11y',
+  'ci-deploy-kilo-bench',
+];
 
 // Copied on 2026-11-26 from `GET /accounts/e115e769bcdd4c3d66af59d3332cb394/tokens/permission_groups`,
 // `GET /user/tokens/permission_groups` and `GET /zones?name=kiloapps.io` in a Super
@@ -368,41 +546,40 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
     '3518d0f75557482e952c6762d3e64903', // Memberships Read (user)
     '9201bc6f42d440968aaab0c6f17ebb1d', // Memberships Write (user)
   ],
-  allowedGroups: [
-    { id: 'e086da7e2179491d91ee5f35b3ca210a', scope: 'account' }, // Workers Scripts Write
-    { id: 'bdbcd690c763475a985e8641dddc09f7', scope: 'account' }, // Workers Containers Write
-    { id: CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID, scope: 'zone' }, // Workers Routes Write
-    { id: '2072033d694d415a936eaeb94e6405b8', scope: 'zone' }, // Workers Routes Read
-    { id: 'c8fed203ed3043cba015a93ad1616f1f', scope: 'zone' }, // Zone Read
-    // Kilo-Org/cloud's deploys (README "Cloudflare deploy tokens", cloud deploy policies). Taken
-    // 2026-11-27 from Cloudflare's global permission-group list as published in
-    // alchemy-run/alchemy packages/cloudflare/src/ApiToken/PermissionGroups.ts, which gives the
-    // three ids above exactly; setup step 3 confirms them against this account's list, and the
-    // first mint deletes a token whose returned name for an id differs.
-    { id: '366f57075ffc42689627bcf8242a1b6d', scope: 'account' }, // Queues Write
-    { id: '09b2857d1c31407795e75e3fed8617a1', scope: 'account' }, // D1 Write
-    { id: 'bf7481a1826f439697cb59a20b22293e', scope: 'account' }, // Workers R2 Storage Write
-    { id: '64156ba5be47441096c83c7fc17c488b', scope: 'account' }, // Vectorize Write
-    { id: '1799edaae5db489294430e20d9b519e0', scope: 'account' }, // Vectorize Read
-    { id: 'a92d2450e05d4e7bb7d0a64968f83d11', scope: 'account' }, // Workers AI Read
-    { id: 'bacc64e0f6c34fc0883a1223f938a104', scope: 'account' }, // Workers AI Write
-  ],
+  allowedGroups: Object.values(CLOUDFLARE_DEPLOY_PERMISSION_GROUPS),
   allowedZones: {
     development: [],
-    production: [
-      '9f7103cbcadbe93a052c120f231e8507', // kiloapps.io
-      '1417bcc629d528e478b1da6615ea3799', // kiloapps.ai (cloud-agent-next's zone route; Igor, 2026-11-27)
-      '3edc43fcb932d0f7678af035a2dc1faf', // kiloclaw.ai
-      '947a49e543b03ac79e48ac4d37159165', // kilosessions.ai
-      'c37507f74abf24160449831e998a03cc', // kilousercontent.com
-    ],
+    production: Object.values(CLOUDFLARE_PRODUCTION_ZONES),
   },
+  namedZones: CLOUDFLARE_PRODUCTION_ZONES,
   // Proved live on 2026-12-08 (Step 08 IMP-05, `exec-github-cf-live-proof.md` section 5): the
   // `/tokens/permission_groups` ids `POST /tokens` accepts, and the nested resource shape.
-  scriptsWriteGroupId: 'e086da7e2179491d91ee5f35b3ca210a', // Workers Scripts Write
+  scriptsWriteGroupId: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.workersScriptsWrite.id,
   perWorkerScriptsGroup: {
     id: '7e79ec33834341f28dd431ab73884400', // Individual Workers Editor
     name: 'Individual Workers Editor',
+  },
+  // The immutable production script tags of the six dedicated deploy policies
+  // (`policy/ci-deploy-{sts,uts,uts-feed,audit-relay,internal-read-proxy,cloud-agent-next}.yaml`). No staging deploy policies exist.
+  reservedScriptTags: {
+    '1c85818c62ee49379f27b2592db9330a': { script: 'sts', ownerWorkload: 'ci-deploy-sts' },
+    b9f7077af4ae4addbe235d82385fe75f: { script: 'uts', ownerWorkload: 'ci-deploy-uts' },
+    '944c7e786101476f93d024c78517d17b': {
+      script: 'uts-feed',
+      ownerWorkload: 'ci-deploy-uts-feed',
+    },
+    '154c59e51d944e0bbd17e07a3eb5e334': {
+      script: 'audit-relay',
+      ownerWorkload: 'ci-deploy-audit-relay',
+    },
+    cec5847b0e364a1389272729d561a5cf: {
+      script: 'internal-read-proxy',
+      ownerWorkload: 'ci-deploy-internal-read-proxy',
+    },
+    c9d11be997b14c28934f5ba5161bfa96: {
+      script: 'cloud-agent-next',
+      ownerWorkload: 'ci-deploy-cloud-agent-next',
+    },
   },
 };
 
@@ -525,6 +702,9 @@ export const DEPLOY_TOKEN_ROW_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 /** Row-expiry pruning coalesces onto this cadence, so a wave of same-age rows fires one alarm. */
 export const DEPLOY_TOKEN_PRUNE_INTERVAL_MS = 15 * 60 * 1000;
+
+/** While an active deploy token exists, the alarm re-checks revocation at most this long apart. */
+export const DEPLOY_TOKEN_REVOKE_CHECK_MS = 60 * 1000;
 
 /** Request body limit for DB migration lease issue/revoke endpoints. */
 export const DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES = 1024;

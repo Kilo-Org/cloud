@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  cloudAgentSessionIdSchema,
+  cloudAgentWorktreeIdSchema,
+} from '@kilocode/session-ingest-contracts';
 import type { WorkspaceFolder, WorkspaceFolderColor } from '@/lib/cloud-agent/workspace-folders';
 import type { SidebarSessionDateGroup, SidebarWorktreeGroup } from './hooks/useSidebarSessions';
 
@@ -20,7 +23,7 @@ export function getWorkspaceFolderColor(color: WorkspaceFolderColor): string {
   );
 }
 
-export const controlPlaneSessionIdSchema = z.templateLiteral(['workspace_', z.uuid()]);
+export const controlPlaneSessionIdSchema = cloudAgentSessionIdSchema;
 const collapsedFolderIdsSchema = z.array(z.uuid());
 
 export function isFolderWorkspace(group: SidebarWorktreeGroup): boolean {

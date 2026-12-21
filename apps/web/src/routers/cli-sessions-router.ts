@@ -24,13 +24,13 @@ import {
   deleteBlobs,
   getBlobContent,
   type FolderName,
-  type FileName,
 } from '@/lib/r2/cli-sessions';
 import {
   blobUrlColumns,
   copySessionBlobs,
   deleteShareBlobsWithRetry,
   discardReservedFork,
+  presentSessionBlobTypes,
   publishSharedSessionCopy,
   reserveForkedSession,
   sessionBlobRefs,
@@ -260,13 +260,7 @@ async function getSessionWithExistsCheck(
   }
 
   if (includeBlobUrls) {
-    const blobTypesToFetch: FileName[] = [];
-
-    if (session.api_conversation_history_blob_url)
-      blobTypesToFetch.push('api_conversation_history');
-    if (session.task_metadata_blob_url) blobTypesToFetch.push('task_metadata');
-    if (session.ui_messages_blob_url) blobTypesToFetch.push('ui_messages');
-    if (session.git_state_blob_url) blobTypesToFetch.push('git_state');
+    const blobTypesToFetch = presentSessionBlobTypes(session);
 
     if (blobTypesToFetch.length > 0) {
       const blobUrls = await generateSignedUrls(sessionId, 'sessions', blobTypesToFetch);
@@ -296,14 +290,9 @@ async function getForkableSession(
 ): Promise<ForkableSession> {
   const [sharedSession] = await db
     .select({
-      share_id: sharedCliSessions.share_id,
+      ...sharedSessionCopyColumns,
       session_id: sharedCliSessions.session_id,
       shared_state: sharedCliSessions.shared_state,
-      api_conversation_history_blob_url: sharedCliSessions.api_conversation_history_blob_url,
-      task_metadata_blob_url: sharedCliSessions.task_metadata_blob_url,
-      ui_messages_blob_url: sharedCliSessions.ui_messages_blob_url,
-      git_state_blob_url: sharedCliSessions.git_state_blob_url,
-      pending_copy_ids: sharedCliSessions.pending_copy_ids,
       title: cliSessions.title,
       version: cliSessions.version,
     })

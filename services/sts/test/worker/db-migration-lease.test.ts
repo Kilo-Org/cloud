@@ -1,5 +1,6 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
+  DB_MIGRATION_LEASE_TARGETS,
   DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS,
   DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS,
   DbMigrationLeaseResultSchema,
@@ -1419,6 +1420,47 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
     expect(fakePg.created).toHaveLength(0);
   });
 
+  it('accepts every contract lease target and rejects unknown targets', () => {
+    const directTarget = {
+      mode: 'direct',
+      host: '127.0.0.1',
+      port: 5432,
+      database: 'postgres',
+      user: 'kilo_lease_issuer',
+      passwordSecret: 'DB_MIGRATION_ISSUER_APP_PASSWORD',
+      sslMode: 'disable',
+    } as const;
+    for (const target of DB_MIGRATION_LEASE_TARGETS) {
+      expect(() =>
+        readConfig({
+          ...env,
+          DB_MIGRATION_LEASE_TARGETS: JSON.stringify({ [target]: directTarget }),
+        })
+      ).not.toThrow();
+    }
+    const allTargets = Object.fromEntries(
+      DB_MIGRATION_LEASE_TARGETS.map(target => [target, directTarget])
+    );
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: JSON.stringify(allTargets),
+      })
+    ).not.toThrow();
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: '{}',
+      })
+    ).not.toThrow();
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: JSON.stringify({ unknown: directTarget }),
+      })
+    ).toThrow(/DB_MIGRATION_LEASE_TARGETS is invalid/);
+  });
+
   it('rejects sslMode other than verify-full for non-loopback hosts', () => {
     expect(() =>
       readConfig({
@@ -2019,6 +2061,94 @@ describe('db migration lease drop ambiguity and audit', () => {
   });
 });
 
+describe('db migration lease alarm and prune indexes', () => {
+  const leaseIndexes = () =>
+    runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'db_migration_lease'"
+        )
+        .toArray()
+        .map(row => row.name)
+    );
+
+  const queryPlan = (sql: string) =>
+    runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`)
+        .toArray()
+        .map(row => row.detail)
+    );
+
+  const expectIndexPlan = (plan: string[], index: string) => {
+    const detail = plan.join('\n');
+    expect(detail).toContain(index);
+    expect(detail).not.toContain('TEMP B-TREE');
+    expect(detail).not.toMatch(/\bSCAN db_migration_lease\b(?! USING)/);
+  };
+
+  it('creates the additive lease lookup indexes', async () => {
+    expect(await leaseIndexes()).toEqual(
+      expect.arrayContaining([
+        'db_migration_lease_state_expires',
+        'db_migration_lease_drop_retry',
+        'db_migration_lease_prune',
+      ])
+    );
+  });
+
+  it('uses index range scans for alarm expiry updates and scheduling', async () => {
+    expectIndexPlan(
+      await queryPlan(
+        "UPDATE db_migration_lease SET state = 'failed', drop_cause = 'late', drop_retry_at = 0 WHERE state = 'pending' AND expires_at <= 0"
+      ),
+      'db_migration_lease_state_expires'
+    );
+    expectIndexPlan(
+      await queryPlan(
+        "UPDATE db_migration_lease SET drop_cause = 'expired', drop_retry_at = 0 WHERE state = 'active' AND drop_cause IS NULL AND expires_at <= 0"
+      ),
+      'db_migration_lease_state_expires'
+    );
+    expectIndexPlan(
+      await queryPlan(
+        "SELECT expires_at FROM db_migration_lease WHERE state = 'pending' AND drop_cause IS NULL ORDER BY expires_at ASC LIMIT 1"
+      ),
+      'db_migration_lease_state_expires'
+    );
+    expectIndexPlan(
+      await queryPlan(
+        "SELECT expires_at FROM db_migration_lease WHERE state = 'active' AND drop_cause IS NULL ORDER BY expires_at ASC LIMIT 1"
+      ),
+      'db_migration_lease_state_expires'
+    );
+  });
+
+  it('uses the partial drop index for owed drops and next retry', async () => {
+    expectIndexPlan(
+      await queryPlan(
+        'SELECT slot FROM db_migration_lease WHERE drop_cause IS NOT NULL AND (drop_retry_at IS NULL OR drop_retry_at <= 0) ORDER BY drop_retry_at ASC, slot ASC LIMIT 10'
+      ),
+      'db_migration_lease_drop_retry'
+    );
+    expectIndexPlan(
+      await queryPlan(
+        'SELECT drop_retry_at FROM db_migration_lease WHERE drop_cause IS NOT NULL ORDER BY drop_retry_at ASC LIMIT 1'
+      ),
+      'db_migration_lease_drop_retry'
+    );
+  });
+
+  it('uses the partial prune index for retention cleanup', async () => {
+    expectIndexPlan(
+      await queryPlan(
+        'SELECT slot, lease_id FROM db_migration_lease WHERE drop_cause IS NULL AND ended_at IS NOT NULL AND ended_at < 0'
+      ),
+      'db_migration_lease_prune'
+    );
+  });
+});
+
 describe('PgDbMigrationClient error classification', () => {
   it('classifies a socket EPIPE as an ambiguous outcome, not a refusal', () => {
     const pipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
@@ -2061,6 +2191,71 @@ describe('PgDbMigrationClient error classification', () => {
       );
       expect(outcome.status).toBe('unavailable');
       expect(ended).toEqual(['end']);
+    } finally {
+      PgDbMigrationClient.createClient = original;
+    }
+  });
+
+  it('sends the operator access mode and validates statement timeouts before connecting', async () => {
+    const original = PgDbMigrationClient.createClient;
+    const queries: { text: string; values: string[] }[] = [];
+    let created = 0;
+    PgDbMigrationClient.createClient = async () => {
+      created++;
+      return {
+        connect: async () => {},
+        query: async (config: { text: string; values: string[] }) => {
+          queries.push(config);
+          return { rows: [] };
+        },
+        end: async () => {},
+      } as unknown as Awaited<ReturnType<typeof PgDbMigrationClient.createClient>>;
+    };
+    try {
+      const connection = {
+        mode: 'direct',
+        host: '127.0.0.1',
+        port: 5432,
+        database: 'postgres',
+        user: 'kilo_lease_issuer',
+        password: 'issuer-password',
+      } as const;
+      const params = {
+        roleName: 'kilo_ro_42_ab12cd34ef56',
+        passwordVerifier: await scramVerifier('issuer-password'),
+        validUntil: new Date(),
+        target: 'app-readonly' as const,
+      };
+      const client = new PgDbMigrationClient();
+      expect(await client.createLease(connection, params)).toEqual({
+        status: 'refused',
+        detail: 'operator lease requires a statement timeout',
+      });
+      expect(
+        (
+          await client.createLease(connection, {
+            ...params,
+            statementTimeoutMs: DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS + 1,
+          })
+        ).status
+      ).toBe('refused');
+      expect(
+        await client.createLease(connection, {
+          ...params,
+          target: 'app',
+          statementTimeoutMs: 60000,
+        })
+      ).toEqual({ status: 'refused', detail: 'migration lease takes no statement timeout' });
+      expect(created).toBe(0);
+
+      expect(
+        (await client.createLease(connection, { ...params, statementTimeoutMs: 60000 })).status
+      ).toBe('ok');
+      const create = queries.find(query =>
+        query.text.startsWith('SELECT kilo_mig_lease.create_operator_lease')
+      );
+      expect(create?.values[3]).toBe('readonly');
+      expect(create?.values[4]).toBe('60000');
     } finally {
       PgDbMigrationClient.createClient = original;
     }

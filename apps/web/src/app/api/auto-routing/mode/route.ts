@@ -17,6 +17,7 @@ import {
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
+  assertSignedOrganizationScope,
   ensureOrganizationAccess,
   organizationRestAccessContext,
   StaffRequestRefusal,
@@ -79,6 +80,15 @@ async function resolveOwner(
   const { user } = auth;
 
   if (organizationId === null) {
+    try {
+      // An organization-bound credential acts only in its organization; an omitted target must
+      // not fall through to the caller's personal auto-routing mode.
+      assertSignedOrganizationScope(auth, null);
+    } catch (error) {
+      const response = trpcErrorResponse(error);
+      if (response) return { response };
+      throw error;
+    }
     return { owner: { ownerType: 'user', ownerId: user.id }, user };
   }
   // A UTS caller's organization is the one the gate bound to its token; the URL may spell the

@@ -1,6 +1,8 @@
 export {
   MAX_AUTHORIZATION_LENGTH,
   RECORD_FUTURE_SKEW_SECONDS,
+  clearStsCache,
+  clearUtsCache,
   createVerifier,
   inspectBearerScope,
   type AcceptsPats,
@@ -56,6 +58,7 @@ export {
   FEED_MAX_RETRY_MS,
   FEED_REFRESH_AFTER_MS,
   FEED_RETRY_MS,
+  FEED_SHARD_COUNT,
   FEED_WAIT_AFTER_MS,
   FeedHeadPayloadSchema,
   RevocationListWireSchema,
@@ -80,6 +83,7 @@ export {
   PAT_RETRY_MS,
   PAT_SHARED_CACHE_TIMEOUT_MS,
   PatRecordSchema,
+  patRecordScopes,
   type PatCacheKey,
   type PatCacheKeys,
   type PatConfig,
@@ -88,6 +92,13 @@ export {
   type PatRecord,
   type SharedPatCache,
 } from './pat';
+export {
+  MAX_ENCODED_HEADER_LENGTH,
+  classifyBearerFamily,
+  decodeBase64UrlJsonSegment,
+  isUtsProtectedHeader,
+  type BearerFamily,
+} from './bearer-family';
 export {
   BOT_KEY_LENGTH,
   BOT_KEY_PREFIX,

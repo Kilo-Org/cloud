@@ -28,8 +28,6 @@ import { ProfilesManager } from '@/components/cloud-agent/profile-editor/Profile
 import { useAwsComputeAccess } from '@/hooks/useAwsComputeAccess';
 import { AwsComputeSettings } from './AwsComputeSettings';
 import { useCloudAgentSettings } from '@/hooks/useCloudAgentSettings';
-import { useVercelComputeEnrollment } from '@/hooks/useVercelComputeEnrollment';
-import { useVercelComputeStatus } from '@/hooks/useVercelComputeStatus';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { cn } from '@/lib/utils';
 import { BuiltinAgentsSection } from './BuiltinAgentsSection';
@@ -40,8 +38,8 @@ import { RepositoryOverridesSection } from './RepositoryOverridesSection';
 import { SidebarSettingsSection } from './SidebarSettingsSection';
 import { SoundPreferencesSection } from './SoundPreferencesSection';
 import { TranscriptPreferencesSection } from './TranscriptPreferencesSection';
-import { VercelComputeSettings } from './VercelComputeSettings';
 import { WebSearchSection } from './WebSearchSection';
+import { AutoGitSection } from './AutoGitSection';
 
 export type SettingsSection =
   | 'general'
@@ -116,28 +114,11 @@ function CloudAgentSettings({
   const settingsQuery = useCloudAgentSettings({ organizationId });
   const settings = settingsQuery.data;
   const canManage = organizationId ? (settings?.canManage ?? false) : true;
-  const enrollmentQuery = useVercelComputeEnrollment({
-    organizationId,
-    enabled: settings?.canManage === true,
-  });
-  const statusQuery = useVercelComputeStatus({
-    organizationId,
-    enabled: settings?.canManage === true,
-  });
   const awsComputeAccess = useAwsComputeAccess({
     organizationId,
     enabled: settings?.canManage === true,
   });
-  // Each provider section uses its own eligibility. A saved connection stays reachable so it can
-  // be checked or removed even when onboarding is closed.
-  const vercelComputeEligible =
-    settings?.canManage === true &&
-    ((enrollmentQuery.isSuccess && enrollmentQuery.data.enrolled) ||
-      statusQuery.data != null ||
-      enrollmentQuery.isError ||
-      statusQuery.isError);
-  const awsComputeEligible = settings?.canManage === true && awsComputeAccess;
-  const canManageCompute = vercelComputeEligible || awsComputeEligible;
+  const canManageCompute = settings?.canManage === true && awsComputeAccess;
   const activeSection = section === 'compute' && !canManageCompute ? 'general' : section;
 
   return (
@@ -298,6 +279,7 @@ function CloudAgentSettings({
             {!organizationId && <WebSearchSection />}
             {settings ? (
               <>
+                <AutoGitSection organizationId={organizationId} settings={settings} />
                 <BuiltinAgentsSection organizationId={organizationId} settings={settings} />
                 <ModelContextLimitsSection organizationId={organizationId} settings={settings} />
               </>
@@ -381,14 +363,7 @@ function CloudAgentSettings({
                   provider or review an existing connection.
                 </p>
               </header>
-              {vercelComputeEligible && (
-                <VercelComputeSettings
-                  organizationId={organizationId}
-                  enrollmentQuery={enrollmentQuery}
-                  statusQuery={statusQuery}
-                />
-              )}
-              {awsComputeEligible && <AwsComputeSettings organizationId={organizationId} />}
+              {canManageCompute && <AwsComputeSettings organizationId={organizationId} />}
             </section>
           </TabsContent>
         )}

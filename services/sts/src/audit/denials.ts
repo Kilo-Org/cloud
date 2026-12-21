@@ -16,6 +16,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { errorName } from '../dos/common';
+import { mintDoCapability } from '../dos/capability-auth';
 import { getDenialStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 
@@ -268,16 +269,37 @@ export const MAX_DISTINCT_PER_ACTOR_PER_MINUTE = 20;
  */
 export const MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE = 20;
 
-/** The row that counts a reason's denials past the per-minute distinct limit, per channel+actor. */
-export function overflowKey(denial: Denial): string {
-  const channel = denial.channel;
-  if (denial.kind === 'deploy_token' || denial.kind === 'db_migration_lease') {
-    return `overflow:${channel}:${denial.kind}:${denialOperation(denial)}:${denial.reason}:${denial.actor}`;
+/** Persisted overflow row key contract shared by isolate buffering and the Durable Object. */
+export const OVERFLOW_KEY_PREFIX = 'overflow:';
+export const OVERFLOW_KEY_GLOB = `${OVERFLOW_KEY_PREFIX}*`;
+export const OVERFLOW_ACTOR = 'overflow';
+export const isOverflowKey = (key: string): boolean => key.startsWith(OVERFLOW_KEY_PREFIX);
+
+/** The prefix shared by every overflow row key of one bucket, ending at the actor segment. */
+export function overflowBucketPrefix(denial: Denial): string {
+  const { channel, kind, reason } = denial;
+  if (kind === 'deploy_token' || kind === 'db_migration_lease') {
+    return `${OVERFLOW_KEY_PREFIX}${channel}:${kind}:${denialOperation(denial)}:${reason}:`;
   }
-  return denial.kind === undefined || denial.kind === 'bundle'
-    ? `overflow:${channel}:${denial.reason}:${denial.actor}`
-    : `overflow:${channel}:${denial.kind}:${denial.reason}:${denial.actor}`;
+  return `${OVERFLOW_KEY_PREFIX}${channel}:${kind === undefined || kind === 'bundle' ? '' : `${kind}:`}${reason}:`;
 }
+
+export function overflowBucketRange(denial: Denial): { start: string; end: string } {
+  const start = overflowBucketPrefix(denial);
+  return { start, end: `${start.slice(0, -1)};` };
+}
+
+/** The row that counts a reason's denials past the per-minute distinct limit, per channel+actor. */
+export const overflowKey = (denial: Denial): string =>
+  `${overflowBucketPrefix(denial)}${denial.actor}`;
+
+/** The buffer's own actor-less row key, distinct from a caller named `overflow`. */
+function collapsedOverflowKey(denial: Denial): string {
+  return `collapsed:${overflowBucketPrefix(denial)}`;
+}
+
+export const collapsedOverflowDenial = (denial: Denial): Denial =>
+  overflowDenial({ ...denial, actor: OVERFLOW_ACTOR });
 
 /** What an overflow row records: kind, channel, reason and the verified actor, no caller ids. */
 export function overflowDenial(denial: Denial): Denial {
@@ -370,12 +392,17 @@ type Pending = {
   minute: string;
   denial: Denial;
   overflow: boolean;
+  /** True for a bucket's actor-less row, kept apart from any per-actor row. */
+  collapsed: boolean;
   unsent: number;
   sent: boolean;
 };
 
 /** One denial-object hop: the counts of this batch, sent to the denial object of the caller's env. */
 type DenialSend = (counts: DenialCount[]) => Promise<void>;
+
+/** A count in flight with the pending row it came from, so a failed send restores that row. */
+type InFlight = { count: DenialCount; pendingKey?: string };
 
 /**
  * Merges identical denials in one isolate per minute before the denial object hop. The first
@@ -430,7 +457,7 @@ export class DenialBuffer {
           entry.denial.actor === denial.actor &&
           entry.denial.channel === denial.channel
       ).length;
-      let overflow =
+      const overflow =
         namedKey === null ||
         (!this.pending.has(namedKey) &&
           (this.pendingNamed >= MAX_ISOLATE_DISTINCT_PER_MINUTE ||
@@ -438,56 +465,165 @@ export class DenialBuffer {
       let key = overflow || namedKey === null ? overflowKey(denial) : namedKey;
       let recorded = overflow ? overflowDenial(denial) : denial;
       let entry = this.pending.get(key);
-      if (
-        entry === undefined &&
-        (this.pendingOverflow >= MAX_OVERFLOW_KEYS ||
-          this.pending.size >= MAX_ISOLATE_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS)
-      ) {
-        // The overflow budget (or the total pending bound) is spent: creating the collapsed
-        // row for a fresh bucket would take pending past
-        // `MAX_ISOLATE_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS`, and pending plus retry could
-        // then exceed `DenialCountsSchema`'s max. Fold into an existing overflow entry
-        // instead: this bucket's actor-less row, else any overflow row of this bucket, else
-        // the first overflow row held. The count lands in overflow either way.
-        const collapsedKey = overflowKey(overflowDenial({ ...denial, actor: 'overflow' }));
-        const target: Pending | undefined =
-          this.pending.get(collapsedKey) ??
-          [...this.pending.entries()].find(
-            ([heldKey, held]) =>
-              held.overflow &&
-              heldKey.startsWith(collapsedKey.slice(0, collapsedKey.length - 'overflow'.length))
-          )?.[1] ??
-          [...this.pending.values()].find(held => held.overflow);
-        if (target !== undefined) {
-          entry = target;
-          overflow = true;
-        } else {
-          // No overflow entry is held, so the named rows alone are under the isolate bound
-          // and the collapsed row still fits the total bound.
-          overflow = true;
-          recorded = overflowDenial({ ...denial, actor: 'overflow' });
-          key = collapsedKey;
+      let collapsedRow = false;
+      let collapsedForIncoming = false;
+      if (entry === undefined && overflow) {
+        // Only overflow denials compete for the overflow budget; named denials keep their
+        // independent named budget even when every overflow slot is spent. Per bucket, at
+        // most `MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE` per-actor rows are held;
+        // further actors use that bucket's own actor-less row.
+        const collapsedDenial = collapsedOverflowDenial(denial);
+        const collapsedKey = collapsedOverflowKey(denial);
+        const bucketPrefix = overflowBucketPrefix(denial);
+        let perActorCount = 0;
+        for (const [heldKey, held] of this.pending) {
+          if (held.overflow && !held.collapsed && heldKey.startsWith(bucketPrefix)) {
+            perActorCount += 1;
+          }
+        }
+        const overBucketCap = perActorCount >= MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE;
+        const collapsed = this.pending.get(collapsedKey);
+        const capsHit =
+          this.pendingOverflow >= MAX_OVERFLOW_KEYS ||
+          this.pending.size >= MAX_ISOLATE_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS;
+        if (collapsed !== undefined) {
+          // Once a bucket has collapsed this minute, every new actor routes to its
+          // actor-less row; recreating per-actor rows would re-expand (and churn
+          // dispatches for) a bucket already collapsed, e.g. by collapseLargest.
+          entry = collapsed;
+        } else if (overBucketCap) {
+          if (capsHit) {
+            // Collapsing a multi-entry bucket (this one qualifies) frees a slot for the
+            // actor-less row; if that bucket was this one, the collapsed row is the target.
+            const collapsedBucket = this.collapseLargestOverflowBucket();
+            if (collapsedBucket === collapsedKey) {
+              entry = this.pending.get(collapsedKey);
+              collapsedForIncoming = entry !== undefined;
+            }
+          }
+          if (entry === undefined) {
+            key = collapsedKey;
+            recorded = collapsedDenial;
+            collapsedRow = true;
+          }
+        } else if (capsHit) {
+          // Free a slot by collapsing the largest multi-entry bucket into its own
+          // actor-less row (preserving its unsent counts). Never fold this denial into an
+          // unrelated bucket or actor.
+          const collapsedBucket = this.collapseLargestOverflowBucket();
+          if (collapsedBucket === collapsedKey) {
+            // The incoming bucket itself was collapsed: count into its new row
+            // instead of recreating a per-actor row (or, for a genuine actor named
+            // `overflow`, overwriting the collapsed row and corrupting pendingOverflow).
+            entry = this.pending.get(collapsedKey);
+            collapsedForIncoming = collapsed === undefined && entry !== undefined;
+          } else if (collapsedBucket === undefined) {
+            // Every bucket holds one entry, including this denial's bucket: collapsing
+            // that single per-actor row reuses its own slot for the actor-less row.
+            // Only a newly created collapsed row needs its sent flag reset for this
+            // denial; an already-dispatched collapsed row stays sent so further
+            // actors in this bucket batch until minute rollover (collapseOverflowBucket
+            // itself clears sent when it merges unsent counts into an existing row).
+            entry = this.collapseOverflowBucket(collapsedKey) ?? this.pending.get(collapsedKey);
+            collapsedForIncoming = collapsed === undefined && entry !== undefined;
+          }
+          // Otherwise a slot is free now, so the per-actor row above is created as keyed.
         }
       }
       if (entry === undefined) {
-        entry = { minute, denial: recorded, overflow, unsent: 0, sent: false };
+        entry = {
+          minute,
+          denial: recorded,
+          overflow,
+          collapsed: collapsedRow,
+          unsent: 0,
+          sent: false,
+        };
         this.pending.set(key, entry);
         if (!overflow) this.pendingNamed += 1;
         else this.pendingOverflow += 1;
       }
+      // A row just collapsed for this denial may have sent=true with unsent=0 (its
+      // predecessor entries were already sent); this increment makes it unsent, so the
+      // next dispatch check must include it rather than skip it as already sent.
+      if (collapsedForIncoming && entry.unsent === 0) entry.sent = false;
       entry.unsent += 1;
     }
     if (now < this.holdUntil || this.dispatching) return null;
 
     // Ended counts, the new entries, and any a failed send gave back go out with this hop.
-    const batch = [...this.retry.values()];
+    const batch: InFlight[] = [...this.retry.values()].map(count => ({ count }));
     this.retry.clear();
-    for (const waiting of this.pending.values()) {
+    for (const [key, waiting] of this.pending) {
       if (waiting.sent) continue;
-      batch.push(this.countOf(waiting));
+      batch.push({ count: this.countOf(waiting), pendingKey: key });
       waiting.sent = true;
     }
     return batch.length > 0 ? this.dispatch(send, batch) : null;
+  }
+
+  /**
+   * Collapses a bucket's per-actor overflow rows into its actor-less row, summing unsent
+   * counts (capped). A zero total never marks the collapsed row unsent, so no phantom
+   * count is invented for rows already handed to the denial object.
+   */
+  private collapseOverflowBucket(collapsedKey: string): Pending | undefined {
+    const bucketPrefix = collapsedKey.slice('collapsed:'.length);
+    const perActor = [...this.pending.entries()].filter(
+      ([heldKey, held]) => held.overflow && !held.collapsed && heldKey.startsWith(bucketPrefix)
+    );
+    const existing = this.pending.get(collapsedKey);
+    if (perActor.length === 0) return existing;
+    const unsent = saturate(perActor.reduce((total, [, held]) => total + held.unsent, 0));
+    const hasUnsent = perActor.some(([, held]) => held.unsent > 0);
+    const first = perActor[0][1];
+    for (const [heldKey] of perActor) {
+      this.pending.delete(heldKey);
+      this.pendingOverflow -= 1;
+    }
+    if (existing !== undefined) {
+      if (hasUnsent) {
+        existing.unsent = saturate(existing.unsent + unsent);
+        existing.sent = false;
+      }
+      return existing;
+    }
+    const collapsed: Pending = {
+      minute: first.minute,
+      denial: collapsedOverflowDenial(first.denial),
+      overflow: true,
+      collapsed: true,
+      unsent: hasUnsent ? unsent : 0,
+      sent: !hasUnsent,
+    };
+    this.pending.set(collapsedKey, collapsed);
+    this.pendingOverflow += 1;
+    return collapsed;
+  }
+
+  /**
+   * Collapses the largest bucket holding at least two entries into its own actor-less row,
+   * freeing at least one overflow slot. Returns that bucket's collapsed key, or undefined
+   * when every bucket holds at most one entry.
+   */
+  private collapseLargestOverflowBucket(): string | undefined {
+    const buckets = new Map<string, number>();
+    for (const held of this.pending.values()) {
+      if (!held.overflow) continue;
+      const collapsedKey = collapsedOverflowKey(held.denial);
+      buckets.set(collapsedKey, (buckets.get(collapsedKey) ?? 0) + 1);
+    }
+    let largestKey: string | undefined;
+    let largestSize = 1;
+    for (const [collapsedKey, size] of buckets) {
+      if (size > largestSize) {
+        largestSize = size;
+        largestKey = collapsedKey;
+      }
+    }
+    if (largestKey === undefined) return undefined;
+    this.collapseOverflowBucket(largestKey);
+    return largestKey;
   }
 
   /** Moves an entry's unsent occurrences into a count for the batch. */
@@ -502,7 +638,8 @@ export class DenialBuffer {
     return count;
   }
 
-  private async dispatch(send: DenialSend, batch: DenialCount[]): Promise<void> {
+  private async dispatch(send: DenialSend, items: InFlight[]): Promise<void> {
+    const batch = items.map(item => item.count);
     this.dispatching = true;
     try {
       await send(batch);
@@ -515,7 +652,7 @@ export class DenialBuffer {
       this.holdUntil =
         this.now() + Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** (this.failures - 1));
       this.onFailure(error, batch);
-      for (const count of batch) this.restore(count);
+      for (const item of items) this.restore(item);
     } finally {
       this.dispatching = false;
     }
@@ -534,8 +671,14 @@ export class DenialBuffer {
     }
   }
 
-  private restore(count: DenialCount): void {
-    const entry = this.pending.get(entryKey(count));
+  private restore(item: InFlight): void {
+    const { count, pendingKey } = item;
+    let entry = pendingKey === undefined ? undefined : this.pending.get(pendingKey);
+    if (entry === undefined && count.overflow && pendingKey !== undefined) {
+      // The row may have collapsed into its bucket's actor-less row while the send was in
+      // flight; return its count there instead of recreating a per-actor row.
+      entry = this.pending.get(collapsedOverflowKey(count.denial));
+    }
     if (entry !== undefined && entry.minute === count.minute) {
       entry.unsent = saturate(entry.unsent + count.count);
       entry.sent = false;
@@ -582,7 +725,16 @@ export function recordDenial(
     );
     buffers.set(config.environment, buffer);
   }
-  const hop = buffer.add(counts => getDenialStub(env, config).record(counts), ...recordable);
+  const hop = buffer.add(
+    async counts => {
+      const result = await getDenialStub(env, config).record(
+        counts,
+        await mintDoCapability(env, 'DenialDO', 'record', config.environment)
+      );
+      if (!result.ok) throw new Error(`sts do capability refused: ${result.reason}`);
+    },
+    ...recordable
+  );
   if (hop !== null) waitUntil(hop);
 }
 

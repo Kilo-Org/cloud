@@ -203,6 +203,62 @@ describe('workspace session callback delivery', () => {
     );
   });
 
+  it('overlaps the target metadata read with workspace resolution and reuses it', async () => {
+    const target = {
+      ...parent,
+      identity: { userId, sessionId: targetId },
+      parentCloudAgentSessionId: undefined,
+    };
+    let targetRequested = false;
+    let targetRequestedBeforeWorkspaceDescribe = false;
+    let workspaceDescribeStarted = false;
+    let resolveTargetMetadata!: (value: SessionMetadata) => void;
+    let rejectTargetMetadata!: (error: Error) => void;
+    const targetMetadata = new Promise<SessionMetadata>((resolve, reject) => {
+      resolveTargetMetadata = resolve;
+      rejectTargetMetadata = reject;
+    });
+    getMetadata.mockImplementation(async (_env, owner, sessionId) => {
+      if (owner !== userId) return null;
+      if (sessionId === childId) return child;
+      if (sessionId === targetId) {
+        targetRequested = true;
+        // A sequential target-first caller never starts workspace resolution, so fail instead of
+        // awaiting a read that only resolves once workspace resolution has begun.
+        setTimeout(() => {
+          if (!workspaceDescribeStarted) {
+            rejectTargetMetadata(
+              new Error('Target metadata read did not overlap workspace resolution')
+            );
+          }
+        }, 0);
+        return targetMetadata;
+      }
+      return null;
+    });
+    describeWorkspace.mockImplementation(async () => {
+      workspaceDescribeStarted = true;
+      targetRequestedBeforeWorkspaceDescribe = targetRequested;
+      resolveTargetMetadata(target);
+      return {
+        state: 'active',
+        authorizationId: '32345678-1234-4234-8234-123456789abc',
+        worktreeId,
+        organizationId: null,
+      };
+    });
+    expect(await deliverWorkspaceSessionCallback(env, job, 1)).toEqual({ type: 'success' });
+    expect(targetRequestedBeforeWorkspaceDescribe).toBe(true);
+    expect(getMetadata.mock.calls.filter(([, , sessionId]) => sessionId === targetId)).toHaveLength(
+      1
+    );
+    expect(queuePrompt).toHaveBeenCalledWith(
+      expect.objectContaining({ cloudAgentSessionId: targetId }),
+      expect.objectContaining({ prefetchedMetadata: target }),
+      'workspace_session_callback'
+    );
+  });
+
   it('routes the queue job through the workspace session delivery path', async () => {
     const ack = vi.fn();
     const retry = vi.fn();
@@ -281,7 +337,10 @@ describe('callback fallbacks', () => {
         expect.objectContaining({
           method: 'POST',
           body: JSON.stringify(job.payload),
-          headers: { 'Content-Type': 'application/json', 'X-Callback': 'fixture' },
+          headers: expect.objectContaining({
+            'Content-Type': 'application/json',
+            'X-Callback': 'fixture',
+          }),
         })
       );
     } finally {

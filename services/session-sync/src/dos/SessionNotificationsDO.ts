@@ -10,6 +10,7 @@ import {
   socketProtocol,
   socketTicket,
 } from '../live/protocol';
+import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import { ticketSchema, verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
 import { sessionNotificationSchema } from '../notifications/protocol';
 import { userIDSchema } from '../protocol';
@@ -30,38 +31,39 @@ const frameSchema = z.discriminatedUnion('type', [
 const publishSchema = z.strictObject({ userID: userIDSchema, event: sessionNotificationSchema });
 const encoder = new TextEncoder();
 
-/** A close frame carries at most 123 bytes of reason. */
-const CLOSE_REASON_MAX_BYTES = 123;
-
-/**
- * A close code that may be sent. 1005, 1006 and 1015 only report a close that had no frame and
- * `close()` refuses them, so 1000 stands in for those and for anything outside the ranges.
- */
-export function sendableCloseCode(code: number): number {
-  if (code === 1000 || (code >= 1001 && code <= 1003) || (code >= 1007 && code <= 1014))
-    return code;
-  if (code >= 3000 && code <= 4999) return code;
-  return 1000;
-}
-
-/** A close reason cut to the 123 bytes a frame can carry, on a character boundary. */
-export function sendableCloseReason(reason: string): string {
-  if (encoder.encode(reason).byteLength <= CLOSE_REASON_MAX_BYTES) return reason;
-  let kept = '';
-  let bytes = 0;
-  for (const char of reason) {
-    bytes += encoder.encode(char).byteLength;
-    if (bytes > CLOSE_REASON_MAX_BYTES) break;
-    kept += char;
-  }
-  return kept;
-}
-
 function name(userID: string): string {
   return JSON.stringify(['notifications', userID]);
 }
 
 export class SessionNotificationsDO extends DurableObject<Env> {
+  private attachments = new Map<WebSocket, Attachment>();
+  private alarmAt: number | null = null;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    void ctx.blockConcurrencyWhile(async () => {
+      for (const ws of ctx.getWebSockets()) {
+        let value: unknown;
+        try {
+          value = ws.deserializeAttachment();
+        } catch {
+          value = undefined;
+        }
+        const saved = attachmentSchema.safeParse(value);
+        if (saved.success && !saved.data.closed) {
+          this.attachments.set(ws, saved.data);
+        } else {
+          closeSocketQuietly(
+            ws,
+            saved.success ? 1000 : 1008,
+            saved.success ? 'Connection already closed' : 'Invalid connection metadata'
+          );
+        }
+      }
+      this.alarmAt = await ctx.storage.getAlarm();
+    });
+  }
+
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
       return new Response('Expected WebSocket upgrade', { status: 426 });
@@ -88,7 +90,7 @@ export class SessionNotificationsDO extends DurableObject<Env> {
     });
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
-    pair[1].serializeAttachment(state);
+    this.saveAttachment(pair[1], state);
     this.control(pair[1], 'hello', this.lifetime(ticket));
     await this.schedule();
     const protocol = socketProtocol(request);
@@ -134,7 +136,7 @@ export class SessionNotificationsDO extends DurableObject<Env> {
       state.rateCount = 0;
     }
     state.rateCount++;
-    ws.serializeAttachment(state);
+    this.saveAttachment(ws, state);
     if (state.rateCount > LIVE_LIMITS.rates.viewer) {
       this.close(ws, state, 1008, 'Rate limit exceeded');
       await this.schedule();
@@ -151,24 +153,25 @@ export class SessionNotificationsDO extends DurableObject<Env> {
       this.control(ws, 'error', { code: 'invalid_request' });
       return;
     }
-    if (frame.data.type === 'ping') this.control(ws, 'pong', {});
-    else {
-      const expected = state.ticket;
-      const ticket = await verifyLiveTicket(frame.data.ticket, this.env, expected, this.ctx);
-      const current = this.attachment(ws);
-      if (!current || current.closed || current.ticket.exp > expected.exp) return;
-      if (
-        !ticket ||
-        !sameTicket(current.ticket, ticket) ||
-        current.ticket.exp * 1000 <= Date.now() ||
-        ticket.exp * 1000 <= Date.now()
-      ) {
-        this.close(ws, current, 1008, 'Invalid reauthorization');
-      } else {
-        const renewed = attachmentSchema.parse({ ...current, ticket });
-        ws.serializeAttachment(renewed);
-        this.control(ws, 'reauthorized', this.lifetime(ticket));
-      }
+    if (frame.data.type === 'ping') {
+      this.control(ws, 'pong', {});
+      return;
+    }
+    const expected = state.ticket;
+    const ticket = await verifyLiveTicket(frame.data.ticket, this.env, expected, this.ctx);
+    const current = this.attachment(ws);
+    if (!current || current.closed || current.ticket.exp > expected.exp) return;
+    if (
+      !ticket ||
+      !sameTicket(current.ticket, ticket) ||
+      current.ticket.exp * 1000 <= Date.now() ||
+      ticket.exp * 1000 <= Date.now()
+    ) {
+      this.close(ws, current, 1008, 'Invalid reauthorization');
+    } else {
+      const renewed = attachmentSchema.parse({ ...current, ticket });
+      this.saveAttachment(ws, renewed);
+      this.control(ws, 'reauthorized', this.lifetime(ticket));
     }
     await this.schedule();
   }
@@ -186,6 +189,7 @@ export class SessionNotificationsDO extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
+    this.alarmAt = null;
     await this.schedule();
   }
 
@@ -194,20 +198,12 @@ export class SessionNotificationsDO extends DurableObject<Env> {
   }
 
   private attachment(ws: WebSocket): Attachment | undefined {
-    let value: unknown;
-    try {
-      value = ws.deserializeAttachment();
-    } catch {
-      value = undefined;
-    }
-    const result = attachmentSchema.safeParse(value);
-    if (result.success) return result.data;
-    try {
-      ws.close(1008, 'Invalid connection metadata');
-    } catch {
-      // The peer can close before this handler runs.
-    }
-    return undefined;
+    return this.attachments.get(ws);
+  }
+
+  private saveAttachment(ws: WebSocket, state: Attachment): void {
+    ws.serializeAttachment(state);
+    this.attachments.set(ws, state);
   }
 
   private connections(): Array<[WebSocket, Attachment]> {
@@ -223,18 +219,16 @@ export class SessionNotificationsDO extends DurableObject<Env> {
 
   private close(ws: WebSocket, state: Attachment, code: number, reason: string): void {
     if (state.closed) return;
+    state.closed = true;
+    this.attachments.delete(ws);
     // Both calls can throw once the peer has closed: the marker is best effort, and a socket that
     // is already going away is left as it is so one dead socket never fails its siblings' close.
     try {
-      ws.serializeAttachment({ ...state, closed: true });
+      ws.serializeAttachment(state);
     } catch {
       // The peer can close before this handler runs.
     }
-    try {
-      ws.close(sendableCloseCode(code), sendableCloseReason(reason));
-    } catch {
-      // The peer can close before this handler runs.
-    }
+    closeSocketQuietly(ws, code, reason);
   }
 
   private control(ws: WebSocket, type: string, body: unknown): void {
@@ -253,12 +247,20 @@ export class SessionNotificationsDO extends DurableObject<Env> {
   }
 
   private async schedule(): Promise<void> {
-    const connections = this.connections();
-    if (connections.length === 0) await this.ctx.storage.deleteAlarm();
-    else
-      await this.ctx.storage.setAlarm(
-        Math.min(...connections.map(([, state]) => state.ticket.exp * 1000))
-      );
+    let due: number | null = null;
+    for (const [, state] of this.connections()) {
+      const expiration = state.ticket.exp * 1000;
+      if (due === null || expiration < due) due = expiration;
+    }
+    if (due === null) {
+      if (this.alarmAt !== null) {
+        this.alarmAt = null;
+        await this.ctx.storage.deleteAlarm();
+      }
+    } else if (this.alarmAt !== due) {
+      this.alarmAt = due;
+      await this.ctx.storage.setAlarm(due);
+    }
   }
 }
 

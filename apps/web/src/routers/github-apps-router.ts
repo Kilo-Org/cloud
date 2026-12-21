@@ -1,6 +1,6 @@
 import 'server-only';
 import { KILO_API_MCP_CALL_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
-import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
+
 import {
   GitHubIdentityConflictError,
   GitHubIdentityPreconditionSchema,
@@ -41,7 +41,6 @@ import {
   assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
-  requireOrganizationStaffAuthority,
   resolveOrganizationAccess,
   type OrganizationAccessContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
@@ -76,10 +75,8 @@ import {
   GenerateUserSigningKeyInputSchema,
   GitHubSigningKeyError,
   RemoveUserSigningKeyInputSchema,
-  SetUserSigningKeyInputSchema,
   generateGitHubUserSigningKey,
   removeGitHubUserSigningKey,
-  setGitHubUserSigningKey,
 } from '@/lib/integrations/platforms/github/signing-key';
 import { githubForgeGrantConsent } from '@/lib/integrations/platforms/github/forge-grant';
 import { seedUserGithubToken } from '@/lib/github-pr-review/dev-seed';
@@ -87,7 +84,6 @@ import { beginGitHubAppInstall } from '@/lib/integrations/github/install-start';
 import {
   canOrganizationCreateSharedGitHubConnection,
   canOrganizationUseMultipleGitHubInstallations,
-  isGitHubConnectionManagementEnabled,
 } from '@/lib/integrations/github/multiple-installations';
 import {
   createGitHubConnectionAttempt,
@@ -129,7 +125,9 @@ function signingKeyTRPCError(error: unknown): never {
           ? 'CONFLICT'
           : error.reason === 'feature_disabled'
             ? 'FORBIDDEN'
-            : 'BAD_REQUEST',
+            : error.reason === 'key_service_unavailable'
+              ? 'INTERNAL_SERVER_ERROR'
+              : 'BAD_REQUEST',
       message: error.reason,
     });
   }
@@ -156,6 +154,15 @@ const GITHUB_BRANCHES_IP_ALLOW_LIST_MESSAGE =
  */
 const GITHUB_REFRESH_INSTALLATION_IP_ALLOW_LIST_MESSAGE =
   'The GitHub organization IP allow list blocks Kilo from refreshing this integration. Ask a GitHub organization administrator to review the allow list.';
+
+/**
+ * A locally disconnected association, or one no writer gave a connection role,
+ * cannot be bound to its canonical installation. Refreshing it cannot restore
+ * either state: only a new connection does, so the caller gets that guidance
+ * instead of a failed bind after an unnecessary GitHub request.
+ */
+const GITHUB_REFRESH_INSTALLATION_INACTIVE_MESSAGE =
+  'This GitHub connection is disconnected or incomplete. Reconnect it to restore access, then refresh.';
 
 /**
  * Reads the installation's repositories, answering a listing that passed the
@@ -292,11 +299,6 @@ export const githubAppsRouter = createTRPCRouter({
   disconnectConnection: baseProcedure
     .input(z.object({ organizationId: z.string().uuid(), integrationId: z.string().uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (!isGitHubConnectionManagementEnabled())
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'GitHub connection management is not available yet',
-        });
       const owner = await resolveAuthorizedOwner(
         ctx,
         input.organizationId,
@@ -308,11 +310,6 @@ export const githubAppsRouter = createTRPCRouter({
   getConnectionAttempt: baseProcedure
     .input(z.object({ attemptId: z.string().uuid(), organizationId: z.string().uuid() }))
     .query(async ({ ctx, input }) => {
-      if (!isGitHubConnectionManagementEnabled())
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'GitHub connection management disabled',
-        });
       await resolveAuthorizedOwner(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
       const attempt = await getGitHubConnectionAttempt(input.attemptId, ctx.user.id);
       if (!attempt || attempt.ownerType !== 'org' || attempt.ownerId !== input.organizationId)
@@ -322,11 +319,6 @@ export const githubAppsRouter = createTRPCRouter({
   beginConnection: baseProcedure
     .input(z.object({ organizationId: z.string().uuid(), returnTo: z.string().optional() }))
     .mutation(async ({ ctx, input }) => {
-      if (!isGitHubConnectionManagementEnabled())
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'GitHub connection management is not available yet',
-        });
       // OAuth connections never take a staff or support grant, and the
       // credential's signed organization and its live SSO policy decide before
       // the attempt is created.
@@ -370,11 +362,6 @@ export const githubAppsRouter = createTRPCRouter({
   selectConnectionInstallation: baseProcedure
     .input(z.object({ attemptId: z.string().uuid(), installationId: z.string().min(1) }))
     .mutation(async ({ ctx, input }) => {
-      if (!isGitHubConnectionManagementEnabled())
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'GitHub connection management is not available yet',
-        });
       const existing = await getGitHubConnectionAttempt(input.attemptId, ctx.user.id);
       if (existing?.ownerType === 'org') {
         assertSignedOrganizationTarget(ctx, existing.ownerId);
@@ -460,8 +447,7 @@ export const githubAppsRouter = createTRPCRouter({
       ).length;
       const primaryId = integrations.find(isPlatformIntegrationHealthy)?.id ?? null;
       const canManageModel = canManageOrganizationBilling(role);
-      const canManageConnections =
-        canManageOrganization(role) && isGitHubConnectionManagementEnabled();
+      const canManageConnections = canManageOrganization(role);
       const sharingApproved = canOrganizationCreateSharedGitHubConnection(input.organizationId);
       const multipleInstallationsApproved =
         activeIntegrationCount === 0 ||
@@ -475,7 +461,7 @@ export const githubAppsRouter = createTRPCRouter({
             : { allowed: true as const, reason: null };
 
       return {
-        connectionManagementEnabled: isGitHubConnectionManagementEnabled(),
+        connectionManagementEnabled: true,
         canConnectExisting: existingConnectionAdmission.allowed,
         existingConnectionAdmission,
         canAdd: canManageOrganization(role) && multipleInstallationsApproved,
@@ -498,10 +484,10 @@ export const githubAppsRouter = createTRPCRouter({
                     : 'needs_attention';
             const canCancel =
               status === 'pending' &&
-              ((ctx.user.is_admin && !isSupportAccessEnabled()) ||
-                role === 'owner' ||
+              (role === 'owner' ||
                 role === 'admin' ||
                 integration.kilo_requester_user_id === ctx.user.id);
+
             const metadata = integration.metadata as Record<string, unknown> | null;
             const hasConnectionRole =
               integration.github_connection_role === 'workflow' ||
@@ -522,10 +508,9 @@ export const githubAppsRouter = createTRPCRouter({
               canDisconnect:
                 canManageConnections && status !== 'disconnected' && status !== 'pending',
               canUninstall:
-                ((ctx.user.is_admin && !isSupportAccessEnabled()) ||
-                  role === 'owner' ||
-                  role === 'admin') &&
+                (role === 'owner' || role === 'admin') &&
                 (await canUninstallGitHubInstallation(integration)),
+
               canCancel,
               modelSlug: (metadata?.model_slug as string) || null,
               canManageModel,
@@ -595,16 +580,6 @@ export const githubAppsRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       try {
         return await generateGitHubUserSigningKey(ctx.user.id, input);
-      } catch (error) {
-        throw signingKeyTRPCError(error);
-      }
-    }),
-
-  setUserSigningKey: baseProcedure
-    .input(SetUserSigningKeyInputSchema)
-    .mutation(async ({ ctx, input }) => {
-      try {
-        return await setGitHubUserSigningKey(ctx.user.id, input);
       } catch (error) {
         throw signingKeyTRPCError(error);
       }
@@ -917,12 +892,9 @@ export const githubAppsRouter = createTRPCRouter({
         (access?.kind === 'member' && (access.role === 'owner' || access.role === 'admin')) ||
         integration.kilo_requester_user_id === ctx.user.id;
       if (!ordinaryCanCancel) {
-        if (!input.organizationId || !ctx.user.is_admin || isSupportAccessEnabled()) {
-          throw new TRPCError({ code: 'FORBIDDEN', message: 'Cannot cancel this request' });
-        }
-        // Staff cancelling another requester's install needs a verified grant.
-        await requireOrganizationStaffAuthority(ctx, organizationId);
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Cannot cancel this request' });
       }
+
       // Only a caller below the ordinary owner, admin and requester rule, or a
       // staff admission that is not a real membership, writes an admin audit
       // row. Every ordinary caller runs the unchanged service call.
@@ -990,6 +962,28 @@ export const githubAppsRouter = createTRPCRouter({
         throw new TRPCError({
           code: 'NOT_FOUND',
           message: 'No GitHub integration found',
+        });
+      }
+      // `bindGitHubIntegrationToCanonicalInstallation` writes only an
+      // association that has a connection role and no local disconnect, and
+      // throws when it matches no row. The read above applies neither
+      // condition, so a page that was loaded before a disconnect, or a legacy
+      // row that no writer completed, would otherwise fail there with an
+      // opaque error after a needless GitHub request and lifecycle write.
+      // Answer the recoverable state here; the bind keeps reporting genuine
+      // invariant violations.
+      const disconnected = integration.github_disconnected_at != null;
+      const connectionRole = integration.github_connection_role;
+      if (disconnected || (connectionRole !== 'workflow' && connectionRole !== 'agent_only')) {
+        logExceptInTest(
+          JSON.stringify({
+            event: 'github.refresh_installation_inactive',
+            reason: disconnected ? 'github_disconnected' : 'github_connection_role_missing',
+          })
+        );
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: GITHUB_REFRESH_INSTALLATION_INACTIVE_MESSAGE,
         });
       }
 

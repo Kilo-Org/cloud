@@ -1,5 +1,5 @@
 import {
-  ACCESS_TOKEN_ALGORITHM,
+  ACCESS_TOKEN_ALGORITHMS,
   ACCESS_TOKEN_TYPE,
   AccessTokenClaimsSchema,
   AudienceSchema,
@@ -28,7 +28,7 @@ import {
   decodeJws,
   hasJwsExtension,
   inspectJwsPayload,
-  verifyEd25519,
+  verifySignature,
   type DecodedJws,
   type InspectedJws,
 } from './jws';
@@ -45,8 +45,10 @@ import { BotKeyRecordSchema, type BotKeyConfig, type BotKeyRecord } from './bot-
 import {
   createCredentialResolver,
   createPatResolver,
+  patRecordScopes,
   type CredentialResolver,
   type PatConfig,
+  type PatLookup,
   type PatRecord,
   type PatRequest,
   type PatResolver,
@@ -211,6 +213,8 @@ export type Route = {
 export type VerifyContext<RequireAddress extends boolean = true> = {
   /** The request's own `waitUntil`; background refreshes this request starts run under it. */
   waitUntil: WaitUntil;
+  /** Optional per-request PAT lookup override so a shared isolate verifier never shares mutable request bindings. */
+  patLookup?: PatLookup;
 } & (RequireAddress extends true
   ? { clientAddress: string | null }
   : { clientAddress?: string | null });
@@ -225,8 +229,15 @@ export type Caller =
       sessionId: string | null;
       actor: Actor | null;
     }
-  | { kind: 'pat'; subject: string; patId: string; org: string | null }
-  | { kind: 'bot_key'; botKeyId: string; org: string };
+  | {
+      kind: 'pat';
+      subject: string;
+      patId: string;
+      org: string | null;
+      scopes: readonly string[];
+      ssoOrg: string | null;
+    }
+  | { kind: 'bot_key'; botKeyId: string; org: string; botUserId?: string | null };
 
 export type VerifySuccess =
   | {
@@ -441,6 +452,8 @@ function claimsReason(error: z.ZodError): FailureReason {
 type StsIssuer = {
   kind: 'sts';
   issuer: string;
+  /** The one accepted STS `iss`. */
+  acceptedIssuers: ReadonlySet<string>;
   keySet: KeySetCache;
   scopeRegistry: StsScopeRegistry;
 };
@@ -448,6 +461,8 @@ type StsIssuer = {
 type UtsIssuer = {
   kind: 'uts';
   issuer: string;
+  /** The one accepted UTS `iss`. */
+  acceptedIssuers: ReadonlySet<string>;
   keySet: KeySetCache;
   scopeRegistry: UtsScopeRegistry;
   feed: RevocationFeed;
@@ -522,6 +537,35 @@ function stsKeySetFor(jwks: JwksSource): KeySetCache {
 }
 
 /**
+ * A verified token kept until just before its `exp`, bounded in TTL and entry count. The claims
+ * and payload stored here are never returned directly: every hit clones them.
+ */
+type CachedVerification<P> = {
+  kid: string;
+  key: CryptoKey;
+  claims: VerifiedAccessTokenClaims;
+  payload: P;
+  expiresAt: number;
+};
+
+const STS_VERIFICATION_CACHE_MAX_ENTRIES = 64;
+const UTS_VERIFICATION_CACHE_MAX_ENTRIES = 256;
+const VERIFICATION_CACHE_MAX_TTL_MS = 5 * 60_000;
+const VERIFICATION_CACHE_EXPIRY_MARGIN_MS = 1_000;
+let stsVerificationCacheGeneration = 0;
+let utsVerificationCacheGeneration = 0;
+
+/** Invalidates every verifier's positive STS verification cache in this isolate. */
+export function clearStsCache(): void {
+  stsVerificationCacheGeneration += 1;
+}
+
+/** Invalidates every verifier's positive UTS verification cache in this isolate. */
+export function clearUtsCache(): void {
+  utsVerificationCacheGeneration += 1;
+}
+
+/**
  * One verifier per isolate: create it at module scope so its caches are shared by every request.
  * It does no I/O until the first `warm` or `verify`.
  */
@@ -536,6 +580,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       : {
           kind: 'sts',
           issuer: config.sts.issuer,
+          acceptedIssuers: new Set([config.sts.issuer]),
           keySet: stsKeySetFor(config.sts.jwks),
           scopeRegistry: config.sts.scopeRegistry ?? STS_SCOPE_REGISTRY,
         };
@@ -545,6 +590,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     return {
       kind: 'uts',
       issuer: config.uts.issuer,
+      acceptedIssuers: new Set([config.uts.issuer]),
       keySet: trust.keySet,
       scopeRegistry: config.uts.scopeRegistry,
       feed: trust.feed,
@@ -563,7 +609,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
           : createCredentialResolver({
               lookup: config.uts.botKeys.lookup,
               parse: record => BotKeyRecordSchema.parse(record),
-              cacheFound: false,
+              cacheFound: true,
               shared: null,
             }),
     };
@@ -577,6 +623,168 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
   const validatedScopes = new Set<string>();
   /** Bound of `validatedScopes`; past it the memo starts over. */
   const MAX_VALIDATED_SCOPES = 256;
+
+  /**
+   * One positive-verification cache: entries are keyed by audience, route scope and token, bounded
+   * in entry count and TTL, invalidated by a generation bump, and revalidated against the live key
+   * set on every hit.
+   */
+  function createPositiveVerificationCache<P, R>(options: {
+    getGeneration: () => number;
+    maxEntries: number;
+    clonePayload: (payload: P) => P;
+    resultFor: (entry: CachedVerification<P>, claims: VerifiedAccessTokenClaims) => R;
+  }) {
+    const cache = new Map<string, CachedVerification<P>>();
+    let generationSeen = options.getGeneration();
+
+    function sync(): void {
+      const generation = options.getGeneration();
+      if (generationSeen !== generation) {
+        cache.clear();
+        generationSeen = generation;
+      }
+    }
+
+    function cacheKey(token: string, route: Route): string {
+      return `${audience}\u0000${route.scope}\u0000${token}`;
+    }
+
+    function get(
+      token: string,
+      route: Route,
+      issuer: { keySet: StsIssuer['keySet'] },
+      scope: CallScope
+    ): null | R | VerifyFailure | Promise<R | VerifyFailure | null> {
+      sync();
+      const key = cacheKey(token, route);
+      const entry = cache.get(key);
+      if (entry === undefined) return null;
+      if (Date.now() >= entry.expiresAt) {
+        cache.delete(key);
+        return null;
+      }
+      return revalidate(key, entry, issuer, scope);
+    }
+
+    async function revalidate(
+      key: string,
+      entry: CachedVerification<P>,
+      issuer: { keySet: StsIssuer['keySet'] },
+      scope: CallScope
+    ): Promise<R | VerifyFailure | null> {
+      // The key set stays authoritative: rotation, removal, expiry and unavailability invalidate
+      // the entry immediately, and a known kid still participates in background refreshes.
+      const found = await issuer.keySet.key(entry.kid, scope);
+      sync();
+      if (cache.get(key) !== entry) return null;
+      if (found.status !== 'key' || found.key !== entry.key || Date.now() >= entry.expiresAt) {
+        cache.delete(key);
+        // A lookup that already answered the request must not fall through to a second lookup:
+        // only a rotated key needs the full signature path again.
+        if (found.status === 'unknown_kid') return failures.invalidToken('unknown_kid');
+        if (found.status === 'unavailable') {
+          return failures.unavailable('jwks_unavailable', found.retryAfterSeconds);
+        }
+        return null;
+      }
+      // Refresh LRU order on every hit.
+      cache.delete(key);
+      cache.set(key, entry);
+      return options.resultFor(entry, structuredClone(entry.claims));
+    }
+
+    function remember(
+      token: string,
+      route: Route,
+      kid: string,
+      key: CryptoKey,
+      claims: VerifiedAccessTokenClaims,
+      payload: P
+    ): void {
+      sync();
+      const now = Date.now();
+      const tokenExpiresAt = claims.exp * 1000;
+      // Never cache a token that is expired, within the clock-skew window, or has <= 1 s left.
+      if (
+        tokenExpiresAt - now <=
+        Math.max(TOKEN_CLOCK_SKEW_SECONDS * 1000, VERIFICATION_CACHE_EXPIRY_MARGIN_MS)
+      ) {
+        return;
+      }
+      const expiresAt = Math.min(
+        tokenExpiresAt - VERIFICATION_CACHE_EXPIRY_MARGIN_MS,
+        now + VERIFICATION_CACHE_MAX_TTL_MS
+      );
+      if (expiresAt <= now) return;
+      const entryKey = cacheKey(token, route);
+      if (cache.has(entryKey)) cache.delete(entryKey);
+      cache.set(entryKey, {
+        kid,
+        key,
+        claims: structuredClone(claims),
+        payload: options.clonePayload(payload),
+        expiresAt,
+      });
+      while (cache.size > options.maxEntries) {
+        const oldest = cache.keys().next().value;
+        if (oldest === undefined) break;
+        cache.delete(oldest);
+      }
+    }
+
+    function forget(token: string, route: Route): void {
+      sync();
+      cache.delete(cacheKey(token, route));
+    }
+
+    return { get, remember, forget };
+  }
+
+  /** Positive STS verification results for this verifier, keyed by audience, route scope, token. */
+  const stsVerificationCache = createPositiveVerificationCache<Caller, VerifySuccess>({
+    getGeneration: () => stsVerificationCacheGeneration,
+    maxEntries: STS_VERIFICATION_CACHE_MAX_ENTRIES,
+    clonePayload: caller => ({ ...caller }),
+    resultFor: (entry, claims) => ({
+      ok: true,
+      credential: 'access_token',
+      issuerKind: 'sts',
+      claims,
+      caller: { ...entry.payload },
+    }),
+  });
+
+  type CachedUtsSuccess = {
+    ok: true;
+    credential: 'access_token';
+    issuerKind: 'uts';
+    kid: string;
+    claims: VerifiedAccessTokenClaims;
+    caller: Caller;
+  };
+
+  /** Positive UTS verification results for this verifier, keyed by audience, route scope, token. */
+  const utsVerificationCache = createPositiveVerificationCache<undefined, CachedUtsSuccess>({
+    getGeneration: () => utsVerificationCacheGeneration,
+    maxEntries: UTS_VERIFICATION_CACHE_MAX_ENTRIES,
+    clonePayload: () => undefined,
+    resultFor: (entry, claims) => ({
+      ok: true,
+      credential: 'access_token',
+      issuerKind: 'uts',
+      kid: entry.kid,
+      claims,
+      caller: {
+        kind: 'user',
+        subject: claims.sub,
+        clientId: claims.client_id,
+        org: claims.org ?? null,
+        sessionId: claims.sid ?? null,
+        actor: claims.act ?? null,
+      },
+    }),
+  });
 
   function assertRoute(route: Route): void {
     if (!validatedScopes.has(route.scope)) {
@@ -635,14 +843,16 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
   function inspectSignedToken(
     source: SignedTokenSource,
     issuer: StsIssuer | UtsIssuer,
-    other: string | null
+    otherIssuers: ReadonlySet<string> | null
   ): { ok: true; kid: string; jws: DecodedJws } | VerifyFailure {
     const jws = source === null ? null : decodeJws(source);
     if (jws === null) return failures.invalidToken('malformed_token');
     const header = jws.header;
     if (hasJwsExtension(header)) return failures.invalidToken('header_extension');
-    // Rows 1 and 5: EdDSA with a kid, typ at+jwt.
-    if (header.alg !== ACCESS_TOKEN_ALGORITHM) return failures.invalidToken('algorithm');
+    // Rows 1 and 5: an allowed algorithm with a kid, typ at+jwt.
+    if (!ACCESS_TOKEN_ALGORITHMS.some(alg => alg === header.alg)) {
+      return failures.invalidToken('algorithm');
+    }
     const kid = header.kid;
     if (typeof kid !== 'string' || kid === '') return failures.invalidToken('kid_missing');
     if (header.typ !== ACCESS_TOKEN_TYPE) return failures.invalidToken('type');
@@ -651,8 +861,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     const payload = jws.payload;
     const iss =
       typeof payload === 'object' && payload !== null && 'iss' in payload ? payload.iss : undefined;
-    if (iss !== issuer.issuer) {
-      return failures.invalidToken(other !== null && iss === other ? 'issuer_per_route' : 'issuer');
+    if (typeof iss !== 'string' || !issuer.acceptedIssuers.has(iss)) {
+      return failures.invalidToken(
+        typeof iss === 'string' && otherIssuers !== null && otherIssuers.has(iss)
+          ? 'issuer_per_route'
+          : 'issuer'
+      );
     }
     // A feed key never verifies a token, and a UTS token key carries the token prefix.
     if (
@@ -661,8 +875,9 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     ) {
       return failures.invalidToken('not_token_key');
     }
-    // Ed25519 signatures are always 64 bytes; reject structurally impossible signatures before I/O.
-    if (jws.signature.byteLength !== 64) return failures.invalidToken('signature');
+    // Reject structurally impossible signatures before I/O (RFC 8032 and FIPS 204).
+    const signatureBytes = header.alg === 'EdDSA' ? 64 : 4627;
+    if (jws.signature.byteLength !== signatureBytes) return failures.invalidToken('signature');
     return { ok: true, kid, jws };
   }
 
@@ -674,17 +889,17 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     inspected: { kid: string; jws: DecodedJws },
     issuer: StsIssuer | UtsIssuer,
     scope: CallScope
-  ): Promise<{ ok: true; kid: string; payload: unknown } | VerifyFailure> {
+  ): Promise<{ ok: true; kid: string; key: CryptoKey; payload: unknown } | VerifyFailure> {
     const found = await issuer.keySet.key(inspected.kid, scope);
     if (found.status === 'unknown_kid') return failures.invalidToken('unknown_kid');
     if (found.status === 'unavailable') {
       return failures.unavailable('jwks_unavailable', found.retryAfterSeconds);
     }
-    // Row 2: the signature, Ed25519 only.
-    if (!(await verifyEd25519(found.key, inspected.jws))) {
+    // Row 2: verify the signature with the selected key.
+    if (!(await verifySignature(found.key, inspected.jws))) {
       return failures.invalidToken('signature');
     }
-    return { ok: true, kid: inspected.kid, payload: inspected.jws.payload };
+    return { ok: true, kid: inspected.kid, key: found.key, payload: inspected.jws.payload };
   }
 
   /**
@@ -714,9 +929,15 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     source: SignedTokenSource,
     route: Route,
     issuer: StsIssuer,
-    scope: CallScope
+    scope: CallScope,
+    token: string
   ): Promise<VerifyResult> {
-    const inspected = inspectSignedToken(source, issuer, uts?.issuer ?? null);
+    const cached = stsVerificationCache.get(token, route, issuer, scope);
+    if (cached !== null) {
+      const hit = await cached;
+      if (hit !== null) return hit;
+    }
+    const inspected = inspectSignedToken(source, issuer, uts?.acceptedIssuers ?? null);
     if (!inspected.ok) return inspected;
     const signed = await verifyTokenSignature(inspected, issuer, scope);
     if (!signed.ok) return signed;
@@ -725,7 +946,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (!parsed.success) return failures.invalidToken(claimsReason(parsed.error));
     const claims = parsed.data;
     // Row 3 on the verified claims, and the environment this service runs in.
-    if (claims.iss !== issuer.issuer) return failures.invalidToken('issuer');
+    if (!issuer.acceptedIssuers.has(claims.iss)) return failures.invalidToken('issuer');
     if (claims.env !== environment) return failures.invalidToken('environment');
     const late = timeFailure(claims);
     if (late !== null) return late;
@@ -740,35 +961,32 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
 
     // Rows 10, 11 and 13 do not apply: STS tokens name service subjects and are expiry-bound
     // (decision Q4); row 9 does not apply, as an STS route cannot be org-scoped.
+    const caller: Caller = { kind: 'service', workload: claims.client_id };
+    stsVerificationCache.remember(token, route, inspected.kid, signed.key, claims, caller);
     return {
       ok: true,
       credential: 'access_token',
       issuerKind: 'sts',
       claims,
-      caller: { kind: 'service', workload: claims.client_id },
+      caller,
     };
   }
 
-  async function verifyUtsToken(
-    source: SignedTokenSource,
+  /**
+   * The post-signature UTS checks shared by cache hits and fresh verifications: issuer,
+   * environment, time, audience, scope, session, revocation feed and org. It still runs on every
+   * hit, so a cached signature never bypasses a claim or revocation decision.
+   */
+  async function decideUtsToken(
+    claims: VerifiedAccessTokenClaims,
+    kid: string,
     route: Route,
     issuer: UtsIssuer,
-    scope: CallScope
+    scope: CallScope,
+    refreshFeed: boolean
   ): Promise<VerifyResult> {
-    // Offline rows 1, 3, 5 and 14 first: a bearer that cannot be a token of this route never
-    // starts a cold bootstrap call, which would mint an STS token and read the feed objects.
-    const inspected = inspectSignedToken(source, issuer, sts?.issuer ?? null);
-    if (!inspected.ok) return inspected;
-    const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
-    const cold = await utsLoaded(issuer, scope);
-    if (cold !== null) return cold;
-    const signed = await verifyTokenSignature(inspected, issuer, scope);
-    if (!signed.ok) return signed;
-    const parsed = VerifiedAccessTokenClaimsSchema.safeParse(signed.payload);
-    if (!parsed.success) return failures.invalidToken(claimsReason(parsed.error));
-    const claims = parsed.data;
     // Row 3 on the verified claims, and the environment this service runs in.
-    if (claims.iss !== issuer.issuer) return failures.invalidToken('issuer');
+    if (!issuer.acceptedIssuers.has(claims.iss)) return failures.invalidToken('issuer');
     if (claims.env !== environment) return failures.invalidToken('environment');
     const late = timeFailure(claims);
     if (late !== null) return late;
@@ -807,7 +1025,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     ) {
       return failures.invalidToken('revoked_session');
     }
-    if (list.revokedKids.has(signed.kid)) return failures.invalidToken('revoked_kid');
+    if (list.revokedKids.has(kid)) return failures.invalidToken('revoked_kid');
     if (list.blockedAccounts.has(claims.sub)) return failures.invalidToken('blocked_account');
     // Row 9 after the feed, as on the PAT path: a revoked token gets 401 whatever its org.
     if (!orgMatches(route, claims.org)) return failures.orgMismatch();
@@ -816,7 +1034,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       ok: true,
       credential: 'access_token',
       issuerKind: 'uts',
-      kid: signed.kid,
+      kid,
       claims,
       caller: {
         kind: 'user',
@@ -827,6 +1045,46 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
         actor: claims.act ?? null,
       },
     };
+  }
+
+  async function verifyUtsToken(
+    source: SignedTokenSource,
+    route: Route,
+    issuer: UtsIssuer,
+    scope: CallScope,
+    token: string
+  ): Promise<VerifyResult> {
+    const cached = utsVerificationCache.get(token, route, issuer, scope);
+    if (cached !== null) {
+      const hit = await cached;
+      if (hit !== null) {
+        if (!hit.ok) return hit;
+        const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
+        const result = await decideUtsToken(hit.claims, hit.kid, route, issuer, scope, refreshFeed);
+        if (!result.ok) {
+          // A token refused by the feed (or its own time) must not keep a cache entry.
+          utsVerificationCache.forget(token, route);
+        }
+        return result;
+      }
+    }
+    // Offline rows 1, 3, 5 and 14 first: a bearer that cannot be a token of this route never
+    // starts a cold bootstrap call, which would mint an STS token and read the feed objects.
+    const inspected = inspectSignedToken(source, issuer, sts?.acceptedIssuers ?? null);
+    if (!inspected.ok) return inspected;
+    const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
+    const cold = await utsLoaded(issuer, scope);
+    if (cold !== null) return cold;
+    const signed = await verifyTokenSignature(inspected, issuer, scope);
+    if (!signed.ok) return signed;
+    const parsed = VerifiedAccessTokenClaimsSchema.safeParse(signed.payload);
+    if (!parsed.success) return failures.invalidToken(claimsReason(parsed.error));
+    const claims = parsed.data;
+    const result = await decideUtsToken(claims, signed.kid, route, issuer, scope, refreshFeed);
+    if (result.ok) {
+      utsVerificationCache.remember(token, route, signed.kid, signed.key, claims, undefined);
+    }
+    return result;
   }
 
   /**
@@ -843,7 +1101,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     refreshFeed: boolean,
     credential:
       | { kind: 'pat'; record: PatRecord; hash: string; forget: () => void }
-      | { kind: 'bot_key'; record: BotKeyRecord }
+      | { kind: 'bot_key'; record: BotKeyRecord; forget: () => void }
   ): Promise<VerifyFailure | null> {
     const read = await issuer.feed.read(scope, refreshFeed);
     if (read.status === 'unavailable') {
@@ -853,7 +1111,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     const revokedId =
       credential.kind === 'pat' ? credential.record.patId : credential.record.botKeyId;
     if (read.list.revokedPatIds.has(revokedId)) {
-      if (credential.kind === 'pat') credential.forget();
+      credential.forget();
       return failures.invalidToken(credential.kind === 'pat' ? 'pat_revoked' : 'bot_key_revoked');
     }
     if (credential.kind === 'pat' && read.list.blockedAccounts.has(credential.record.subject)) {
@@ -867,18 +1125,33 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       return failures.invalidToken(credential.kind === 'pat' ? 'pat_expired' : 'bot_key_expired');
     }
 
-    if (credential.record.audience !== audience)
-      return failures.insufficientScope('audience', route.scope);
-    const entry = issuer.scopeRegistry(audience, credential.record.scope);
-    if (entry === null) return failures.insufficientScope('scope_unknown', route.scope);
-    if (!entry.patEligible) {
-      return failures.insufficientScope(
-        credential.kind === 'pat' ? 'pat_not_eligible' : 'bot_key_not_eligible',
-        route.scope
-      );
+    let entry: UtsScopeEntry | null;
+    if (credential.kind === 'pat' && credential.record.scopes !== undefined) {
+      const prefix = `${audience}:`;
+      const audienceScopes = credential.record.scopes.filter((s: string) => s.startsWith(prefix));
+      if (audienceScopes.length === 0) {
+        return failures.insufficientScope('audience', route.scope);
+      }
+      if (!audienceScopes.includes(route.scope)) {
+        return failures.insufficientScope('scope_mismatch', route.scope);
+      }
+      entry = issuer.scopeRegistry(audience, route.scope);
+      if (entry === null) return failures.insufficientScope('scope_unknown', route.scope);
+      if (!entry.patEligible) return failures.insufficientScope('pat_not_eligible', route.scope);
+    } else {
+      if (credential.record.audience !== audience)
+        return failures.insufficientScope('audience', route.scope);
+      entry = issuer.scopeRegistry(audience, credential.record.scope);
+      if (entry === null) return failures.insufficientScope('scope_unknown', route.scope);
+      if (!entry.patEligible) {
+        return failures.insufficientScope(
+          credential.kind === 'pat' ? 'pat_not_eligible' : 'bot_key_not_eligible',
+          route.scope
+        );
+      }
+      if (credential.record.scope !== route.scope)
+        return failures.insufficientScope('scope_mismatch', route.scope);
     }
-    if (credential.record.scope !== route.scope)
-      return failures.insufficientScope('scope_mismatch', route.scope);
     if (!orgMatches(route, credential.record.org)) return failures.orgMismatch();
     // A PAT or bot key names no session, so a session-bound route or scope refuses it.
     if (route.requiresSession === true || entry.requiresSession) {
@@ -904,7 +1177,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (typeof clientAddress !== 'string' || clientAddress === '') {
       return failures.invalidRequest('pat_client_address_missing');
     }
-    const request: PatRequest = { clientAddress, waitUntil: ctx.waitUntil, scope };
+    const request: PatRequest = {
+      clientAddress,
+      waitUntil: ctx.waitUntil,
+      scope,
+      ...(ctx.patLookup === undefined ? {} : { lookup: ctx.patLookup }),
+    };
     // The hash and the shared-cache read run alongside the key-set and feed reads.
     const prepared = hashPat(parsed.pat).then(hash => ({
       hash,
@@ -941,7 +1219,14 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       credential: 'pat',
       issuerKind: 'uts',
       pat: record,
-      caller: { kind: 'pat', subject: record.subject, patId: record.patId, org: record.org },
+      caller: {
+        kind: 'pat',
+        subject: record.subject,
+        patId: record.patId,
+        org: record.org,
+        scopes: patRecordScopes(record),
+        ssoOrg: record.ssoOrg ?? null,
+      },
     };
   }
 
@@ -962,13 +1247,14 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (typeof clientAddress !== 'string' || clientAddress === '') {
       return failures.invalidRequest('bot_key_client_address_missing');
     }
-    const request: PatRequest = { clientAddress, waitUntil: ctx.waitUntil, scope };
+    const request: PatRequest<BotKeyRecord> = { clientAddress, waitUntil: ctx.waitUntil, scope };
 
     const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
     const loadFailure = await loadUtsIssuer(issuer, scope);
     if (loadFailure !== null) return loadFailure;
 
-    const resolved = await botKeys.resolve(await hashSecret(parsed.botKey), request, null);
+    const hash = await hashSecret(parsed.botKey);
+    const resolved = await botKeys.resolve(hash, request, null);
     switch (resolved.status) {
       case 'rate_limited':
         return failures.rateLimited(resolved.retryAfterSeconds, 'bot_key_rate_limited');
@@ -981,11 +1267,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     const record = resolved.record;
 
-    // Decide on the feed as it is now, so a revocation installed during the lookup counts. Bot
-    // key revocations publish under the PAT id set (design 5.3, revocation entries).
+    // Decide on the feed as it is now, so a revocation installed during the lookup counts and
+    // evicts the cached record. Bot key revocations publish under the PAT id set (design 5.3).
     const failed = await checkResolvedCredential(issuer, route, scope, refreshFeed, {
       kind: 'bot_key',
       record,
+      forget: () => botKeys.forget(hash),
     });
     if (failed !== null) return failed;
     return {
@@ -993,7 +1280,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       credential: 'bot_key',
       issuerKind: 'uts',
       botKey: record,
-      caller: { kind: 'bot_key', botKeyId: record.botKeyId, org: record.org },
+      caller: {
+        kind: 'bot_key',
+        botKeyId: record.botKeyId,
+        org: record.org,
+        ...(record.botUserId !== undefined ? { botUserId: record.botUserId } : {}),
+      },
     };
   }
 
@@ -1086,13 +1378,13 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       // Row 14: a PAT and an org bot key are UTS credentials.
       if (hasPatPrefix(token) || hasBotKeyPrefix(token))
         return Promise.resolve(failures.invalidToken('issuer_per_route'));
-      return verifyStsToken(signedToken, route, sts, scope);
+      return verifyStsToken(signedToken, route, sts, scope, token);
     }
     if (uts === null) throw new Error('unreachable: assertRoute checked the UTS issuer');
     if (hasBotKeyPrefix(token)) return verifyBotKey(token, route, uts, ctx, scope);
     return hasPatPrefix(token)
       ? verifyPat(token, route, uts, ctx, scope)
-      : verifyUtsToken(signedToken, route, uts, scope);
+      : verifyUtsToken(signedToken, route, uts, scope, token);
   }
 
   return {

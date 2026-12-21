@@ -172,7 +172,7 @@ const EXPECTED: Expected[] = [
           { id: 'c8fed203ed3043cba015a93ad1616f1f', name: 'Zone Read', scope: 'zone' },
           { id: '366f57075ffc42689627bcf8242a1b6d', name: 'Queues Write', scope: 'account' },
         ],
-        zones: ['9f7103cbcadbe93a052c120f231e8507'],
+        zones: ['9015982a6cbafaed20fc9ed84b5fdaca'],
         intendedScripts: ['sts'],
         scriptTags: { sts: '1c85818c62ee49379f27b2592db9330a' },
         intendedRoutes: [],
@@ -255,6 +255,135 @@ const EXPECTED: Expected[] = [
         maxActive: 1,
         maxPerHour: 12,
         maxPerRun: 2,
+      },
+    ],
+    carveOut: false,
+  },
+  {
+    workload: 'ci-deploy-audit-relay',
+    stsEnvironment: 'production',
+    environment: 'production',
+    workflow: 'deploy-audit-relay.yml',
+    events: CARVE_OUT_EVENTS,
+    secrets: [],
+    callers: ['deploy-production.yml', 'deploy-workers.yml', 'worker-version-deploy.yml'],
+    dynamic: [
+      {
+        grant: 'cloudflare-deploy',
+        permissionSet: 'cloud-audit-relay-deploy',
+        permissionGroups: [
+          {
+            id: 'e086da7e2179491d91ee5f35b3ca210a',
+            name: 'Workers Scripts Write',
+            scope: 'account',
+          },
+          {
+            id: '28f4b596e7d643029c524985477ae49a',
+            name: 'Workers Routes Write',
+            scope: 'zone',
+          },
+          { id: 'c8fed203ed3043cba015a93ad1616f1f', name: 'Zone Read', scope: 'zone' },
+          { id: '366f57075ffc42689627bcf8242a1b6d', name: 'Queues Write', scope: 'account' },
+          {
+            id: 'bf7481a1826f439697cb59a20b22293e',
+            name: 'Workers R2 Storage Write',
+            scope: 'account',
+          },
+        ],
+        zones: ['9f7103cbcadbe93a052c120f231e8507'],
+        intendedScripts: ['audit-relay'],
+        scriptTags: { 'audit-relay': '154c59e51d944e0bbd17e07a3eb5e334' },
+        intendedRoutes: [],
+        ttlSeconds: 3600,
+        maxActive: 1,
+        maxPerHour: 12,
+        maxPerRun: 2,
+      },
+    ],
+    carveOut: false,
+  },
+  {
+    workload: 'ci-deploy-internal-read-proxy',
+    stsEnvironment: 'production',
+    environment: 'production',
+    workflow: 'deploy-internal-read-proxy.yml',
+    events: CARVE_OUT_EVENTS,
+    secrets: [],
+    callers: ['deploy-production.yml', 'deploy-workers.yml', 'worker-version-deploy.yml'],
+    dynamic: [
+      {
+        grant: 'cloudflare-deploy',
+        permissionSet: 'cloud-internal-read-proxy-deploy',
+        permissionGroups: [
+          {
+            id: 'e086da7e2179491d91ee5f35b3ca210a',
+            name: 'Workers Scripts Write',
+            scope: 'account',
+          },
+          {
+            id: '28f4b596e7d643029c524985477ae49a',
+            name: 'Workers Routes Write',
+            scope: 'zone',
+          },
+          { id: 'c8fed203ed3043cba015a93ad1616f1f', name: 'Zone Read', scope: 'zone' },
+          { id: '366f57075ffc42689627bcf8242a1b6d', name: 'Queues Write', scope: 'account' },
+        ],
+        zones: ['9f7103cbcadbe93a052c120f231e8507'],
+        intendedScripts: ['internal-read-proxy'],
+        scriptTags: { 'internal-read-proxy': 'cec5847b0e364a1389272729d561a5cf' },
+        intendedRoutes: [],
+        ttlSeconds: 3600,
+        maxActive: 1,
+        maxPerHour: 12,
+        maxPerRun: 2,
+      },
+    ],
+    carveOut: false,
+  },
+  {
+    workload: 'ci-deploy-cloud-agent-next',
+    stsEnvironment: 'production',
+    environment: 'production',
+    workflow: 'deploy-cloud-agent-next.yml',
+    events: CARVE_OUT_EVENTS,
+    secrets: [],
+    callers: ['deploy-production.yml', 'deploy-workers.yml', 'worker-version-deploy.yml'],
+    dynamic: [
+      {
+        grant: 'cloudflare-deploy',
+        permissionSet: 'cloud-cloud-agent-next-deploy',
+        permissionGroups: [
+          {
+            id: 'e086da7e2179491d91ee5f35b3ca210a',
+            name: 'Workers Scripts Write',
+            scope: 'account',
+          },
+          {
+            id: 'bdbcd690c763475a985e8641dddc09f7',
+            name: 'Workers Containers Write',
+            scope: 'account',
+          },
+          {
+            id: '28f4b596e7d643029c524985477ae49a',
+            name: 'Workers Routes Write',
+            scope: 'zone',
+          },
+          { id: 'c8fed203ed3043cba015a93ad1616f1f', name: 'Zone Read', scope: 'zone' },
+          { id: '366f57075ffc42689627bcf8242a1b6d', name: 'Queues Write', scope: 'account' },
+          {
+            id: 'bf7481a1826f439697cb59a20b22293e',
+            name: 'Workers R2 Storage Write',
+            scope: 'account',
+          },
+        ],
+        zones: ['1417bcc629d528e478b1da6615ea3799', '947a49e543b03ac79e48ac4d37159165'],
+        intendedScripts: ['cloud-agent-next'],
+        scriptTags: { 'cloud-agent-next': 'c9d11be997b14c28934f5ba5161bfa96' },
+        intendedRoutes: ['*.cloud-agent.kiloapps.ai/*'],
+        ttlSeconds: 3600,
+        maxActive: 1,
+        maxPerHour: 12,
+        maxPerRun: 4,
       },
     ],
     carveOut: false,
@@ -374,6 +503,7 @@ const EXPECTED: Expected[] = [
     workflow: 'prod-operator-script.yml',
     events: ['workflow_dispatch'],
     secrets: [],
+    mint: { audience: 'web', scope: 'web:operator.read' },
     dynamic: [
       {
         grant: 'db-migration-lease',
@@ -394,6 +524,7 @@ const EXPECTED: Expected[] = [
     workflow: 'prod-operator-script.yml',
     events: ['workflow_dispatch'],
     secrets: [],
+    mint: { audience: 'web', scope: 'web:operator.write' },
     dynamic: [
       {
         grant: 'db-migration-lease',
@@ -407,11 +538,43 @@ const EXPECTED: Expected[] = [
     ],
     carveOut: false,
   },
+  {
+    workload: 'ci-env-sync-github',
+    stsEnvironment: 'production',
+    environment: 'production-env-sync',
+    workflow: 'reconcile-env-vars.yml',
+    events: ['push', 'schedule', 'workflow_dispatch'],
+    callers: ['sync-env-vars.yml'],
+    secrets: [],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-env-sync',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { actions_variables: 'write' },
+        maxPerHour: 12,
+        maxPerRun: 2,
+      },
+    ],
+    carveOut: false,
+  },
+  {
+    workload: 'ci-eas-env-sync',
+    stsEnvironment: 'production',
+    environment: 'production-eas-env-sync',
+    workflow: 'reconcile-env-vars.yml',
+    events: ['push', 'schedule', 'workflow_dispatch'],
+    callers: ['sync-env-vars.yml'],
+    secrets: ['EXPO_TOKEN', 'SENTRY_AUTH_TOKEN'],
+    carveOut: false,
+  },
 ];
 
 /** Every GitHub environment a cloud job can name, plus none. */
 const GITHUB_ENVIRONMENTS = [
   'production',
+  'production-env-sync',
+  'production-eas-env-sync',
   'production-vercel-decision',
   'production-vercel-promote-secure-proxy',
   'production-vercel-app',
@@ -467,6 +630,7 @@ function claims(
     repository_owner: 'Kilo-Org',
     ...(environment === undefined ? {} : { environment }),
     ref,
+    ref_protected: 'true',
     event_name: event,
     job_workflow_ref: pinned(file, ref),
     workflow_ref: pinned(callerFile, ref),
@@ -506,6 +670,21 @@ function secretHolders(): Set<string> {
 }
 
 describe('shipped Kilo-Org/cloud CI bundle policies', () => {
+  it('require a protected ref on every production policy that runs on main alone', () => {
+    const unpinned = policyIndex
+      .forEnvironment('production')
+      .filter(
+        policy =>
+          policy.identity.kind === 'github-oidc' &&
+          policy.identity.repositoryId === REPOSITORY_ID &&
+          policy.identity.refs.length === 1 &&
+          policy.identity.refs[0] === MAIN &&
+          policy.identity.requireRefProtected !== true
+      )
+      .map(policy => policy.workload);
+    expect(unpinned).toEqual([]);
+  });
+
   it('load with exactly the requested identity and secrets, bundles in /ci', () => {
     const shipped = policyIndex
       .all()

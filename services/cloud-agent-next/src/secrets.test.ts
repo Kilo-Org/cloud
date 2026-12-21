@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
+import { verifyBrokerCallerProof } from '@kilocode/sts-contracts';
 import {
   readCloudAgentNextAttachmentsR2Credentials,
   readCloudAgentNextSecret,
@@ -13,6 +14,8 @@ import {
 const NAMES: CloudAgentNextSecretName[] = [
   'INTERNAL_API_SECRET',
   'NEXTAUTH_SECRET',
+  'CLOUD_AGENT_STREAM_TICKET_SECRET',
+  'CLOUD_AGENT_PREVIEW_SESSION_SECRET',
   'AGENT_ENV_VARS_PRIVATE_KEY',
   'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
   'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
@@ -55,7 +58,11 @@ function legacyEnv(
 ): CloudAgentNextSecretsEnv {
   const bindings: Partial<Record<CloudAgentNextSecretName, LegacyValue>> = {};
   bindings[name] = value;
-  return { ...bindings, ...extra };
+  return {
+    ...bindings,
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    ...extra,
+  };
 }
 
 describe('secretsSource', () => {
@@ -120,6 +127,38 @@ describe('readCloudAgentNextSecret', () => {
     expect(await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-value');
     expect(store.get).not.toHaveBeenCalled();
   });
+
+  it.each(['production', 'development'] as const)(
+    'reads the %s broker bundle with a Cloud Agent proof',
+    async environment => {
+      const key = 'cloud-agent-next-test-broker-key-0123456789-abcdefghij';
+      const getBundle: BundleBinding['getBundle'] = async (_request, proof) => {
+        const valid = await verifyBrokerCallerProof(
+          key,
+          'getBundle',
+          environment,
+          'cloud-agent-next',
+          proof
+        );
+        return valid
+          ? { ...okBundle({ NEXTAUTH_SECRET: 'bundle-value' }), environment }
+          : { status: 'denied', reason: 'identity_rejected' };
+      };
+
+      await expect(
+        readCloudAgentNextSecret(
+          {
+            ENVIRONMENT: environment,
+            STS_ENVIRONMENT: environment,
+            SECRETS_SOURCE: 'sts',
+            STS_BROKER_CALLER_HMAC_KEY: key,
+            STS: { getBundle },
+          },
+          'NEXTAUTH_SECRET'
+        )
+      ).resolves.toBe('bundle-value');
+    }
+  );
 
   it('reads a plain Worker secret, which arrives as a string', async () => {
     expect(
@@ -258,6 +297,7 @@ describe('readCloudAgentNextStoreSecret', () => {
     const env: CloudAgentNextSecretsEnv = {
       INTERNAL_API_SECRET: inbound.secret,
       INTERNAL_API_SECRET_PROD: store.secret,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
       STS: sts.binding,
       SECRETS_SOURCE: 'sts',
     };

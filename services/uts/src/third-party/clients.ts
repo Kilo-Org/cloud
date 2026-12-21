@@ -1,11 +1,16 @@
 import { isPreregisteredThirdPartyClientId } from '@kilocode/uts-contracts';
 import { classifyFailure } from '../oauth/errors';
+import { thirdPartyClientReference } from '../oauth/refusals';
+import type { FeedPublish } from '../revocation/publish';
 import {
   type ClientMetadataFetchBudget,
   type MetadataFetchOutcome,
   type MetadataFetcher,
+  CLIENT_ID_MISMATCH_REASON,
+  CLIENT_METADATA_NOT_CACHEABLE_REASON,
   clientIdUrlProblem,
   fetchClientMetadata,
+  THIRD_PARTY_CLIENT_ID_MAX_LENGTH,
 } from './metadata';
 import type { CachedClient, ThirdPartyAccess, ThirdPartyClientRecord } from './store';
 
@@ -13,7 +18,9 @@ import type { CachedClient, ThirdPartyAccess, ThirdPartyClientRecord } from './s
  * The third-party client a request names (design 5.9). The identity store caches each Client ID
  * Metadata Document for its HTTP cache time. An expired copy must be revalidated before the
  * client is served. A blocked client is never served. Pre-registered clients only use the
- * identity store and never fetch metadata.
+ * identity store and never
+
+ * fetch metadata.
  *
  * After a failed fetch an id is not fetched again for 60 seconds, doubling per consecutive failure
  * up to an hour, so a client id that keeps failing costs its host at most one fetch an hour per
@@ -43,7 +50,7 @@ export type ThirdPartyClients = (
 ) => Promise<ClientResolution>;
 
 const PUBLIC_CLIENT_REFUSAL_DESCRIPTIONS = new Map<string, string>([
-  ['client id too long', 'client_id URL exceeds 2048 characters'],
+  ['client id too long', `client_id URL exceeds ${THIRD_PARTY_CLIENT_ID_MAX_LENGTH} characters`],
   ['client id not a URL', 'client_id must be a valid HTTPS URL'],
   ['client id not HTTPS', 'client_id must use the https scheme'],
   ['client id not in canonical form', 'client_id URL must be in canonical form'],
@@ -65,10 +72,14 @@ const PUBLIC_CLIENT_REFUSAL_DESCRIPTIONS = new Map<string, string>([
   ['body is not JSON', 'client_id metadata document is not valid JSON'],
   ['document does not validate', 'client_id metadata document failed schema validation'],
   [
-    'document names another client id',
+    CLIENT_ID_MISMATCH_REASON,
     'client_id metadata document client_id does not match the document URL',
   ],
   ['unexpected 304', 'client_id metadata document returned 304 without a cached copy'],
+  [
+    CLIENT_METADATA_NOT_CACHEABLE_REASON,
+    'client_id metadata document may not be stored by a shared cache',
+  ],
 ]);
 
 const REFUSED_CLIENT_HTTP_STATUS = /^status ([124]\d\d)$/;
@@ -92,7 +103,8 @@ export function publicClientRefusalDescription(reason: string): string {
  * `'unknown client'` for non-URL client IDs (such as typos of first-party IDs).
  */
 export function publicUnknownClientDescription(clientId: string): string {
-  if (!clientId.includes('://') && clientId.length <= 2048) return 'unknown client';
+  if (!clientId.includes('://') && clientId.length <= THIRD_PARTY_CLIENT_ID_MAX_LENGTH)
+    return 'unknown client';
   const problem = clientIdUrlProblem(clientId);
   return problem === null
     ? 'unknown client'
@@ -116,6 +128,10 @@ export type ThirdPartyClientsDeps = {
   fetchRetryAfter: (address: string | null) => number | null;
   /** Per isolate: the fetch budget every client id draws from before it starts one. */
   budget: ClientMetadataFetchBudget;
+  /** Writes the feed entries of the families a client id mismatch revoked. */
+  publish: FeedPublish;
+  /** Ends any held request identity-store connection before external HTTP or feed publishing. */
+  releaseStore?: () => void;
 };
 
 function remember(
@@ -162,6 +178,22 @@ function served(cached: CachedClient): ClientResolution {
     : { kind: 'client', client: cached.record };
 }
 
+/** Logs a metadata failure without the caller-supplied path: only the validated host and hash. */
+async function logMetadataFailure(
+  event: 'uts.client_metadata.refused' | 'uts.client_metadata.unavailable',
+  clientId: string,
+  reason: string
+): Promise<void> {
+  console.warn(
+    JSON.stringify({
+      event,
+      clientHost: new URL(clientId).hostname,
+      clientRef: await thirdPartyClientReference(clientId),
+      reason,
+    })
+  );
+}
+
 async function refresh(
   deps: ThirdPartyClientsDeps,
   clientId: string,
@@ -172,7 +204,15 @@ async function refresh(
   // The version the fetch started from: the save replaces only that row, so an answer that
   // commits after another fetch's newer document never overwrites it.
   const expectedFetchedAt = cached?.status === 'active' ? cached.fetchedAt : null;
-  const fetched: MetadataFetchOutcome = await fetchClientMetadata(clientId, etag, deps.fetcher);
+  // The fetch leaves the Worker for the client's host: end any held identity-store connection
+  // before the external request instead of pinning a pooled socket across it.
+  deps.releaseStore?.();
+  const fetched: MetadataFetchOutcome = await fetchClientMetadata(
+    clientId,
+    etag,
+    deps.fetcher,
+    cached?.status === 'active' ? cached.cacheSeconds : null
+  );
   switch (fetched.kind) {
     case 'not_modified': {
       if (cached?.status !== 'active') {
@@ -184,7 +224,7 @@ async function refresh(
         );
       }
       const extended = await deps.store(store =>
-        store.extendClient(clientId, fetched.cacheSeconds, cached.etag)
+        store.extendClient(clientId, fetched.cacheSeconds, cached.etag, fetched.omitEtag)
       );
       deps.failures.delete(clientId);
       // The row the conditional extension read is authoritative: a client blocked or a document
@@ -212,9 +252,18 @@ async function refresh(
       return served(saved);
     }
     case 'refused':
-      console.warn(
-        JSON.stringify({ event: 'uts.client_metadata.refused', reason: fetched.reason })
-      );
+      await logMetadataFailure('uts.client_metadata.refused', clientId, fetched.reason);
+      // CIMD section 6.1: a stored client whose document now names another client id no longer
+      // identifies the client its grants were issued to, so its live families end. A first fetch
+      // has no grants, and an outage or any other refusal never revokes.
+      if (fetched.reason === CLIENT_ID_MISMATCH_REASON && cached?.status === 'active') {
+        const entries = await deps.store(store => store.revokeClientFamilies(clientId));
+        console.warn(
+          JSON.stringify({ event: 'uts.client_metadata.mismatch_revoked', entries: entries.length })
+        );
+        deps.releaseStore?.();
+        await deps.publish(entries);
+      }
       return remember(
         deps,
         clientId,
@@ -222,9 +271,7 @@ async function refresh(
         expectedConsecutive
       );
     case 'unavailable':
-      console.warn(
-        JSON.stringify({ event: 'uts.client_metadata.unavailable', reason: fetched.reason })
-      );
+      await logMetadataFailure('uts.client_metadata.unavailable', clientId, fetched.reason);
       return remember(
         deps,
         clientId,

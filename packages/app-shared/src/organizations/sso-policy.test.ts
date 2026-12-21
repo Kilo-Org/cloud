@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  NO_SSO_PROOF,
+  admitsSsoPolicy,
+  browserSsoProof,
   decideOrganizationSsoPolicy,
+  interactiveSsoProof,
+  patSsoProof,
+  type EffectiveOrganizationSsoPolicy,
   type OrganizationSsoInput,
   type OrganizationSsoRow,
   type SsoAuthorityRow,
+  type SsoDomainAuthority,
 } from './sso-policy';
 
 const ORGANIZATION_ID = '11111111-1111-4111-8111-111111111111';
@@ -250,5 +257,253 @@ describe('decideOrganizationSsoPolicy', () => {
       organizationId: ORGANIZATION_ID,
       reason: 'ambiguous_domain',
     });
+  });
+});
+
+describe('admitsSsoPolicy', () => {
+  const CHILD_ID = '44444444-4444-4444-8444-444444444444';
+  const required: EffectiveOrganizationSsoPolicy = {
+    status: 'required',
+    organizationId: CHILD_ID,
+    source: 'direct_parent',
+    sourceOrganizationId: PARENT_ID,
+    domains: ['example.com'],
+    workosOrganizationId: 'org_workos_parent',
+  };
+  const notRequired: EffectiveOrganizationSsoPolicy = {
+    status: 'not_required',
+    organizationId: CHILD_ID,
+  };
+  const misconfigured: EffectiveOrganizationSsoPolicy = {
+    status: 'misconfigured',
+    organizationId: CHILD_ID,
+    reason: 'ambiguous_domain',
+  };
+
+  it('admits every proof to a policy that requires no SSO and none to a misconfigured policy', () => {
+    for (const proof of [
+      NO_SSO_PROOF,
+      browserSsoProof({}),
+      interactiveSsoProof({ amr: ['pwd'] }),
+      interactiveSsoProof({ amr: ['sso'], workosOrganizationId: 'org_workos_parent' }),
+      patSsoProof({ tokenOrganizationId: null, workosOrganizationId: null }),
+      patSsoProof({ tokenOrganizationId: CHILD_ID, workosOrganizationId: 'org_workos_parent' }),
+    ]) {
+      expect(admitsSsoPolicy(notRequired, proof)).toBe(true);
+      expect(admitsSsoPolicy(misconfigured, proof)).toBe(false);
+    }
+  });
+
+  it('refuses a credential with no SSO provenance for a required policy', () => {
+    expect(admitsSsoPolicy(required, NO_SSO_PROOF)).toBe(false);
+    expect(admitsSsoPolicy(required, browserSsoProof({}))).toBe(false);
+  });
+
+  it('admits browser provenance only through the source, the target, or the bound WorkOS org', () => {
+    expect(
+      admitsSsoPolicy(required, browserSsoProof({ kiloSourceOrganizationId: PARENT_ID }))
+    ).toBe(true);
+    expect(admitsSsoPolicy(required, browserSsoProof({ kiloSourceOrganizationId: CHILD_ID }))).toBe(
+      true
+    );
+    expect(
+      admitsSsoPolicy(required, browserSsoProof({ workosOrganizationId: 'org_workos_parent' }))
+    ).toBe(true);
+    expect(
+      admitsSsoPolicy(required, browserSsoProof({ kiloSourceOrganizationId: ORGANIZATION_ID }))
+    ).toBe(false);
+    expect(
+      admitsSsoPolicy(required, browserSsoProof({ workosOrganizationId: 'org_workos_other' }))
+    ).toBe(false);
+  });
+
+  it('keeps legacy interactive admission when sso_org is omitted and rejects foreign or unbound WorkOS orgs', () => {
+    expect(admitsSsoPolicy(required, interactiveSsoProof({ amr: ['sso'] }))).toBe(true);
+    expect(
+      admitsSsoPolicy(
+        required,
+        interactiveSsoProof({ amr: ['sso'], workosOrganizationId: 'org_workos_parent' })
+      )
+    ).toBe(true);
+    expect(
+      admitsSsoPolicy(
+        required,
+        interactiveSsoProof({ amr: ['sso'], workosOrganizationId: 'org_workos_other' })
+      )
+    ).toBe(false);
+    const unbound: EffectiveOrganizationSsoPolicy = {
+      ...required,
+      workosOrganizationId: undefined,
+    };
+    expect(
+      admitsSsoPolicy(
+        unbound,
+        interactiveSsoProof({ amr: ['sso'], workosOrganizationId: 'org_workos_parent' })
+      )
+    ).toBe(false);
+    expect(admitsSsoPolicy(unbound, interactiveSsoProof({ amr: ['sso'] }))).toBe(true);
+  });
+
+  it('refuses interactive credentials without SSO amr and credentials bound to another organization', () => {
+    expect(admitsSsoPolicy(required, interactiveSsoProof({ amr: ['pwd'] }))).toBe(false);
+    expect(admitsSsoPolicy(required, interactiveSsoProof({ amr: undefined }))).toBe(false);
+    expect(
+      admitsSsoPolicy(
+        required,
+        interactiveSsoProof({ amr: ['sso'], tokenOrganizationId: ORGANIZATION_ID })
+      )
+    ).toBe(false);
+    expect(
+      admitsSsoPolicy(required, interactiveSsoProof({ amr: ['sso'], tokenOrganizationId: null }))
+    ).toBe(false);
+    for (const tokenOrganizationId of [PARENT_ID, CHILD_ID, CHILD_ID.toUpperCase()]) {
+      expect(
+        admitsSsoPolicy(required, interactiveSsoProof({ amr: ['sso'], tokenOrganizationId }))
+      ).toBe(true);
+    }
+  });
+
+  it('decides personal-domain admission with the same rules', () => {
+    const authority: SsoDomainAuthority = {
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: PARENT_ID,
+      workosOrganizationId: 'org_workos_parent',
+    };
+    const policy = {
+      status: 'required',
+      sourceOrganizationId: authority.sourceOrganizationId,
+      workosOrganizationId: authority.workosOrganizationId ?? undefined,
+    } as const;
+    expect(admitsSsoPolicy(policy, interactiveSsoProof({ amr: ['sso'] }))).toBe(true);
+    expect(
+      admitsSsoPolicy(
+        policy,
+        interactiveSsoProof({ amr: ['sso'], workosOrganizationId: 'org_workos_other' })
+      )
+    ).toBe(false);
+    expect(admitsSsoPolicy(policy, interactiveSsoProof({ amr: ['pwd'] }))).toBe(false);
+    expect(
+      admitsSsoPolicy(
+        { status: 'required', sourceOrganizationId: authority.sourceOrganizationId },
+        interactiveSsoProof({ amr: ['sso'], workosOrganizationId: 'org_workos_parent' })
+      )
+    ).toBe(false);
+    expect(
+      admitsSsoPolicy(
+        { status: 'required', sourceOrganizationId: authority.sourceOrganizationId },
+        interactiveSsoProof({ amr: ['sso'] })
+      )
+    ).toBe(true);
+  });
+
+  it('admits a PAT for a required policy only when both org binding and WorkOS org match strictly', () => {
+    const hexChildId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const hexRequired: EffectiveOrganizationSsoPolicy = {
+      ...required,
+      organizationId: hexChildId,
+    };
+    for (const tokenOrganizationId of [PARENT_ID, hexChildId, hexChildId.toUpperCase()]) {
+      expect(
+        admitsSsoPolicy(
+          hexRequired,
+          patSsoProof({ tokenOrganizationId, workosOrganizationId: 'org_workos_parent' })
+        )
+      ).toBe(true);
+    }
+    expect(
+      admitsSsoPolicy(
+        required,
+        patSsoProof({ tokenOrganizationId: undefined, workosOrganizationId: 'org_workos_parent' })
+      )
+    ).toBe(false);
+    // Pre-SSO PAT (no stamped WorkOS org) must fail closed.
+    expect(
+      admitsSsoPolicy(
+        required,
+        patSsoProof({ tokenOrganizationId: CHILD_ID, workosOrganizationId: null })
+      )
+    ).toBe(false);
+    expect(
+      admitsSsoPolicy(
+        required,
+        patSsoProof({ tokenOrganizationId: CHILD_ID, workosOrganizationId: '' })
+      )
+    ).toBe(false);
+    // Rotated WorkOS org must fail closed.
+    expect(
+      admitsSsoPolicy(
+        required,
+        patSsoProof({ tokenOrganizationId: CHILD_ID, workosOrganizationId: 'org_workos_other' })
+      )
+    ).toBe(false);
+    // Unbound personal PAT or PAT bound to another Kilo org must fail closed.
+    expect(
+      admitsSsoPolicy(
+        required,
+        patSsoProof({ tokenOrganizationId: null, workosOrganizationId: 'org_workos_parent' })
+      )
+    ).toBe(false);
+    expect(
+      admitsSsoPolicy(
+        required,
+        patSsoProof({
+          tokenOrganizationId: ORGANIZATION_ID,
+          workosOrganizationId: 'org_workos_parent',
+        })
+      )
+    ).toBe(false);
+    // Policy without a WorkOS org binding admits no PAT.
+    expect(
+      admitsSsoPolicy(
+        { ...required, workosOrganizationId: undefined },
+        patSsoProof({ tokenOrganizationId: CHILD_ID, workosOrganizationId: 'org_workos_parent' })
+      )
+    ).toBe(false);
+
+    // Mixed-snapshot disagreement between initial org row and live domain-authority read fails closed.
+    const mixedSnapshot = decideOrganizationSsoPolicy(
+      {
+        organizationsById: new Map([
+          [
+            PARENT_ID,
+            {
+              id: PARENT_ID,
+              deletedAt: null,
+              domains: ['example.com'],
+              parentOrganizationId: null,
+              parentId: null,
+              parentDeletedAt: null,
+              parentDomains: [],
+              parentParentOrganizationId: null,
+              workosOrganizationId: 'org_workos_old',
+              parentWorkosOrganizationId: null,
+            },
+          ],
+        ]),
+        authoritiesByDomain: new Map([
+          [
+            'example.com',
+            [
+              {
+                id: PARENT_ID,
+                domain: 'example.com',
+                matchedDomain: 'example.com',
+                parentOrganizationId: null,
+                workosOrganizationId: null,
+              },
+            ],
+          ],
+        ]),
+      },
+      PARENT_ID
+    );
+    expect(mixedSnapshot).toMatchObject({ status: 'required', sourceOrganizationId: PARENT_ID });
+    expect(
+      admitsSsoPolicy(
+        mixedSnapshot,
+        patSsoProof({ tokenOrganizationId: PARENT_ID, workosOrganizationId: 'org_workos_old' })
+      )
+    ).toBe(false);
   });
 });

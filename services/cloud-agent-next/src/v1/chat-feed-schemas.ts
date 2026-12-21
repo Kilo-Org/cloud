@@ -2,6 +2,8 @@ import { z } from 'zod';
 import {
   CHAT_EVENT_MAX_LIMIT,
   CHAT_EVENT_MAX_WAIT_MS,
+  chatEventItemSchema,
+  chatFeedStatusSchema,
   type ChatFeedCursor,
 } from '../control-plane/session/chat-event-feed.js';
 import {
@@ -9,6 +11,7 @@ import {
   DIGEST_MAX_CHARS,
   DIGEST_MIN_CHARS,
 } from '../control-plane/session/turn-digest.js';
+export { chatEventItemSchema };
 
 export const CHAT_EVENT_DEFAULT_LIMIT = 100;
 
@@ -31,13 +34,6 @@ export const chatEventsQuerySchema = z
   })
   .describe('One page of chat entity changes');
 
-export const chatEventItemSchema = z.strictObject({
-  entityId: z.string().nullable(),
-  type: z.string(),
-  timestamp: z.string(),
-  data: z.unknown(),
-});
-
 export const chatEventsResponseSchema = z.strictObject({
   items: z.array(chatEventItemSchema),
   cursor: z.string(),
@@ -46,7 +42,7 @@ export const chatEventsResponseSchema = z.strictObject({
     .optional()
     .describe('The cursor no longer resolves; this page starts again from the beginning'),
   hasMore: z.boolean(),
-  chatStatus: z.enum(['idle', 'running', 'needs_input']),
+  chatStatus: chatFeedStatusSchema,
 });
 
 export const turnDigestQuerySchema = z.strictObject({

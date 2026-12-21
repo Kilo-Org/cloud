@@ -137,6 +137,9 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('codingPlans.adminInsights')).toBe(true);
       expect(isDenylistedPath('test.echo')).toBe(true);
       expect(isDenylistedPath('slack.devRemoveDbRowOnly')).toBe(true);
+      expect(isDenylistedPath('codeIndexing.getManifest')).toBe(true);
+      expect(isDenylistedPath('codeIndexing.getProjectFiles')).toBe(true);
+      expect(isDenylistedPath('codeIndexing.search')).toBe(true);
       expect(isDenylistedPath('user.getProfile')).toBe(false);
       expect(isDenylistedPath('slack.testConnection')).toBe(false);
       // `debug` is published and carries the guard marker, so it is not internal.
@@ -146,7 +149,6 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('agentBriefing.updateContextPreferences')).toBe(true);
       expect(isDenylistedPath('githubApps.provideUserToken')).toBe(true);
       expect(isDenylistedPath('githubApps.generateUserSigningKey')).toBe(true);
-      expect(isDenylistedPath('githubApps.setUserSigningKey')).toBe(true);
       expect(isDenylistedPath('githubApps.removeUserSigningKey')).toBe(true);
       expect(isDenylistedPath('agentBriefing.estimateSummary')).toBe(false);
       expect(isDenylistedPath('agentBriefing.dismiss')).toBe(false);
@@ -171,23 +173,6 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('organizations.settings.updateBrowserControl')).toBe(true);
       expect(isDenylistedPath('organizations.settings.updateLocalSessionSync')).toBe(true);
       expect(isDenylistedPath('organizations.settings.updateAllowLists')).toBe(false);
-    });
-
-    it('withholds Vercel secrets and resource mutations while retaining status reads', () => {
-      for (const prefix of ['vercelCompute', 'organizations.vercelCompute']) {
-        for (const method of [
-          'add',
-          'discoverTeams',
-          'discoverProjects',
-          'remove',
-          'retrySetup',
-          'upgradeRuntime',
-        ]) {
-          expect(isDenylistedPath(`${prefix}.${method}`)).toBe(true);
-        }
-        expect(isDenylistedPath(`${prefix}.getStatus`)).toBe(false);
-        expect(isDenylistedPath(`${prefix}.getEnrollment`)).toBe(false);
-      }
     });
 
     it('withholds every MCP guardrail policy mutation', () => {

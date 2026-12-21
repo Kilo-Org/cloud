@@ -1,10 +1,15 @@
+import {
+  STS_UTS_DISCORD_STREAM_ISSUE,
+  STS_UTS_DISCORD_STREAM_REDEEM,
+  STS_UTS_DISCORD_STREAM_REGISTER,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { SubjectSchema } from './subjects';
 
 export const DISCORD_RUN_STREAM_PATHS = {
-  '/internal/discord-stream/register': 'uts:discord-stream.register',
-  '/internal/discord-stream/issue': 'uts:discord-stream.issue',
-  '/internal/discord-stream/redeem': 'uts:discord-stream.redeem',
+  '/internal/discord-stream/register': STS_UTS_DISCORD_STREAM_REGISTER.scope,
+  '/internal/discord-stream/issue': STS_UTS_DISCORD_STREAM_ISSUE.scope,
+  '/internal/discord-stream/redeem': STS_UTS_DISCORD_STREAM_REDEEM.scope,
 } as const;
 
 export const discordStreamTarget = z.strictObject({

@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   buildLiveActivityApnsRequest,
+  clearApnsAuthCache,
   sendLiveActivityApns,
   signApnsJwt,
   type ApnsCredentials,
@@ -11,6 +12,12 @@ const TEAM_ID = 'TEAM123456';
 const KEY_ID = 'KEY123456';
 const TOPIC = 'com.kilocode.kiloapp';
 const START_ALERT = { title: 'Kilo', body: 'Active agents have an update' };
+
+function testToken(label: string): string {
+  return Array.from(label, char => char.charCodeAt(0).toString(16).padStart(2, '0'))
+    .join('')
+    .padEnd(32, '0');
+}
 
 async function generateTestPrivateKeyPem(): Promise<string> {
   const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
@@ -28,7 +35,7 @@ async function generateTestPrivateKeyPem(): Promise<string> {
 describe('buildLiveActivityApnsRequest', () => {
   it('builds the Live Activity push URL, headers, and aps payload', () => {
     const request = buildLiveActivityApnsRequest({
-      token: 'device-token-1',
+      token: testToken('device-token-1'),
       event: 'update',
       contentState: { revision: 7, running: 1 },
       credentials: { teamId: TEAM_ID, keyId: KEY_ID, privateKeyPem: 'pem', topic: TOPIC },
@@ -36,7 +43,7 @@ describe('buildLiveActivityApnsRequest', () => {
       timestampSeconds: 1_750_000_000,
     });
 
-    expect(request.url).toBe('https://api.push.apple.com/3/device/device-token-1');
+    expect(request.url).toBe(`https://api.push.apple.com/3/device/${testToken('device-token-1')}`);
     expect(request.headers).toMatchObject({
       authorization: 'bearer header.payload.sig',
       'apns-topic': 'com.kilocode.kiloapp.push-type.liveactivity',
@@ -66,7 +73,7 @@ describe('buildLiveActivityApnsRequest', () => {
 
   it('adds attributes-type, attributes, and the required alert to a push-to-start payload', () => {
     const request = buildLiveActivityApnsRequest({
-      token: 'device-token-1',
+      token: testToken('device-token-1'),
       event: 'start',
       startAlert: START_ALERT,
       contentState: { name: 'ActiveAgentsLiveActivity', props: '{"running":1}' },
@@ -98,7 +105,7 @@ describe('buildLiveActivityApnsRequest', () => {
 
   it('carries the requested priority and the relevance score', () => {
     const request = buildLiveActivityApnsRequest({
-      token: 'device-token-1',
+      token: testToken('device-token-1'),
       event: 'update',
       contentState: { name: 'SessionLiveActivity', props: '{}' },
       credentials: { teamId: TEAM_ID, keyId: KEY_ID, privateKeyPem: 'pem', topic: TOPIC },
@@ -125,8 +132,8 @@ describe('sendLiveActivityApns session card options', () => {
     const result = await sendLiveActivityApns({
       credentials: { teamId: TEAM_ID, keyId: KEY_ID, privateKeyPem, topic: TOPIC },
       tokens: [
-        { token: 'card-token', event: 'end' },
-        { token: 'start-token', event: 'start' },
+        { token: testToken('card-token'), event: 'end' },
+        { token: testToken('start-token'), event: 'start' },
       ],
       contentState: { name: 'SessionLiveActivity', props: '{}' },
       nowSeconds: 1_750_000_000,
@@ -146,7 +153,7 @@ describe('sendLiveActivityApns session card options', () => {
 describe('APNs terminal contract', () => {
   it('encodes final content and a native dismissal date without start attributes', () => {
     const request = buildLiveActivityApnsRequest({
-      token: 'ending-activity',
+      token: testToken('ending-activity'),
       event: 'end',
       contentState: { name: 'ActiveAgentsLiveActivity', props: '{"status":"empty","running":0}' },
       credentials: { teamId: TEAM_ID, keyId: KEY_ID, privateKeyPem: 'pem', topic: TOPIC },
@@ -174,7 +181,7 @@ describe('APNs terminal contract', () => {
     try {
       await sendLiveActivityApns({
         credentials: { teamId: TEAM_ID, keyId: KEY_ID, privateKeyPem, topic: TOPIC },
-        tokens: [{ token: 'ending-activity', event: 'end' }],
+        tokens: [{ token: testToken('ending-activity'), event: 'end' }],
         contentState: { running: 0 },
         startAlert: START_ALERT,
         nowSeconds: 1_750_000_000,
@@ -232,6 +239,250 @@ describe('signApnsJwt', () => {
   });
 });
 
+describe('APNs auth caching', () => {
+  beforeEach(() => {
+    clearApnsAuthCache();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearApnsAuthCache();
+  });
+
+  it('reuses the imported key and signed provider token across repeated sends', async () => {
+    const privateKeyPem = await generateTestPrivateKeyPem();
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey');
+    const signSpy = vi.spyOn(crypto.subtle, 'sign');
+    const credentials: ApnsCredentials = {
+      teamId: TEAM_ID,
+      keyId: KEY_ID,
+      privateKeyPem,
+      topic: TOPIC,
+    };
+    const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
+
+    for (let i = 0; i < 3; i += 1) {
+      const result = await sendLiveActivityApns({
+        credentials,
+        tokens: [{ token: testToken('topic'), event: 'update' }],
+        contentState: { revision: i },
+        nowSeconds: 1_750_000_000 + i,
+        fetchFn,
+      });
+      expect(result).toEqual({ attempted: 1, ok: 1, failed: 0 });
+    }
+
+    expect(importSpy).toHaveBeenCalledTimes(1);
+    expect(signSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-signs an expired token with the cached key without re-importing it', async () => {
+    const privateKeyPem = await generateTestPrivateKeyPem();
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey');
+    const signSpy = vi.spyOn(crypto.subtle, 'sign');
+    const credentials: ApnsCredentials = {
+      teamId: TEAM_ID,
+      keyId: KEY_ID,
+      privateKeyPem,
+      topic: TOPIC,
+    };
+
+    const first = await signApnsJwt(credentials, 1_750_000_000);
+    const second = await signApnsJwt(credentials, 1_750_000_000 + 45 * 60);
+
+    expect(second).not.toBe(first);
+    expect(importSpy).toHaveBeenCalledTimes(1);
+    expect(signSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-imports the key after its TTL expires', async () => {
+    const privateKeyPem = await generateTestPrivateKeyPem();
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey');
+    const credentials: ApnsCredentials = {
+      teamId: TEAM_ID,
+      keyId: KEY_ID,
+      privateKeyPem,
+      topic: TOPIC,
+    };
+
+    await signApnsJwt(credentials, 1_750_000_000);
+    await signApnsJwt(credentials, 1_750_000_000 + 55 * 60);
+
+    expect(importSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not reuse a token after credential rotation', async () => {
+    const firstPem = await generateTestPrivateKeyPem();
+    const secondPem = await generateTestPrivateKeyPem();
+    const base: ApnsCredentials = {
+      teamId: TEAM_ID,
+      keyId: KEY_ID,
+      privateKeyPem: firstPem,
+      topic: TOPIC,
+    };
+
+    const first = await signApnsJwt(base, 1_750_000_000);
+    const rotatedKeyId = await signApnsJwt({ ...base, keyId: `${KEY_ID}9` }, 1_750_000_001);
+    const rotatedTeamId = await signApnsJwt({ ...base, teamId: `${TEAM_ID}9` }, 1_750_000_002);
+    const rotatedPem = await signApnsJwt({ ...base, privateKeyPem: secondPem }, 1_750_000_003);
+
+    expect(rotatedKeyId).not.toBe(first);
+    expect(rotatedTeamId).not.toBe(first);
+    expect(rotatedPem).not.toBe(first);
+  });
+
+  it('mints a fresh token when asked for an earlier issuance time', async () => {
+    const privateKeyPem = await generateTestPrivateKeyPem();
+    const credentials: ApnsCredentials = {
+      teamId: TEAM_ID,
+      keyId: KEY_ID,
+      privateKeyPem,
+      topic: TOPIC,
+    };
+
+    const first = await signApnsJwt(credentials, 1_750_000_100);
+    const earlier = await signApnsJwt(credentials, 1_750_000_000);
+
+    expect(earlier).not.toBe(first);
+    expect(JSON.parse(atob(earlier.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))).toEqual({
+      iss: TEAM_ID,
+      iat: 1_750_000_000,
+    });
+  });
+
+  it('bounds both caches and evicts the oldest entries', async () => {
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey');
+    const distinctPems: string[] = [];
+    for (let i = 0; i < 17; i += 1) distinctPems.push(await generateTestPrivateKeyPem());
+    const credentials = (privateKeyPem: string): ApnsCredentials => ({
+      teamId: TEAM_ID,
+      keyId: KEY_ID,
+      privateKeyPem,
+      topic: TOPIC,
+    });
+
+    for (let i = 0; i < 17; i += 1) {
+      await signApnsJwt(credentials(distinctPems[i]), 1_750_000_000 + i);
+    }
+    // The first entry was evicted; the last entry is still cached.
+    await signApnsJwt(credentials(distinctPems[16]), 1_750_000_020);
+    expect(importSpy).toHaveBeenCalledTimes(17);
+
+    // Re-inserting the evicted key now evicts the next oldest.
+    await signApnsJwt(credentials(distinctPems[0]), 1_750_000_021);
+    expect(importSpy).toHaveBeenCalledTimes(18);
+  });
+
+  it('does not cache a rejected key import', async () => {
+    const privateKeyPem = await generateTestPrivateKeyPem();
+    const importSpy = vi
+      .spyOn(crypto.subtle, 'importKey')
+      .mockRejectedValue(new Error('invalid key'));
+    const credentials: ApnsCredentials = {
+      teamId: TEAM_ID,
+      keyId: KEY_ID,
+      privateKeyPem,
+      topic: TOPIC,
+    };
+
+    await expect(signApnsJwt(credentials, 1_750_000_000)).rejects.toThrow('invalid key');
+    await expect(signApnsJwt(credentials, 1_750_000_001)).rejects.toThrow('invalid key');
+    expect(importSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached tokens and keys via clearApnsAuthCache', async () => {
+    const privateKeyPem = await generateTestPrivateKeyPem();
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey');
+    const signSpy = vi.spyOn(crypto.subtle, 'sign');
+    const credentials: ApnsCredentials = {
+      teamId: TEAM_ID,
+      keyId: KEY_ID,
+      privateKeyPem,
+      topic: TOPIC,
+    };
+
+    const first = await signApnsJwt(credentials, 1_750_000_000);
+    clearApnsAuthCache();
+    const second = await signApnsJwt(credentials, 1_750_000_001);
+
+    expect(second).not.toBe(first);
+    expect(importSpy).toHaveBeenCalledTimes(2);
+    expect(signSpy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('APNs device token validation', () => {
+  it.each([
+    ['path traversal', `../device/${testToken('valid-token')}`],
+    ['query string', `${testToken('valid-token')}?x=1`],
+    ['fragment', `${testToken('valid-token')}#x`],
+    ['percent-encoded byte', `${testToken('valid-token')}%2e%2e`],
+    ['whitespace', ` ${testToken('valid-token')}`],
+    ['uppercase hex', testToken('valid-token').toUpperCase()],
+    ['too short', 'ab'.repeat(15)],
+  ])('rejects %s without echoing the token', (_label, token) => {
+    let message = '';
+    try {
+      buildLiveActivityApnsRequest({
+        token,
+        event: 'update',
+        contentState: {},
+        credentials: { teamId: TEAM_ID, keyId: KEY_ID, privateKeyPem: 'pem', topic: TOPIC },
+        authorizationJwt: 'header.payload.sig',
+        timestampSeconds: 1_750_000_000,
+      });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toBe('Invalid APNs device token');
+    expect(message).not.toContain(token);
+  });
+
+  it('rejects an invalid token before beforeEnd or fetch while delivering valid siblings', async () => {
+    const privateKeyPem = await generateTestPrivateKeyPem();
+    const beforeEnd = vi.fn(async () => true);
+    const onEnded = vi.fn(async () => undefined);
+    const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
+    const invalid = `../device/${testToken('valid-token')}`;
+    const valid = testToken('sibling-token');
+
+    const result = await sendLiveActivityApns({
+      credentials: { teamId: TEAM_ID, keyId: KEY_ID, privateKeyPem, topic: TOPIC },
+      tokens: [
+        { token: invalid, event: 'end' },
+        { token: valid, event: 'update' },
+      ],
+      contentState: { running: 1 },
+      nowSeconds: 1_750_000_000,
+      beforeEnd,
+      onEnded,
+      fetchFn,
+    });
+
+    expect(result).toEqual({ attempted: 2, ok: 1, failed: 1 });
+    expect(beforeEnd).not.toHaveBeenCalled();
+    expect(onEnded).toHaveBeenCalledExactlyOnceWith(invalid);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(fetchFn.mock.calls[0]?.[0]).toBe(`https://api.push.apple.com/3/device/${valid}`);
+  });
+  it('sends a legacy uppercase token in its canonical lowercase form', async () => {
+    const privateKeyPem = await generateTestPrivateKeyPem();
+    const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
+    const token = testToken('uppercase-token');
+
+    const result = await sendLiveActivityApns({
+      credentials: { teamId: TEAM_ID, keyId: KEY_ID, privateKeyPem, topic: TOPIC },
+      tokens: [{ token: token.toUpperCase(), event: 'update' }],
+      contentState: { running: 1 },
+      nowSeconds: 1_750_000_000,
+      fetchFn,
+    });
+
+    expect(result).toEqual({ attempted: 1, ok: 1, failed: 0 });
+    expect(fetchFn.mock.calls[0]?.[0]).toBe(`https://api.push.apple.com/3/device/${token}`);
+  });
+});
+
 describe('sendLiveActivityApns', () => {
   it('POSTs one Live Activity push per token and counts successes', async () => {
     const privateKeyPem = await generateTestPrivateKeyPem();
@@ -240,8 +491,8 @@ describe('sendLiveActivityApns', () => {
     const result = await sendLiveActivityApns({
       credentials: { teamId: TEAM_ID, keyId: KEY_ID, privateKeyPem, topic: TOPIC },
       tokens: [
-        { token: 'token-a', event: 'start' },
-        { token: 'token-b', event: 'update' },
+        { token: testToken('token-a'), event: 'start' },
+        { token: testToken('token-b'), event: 'update' },
       ],
       contentState: { revision: 1, running: 1 },
       startAlert: START_ALERT,
@@ -258,7 +509,7 @@ describe('sendLiveActivityApns', () => {
       headers: Record<string, string>;
       body: string;
     };
-    expect(firstUrl).toBe('https://api.push.apple.com/3/device/token-a');
+    expect(firstUrl).toBe(`https://api.push.apple.com/3/device/${testToken('token-a')}`);
     expect(firstInit.method).toBe('POST');
     expect(firstInit.headers['apns-push-type']).toBe('liveactivity');
     expect(firstInit.headers.authorization).toMatch(/^bearer /);
@@ -274,7 +525,7 @@ describe('sendLiveActivityApns', () => {
     const requests: Array<{ timestamp: number; issuedAt: number }> = [];
     await sendLiveActivityApns({
       credentials: { teamId: TEAM_ID, keyId: KEY_ID, privateKeyPem, topic: TOPIC },
-      tokens: [{ token: 'token-delayed', event: 'update' }],
+      tokens: [{ token: testToken('token-delayed'), event: 'update' }],
       contentState: { running: 1 },
       startAlert: START_ALERT,
       nowSeconds: 1_750_000_100,
@@ -304,8 +555,8 @@ describe('sendLiveActivityApns', () => {
     const result = await sendLiveActivityApns({
       credentials: { teamId: TEAM_ID, keyId: KEY_ID, privateKeyPem, topic: TOPIC },
       tokens: [
-        { token: 'token-current', event: 'start' },
-        { token: 'token-superseded', event: 'start' },
+        { token: testToken('token-current'), event: 'start' },
+        { token: testToken('token-superseded'), event: 'start' },
       ],
       contentState: { running: 1 },
       startAlert: START_ALERT,
@@ -323,7 +574,9 @@ describe('sendLiveActivityApns', () => {
       },
     });
 
-    expect(delivered).toEqual(['https://api.push.apple.com/3/device/token-current']);
+    expect(delivered).toEqual([
+      `https://api.push.apple.com/3/device/${testToken('token-current')}`,
+    ]);
     expect(result).toEqual({ attempted: 1, ok: 1, failed: 0 });
   });
 
@@ -332,7 +585,7 @@ describe('sendLiveActivityApns', () => {
     const delivered: string[] = [];
     const result = await sendLiveActivityApns({
       credentials: { teamId: TEAM_ID, keyId: KEY_ID, privateKeyPem, topic: TOPIC },
-      tokens: [{ token: 'ending-activity', event: 'end' }],
+      tokens: [{ token: testToken('ending-activity'), event: 'end' }],
       contentState: { running: 0 },
       startAlert: START_ALERT,
       nowSeconds: 1_750_000_000,
@@ -358,8 +611,8 @@ describe('sendLiveActivityApns', () => {
     const result = await sendLiveActivityApns({
       credentials: { teamId: TEAM_ID, keyId: KEY_ID, privateKeyPem, topic: TOPIC },
       tokens: [
-        { token: 'token-ok', event: 'start' },
-        { token: 'token-bad', event: 'update' },
+        { token: testToken('token-ok'), event: 'start' },
+        { token: testToken('token-bad'), event: 'update' },
       ],
       contentState: { revision: 2, running: 0 },
       startAlert: START_ALERT,

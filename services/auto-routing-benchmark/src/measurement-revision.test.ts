@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { DECIDER_CASES, FRONTIER_CASES } from './datasets/decider-cases';
-import { PROBE_CASES, isProbeCase } from './datasets/probe-cases';
+import { getProbeCases, isProbeCase } from './datasets/probe-cases';
 import { gradeProbeOutput, lacksRequiredToolCalls, runDeciderCheck } from './grading';
 import {
   CLIENT_EVAL_REVISION,
+  deciderCaseCountForRouter,
+  deciderCaseIdsForRouter,
   deciderCasesForRouter,
   gradingRevision,
   MEASUREMENT_REVISION,
@@ -11,6 +13,8 @@ import {
   PROBE_REVISION,
 } from './measurement-revision';
 import { argvAffectedCases, PROMPT_TRANSPORT_REVISION } from './prompt-transport';
+
+const PROBE_CASES = getProbeCases();
 
 describe('measurement revisions', () => {
   const current = deciderCasesForRouter('efficient', MEASUREMENT_REVISION);
@@ -20,6 +24,16 @@ describe('measurement revisions', () => {
     expect(deciderCasesForRouter('efficient', PROMPT_TRANSPORT_REVISION)).toBe(DECIDER_CASES);
     expect(deciderCasesForRouter('efficient', CLIENT_EVAL_REVISION)).toBe(DECIDER_CASES);
     expect(deciderCasesForRouter('frontier', MEASUREMENT_REVISION)).toBe(FRONTIER_CASES);
+  });
+
+  it('resolves case ids and counts matching every router and revision', () => {
+    for (const router of ['efficient', 'frontier'] as const) {
+      for (const revision of [PROMPT_TRANSPORT_REVISION, MEASUREMENT_REVISION]) {
+        const cases = deciderCasesForRouter(router, revision);
+        expect(deciderCaseIdsForRouter(router, revision)).toEqual(cases.map(c => c.id));
+        expect(deciderCaseCountForRouter(router, revision)).toBe(cases.length);
+      }
+    }
   });
 
   it('changes only the pwd case and adds the probe cases', () => {

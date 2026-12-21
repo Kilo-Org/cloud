@@ -60,7 +60,6 @@ export type RefreshReuseDeps = {
   analytics?: () => McpAnalytics;
 };
 
-const tokenPartsSchema = z.tuple([z.string().min(1), z.string().min(1), z.string().min(1)]);
 const issuedResponseSchema = z.object({ refresh_token: z.string().min(1) });
 
 type TokenBody =
@@ -115,10 +114,12 @@ export function forwardable(request: Request, body: Uint8Array): Request {
 
 /** Used only on tokens issued by the library, never as proof of ownership. */
 export function parseRefreshToken(token: string): RefreshTokenParts | null {
-  const parsed = tokenPartsSchema.safeParse(token.split(':'));
-  if (!parsed.success) return null;
-  const [userId, grantId] = parsed.data;
-  return { userId, grantId };
+  const first = token.indexOf(':');
+  if (first <= 0) return null;
+  const second = token.indexOf(':', first + 1);
+  if (second <= first + 1 || second === token.length - 1) return null;
+  if (token.indexOf(':', second + 1) !== -1) return null;
+  return { userId: token.slice(0, first), grantId: token.slice(first + 1, second) };
 }
 
 /**
@@ -268,9 +269,12 @@ export async function rememberIssuedRefreshToken(
 }
 
 /**
- * Instantiate ONCE in the named OAuth Durable Object. Its queue covers the
- * entire check → library rotation/revocation → durable history write, including
- * external awaits. An isolate-local queue in the Worker would not be sufficient.
+ * Instantiate ONCE in the named OAuth Durable Object. Exchanges for the same
+ * grant queue on each other, covering the entire check → library
+ * rotation/revocation → durable history write, including external awaits; an
+ * isolate-local queue in the Worker would not be sufficient. Distinct grants
+ * and non-refresh token requests run concurrently, and the map entry is
+ * removed once its tail settles so idle grants retain nothing.
  * Only token requests queue; MCP responses are never cloned or parsed here.
  *
  * `forward` receives the request-scoped attribution the provider hook needs for
@@ -278,7 +282,7 @@ export async function rememberIssuedRefreshToken(
  * presented token is the only proof of its account.
  */
 export function createRefreshReuseHandler(deps: RefreshReuseDeps) {
-  let pending: Promise<unknown> = Promise.resolve();
+  const pendingByGrant = new Map<string, Promise<void>>();
   const noAttribution: TokenRequestContext = { tokenUserId: null, unverifiedTokenUserId: null };
   return async (
     request: Request,
@@ -292,7 +296,9 @@ export function createRefreshReuseHandler(deps: RefreshReuseDeps) {
       body.kind === 'form' && body.params.get('grant_type') === 'refresh_token'
         ? (body.params.get('refresh_token') ?? null)
         : null;
-    const response = pending.then(async () => {
+    const parts = presentedToken === null ? null : parseRefreshToken(presentedToken);
+    const grantKey = parts === null ? null : `${parts.userId}:${parts.grantId}`;
+    const exchange = async (): Promise<Response> => {
       const issued =
         presentedToken === null ? null : await lookupRefreshToken(presentedToken, deps);
       if (body.kind === 'form') {
@@ -302,9 +308,22 @@ export function createRefreshReuseHandler(deps: RefreshReuseDeps) {
       const result = await forward(forwarded, tokenRequestContext(presentedToken, issued));
       await rememberIssuedRefreshToken(result, deps, presentedToken);
       return result;
-    });
-    // A failed request must not poison the queue for subsequent retries.
-    pending = response.catch(() => {});
+    };
+    const previous = grantKey === null ? undefined : pendingByGrant.get(grantKey);
+    const response = previous === undefined ? exchange() : previous.then(exchange);
+    if (grantKey !== null) {
+      const key = grantKey;
+      // A failed exchange must not poison queued or subsequent retries.
+      const tail: Promise<void> = response.then(
+        () => {
+          if (pendingByGrant.get(key) === tail) pendingByGrant.delete(key);
+        },
+        () => {
+          if (pendingByGrant.get(key) === tail) pendingByGrant.delete(key);
+        }
+      );
+      pendingByGrant.set(key, tail);
+    }
     return response;
   };
 }

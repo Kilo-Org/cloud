@@ -1,13 +1,13 @@
 import { fetchWithBackoff } from '../../fetchWithBackoff';
 import { captureException, captureMessage } from '@sentry/nextjs';
-import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type {
   GatewayRequest,
   OpenRouterGeneration,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
 import { getReasoningEffortTimeoutSuggestion } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
-import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import type { Provider, ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { after, NextResponse } from 'next/server';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { withRequestId } from '@kilocode/web-shared/lib/ai-gateway/request-id';
@@ -25,6 +25,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-url-policy';
 import {
   UpstreamAddressUnverifiedError,
+  type UpstreamPoolTier,
   upstreamDispatcherFor,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-connection';
 import type { Dispatcher } from 'undici';
@@ -69,6 +70,27 @@ type UpstreamFetchFailureFamily =
  * and classified `headers_timeout`), and that limit stops once headers arrive.
  */
 export const UPSTREAM_DURATION_BUDGET_MS = 1600 * 1000;
+
+/** Keep the known refusal rather than starting another attempt with too little time. */
+export const MIN_RETRY_BUDGET_MS = 30_000;
+
+/**
+ * Exhaustive pool tier map per provider type. Only the two high-volume,
+ * code-owned shared gateway providers receive elevated pools within the shared
+ * 512-socket platform budget (`openrouter`: 384, `vercel`: 128); all other
+ * providers and customer-configured origins stay on the 64-socket default pool.
+ */
+const POOL_TIER_BY_PROVIDER_TYPE: Readonly<Record<ProviderType, UpstreamPoolTier>> = {
+  openrouter: 'platform-primary',
+  vercel: 'platform-secondary',
+  'openai-chatgpt': 'default',
+  'claude-billing': 'default',
+  'direct-byok': 'default',
+  custom: 'default',
+  'custom-public': 'default',
+  partner: 'default',
+  'dev-tools': 'default',
+};
 
 /**
  * What a route's `maxDuration` must keep beyond its upstream budget for the
@@ -415,7 +437,7 @@ export type UpstreamFetchResult =
 type UpstreamFetchInput = {
   provider: Pick<
     Provider,
-    'type' | 'apiUrl' | 'apiKey' | 'apiKeyHeader' | 'secureProxy' | 'awsBedrock'
+    'type' | 'apiUrl' | 'apiKey' | 'apiKeyHeader' | 'secureProxy' | 'awsBedrock' | 'refuseRedirects'
   >;
   method: string;
   /** Sent as JSON, or as multipart when it is `FormData`, which lets fetch set the boundary. */
@@ -599,11 +621,16 @@ async function sendUpstreamFetch({
     // addresses the policy checked for that exact URL. The secure-proxy
     // `targetUrl` is a body field the relay dials itself, so only the policy
     // check applies to it.
+    const poolTier: UpstreamPoolTier = provider.secureProxy
+      ? 'default'
+      : POOL_TIER_BY_PROVIDER_TYPE[provider.type];
     const dispatcher = urlPolicy
       ? upstreamDispatcherFor(
           urlPolicy.dialed.hostname,
           urlPolicy.dialed.addresses,
-          urlPolicy.dialed.expiresAt
+          urlPolicy.dialed.expiresAt,
+          poolTier,
+          poolTier === 'default' ? undefined : new URL(outgoing.url).origin
         )
       : undefined;
 
@@ -613,7 +640,11 @@ async function sendUpstreamFetch({
       body: outgoing.body,
       // Built deployments handle redirects in the URL policy without forwarding the token.
       // Without that policy, a secure proxy request still refuses redirects.
-      redirect: enforceUrlPolicy ? 'manual' : provider.secureProxy ? 'error' : 'follow',
+      redirect: enforceUrlPolicy
+        ? 'manual'
+        : provider.secureProxy || provider.refuseRedirects
+          ? 'error'
+          : 'follow',
       duplex: 'half',
       signal: combinedSignal,
       ...(dispatcher ? { dispatcher } : {}),
@@ -856,6 +887,7 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
       `${provider.apiUrl}/generation?id=${encodeURIComponent(messageId)}`,
       {
         method: 'GET',
+        ...(provider.refuseRedirects && { redirect: 'error' }),
         headers: {
           Authorization: authorization,
           ...ATTRIBUTION_HEADERS,
@@ -864,7 +896,10 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
       {
         baseDelayMs: 5_000,
         maxDelayMs: GENERATION_FETCH_MAX_DELAY_MS,
-        retryResponse: r => r.status >= 400,
+        // 404 is retried for OpenRouter eventual consistency; permanent client
+        // errors (400, 401, 403, 405, 422, ...) cannot succeed on retry.
+        retryResponse: r =>
+          r.status === 404 || r.status === 408 || r.status === 429 || r.status >= 500,
         requestErrorMessage: 'Generation lookup request failed',
       }
     );
@@ -878,10 +913,9 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
 
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
-    captureMessage(`Timed out fetching openrouter generation`, {
-      level: 'info',
-      tags: { source: `${provider.type}_generation_fetch` },
-      extra: { status: response.status },
+    warnExceptInTest('Timed out fetching openrouter generation', {
+      source: `${provider.type}_generation_fetch`,
+      status: response.status,
     });
     return;
   }

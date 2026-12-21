@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import jwt from 'jsonwebtoken';
 import {
   mintPreviewSessionToken,
@@ -27,21 +28,26 @@ describe('preview session token', () => {
   } as const;
 
   it('round-trips its claims and organization', () => {
-    const token = mintPreviewSessionToken({ ...claims, organizationId: 'org-1' }, secret);
+    const now = Math.floor(Date.now() / 1000);
+    const token = mintPreviewSessionToken({ ...claims, organizationId: 'org-1' }, secret, now);
     expect(validatePreviewSessionToken(token, secret)).toEqual({
       success: true,
       claims: { ...claims, organizationId: 'org-1' },
+      expiresAt: now + 3600,
     });
   });
 
   it('round-trips a workspace target', () => {
+    const now = Math.floor(Date.now() / 1000);
     const token = mintPreviewSessionToken(
       { userId: 'user-1', worktreeId: WORKTREE_ID, port: 5173, ...FENCE },
-      secret
+      secret,
+      now
     );
     expect(validatePreviewSessionToken(token, secret)).toEqual({
       success: true,
       claims: { userId: 'user-1', worktreeId: WORKTREE_ID, port: 5173, ...FENCE },
+      expiresAt: now + 3600,
     });
   });
 
@@ -87,6 +93,30 @@ describe('preview session token', () => {
   it('rejects a token signed with another secret', () => {
     const token = mintPreviewSessionToken(claims, 'other-secret');
     expect(validatePreviewSessionToken(token, secret)).toMatchObject({ success: false });
+  });
+
+  it('dual-verifies preview sessions across the dedicated-secret cutover', () => {
+    const dedicated = 'dedicated-preview-secret';
+    const dedicatedToken = mintPreviewSessionToken(claims, dedicated);
+    const legacyToken = mintPreviewSessionToken(claims, secret);
+    const wrongToken = mintPreviewSessionToken(claims, 'wrong-secret');
+
+    expect(validatePreviewSessionToken(dedicatedToken, [dedicated, secret])).toMatchObject({
+      success: true,
+    });
+    expect(validatePreviewSessionToken(legacyToken, [dedicated, secret])).toMatchObject({
+      success: true,
+    });
+    expect(validatePreviewSessionToken(wrongToken, [dedicated, secret])).toMatchObject({
+      success: false,
+    });
+    // Merge state: only the legacy secret configured.
+    expect(validatePreviewSessionToken(legacyToken, [undefined, secret])).toMatchObject({
+      success: true,
+    });
+    expect(validatePreviewSessionToken(dedicatedToken, [undefined, secret])).toMatchObject({
+      success: false,
+    });
   });
 
   it('rejects a stream ticket presented as a preview session token', () => {
@@ -182,6 +212,22 @@ describe('preview entry ticket', () => {
     expect(validatePreviewEntryTicket(entryTicket({ port: undefined }), secret)).toMatchObject({
       success: false,
     });
+  });
+
+  it('validates the preview entry audience from the shared preview contract', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => ({
+      ...(await importOriginal<typeof UtsContracts>()),
+      UTS_PREVIEW_TICKET_AUDIENCE: 'sentinel-preview-audience',
+    }));
+    try {
+      const freshAuth = await import('./auth.js');
+      const ticket = entryTicket({}, 'sentinel-preview-audience');
+      expect(freshAuth.validatePreviewEntryTicket(ticket, secret)).toMatchObject({ success: true });
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
   });
 
   it('rejects the preview session token presented as an entry ticket', () => {
@@ -318,6 +364,42 @@ describe('validateStreamTicket', () => {
     expect(validateStreamTicket(ticket, secret, 'cloud-agent-stream')).toEqual({
       success: false,
       error: 'Ticket malformed',
+    });
+  });
+
+  it('dual-verifies stream tickets across the dedicated-secret cutover', () => {
+    const dedicated = 'dedicated-stream-secret';
+    const sign = (key: string) =>
+      jwt.sign({ type: 'stream_ticket', userId: 'user-1', cloudAgentSessionId: 'session-1' }, key, {
+        algorithm: 'HS256',
+        expiresIn: '1 minute',
+        audience: 'cloud-agent-stream',
+      });
+
+    expect(
+      validateStreamTicket(sign(dedicated), [dedicated, secret], 'cloud-agent-stream')
+    ).toMatchObject({
+      success: true,
+    });
+    expect(
+      validateStreamTicket(sign(secret), [dedicated, secret], 'cloud-agent-stream')
+    ).toMatchObject({
+      success: true,
+    });
+    expect(
+      validateStreamTicket(sign('wrong-secret'), [dedicated, secret], 'cloud-agent-stream')
+    ).toEqual({ success: false, error: 'Invalid ticket signature' });
+    // Merge state: only the legacy secret configured.
+    expect(
+      validateStreamTicket(sign(secret), [undefined, secret], 'cloud-agent-stream')
+    ).toMatchObject({
+      success: true,
+    });
+    expect(
+      validateStreamTicket(sign(dedicated), [undefined, secret], 'cloud-agent-stream')
+    ).toEqual({
+      success: false,
+      error: 'Invalid ticket signature',
     });
   });
 

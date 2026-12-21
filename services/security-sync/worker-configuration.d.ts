@@ -23,12 +23,14 @@ declare type Queue<T> = {
   sendBatch(messages: Array<MessageSendRequest<T>>): Promise<void>;
 };
 
+/** Every method takes the `git-token-service:rpc.tokens.read` STS token as its trailing `auth`. */
 declare type GitTokenService = {
   getToken(
     installationId: string,
     appType?: 'standard' | 'lite',
     expectedIntegrationId?: string,
-    allowAuthenticationRecovery?: boolean
+    allowAuthenticationRecovery?: boolean,
+    auth?: string
   ): Promise<string>;
 };
 
@@ -38,7 +40,8 @@ declare type DismissTokenService = GitTokenService & {
     installationId: string,
     appType: 'standard' | 'lite',
     expectedIntegrationId: string,
-    repositoryId: number
+    repositoryId: number,
+    auth?: string
   ): Promise<string>;
 };
 
@@ -75,11 +78,7 @@ declare type CloudflareEnv = {
   HYPERDRIVE: Hyperdrive;
   GIT_TOKEN_SERVICE: DismissTokenService;
   ENVIRONMENT: string;
-  MANUAL_SYNC_COMMAND_ROUTING_ENABLED: string | undefined;
-  DISMISS_FINDING_COMMAND_ROUTING_ENABLED: string | undefined;
   BACKEND_API_URL: string | undefined;
-  SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED: string | undefined;
-  SECURITY_NOTIFICATION_DISPATCH_ENABLED: string | undefined;
   SECRETS_SOURCE: string | undefined;
   STS_ENVIRONMENT?: string;
   STS_RESOURCE_ORIGIN?: string;

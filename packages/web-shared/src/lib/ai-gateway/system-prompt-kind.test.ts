@@ -1,4 +1,10 @@
-import { classifySystemPrompt } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
+import {
+  classifySystemPrompt,
+  clearSystemPromptClassificationCache,
+  getSystemPromptClassificationCacheStats,
+  SYSTEM_PROMPT_CLASSIFICATION_CACHE_MAX_ENTRIES,
+  SYSTEM_PROMPT_CLASSIFICATION_CACHE_TTL_MS,
+} from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
 
 // Openings and phrases quoted from each client's published prompt source.
 const prompts = {
@@ -122,5 +128,114 @@ describe('classifySystemPrompt', () => {
     ],
   ])('returns null for %s', (_name, prompt) => {
     expect(classifySystemPrompt(prompt)).toBeNull();
+  });
+
+  it('normalizes Unicode whitespace and curly apostrophes like the string pipeline', () => {
+    expect(classifySystemPrompt('You\u00a0are\u2003Kilo, a helpful agent')).toBe('kilo');
+    expect(
+      classifySystemPrompt('You are Claude Code, Anthropic\u2019s   official CLI for Claude')
+    ).toBe('claude_code');
+    expect(
+      classifySystemPrompt('You are Claude Code, Anthropic\u02bcs\tofficial\u2028CLI for Claude')
+    ).toBe('claude_code');
+  });
+
+  it('applies the 256 KiB truncation boundary before matching', () => {
+    const maxScannedLength = 256 * 1024;
+    const identity = 'You are Kilo,';
+    expect(classifySystemPrompt('x'.repeat(maxScannedLength - identity.length) + identity)).toBe(
+      'kilo'
+    );
+    expect(
+      classifySystemPrompt('x'.repeat(maxScannedLength - identity.length + 1) + identity)
+    ).toBeNull();
+  });
+});
+
+describe('system prompt classification cache', () => {
+  beforeEach(() => {
+    clearSystemPromptClassificationCache();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    clearSystemPromptClassificationCache();
+  });
+
+  it('hits the bounded content-keyed cache on repeated prompts', () => {
+    const prompt = 'You are Kilo, a helpful agent.';
+    expect(classifySystemPrompt(prompt)).toBe('kilo');
+    expect(getSystemPromptClassificationCacheStats()).toEqual({
+      hits: 0,
+      misses: 1,
+      evictions: 0,
+      entries: 1,
+    });
+    expect(classifySystemPrompt(prompt)).toBe('kilo');
+    expect(getSystemPromptClassificationCacheStats()).toEqual({
+      hits: 1,
+      misses: 1,
+      evictions: 0,
+      entries: 1,
+    });
+  });
+
+  it('caches null results too', () => {
+    const prompt = 'You are a helpful assistant.';
+    expect(classifySystemPrompt(prompt)).toBeNull();
+    expect(classifySystemPrompt(prompt)).toBeNull();
+    expect(getSystemPromptClassificationCacheStats()).toMatchObject({
+      hits: 1,
+      misses: 1,
+      entries: 1,
+    });
+  });
+
+  it('evicts the least recently used entry at the maximum size', () => {
+    for (let i = 0; i < SYSTEM_PROMPT_CLASSIFICATION_CACHE_MAX_ENTRIES; i++) {
+      classifySystemPrompt(`unmatched prompt ${i}`);
+    }
+    expect(classifySystemPrompt('unmatched prompt 0')).toBeNull();
+    expect(getSystemPromptClassificationCacheStats()).toMatchObject({ hits: 1, entries: 256 });
+
+    classifySystemPrompt('one more unmatched prompt');
+    expect(getSystemPromptClassificationCacheStats()).toMatchObject({
+      evictions: 1,
+      entries: SYSTEM_PROMPT_CLASSIFICATION_CACHE_MAX_ENTRIES,
+    });
+
+    classifySystemPrompt('unmatched prompt 1');
+    expect(getSystemPromptClassificationCacheStats()).toMatchObject({ hits: 1, misses: 258 });
+  });
+
+  it('expires entries after the TTL', () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000);
+    const prompt = 'You are Kilo, a helpful agent.';
+    expect(classifySystemPrompt(prompt)).toBe('kilo');
+    expect(classifySystemPrompt(prompt)).toBe('kilo');
+    now.mockReturnValue(1_000 + SYSTEM_PROMPT_CLASSIFICATION_CACHE_TTL_MS + 1);
+    expect(classifySystemPrompt(prompt)).toBe('kilo');
+    expect(getSystemPromptClassificationCacheStats()).toMatchObject({ hits: 1, misses: 2 });
+  });
+
+  it('clears cached entries on explicit invalidation', () => {
+    const prompt = 'You are Kilo, a helpful agent.';
+    classifySystemPrompt(prompt);
+    classifySystemPrompt(prompt);
+    expect(getSystemPromptClassificationCacheStats()).toMatchObject({ hits: 1, misses: 1 });
+
+    clearSystemPromptClassificationCache();
+    expect(getSystemPromptClassificationCacheStats()).toEqual({
+      hits: 0,
+      misses: 0,
+      evictions: 0,
+      entries: 0,
+    });
+    classifySystemPrompt(prompt);
+    expect(getSystemPromptClassificationCacheStats()).toMatchObject({
+      hits: 0,
+      misses: 1,
+      entries: 1,
+    });
   });
 });

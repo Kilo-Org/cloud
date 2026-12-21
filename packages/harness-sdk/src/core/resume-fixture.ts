@@ -24,6 +24,8 @@ interface Bench {
   readonly run: <A, E>(
     use: Effect.Effect<A, E, ResumeContext>
   ) => Promise<{ readonly value: A; readonly calls: readonly ModelRequest[] }>;
+  /** How many rows one table holds right now. */
+  readonly rows: (table: 'sessions' | 'turns' | 'parts') => number;
 }
 
 /** What a bench varies: the model's answer, and the window it is measured against. */
@@ -40,6 +42,11 @@ interface Setup {
 const bench = (setup: Setup = {}): Bench => {
   const database = new DatabaseSync(':memory:');
   return {
+    rows: table => {
+      const [row] = database.prepare(`SELECT COUNT(*) FROM ${table}`).all();
+      const [count] = Object.values(row ?? {});
+      return typeof count === 'number' ? count : 0;
+    },
     run: use => {
       const model = fakeModel([setup.reply ?? { deltas: ['an answer'] }]);
       const layers = Layer.mergeAll(

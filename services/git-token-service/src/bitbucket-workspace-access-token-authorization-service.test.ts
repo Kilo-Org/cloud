@@ -1,4 +1,3 @@
-import { testSts } from './sts-test-fixture';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { getWorkerDb } from '@kilocode/db/client';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
@@ -11,6 +10,13 @@ import {
   type BitbucketWorkspaceAccessTokenInvalidationReason,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { describe, expect, it } from 'vitest';
+import {
+  fakeKmsBinding,
+  forbiddenSts,
+  relabelKmsEnvelopeKey,
+  tamperKmsEnvelope,
+  type FakeKmsFailure,
+} from './kms-test-fixture';
 import {
   BitbucketWorkspaceAccessTokenAuthorizationService,
   buildBitbucketWorkspaceAccessTokenAuthorizationQuery,
@@ -134,13 +140,15 @@ class StatefulAuthorizationStore implements BitbucketWorkspaceAccessTokenAuthori
 
 type TestAuthorizationEnv = ConstructorParameters<
   typeof BitbucketWorkspaceAccessTokenAuthorizationService
->[0];
+>[0] &
+  Partial<Pick<CloudflareEnv, 'STS' | 'STS_BROKER_CALLER_HMAC_KEY'>>;
 
 function service(
   store: StatefulAuthorizationStore,
   envOverrides: Partial<TestAuthorizationEnv> = {}
 ) {
   const env: TestAuthorizationEnv = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: {
       connectionString: 'postgres://unused',
       host: 'unused',
@@ -155,9 +163,7 @@ function service(
     },
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKeyPem).toString('base64'),
-    STS: testSts({
-      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKeyPem).toString('base64'),
-    }),
+    BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKeyPem).toString('base64'),
     ...envOverrides,
   };
   return new BitbucketWorkspaceAccessTokenAuthorizationService(env, { store, now: () => now });
@@ -389,7 +395,7 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     const missingKeyStore = new StatefulAuthorizationStore(storedCandidate);
     await expect(
       service(missingKeyStore, {
-        STS: testSts({}),
+        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: undefined,
       }).getAuthorization({ userId: 'member-1', orgId: organizationId })
     ).resolves.toEqual({ status: 'temporarily_unavailable' });
 
@@ -403,9 +409,10 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     const failedKeyStore = new StatefulAuthorizationStore(storedCandidate);
     await expect(
       service(failedKeyStore, {
-        STS: {
-          getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }),
-          mintTokens: async () => ({ status: 'identity_rejected' }),
+        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: {
+          get: async () => {
+            throw new Error('Development key binding unavailable');
+          },
         },
       }).getAuthorization({ userId: 'member-1', orgId: organizationId })
     ).resolves.toEqual({ status: 'temporarily_unavailable' });
@@ -581,5 +588,124 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     await service(store).invalidateAuthorization(authorization, 'provider_rejected');
 
     expect(store.invalidations).toEqual([]);
+  });
+});
+
+describe('BitbucketWorkspaceAccessTokenAuthorizationService KMS credentials', () => {
+  const request = { userId: 'member-1', orgId: organizationId };
+  const workspaceAad = (credentialVersion: number) =>
+    buildBitbucketWorkspaceAccessTokenAad({
+      organizationId,
+      integrationId,
+      credentialId,
+      credentialVersion,
+    });
+
+  it('releases a KMS row without loading the RSA key', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const kmsCandidate = candidate({
+      tokenEncrypted: await kms.seal('ATCT-kms-token', workspaceAad(3)),
+    });
+    const store = new StatefulAuthorizationStore(kmsCandidate);
+
+    await expect(
+      service(store, { KMS_GCP: kms.binding, STS: sts }).getAuthorization(request)
+    ).resolves.toMatchObject({
+      status: 'available',
+      token: 'ATCT-kms-token',
+      credentialVersion: 3,
+    });
+    expect(store.used).toEqual([{ fence: fence(kmsCandidate), at: now.toISOString() }]);
+    expect(reads).toEqual([]);
+  });
+
+  it.each<[string, (seal: (token: string) => Promise<string>) => Promise<string>]>([
+    [
+      'a malformed stored envelope',
+      async () => JSON.stringify({ scheme: 'gcp-kms-aes-256-gcm', version: 1 }),
+    ],
+    ['a tampered payload', async seal => tamperKmsEnvelope(await seal('ATCT-kms-token'))],
+    ['a token outside the Bitbucket family', seal => seal('ghp_not-bitbucket')],
+  ])(
+    'generation-fences encryption_unreadable for a KMS row with %s, never trying RSA',
+    async (_case, storedValue) => {
+      const kms = fakeKmsBinding();
+      const { sts, reads } = forbiddenSts();
+      const unreadableCandidate = candidate({
+        tokenEncrypted: await storedValue(token => kms.seal(token, workspaceAad(3))),
+      });
+      const store = new StatefulAuthorizationStore(unreadableCandidate);
+
+      await expect(
+        service(store, { KMS_GCP: kms.binding, STS: sts }).getAuthorization(request)
+      ).resolves.toEqual({ status: 'reconnect_required' });
+      expect(store.used).toEqual([]);
+      expect(store.invalidations).toEqual([
+        {
+          fence: fence(unreadableCandidate),
+          reason: 'encryption_unreadable',
+          at: now.toISOString(),
+        },
+      ]);
+      expect(reads).toEqual([]);
+    }
+  );
+
+  it('asks for a reconnect without invalidating when Cloud KMS rejects the AAD (400)', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const store = new StatefulAuthorizationStore(
+      candidate({ tokenEncrypted: await kms.seal('ATCT-kms-token', workspaceAad(2)) })
+    );
+
+    await expect(
+      service(store, { KMS_GCP: kms.binding, STS: sts }).getAuthorization(request)
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(store.used).toEqual([]);
+    expect(store.invalidations).toEqual([]);
+    expect(reads).toEqual([]);
+  });
+
+  it.each<[string, FakeKmsFailure | 'unbound' | 'other_key']>([
+    ['a missing binding', 'unbound'],
+    ['an envelope wrapped by another CryptoKey', 'other_key'],
+    ['a refused identity', 403],
+    ['a missing CryptoKey (404)', 404],
+    ['a redirect (302)', 302],
+    ['an outage', 503],
+    ['a malformed 200 answer', 'malformed'],
+    ['a response CRC32C mismatch', 'bad_crc'],
+  ])('never invalidates a KMS row for %s', async (_case, failure) => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const sealed = await kms.seal('ATCT-kms-token', workspaceAad(3));
+    const tokenEncrypted = failure === 'other_key' ? relabelKmsEnvelopeKey(sealed) : sealed;
+    const store = new StatefulAuthorizationStore(candidate({ tokenEncrypted }));
+    if (failure !== 'unbound' && failure !== 'other_key') kms.failWith(failure);
+
+    await expect(
+      service(store, {
+        ...(failure === 'unbound' ? {} : { KMS_GCP: kms.binding }),
+        STS: sts,
+      }).getAuthorization(request)
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(store.used).toEqual([]);
+    expect(store.invalidations).toEqual([]);
+    expect(reads).toEqual([]);
+  });
+
+  it('refuses a legacy RSA workspace token without invalidating the row or reading STS', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const store = new StatefulAuthorizationStore(candidate());
+
+    await expect(
+      service(store, { KMS_GCP: kms.binding, STS: sts }).getAuthorization(request)
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(store.used).toEqual([]);
+    expect(store.invalidations).toEqual([]);
+    expect(reads).toEqual([]);
+    expect(kms.calls).toEqual([]);
   });
 });

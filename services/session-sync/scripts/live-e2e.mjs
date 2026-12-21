@@ -124,20 +124,27 @@ const server = spawn(
 let output = '';
 try {
   await new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error(`Wrangler not ready: ${output}`)), 60_000);
+    function finish(error) {
+      clearTimeout(timeout);
+      server.stdout.off('data', data);
+      server.stderr.off('data', data);
+      server.off('error', onError);
+      server.off('exit', onExit);
+      if (error) reject(error);
+      else resolve();
+    }
+    const timeout = setTimeout(() => finish(new Error(`Wrangler not ready: ${output}`)), 60_000);
     const data = chunk => {
       output += chunk.toString();
-      if (output.includes(`127.0.0.1:${port}`) && output.includes('Ready')) {
-        clearTimeout(timeout);
-        resolve();
-      }
+      if (output.includes(`127.0.0.1:${port}`) && output.includes('Ready')) finish();
     };
+    const onError = reason =>
+      finish(new Error(`Wrangler failed to start: ${reason.message}`, { cause: reason }));
+    const onExit = code => finish(new Error(`Wrangler exited ${code}: ${output}`));
     server.stdout.on('data', data);
     server.stderr.on('data', data);
-    server.once('exit', code => {
-      clearTimeout(timeout);
-      reject(new Error(`Wrangler exited ${code}: ${output}`));
-    });
+    server.once('error', onError);
+    server.once('exit', onExit);
   });
   const notifications = await openSocket(
     await request('/notifications/ticket', 'POST'),
@@ -411,10 +418,10 @@ try {
   );
 } finally {
   for (const ws of sockets) ws.close();
-  server.kill('SIGTERM');
-  await new Promise(resolve => {
-    if (server.exitCode !== null) resolve();
-    else server.once('exit', resolve);
-  });
+  if (server.pid !== undefined && server.exitCode === null && server.signalCode === null) {
+    const exited = new Promise(resolve => server.once('exit', resolve));
+    server.kill('SIGTERM');
+    await exited;
+  }
   await rm(storage, { recursive: true, force: true });
 }

@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Mirë se erdhe",
+    "subtitle": "Hyr për të vazhduar te Kilo.",
     "logo": "Logoja e Kilo",
-    "openSignInPageInBrowser": "Hap faqen e hyrjes në shfletues",
     "organizationUsesSso": "Organizata jote përdor hyrjen e njësuar.",
     "continueWithSso": "Vazhdo me SSO",
     "useDifferentEmail": "Përdor një email tjetër",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Nëse kjo adresë plotëson kushtet, kodi mbërrin brenda një minute.",
     "verifyCode": "Verifiko kodin",
     "resendCode": "Ridërgo kodin",
-    "termsPrefix": "Duke vazhduar, pajtohesh me ",
-    "termsInSentence": "Kushtet e shërbimit",
-    "terms": "Kushtet",
-    "termsConnector": " dhe ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Më shumë opsione hyrjeje",
     "passkeyCancelled": "Hyrja me çelës hyrjeje u anulua. Provo përsëri.",
     "passkeyNotFound": "Nuk ka asnjë çelës hyrjeje të ruajtur për këtë pajisje. Hyr në vend të kësaj me Apple, Google ose emailin tënd.",
@@ -258,7 +253,8 @@
     "codeSent": "Kodi u dërgua",
     "pleaseEnterEmail": "Shkruaj adresën tënde të emailit.",
     "signInCodeField": "Kodi i hyrjes",
-    "or": "ose"
+    "or": "ose",
+    "termsLeadIn": "Duke vazhduar, pajtohesh me:"
   },
   "pendingLink": {
     "description": "Një llogari e përdor tashmë {{email}}. Hyr me një nga metodat e saj për të shtuar {{provider}}.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Metodat e hyrjes",
-      "unlink": "Shkëput",
-      "unlinkProvider": "Shkëput {{provider}}",
-      "unlinkTitle": "Të shkëputet {{provider}}?",
-      "unlinkMessage": "Nuk do të mund të hysh më me {{provider}}. Metodat e tjera mbeten siç janë.",
-      "unlinked": "{{provider}} u shkëput",
-      "lastMethod": "Nuk mund të shkëputësh metodën e vetme të hyrjes. Lidh fillimisht një metodë tjetër.",
-      "notLinked": "{{provider}} nuk është më i lidhur me llogarinë tënde.",
       "linkAnother": "Lidh një ofrues tjetër",
       "linkAnotherSubtitle": "Hap faqen e llogarive të lidhura në kilo.ai",
       "emptyTitle": "Asnjë metodë hyrjeje",
@@ -431,7 +420,6 @@
       "testIncomplete": "Ofruesi e mbylli testin përpara se të përfundonte. Provo përsëri.",
       "testUnsupportedProvider": "Ky ofrues nuk mbështetet më. Hiq çelësin.",
       "testUnreadableKey": "Çelësi i ruajtur nuk u lexua dot. Provo përsëri më vonë.",
-      "testDeprecatedProvider": "Ky ofrues është i vjetëruar, kështu që çelësi i tij nuk mund të testohet.",
       "keyManagedByCodingPlan": "Plani yt i kodimit menaxhon çelësin e këtij ofruesi dhe çelësi është vetëm për lexim. Anulo planin e kodimit për të shtuar çelësin tënd.",
       "providerUnavailable": "Ky ofrues nuk është ende i disponueshëm, prandaj nuk mund të shtosh një çelës për të.",
       "testFailed": "Testimi i çelësit dështoi. Provo përsëri.",
@@ -448,7 +436,6 @@
       "privateKeyBlockRequired": "Ngjit të gjithë bllokun e çelësit, nga rreshti BEGIN deri në rreshtin END.",
       "privateKeyEncrypted": "Ky bllok i çelësit është i mbrojtur me frazëkalim. Ngjit një çelës të llogarisë së shërbimit që nuk ka frazëkalim.",
       "names": {
-        "codestral": "Vetëm Codestral i vjetëruar",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Hyr me ChatGPT)",
         "xiaomi": "Xiaomi (paguaj sipas përdorimit)",
@@ -3337,11 +3324,9 @@
     "aiProvidersTitle": "Ofruesit e modeleve AI",
     "gatewayTitle": "Kilo Gateway (sistemi ynë në server)",
     "crashReportingTitle": "Raportimi i ndërprerjeve të papritura",
-    "crashReportingNote": "Raportet e ndërprerjeve të papritura nuk përfshijnë pamje ekrani, përveçse kur ndarja opsionale është e aktivizuar (shih më poshtë). Nuk regjistrojmë kurrë hierarkinë e elementeve në ekranin tënd.",
+    "crashReportingNote": "Raportet e ndërprerjeve të papritura nuk përfshijnë kurrë pamje ekrani ose hierarkinë e elementeve në ekranin tënd.",
     "productAnalyticsTitle": "Analiza e përdorimit të produktit",
     "productAnalyticsNote": "Përmbajtja e kërkesave dhe e bisedave nuk dërgohet për analizën e përdorimit të produktit.",
-    "errorScreenshotsTitle": "Pamje ekrani të gabimeve dhe riprodhim i seancave",
-    "errorScreenshotsNote": "Teksti dhe imazhet maskohen në pajisjen tënde para se të dërgohet çfarëdo e dhëne.",
     "installAttributionTitle": "Identifikimi i burimit të instalimit",
     "voiceTranscriptionTitle": "Transkriptimi i zërit",
     "retentionPrefix": "Afatet e plota të ruajtjes, të drejtat e tua dhe të dhënat e kontaktit gjenden në",
@@ -3379,12 +3364,6 @@
     "productAnalyticsWhat": "Ngjarjet e aplikacionit (hapjet, ekranet e shikuara, përdorimi i veçorive), lloji i pajisjes, versioni i aplikacionit.",
     "productAnalyticsWhy": "Për të matur performancën e aplikacionit dhe për të kuptuar si përdoren veçoritë.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Pamje ekrani të maskuara kur ndodh një gabim dhe regjistrime të maskuara të një mostre të vogël seancash.",
-    "errorScreenshotsWhy": "Për të parë çfarë shfaqte aplikacioni kur ndodhi një problem.",
-    "performanceProfilingTitle": "Profilimi i performancës",
-    "performanceProfilingWhat": "Profile CPU nga një mostër e vogël seancash, duke përfshirë emrat e funksioneve dhe pirgjet e thirrjeve.",
-    "performanceProfilingWhy": "Gjetja dhe rregullimi i kodit që e bën aplikacionin të ngadaltë.",
-    "performanceProfilingNote": "Profilet regjistrojnë emrat e funksioneve dhe pirgjet e thirrjeve, kurrë kërkesat ose përmbajtjen e bisedave tuaja.",
     "installAttributionWhat": "Burimi i instalimit dhe identifikuesit e fushatës.",
     "installAttributionWhy": "Për të kuptuar cilat kanale sjellin përdorues të rinj.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3876,8 @@
     "signInTimedOut": "Koha për të hyrë ka mbaruar. Provo përsëri.",
     "tooManySignInAttempts": "Ke bërë shumë përpjekje për të hyrë. Prit pak dhe provo përsëri.",
     "emailLinkSent": "Të dërguam një lidhje hyrjeje në emailin tënd. Hape për të hyrë, ose përdor '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Kodet e hyrjes janë përkohësisht të padisponueshme për këtë email. Përdor lidhjen e hyrjes në kutinë tënde të emailit ose '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Kodet e hyrjes janë përkohësisht të padisponueshme për këtë email. Përdor lidhjen e hyrjes në kutinë tënde të emailit ose '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Shumë hyrje aktive. Dil nga një pajisje te app.kilo.ai/account/sessions dhe provo përsëri pas rreth 20 minutash."
   },
   "models": {
     "auto": {
@@ -4978,7 +4958,23 @@
     "historyPartialNotice": "Përdorimi para {{date}} nuk është ende i disponueshëm, prandaj këto totale mund të jenë jo të plota.",
     "historyNotBuiltNotice": "Historiku i përdorimit nuk është ende i disponueshëm.",
     "viewDetails": "Shiko detajet e përdorimit",
-    "orgSelfEntryTitle": "Përdorimi juaj"
+    "orgSelfEntryTitle": "Përdorimi juaj",
+    "viewPicker": "Pamja e përdorimit",
+    "compute": {
+      "title": "Tarifat e llogaritjes",
+      "groupPicker": "Grupo tarifat e llogaritjes",
+      "byDay": "Sipas ditës",
+      "bySession": "Sipas sesionit",
+      "payerPersonal": "Llogaria personale",
+      "payerNotice": "Paguar nga: {{payer}}. Tarifat e modeleve renditen veçmas. Datat përdorin UTC.",
+      "emptyTitle": "Asnjë tarifë llogaritjeje në këtë periudhë.",
+      "truncated": "Ka më shumë tarifa të disponueshme. Zgjidhni një interval më të shkurtër datash për t'i shikuar ato.",
+      "sharedSession": "Llogaritje e përbashkët ose e pacaktuar",
+      "unassignedMember": "E pacaktuar",
+      "page": "Faqja {{page}} · Deri në 100 rreshta",
+      "previous": "E mëparshme",
+      "next": "Tjetra"
+    }
   },
   "integrations": {
     "title": "Integrimet",
@@ -5178,17 +5174,20 @@
         "description": "Zbulon përpjekjet për të anashkaluar udhëzimet ose kufizimet e modelit."
       },
       "pii": {
-        "label": "PII dhe sekrete"
+        "label": "PII dhe sekrete",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Çelësa API",
+      "contactInformation": "Të dhëna kontakti",
       "personalData": {
         "label": "Të dhëna personale",
         "description": "Emra, adresa të postës elektronike, numra telefoni."
       },
       "secrets": {
         "label": "Sekrete",
-        "description": "Çelësa API, tokena, fjalëkalime."
+        "description": "Çelësa API, tokena."
       }
     }
   },
@@ -5243,5 +5242,24 @@
       "notifications": "sinjalizime|njoftime",
       "privacy": "analiza|gjurmim"
     }
+  },
+  "codingPlans": {
+    "title": "Planet e Kodimit",
+    "profileSubtitle": "Shiko abonimet e tua në Planet e Kodimit",
+    "intro": "Planet e ofruesve që paguhen me Kilo Credits.",
+    "emptyTitle": "Asnjë Plan Kodimi",
+    "emptyDescription": "Planet e Kodimit që abonohesh do të shfaqen këtu.",
+    "sectionLive": "Planet aktive",
+    "sectionEnded": "Planet e përfunduara",
+    "statusCanceled": "Anuluar",
+    "priceMonthly": "{{amount}} në muaj",
+    "priceForDays": "{{amount}} çdo {{days}} ditë",
+    "billingDateEndedAt": "Përfundoi më",
+    "billingDateGraceExpires": "Periudha e shtyrjes skadon",
+    "billingDateAccessEnds": "Aksesi përfundon",
+    "billingDateRenewsAt": "Rinovohet më",
+    "attentionPastDue": "Kërkohet rregullimi i pagesës përpara {{date}}.",
+    "attentionPendingCancellation": "Aksesi mbetet aktiv deri më {{date}}.",
+    "staleRefresh": "Nuk mundëm të rifreskonim Planet e tua të Kodimit."
   }
 }

@@ -10,12 +10,14 @@ const mockOrgBotChain: {
   leftJoin: jest.Mock;
   where: jest.Mock;
   orderBy: jest.Mock;
+  limit: jest.Mock;
 } = {
   from: jest.fn(() => mockOrgBotChain),
   innerJoin: jest.fn(() => mockOrgBotChain),
   leftJoin: jest.fn(() => mockOrgBotChain),
   where: jest.fn(() => mockOrgBotChain),
   orderBy: jest.fn(() => ({ limit: jest.fn(async () => mockOrgBotRows()) })),
+  limit: jest.fn(async () => mockOrgBotRows()),
 };
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
@@ -36,7 +38,7 @@ jest.mock('@kilocode/worker-utils/organization-membership', () => ({
 }));
 
 jest.mock('@kilocode/worker-utils/organization-sso', () => ({
-  readInteractiveOrganizationAccess: jest.fn(),
+  readOrganizationCredentialAccess: jest.fn(),
   findEffectiveOrganizationSsoStatus: jest.fn(),
 }));
 
@@ -51,9 +53,10 @@ jest.mock('next/server', () => ({ ...jest.requireActual('next/server'), after: j
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { after, NextResponse } from 'next/server';
 import { setImmediate } from 'node:timers/promises';
+import { interactiveSsoProof, patSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 import {
   findEffectiveOrganizationSsoStatus,
-  readInteractiveOrganizationAccess,
+  readOrganizationCredentialAccess,
 } from '@kilocode/worker-utils/organization-sso';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -85,7 +88,7 @@ import {
 const ORG = '11111111-1111-4111-8111-111111111111';
 const SUBJECT = 'gateway-sso-user';
 
-const access = jest.mocked(readInteractiveOrganizationAccess);
+const access = jest.mocked(readOrganizationCredentialAccess);
 
 function organizationHeaders(organizationId = ORG): Headers {
   return new Headers({ [ORGANIZATION_ID_HEADER]: organizationId });
@@ -128,8 +131,7 @@ describe('gateway interactive organization SSO', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      amr: undefined,
-      tokenOrganizationId: ORG,
+      proof: interactiveSsoProof({ amr: undefined, tokenOrganizationId: ORG }),
     });
   });
 
@@ -156,8 +158,7 @@ describe('gateway interactive organization SSO', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      amr: ['sso'],
-      tokenOrganizationId: ORG,
+      proof: interactiveSsoProof({ amr: ['sso'], tokenOrganizationId: ORG }),
     });
   });
 
@@ -412,8 +413,7 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      amr: ['sso'],
-      tokenOrganizationId: ORG,
+      proof: interactiveSsoProof({ amr: ['sso'], tokenOrganizationId: ORG }),
     });
   });
 
@@ -421,7 +421,9 @@ describe('gateway payer pinning', () => {
     // A first-party client's own SSO sign-in proves the method the policy asks for: the token
     // binds no organization, so the organization it names decides from its live policy.
     access.mockImplementation(async (_db, params) =>
-      params.amr?.includes('sso') === true ? 'admitted' : 'sso_required'
+      params.proof.kind === 'interactive' && params.proof.amr?.includes('sso') === true
+        ? 'admitted'
+        : 'sso_required'
     );
 
     const auth = await getGatewayUserFromAuth(organizationHeaders(), {
@@ -435,13 +437,15 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      amr: ['sso'],
+      proof: { kind: 'interactive', amr: ['sso'] },
     });
   });
 
   test('carries the token WorkOS provenance into the policy decision', async () => {
     access.mockImplementation(async (_db, params) =>
-      params.ssoOrganizationId === 'org_target' ? 'admitted' : 'sso_required'
+      params.proof.kind === 'interactive' && params.proof.workosOrganizationId === 'org_target'
+        ? 'admitted'
+        : 'sso_required'
     );
 
     const auth = await getGatewayUserFromAuth(organizationHeaders(), {
@@ -454,14 +458,15 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      amr: ['sso'],
-      ssoOrganizationId: 'org_target',
+      proof: interactiveSsoProof({ amr: ['sso'], workosOrganizationId: 'org_target' }),
     });
   });
 
   test('refuses a token whose provenance names another WorkOS organization', async () => {
     access.mockImplementation(async (_db, params) =>
-      params.ssoOrganizationId === 'org_target' ? 'admitted' : 'sso_required'
+      params.proof.kind === 'interactive' && params.proof.workosOrganizationId === 'org_target'
+        ? 'admitted'
+        : 'sso_required'
     );
 
     const auth = await getGatewayUserFromAuth(organizationHeaders(), {
@@ -475,18 +480,28 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      amr: ['sso'],
-      ssoOrganizationId: 'org_other',
+      proof: interactiveSsoProof({ amr: ['sso'], workosOrganizationId: 'org_other' }),
     });
   });
 
-  test('admits a personal PAT to an organization without an SSO policy', async () => {
-    access.mockResolvedValue('admitted');
+  test('admits an organization-bound PAT with matching WorkOS SSO provenance', async () => {
+    access.mockImplementation(async (_db, params) =>
+      params.proof.kind === 'pat' &&
+      params.proof.tokenOrganizationId === ORG &&
+      params.proof.workosOrganizationId === 'org_target'
+        ? 'admitted'
+        : 'sso_required'
+    );
 
-    const auth = await getGatewayUserFromAuth(organizationHeaders(), {
+    const auth = await getGatewayUserFromAuth(new Headers(), {
       kind: 'uts',
       subject: SUBJECT,
-      interactiveSso: { amr: undefined },
+      boundOrganizationId: ORG,
+      interactiveSso: {
+        kind: 'pat',
+        tokenOrganizationId: ORG,
+        ssoOrganizationId: 'org_target',
+      },
     });
 
     expect(auth.user?.id).toBe(SUBJECT);
@@ -494,16 +509,21 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      amr: undefined,
+      proof: patSsoProof({ tokenOrganizationId: ORG, workosOrganizationId: 'org_target' }),
     });
   });
 
-  test('refuses a personal PAT for an SSO-required organization', async () => {
+  test('refuses an organization-bound PAT without SSO provenance for an SSO-required organization', async () => {
     access.mockResolvedValue('sso_required');
     const auth = await getGatewayUserFromAuth(organizationHeaders(), {
       kind: 'uts',
       subject: SUBJECT,
-      interactiveSso: { amr: undefined },
+      boundOrganizationId: ORG,
+      interactiveSso: {
+        kind: 'pat',
+        tokenOrganizationId: ORG,
+        ssoOrganizationId: null,
+      },
     });
 
     expect(auth.user).toBeNull();
@@ -512,6 +532,32 @@ describe('gateway payer pinning', () => {
       success: false,
       error: 'access_denied',
     });
+    expect(access).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: SUBJECT,
+      organizationId: ORG,
+      proof: patSsoProof({ tokenOrganizationId: ORG, workosOrganizationId: null }),
+    });
+  });
+
+  test('refuses a personal PAT when an organization header is sent', async () => {
+    const auth = await getGatewayUserFromAuth(organizationHeaders(), {
+      kind: 'uts',
+      subject: SUBJECT,
+      boundOrganizationId: null,
+      interactiveSso: {
+        kind: 'pat',
+        tokenOrganizationId: null,
+        ssoOrganizationId: null,
+      },
+    });
+
+    expect(auth.user).toBeNull();
+    expect(auth.authFailedResponse?.status).toBe(403);
+    await expect(auth.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'org_mismatch',
+    });
+    expect(access).not.toHaveBeenCalled();
   });
 
   test('treats a blank organization header as naming no organization', async () => {
@@ -552,42 +598,7 @@ describe('gateway payer pinning', () => {
 });
 
 describe('gateway organization bot payer', () => {
-  test('acts as the oldest owner account with its privileges stripped', async () => {
-    mockOrgBotRows.mockResolvedValue([
-      {
-        user: {
-          id: 'owner-1',
-          is_admin: true,
-          is_super_admin: true,
-          can_view_sessions: true,
-          can_manage_credits: true,
-          can_export_api_request_logs: true,
-          can_use_internal_read_proxy: true,
-        },
-      },
-    ]);
-
-    const auth = await getGatewayUserFromAuth(new Headers(), {
-      kind: 'uts-org-bot',
-      organizationId: ORG,
-    });
-
-    expect(auth.user?.id).toBe('owner-1');
-    expect(auth.user).toMatchObject({
-      is_admin: false,
-      is_super_admin: false,
-      can_view_sessions: false,
-      can_manage_credits: false,
-      can_export_api_request_logs: false,
-      can_use_internal_read_proxy: false,
-    });
-    expect(auth).toMatchObject({ organizationId: ORG, botId: 'organization-bot-key' });
-    expect(mockFindUserById).not.toHaveBeenCalled();
-  });
-
-  test('refuses when the oldest owner has no account row instead of falling through', async () => {
-    mockOrgBotRows.mockResolvedValue([{ user: null }]);
-
+  test('refuses unbound legacy org bot keys now that all active keys are bound to service accounts', async () => {
     const auth = await getGatewayUserFromAuth(new Headers(), {
       kind: 'uts-org-bot',
       organizationId: ORG,
@@ -599,22 +610,7 @@ describe('gateway organization bot payer', () => {
       success: false,
       error: 'invalid_token',
     });
-  });
-
-  test('refuses when the live organization has no owner', async () => {
-    mockOrgBotRows.mockResolvedValue([]);
-
-    const auth = await getGatewayUserFromAuth(new Headers(), {
-      kind: 'uts-org-bot',
-      organizationId: ORG,
-    });
-
-    expect(auth.user).toBeNull();
-    expect(auth.authFailedResponse?.status).toBe(403);
-    await expect(auth.authFailedResponse?.json()).resolves.toEqual({
-      success: false,
-      error: 'access_denied',
-    });
+    expect(mockFindUserById).not.toHaveBeenCalled();
   });
 });
 
@@ -723,6 +719,46 @@ describe('gateway system-one route bearer policy', () => {
     expect(systemOne).toMatchObject({
       kind: 'refused',
       auth: { authFailedResponse: expect.objectContaining({ status: 403 }) },
+    });
+  });
+
+  test('runs bot-sa membership+status read in parallel with findUserById and refuses non-member or suspended service accounts', async () => {
+    const botSaId = 'bot-sa-11111111-1111-4111-8111-111111111111';
+    const bearerFixture: GatewayBearer = {
+      kind: 'uts-org-bot',
+      organizationId: ORG,
+      botUserId: botSaId,
+    };
+
+    const userDeferred = Promise.withResolvers<Awaited<ReturnType<typeof defineTestUser>> | null>();
+    mockFindUserById.mockImplementationOnce(() => userDeferred.promise);
+    mockOrgBotRows.mockResolvedValueOnce([{ membershipId: 'mem-1', status: 'active' }]);
+    jest.mocked(readDb.select).mockClear();
+
+    const pendingAuth = getGatewayUserFromAuth(organizationHeaders(), bearerFixture);
+    // The combined membership+status read must start before findUserById settles.
+    expect(readDb.select).toHaveBeenCalledTimes(1);
+    userDeferred.resolve(defineTestUser({ id: botSaId, is_bot: true }));
+    const active = await pendingAuth;
+    expect(active.authFailedResponse).toBeNull();
+    expect(active.user?.id).toBe(botSaId);
+
+    // Non-member -> 403 org_mismatch
+    mockFindUserById.mockResolvedValueOnce(defineTestUser({ id: botSaId, is_bot: true }));
+    mockOrgBotRows.mockResolvedValueOnce([{ membershipId: null, status: 'active' }]);
+    const nonMember = await getGatewayUserFromAuth(organizationHeaders(), bearerFixture);
+    expect(nonMember.authFailedResponse?.status).toBe(403);
+    await expect(nonMember.authFailedResponse?.json()).resolves.toMatchObject({
+      error: 'org_mismatch',
+    });
+
+    // Suspended -> 403 service_account_suspended
+    mockFindUserById.mockResolvedValueOnce(defineTestUser({ id: botSaId, is_bot: true }));
+    mockOrgBotRows.mockResolvedValueOnce([{ membershipId: 'mem-1', status: 'suspended' }]);
+    const suspended = await getGatewayUserFromAuth(organizationHeaders(), bearerFixture);
+    expect(suspended.authFailedResponse?.status).toBe(403);
+    await expect(suspended.authFailedResponse?.json()).resolves.toMatchObject({
+      error: 'access_denied',
     });
   });
 });

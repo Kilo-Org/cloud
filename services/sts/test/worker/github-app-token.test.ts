@@ -17,6 +17,7 @@ import {
   GITHUB_APP_PRIVATE_KEY_SECRET,
   GITHUB_APP_TOKEN_MINT_BUDGET_MS,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
+  KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET,
   KWF_READONLY_APP_PRIVATE_KEY_SECRET,
   MINTING_FOLDER,
 } from '../../src/constants';
@@ -45,6 +46,9 @@ const INSTALLATION_ID = 77;
 const KWF_CLIENT_ID = 'Iv23liMlEYSrUC604QEa';
 const KWF_INSTALLATION_ID = 192631215;
 const KWF_SLUG = 'kilo-kwf-readonly';
+const PUB_CLIENT_ID = 'Iv23lijtA0k2aHGkvemj';
+const PUB_INSTALLATION_ID = 193195957;
+const PUB_SLUG = 'kilo-kwf-publisher';
 /** The installation's owner: every repository in the grant must belong to it. */
 const OWNER = 'Kilo-Org';
 const TOKEN_PATH = '/v1/ci/github-app-token';
@@ -252,6 +256,15 @@ function installFakes(
                   secretPath: MINTING_FOLDER,
                   secretValueHidden: false,
                 },
+                {
+                  id: 'kwf-publisher-key-id',
+                  secretKey: KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET,
+                  secretValue: pubKey.pem,
+                  version: 3,
+                  type: 'shared',
+                  secretPath: MINTING_FOLDER,
+                  secretValueHidden: false,
+                },
               ]
             : [];
         return Response.json({ secrets, imports: [] });
@@ -296,12 +309,19 @@ function installFakes(
             slug: KWF_SLUG,
             installationId: KWF_INSTALLATION_ID,
           }
-        : {
-            publicKey,
-            clientId: CLIENT_ID,
-            slug: 'kilo-maintainer',
-            installationId: INSTALLATION_ID,
-          };
+        : iss === PUB_CLIENT_ID
+          ? {
+              publicKey: pubKey.publicKey,
+              clientId: PUB_CLIENT_ID,
+              slug: PUB_SLUG,
+              installationId: PUB_INSTALLATION_ID,
+            }
+          : {
+              publicKey,
+              clientId: CLIENT_ID,
+              slug: 'kilo-maintainer',
+              installationId: INSTALLATION_ID,
+            };
     const jwtIss = (value: string | null): unknown => {
       if (value === null) return null;
       try {
@@ -364,7 +384,8 @@ function installFakes(
     }
     if (
       (path === `/app/installations/${INSTALLATION_ID}/access_tokens` ||
-        path === `/app/installations/${KWF_INSTALLATION_ID}/access_tokens`) &&
+        path === `/app/installations/${KWF_INSTALLATION_ID}/access_tokens` ||
+        path === `/app/installations/${PUB_INSTALLATION_ID}/access_tokens`) &&
       method === 'POST'
     ) {
       if (faults.createStatus !== 200) {
@@ -390,7 +411,9 @@ function installFakes(
       const pathApp = appFor(
         path === `/app/installations/${KWF_INSTALLATION_ID}/access_tokens`
           ? KWF_CLIENT_ID
-          : CLIENT_ID
+          : path === `/app/installations/${PUB_INSTALLATION_ID}/access_tokens`
+            ? PUB_CLIENT_ID
+            : CLIENT_ID
       );
       if (app.clientId !== pathApp.clientId) {
         return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
@@ -447,6 +470,7 @@ let github: TestProvider;
 let vercel: TestProvider;
 let key: { publicKey: CryptoKey; pem: string };
 let kwfKey: { publicKey: CryptoKey; pem: string };
+let pubKey: { publicKey: CryptoKey; pem: string };
 
 beforeAll(async () => {
   github = await createProvider(GITHUB_ISSUER, config.issuer);
@@ -455,6 +479,8 @@ beforeAll(async () => {
   key = { publicKey: pair.publicKey, pem: await exportPKCS8(pair.privateKey) };
   const kwfPair = await generateKeyPair('RS256', { extractable: true });
   kwfKey = { publicKey: kwfPair.publicKey, pem: await exportPKCS8(kwfPair.privateKey) };
+  const pubPair = await generateKeyPair('RS256', { extractable: true });
+  pubKey = { publicKey: pubPair.publicKey, pem: await exportPKCS8(pubPair.privateKey) };
   GithubAppTokenDO.policyIndexOverride = authority.policies;
 });
 
@@ -663,6 +689,156 @@ describe('mint', () => {
     expect(deletes[0].authorization).toBe(`token ${token.token}`);
   });
 
+  it('mints an org-only members:read token when GitHub omits repositories, keeps it on alarm while granted, and revokes it once withdrawn', async () => {
+    const orgPolicy = loadPolicies({
+      'ci-app-token.yaml': `
+workload: ci-app-token
+environments: [development]
+identity:
+  kind: github-oidc
+  repository: acme/maintainer
+  repositoryId: '900'
+  repositoryOwnerId: '902'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${WORKFLOW}]
+  events: [push]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/kilocode]
+    permissions:
+      members: read
+    maxPerHour: 4
+`,
+    });
+    GithubAppTokenDO.policyIndexOverride = orgPolicy;
+    const installed = fake();
+    installed.faults.editAnswer = answer => {
+      delete answer.repositories;
+      answer.permissions = { members: 'read' };
+    };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const ctx = {
+      waitUntil: (promise: Promise<unknown>) => {
+        pending.push(promise);
+      },
+      passThroughOnException: () => undefined,
+      props: {},
+    };
+    const response = await handleRequest(
+      new Request(`${config.issuer}${TOKEN_PATH}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await signToken(github, JOB_CLAIMS)}` },
+        body: JSON.stringify({
+          repositories: ['Kilo-Org/kilocode'],
+          permissions: { members: 'read' },
+        }),
+      }),
+      env,
+      ctx as unknown as ExecutionContext,
+      { scopes: {}, policies: orgPolicy }
+    );
+    expect(response.status).toBe(200);
+    const token = issued(GithubAppTokenResultSchema.parse(await response.json()));
+    const audit = await objectEvents();
+    expect(audit).toHaveLength(1);
+    expect(audit[0]?.type).toBe('ai.kilo.sts.github_app_token.minted');
+    expect(audit[0]?.data.attributes.repositories).toEqual([]);
+    expect(audit[0]?.data.attributes.permissions).toEqual(['members:read']);
+
+    // Still granted: alarm revalidation must not falsely revoke the org-only token.
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+
+    // Once withdrawn, alarm revokes the org-only token.
+    GithubAppTokenDO.policyIndexOverride = {
+      ...orgPolicy,
+      get: (environment, workload) => {
+        const policy = orgPolicy.get(environment, workload);
+        return policy !== null && workload === 'ci-app-token' ? { ...policy, dynamic: [] } : policy;
+      },
+    };
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    const deletes = installed.calls.filter(call => call.method === 'DELETE');
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0].path).toBe('/installation/token');
+    expect(deletes[0].authorization).toBe(`token ${token.token}`);
+  });
+
+  it('revokes an outstanding token when policy.identity is narrowed without changing its grant', async () => {
+    const installed = fake();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    const sealedEntry = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      (_instance, state) =>
+        [...state.storage.kv.list<Record<string, unknown>>({ prefix: 'github-token-revoke:' })][0]
+    );
+    expect(sealedEntry?.[1].policyIdentityDigest).toBe(
+      await fixtureIdentityDigest(authority.policies, config.environment, 'ci-app-token')
+    );
+    // Still covered: unchanged identity and grant revoke nothing.
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+
+    // Narrow only policy.identity (refs); the github-app-token grant is unchanged.
+    GithubAppTokenDO.policyIndexOverride = {
+      ...authority.policies,
+      get: (environment, workload) => {
+        const policy = authority.policies.get(environment, workload);
+        return policy !== null &&
+          workload === 'ci-app-token' &&
+          policy.identity.kind === 'github-oidc'
+          ? {
+              ...policy,
+              identity: { ...policy.identity, refs: ['refs/heads/release'] },
+            }
+          : policy;
+      },
+    };
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    const deletes = installed.calls.filter(call => call.method === 'DELETE');
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0].path).toBe('/installation/token');
+    expect(deletes[0].authorization).toBe(`token ${token.token}`);
+    const remaining = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      (_instance, state) => [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length
+    );
+    expect(remaining).toBe(0);
+  });
+
+  it('revokes a pre-existing sealed entry without policyIdentityDigest on the first sweep, even with an unchanged policy', async () => {
+    const installed = fake();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    await runInDurableObject(getGithubAppTokenStub(env, config), (_instance, state) => {
+      const [entry] = [
+        ...state.storage.kv.list<Record<string, unknown>>({ prefix: 'github-token-revoke:' }),
+      ];
+      if (entry === undefined) throw new Error('no sealed entry');
+      const [key, sealed] = entry;
+      const legacy: Record<string, unknown> = { ...sealed };
+      delete legacy.policyIdentityDigest;
+      state.storage.kv.put(key, legacy);
+    });
+    // Fail closed: a missing digest cannot prove the token was minted under the current
+    // `policy.identity`, so the first post-deploy sweep revokes it even though the grant
+    // and identity are unchanged since the (simulated) pre-deploy mint.
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    const deletes = installed.calls.filter(call => call.method === 'DELETE');
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0].path).toBe('/installation/token');
+    expect(deletes[0].authorization).toBe(`token ${token.token}`);
+    const remaining = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      (_instance, state) => [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length
+    );
+    expect(remaining).toBe(0);
+  });
+
   it('revokes a sealed token past the first kv.list page when its grant is withdrawn', async () => {
     const installed = fake();
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -852,6 +1028,33 @@ describe('mint', () => {
     expect(
       denied.filter(event => event.type === 'ai.kilo.sts.github_app_token.denied')
     ).toHaveLength(1);
+  });
+
+  it('refuses a grant whose installation has no matching policy grant', async () => {
+    const installed = fake();
+    const policy = authority.policies.get('development', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const result = await getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        config.environment,
+        'ci-app-token'
+      ),
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId: '1' },
+      },
+      grant: { ...grant, installation: 'kwf-readonly' },
+      repositories: grant.repositories,
+      permissions: grant.permissions,
+      requestedAt: Date.now(),
+    });
+    expect(result).toEqual({ status: 'denied', reason: 'grant_not_allowed' });
+    expect(installed.calls).toEqual([]);
   });
 
   it('refuses when the App key is missing from the minting folder', async () => {
@@ -1601,6 +1804,132 @@ describe('mint', () => {
     expect(omittedRepos.result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
     expect(installed.calls.length).toBe(callsBeforeDenials);
   });
+
+  it('matches grant repositories case-insensitively and canonicalizes direct mints', async () => {
+    const installed = fake();
+    const policy = authority.policies.get('development', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const canonical = { ...grant, repositories: ['Kilo-Org/Widgets'] };
+    GithubAppTokenDO.policyIndexOverride = grantIndex('ci-app-token', canonical);
+    const result = await getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        config.environment,
+        'ci-app-token'
+      ),
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId: '1' },
+      },
+      grant: canonical,
+      repositories: ['kilo-org/widgets'],
+      permissions: { contents: 'read' },
+      requestedAt: Date.now(),
+    });
+    expect(result).toMatchObject({ status: 'minted' });
+    const create = installed.calls.find(
+      call => call.method === 'POST' && call.path.endsWith('/access_tokens')
+    );
+    expect((create?.body as { repositories?: string[] } | undefined)?.repositories).toEqual([
+      'Widgets',
+    ]);
+    const sealed = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      (_instance, state) =>
+        [
+          ...state.storage.kv.list<{ repositories: string[] }>({ prefix: 'github-token-revoke:' }),
+        ].map(([, value]) => value.repositories)
+    );
+    expect(sealed).toEqual([['Kilo-Org/Widgets']]);
+  });
+
+  it('refuses a multi-entry union at the DO boundary, even with the same installation', async () => {
+    fake();
+    const policy = authority.policies.get('development', 'ci-app-token');
+    const base = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (base === undefined) throw new Error('no grant');
+    const first: GithubAppTokenGrant = {
+      ...base,
+      repositories: ['Kilo-Org/alpha'],
+      permissions: { contents: 'write' },
+    };
+    const second: GithubAppTokenGrant = {
+      ...base,
+      repositories: ['Kilo-Org/beta'],
+      permissions: { metadata: 'read' },
+    };
+    GithubAppTokenDO.policyIndexOverride = {
+      ...authority.policies,
+      get: (_environment, workload) => {
+        const found = authority.policies.get('development', workload);
+        return found !== null && workload === 'ci-app-token'
+          ? { ...found, dynamic: [first, second] }
+          : found;
+      },
+    };
+    const stub = getGithubAppTokenStub(env, config);
+    const mintAs = async (repositories: string[], permissions: Record<string, 'read' | 'write'>) =>
+      stub.mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(
+          authority.policies,
+          config.environment,
+          'ci-app-token'
+        ),
+        caller: {
+          workload: 'ci-app-token',
+          identity: 'github',
+          channel: 'http',
+          run: { jobWorkflowRef: WORKFLOW, runId: '9' },
+        },
+        grant: first,
+        repositories,
+        permissions,
+        requestedAt: Date.now(),
+      });
+    expect(await mintAs(['Kilo-Org/alpha', 'Kilo-Org/beta'], { contents: 'write' })).toEqual({
+      status: 'denied',
+      reason: 'request_exceeds_grant',
+    });
+    expect(await mintAs(['Kilo-Org/alpha'], { metadata: 'read' })).toEqual({
+      status: 'denied',
+      reason: 'request_exceeds_grant',
+    });
+  });
+
+  it('keeps a token when only the grant spelling changes and revokes it when narrowed', async () => {
+    const installed = fake();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    issued((await mint(JOB_CLAIMS, JSON.stringify({ repositories: ['Kilo-Org/docs'] }))).result);
+    const policy = authority.policies.get('development', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const override = (repositories: string[]) => {
+      const changed = { ...grant, repositories };
+      GithubAppTokenDO.policyIndexOverride = {
+        ...authority.policies,
+        get: (environment, workload) => {
+          const found = authority.policies.get(environment, workload);
+          return found !== null && workload === 'ci-app-token'
+            ? { ...found, dynamic: [changed] }
+            : found;
+        },
+      };
+    };
+    // Grant spelling differs only by case: the sealed token stays covered.
+    override(['Kilo-Org/Widgets', 'Kilo-Org/Docs']);
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+
+    // Narrowing the grant no longer covers docs: the alarm revokes the token.
+    override(['Kilo-Org/Widgets']);
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(1);
+  });
 });
 
 /** The shipped shape of the Web policy: the read-only grant on the production target alone. */
@@ -1873,7 +2202,7 @@ dynamic:
       pull_requests: read
       checks: read
       statuses: read
-    maxPerHour: 30
+    maxPerHour: 240
 `,
     });
     const policy = kwfIndex.get('production', 'kwf-fixer');
@@ -1924,6 +2253,722 @@ dynamic:
         permissions: { contents: 'write' },
         requestedAt: Date.now(),
       })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    // Even if a non-fleet GCP caller bypasses the loader with maxPerHour > 60, the DO denies it.
+    const scannerIndex = loadPolicies({
+      'kwf-scanner.yaml': `
+workload: kwf-scanner
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-scanner@kilocode.iam.gserviceaccount.com
+  subject: '106644449633204944029'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-readonly
+    repositories: [Kilo-Org/bouncer]
+    permissions:
+      contents: read
+    maxPerHour: 60
+`,
+    });
+    const scannerPolicy = scannerIndex.get('production', 'kwf-scanner');
+    if (scannerPolicy === null) throw new Error('no scanner policy');
+    const scannerGrant = githubAppTokenGrant(scannerPolicy);
+    if (scannerGrant === undefined) throw new Error('no scanner grant');
+    const widenedScannerPolicy = {
+      ...scannerPolicy,
+      dynamic: [{ ...scannerGrant, maxPerHour: 61 }],
+    };
+    const widenedIndex = {
+      ...scannerIndex,
+      get: (_environment: Parameters<typeof scannerIndex.get>[0], workload: string) =>
+        workload === 'kwf-scanner' ? widenedScannerPolicy : null,
+    };
+    GithubAppTokenDO.policyIndexOverride = widenedIndex;
+    expect(
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(
+          widenedIndex,
+          'production',
+          'kwf-scanner'
+        ),
+        caller: { ...caller, workload: 'kwf-scanner' },
+        grant: { ...scannerGrant, maxPerHour: 61 },
+        repositories: ['Kilo-Org/bouncer'],
+        permissions: { contents: 'read' },
+        requestedAt: Date.now(),
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    // Even if a kwf-fixer-named policy bypasses the loader with a mismatched GCP subject, the DO
+    // enforces the full fleet identity pin and caps it at 60/hour.
+    const kwfPolicy = kwfIndex.get('production', 'kwf-fixer');
+    if (kwfPolicy === null) throw new Error('no kwf-fixer policy');
+    const spoofedFixerPolicy = {
+      ...kwfPolicy,
+      identity: {
+        kind: 'gcp-oidc' as const,
+        serviceAccountEmail: 'kwf-fixer@kilocode.iam.gserviceaccount.com',
+        subject: '999999999999999999999',
+      },
+      dynamic: [{ ...kwfGrant, maxPerHour: 240 }],
+    };
+    const spoofedFixerIndex = {
+      ...kwfIndex,
+      get: (_environment: Parameters<typeof kwfIndex.get>[0], workload: string) =>
+        workload === 'kwf-fixer' ? spoofedFixerPolicy : null,
+    };
+    GithubAppTokenDO.policyIndexOverride = spoofedFixerIndex;
+    expect(
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(
+          spoofedFixerIndex,
+          'production',
+          'kwf-fixer'
+        ),
+        caller,
+        grant: { ...kwfGrant, maxPerHour: 240 },
+        repositories: ['Kilo-Org/bouncer'],
+        permissions: { contents: 'read' },
+        requestedAt: Date.now(),
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
+  it('mints for kwf-publisher with its own key, client id and installation, including workflows write on bouncer and refusing actions write', async () => {
+    const pubIndex = loadPolicies({
+      'kwf-publisher.yaml': `
+workload: kwf-publisher
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-publisher@kilocode.iam.gserviceaccount.com
+  subject: '105242345012212103847'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-publisher
+    repositories: [Kilo-Org/bouncer]
+    permissions:
+      contents: write
+      pull_requests: write
+      issues: write
+      workflows: write
+      checks: read
+      statuses: read
+    maxPerHour: 30
+`,
+    });
+    const policy = pubIndex.get('production', 'kwf-publisher');
+    const pubGrant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (pubGrant === undefined) throw new Error('no kwf-publisher grant');
+    expect(pubGrant.installation).toBe('kwf-publisher');
+    GithubAppTokenDO.policyIndexOverride = {
+      ...pubIndex,
+      get: (_environment, workload) => pubIndex.get('production', workload),
+    };
+    const installed = fake();
+    const caller = {
+      workload: 'kwf-publisher',
+      identity: 'gcp',
+      channel: 'http',
+      run: null,
+    } as const;
+    const result = await getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(pubIndex, 'production', 'kwf-publisher'),
+      caller,
+      grant: pubGrant,
+      repositories: ['Kilo-Org/bouncer'],
+      permissions: {
+        contents: 'write',
+        pull_requests: 'write',
+        workflows: 'write',
+        checks: 'read',
+      },
+      requestedAt: Date.now(),
+    });
+    expect(result.status).toBe('minted');
+    const lookup = installed.calls.find(call => call.method === 'GET');
+    expect(decodeJwt(lookup?.authorization?.slice('Bearer '.length) ?? '')).toMatchObject({
+      iss: PUB_CLIENT_ID,
+    });
+    const create = installed.calls.find(call => call.method === 'POST');
+    expect(create?.path).toBe(`/app/installations/${PUB_INSTALLATION_ID}/access_tokens`);
+    expect(create?.body).toEqual({
+      repositories: ['bouncer'],
+      permissions: {
+        contents: 'write',
+        pull_requests: 'write',
+        workflows: 'write',
+        checks: 'read',
+      },
+    });
+    expect(
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(pubIndex, 'production', 'kwf-publisher'),
+        caller,
+        grant: pubGrant,
+        repositories: ['Kilo-Org/bouncer'],
+        permissions: { actions: 'write' },
+        requestedAt: Date.now(),
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
+  it('mints for the pinned kwf-publisher up to 240 an hour and keeps any other identity at 60', async () => {
+    const pubIndex = loadPolicies({
+      'kwf-publisher.yaml': `
+workload: kwf-publisher
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-publisher@kilocode.iam.gserviceaccount.com
+  subject: '105242345012212103847'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-publisher
+    repositories: [Kilo-Org/bouncer]
+    permissions:
+      contents: write
+    maxPerHour: 240
+`,
+    });
+    const pinned = pubIndex.get('production', 'kwf-publisher');
+    const pubGrant = pinned === null ? undefined : githubAppTokenGrant(pinned);
+    if (pinned === null || pubGrant === undefined) throw new Error('no kwf-publisher grant');
+    fake();
+    const caller = {
+      workload: 'kwf-publisher',
+      identity: 'gcp',
+      channel: 'http',
+      run: null,
+    } as const;
+    const mintWith = async (policy: typeof pinned, grant: GithubAppTokenGrant) => {
+      const index: PolicyIndex = {
+        ...pubIndex,
+        get: (_environment, workload) => (workload === 'kwf-publisher' ? policy : null),
+      };
+      GithubAppTokenDO.policyIndexOverride = index;
+      return await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(index, 'production', 'kwf-publisher'),
+        caller,
+        grant,
+        repositories: ['Kilo-Org/bouncer'],
+        permissions: { contents: 'write' },
+        requestedAt: Date.now(),
+      });
+    };
+
+    expect((await mintWith(pinned, pubGrant)).status).toBe('minted');
+    // A kwf-publisher-named policy under another GCP subject keeps the 60/hour ceiling.
+    const spoofed = {
+      ...pinned,
+      identity: {
+        kind: 'gcp-oidc' as const,
+        serviceAccountEmail: 'kwf-publisher@kilocode.iam.gserviceaccount.com',
+        subject: '999999999999999999999',
+      },
+    };
+    expect(await mintWith(spoofed, pubGrant)).toEqual({
+      status: 'denied',
+      reason: 'request_exceeds_grant',
+    });
+  });
+
+  it('refuses a synthetic kwf-publisher grant over the runtime cap and a non-publisher GCP caller, even if the loader were bypassed', async () => {
+    const pubIndex = loadPolicies({
+      'kwf-publisher.yaml': `
+workload: kwf-publisher
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-publisher@kilocode.iam.gserviceaccount.com
+  subject: '105242345012212103847'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-publisher
+    repositories: [Kilo-Org/bouncer]
+    permissions:
+      contents: write
+      pull_requests: write
+      issues: write
+      checks: read
+      statuses: read
+    maxPerHour: 30
+`,
+      'kwf-fixer.yaml': `
+workload: kwf-fixer
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-fixer@kilocode.iam.gserviceaccount.com
+  subject: '102614159542622075779'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-readonly
+    repositories: [Kilo-Org/bouncer]
+    permissions:
+      contents: read
+    maxPerHour: 30
+`,
+    });
+    const pubPolicy = pubIndex.get('production', 'kwf-publisher');
+    const pubGrant = pubPolicy === null ? undefined : githubAppTokenGrant(pubPolicy);
+    if (pubGrant === undefined) throw new Error('no kwf-publisher grant');
+    // Compiled grants come from policyIndexOverride, not the loader: swapping the grant a
+    // workload's compiled policy carries is exactly a loader bypass, and the DO cap must hold.
+    const syntheticOverride = (workload: string, grant: GithubAppTokenGrant): PolicyIndex => ({
+      ...pubIndex,
+      get: (_environment, name) => {
+        const policy = pubIndex.get('production', name);
+        return policy !== null && name === workload ? { ...policy, dynamic: [grant] } : policy;
+      },
+    });
+    fake();
+    const mintAs = async (
+      workload: string,
+      grant: GithubAppTokenGrant,
+      permissions: Record<string, 'read' | 'write'>
+    ) =>
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(pubIndex, 'production', workload),
+        caller: { workload, identity: 'gcp', channel: 'http', run: null },
+        grant,
+        repositories: ['Kilo-Org/bouncer'],
+        permissions,
+        requestedAt: Date.now(),
+      });
+
+    // A bypassed grant carrying actions: write (outside KWF_PUBLISHER_PERMISSION_CAPS) is denied
+    // at the runtime cap, both when the request asks for it and when a narrower request would hide
+    // it in the grant alone.
+    const overCapGrant: GithubAppTokenGrant = {
+      ...pubGrant,
+      permissions: { ...pubGrant.permissions, actions: 'write' },
+    };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('kwf-publisher', overCapGrant);
+    expect(await mintAs('kwf-publisher', overCapGrant, { actions: 'write' })).toEqual({
+      status: 'denied',
+      reason: 'request_exceeds_grant',
+    });
+    expect(await mintAs('kwf-publisher', overCapGrant, { contents: 'write' })).toEqual({
+      status: 'denied',
+      reason: 'request_exceeds_grant',
+    });
+
+    // A bypassed workflows: write grant on a repo outside cloud/bouncer (e.g. kilocode) is denied.
+    const kilocodeWorkflowsGrant: GithubAppTokenGrant = {
+      ...pubGrant,
+      repositories: ['Kilo-Org/kilocode'],
+      permissions: { ...pubGrant.permissions, workflows: 'write' },
+    };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride(
+      'kwf-publisher',
+      kilocodeWorkflowsGrant
+    );
+    expect(
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(pubIndex, 'production', 'kwf-publisher'),
+        caller: { workload: 'kwf-publisher', identity: 'gcp', channel: 'http', run: null },
+        grant: kilocodeWorkflowsGrant,
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { workflows: 'write' },
+        requestedAt: Date.now(),
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // A non-kwf-publisher GCP caller holding a bypassed kwf-publisher grant is denied too.
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('kwf-fixer', pubGrant);
+    expect(await mintAs('kwf-fixer', pubGrant, { contents: 'write' })).toEqual({
+      status: 'denied',
+      reason: 'request_exceeds_grant',
+    });
+  });
+
+  it('denies kilo-release-committer at the DO boundary for other workloads, repos, or non-contents permissions', async () => {
+    const relIndex = loadPolicies({
+      'ci-kilocode-release-push.yaml': `
+workload: ci-kilocode-release-push
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilocode
+  repositoryId: '946087422'
+  repositoryOwnerId: '201822503'
+  legacySubject: true
+  environment: release-commit-push
+  jobWorkflowRefs:
+    - Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main
+  events:
+    - workflow_dispatch
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-release-committer
+    repositories: [Kilo-Org/kilocode]
+    permissions:
+      contents: write
+    maxPerHour: 6
+    maxPerRun: 2
+`,
+      'ci-kilocode-release.yaml': `
+workload: ci-kilocode-release
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilocode
+  repositoryId: '946087422'
+  repositoryOwnerId: '201822503'
+  legacySubject: true
+  environment: release-keys
+  jobWorkflowRefs:
+    - Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main
+  events:
+    - workflow_dispatch
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/kilocode]
+    permissions:
+      contents: write
+    maxPerHour: 6
+    maxPerRun: 2
+`,
+    });
+    const relPolicy = relIndex.get('production', 'ci-kilocode-release-push');
+    const relGrant = relPolicy === null ? undefined : githubAppTokenGrant(relPolicy);
+    if (relGrant === undefined) throw new Error('no ci-kilocode-release-push grant');
+
+    const syntheticOverride = (workload: string, grant: GithubAppTokenGrant): PolicyIndex => ({
+      ...relIndex,
+      get: (_environment, name) => {
+        const policy = relIndex.get('production', name);
+        return policy !== null && name === workload ? { ...policy, dynamic: [grant] } : policy;
+      },
+    });
+    fake();
+    const mintAs = async (
+      workload: string,
+      grant: GithubAppTokenGrant,
+      repositories: string[],
+      permissions: Record<string, 'read' | 'write'>
+    ) =>
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(relIndex, 'production', workload),
+        caller: {
+          workload,
+          identity: 'github',
+          channel: 'http',
+          run: {
+            jobWorkflowRef: 'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main',
+            runId: '1001',
+            runAttempt: '1',
+          },
+        },
+        grant,
+        repositories,
+        permissions,
+        requestedAt: Date.now(),
+      });
+
+    // Wrong workload holding a bypassed kilo-release-committer grant is refused.
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('ci-kilocode-release', relGrant);
+    expect(
+      await mintAs('ci-kilocode-release', relGrant, ['Kilo-Org/kilocode'], { contents: 'write' })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // Non-kilocode repo in grant or request is refused.
+    const extraRepoGrant: GithubAppTokenGrant = {
+      ...relGrant,
+      repositories: ['Kilo-Org/kilocode', 'Kilo-Org/homebrew-tap'],
+    };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride(
+      'ci-kilocode-release-push',
+      extraRepoGrant
+    );
+    expect(
+      await mintAs('ci-kilocode-release-push', extraRepoGrant, ['Kilo-Org/kilocode'], {
+        contents: 'write',
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // Non-contents permission in grant is refused even when request narrows to contents.
+    const extraPermGrant: GithubAppTokenGrant = {
+      ...relGrant,
+      permissions: { contents: 'write', pull_requests: 'write' },
+    };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride(
+      'ci-kilocode-release-push',
+      extraPermGrant
+    );
+    expect(
+      await mintAs('ci-kilocode-release-push', extraPermGrant, ['Kilo-Org/kilocode'], {
+        contents: 'write',
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
+  it('mints kwf-publisher for ci-kwf-deps-bump and denies it at the DO boundary for other workloads, repos, permissions, or limits', async () => {
+    const depsIndex = loadPolicies({
+      'ci-kwf-deps-bump.yaml': `
+workload: ci-kwf-deps-bump
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilo-workflow
+  repositoryId: '1318016543'
+  repositoryOwnerId: '201822503'
+  environment: kwf-deps-bump
+  refs: [refs/heads/main]
+  requireRefProtected: true
+  jobWorkflowRefs: [Kilo-Org/kilo-workflow/.github/workflows/weekly-deps-bump.yml@refs/heads/main]
+  directWorkflow: true
+  events: [schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-publisher
+    repositories: [Kilo-Org/kilo-workflow]
+    permissions:
+      contents: write
+      pull_requests: write
+    maxPerHour: 4
+`,
+      'ci-other.yaml': `
+workload: ci-other
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: acme/maintainer
+  repositoryId: '900'
+  repositoryOwnerId: '902'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${WORKFLOW}]
+  events: [push]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets]
+    permissions:
+      contents: write
+    maxPerHour: 4
+`,
+    });
+    const depsPolicy = depsIndex.get('production', 'ci-kwf-deps-bump');
+    const depsGrant = depsPolicy === null ? undefined : githubAppTokenGrant(depsPolicy);
+    if (depsGrant === undefined) throw new Error('no ci-kwf-deps-bump grant');
+
+    const syntheticOverride = (workload: string, grant: GithubAppTokenGrant): PolicyIndex => ({
+      ...depsIndex,
+      get: (_environment, name) => {
+        const policy = depsIndex.get('production', name);
+        return policy !== null && name === workload ? { ...policy, dynamic: [grant] } : policy;
+      },
+    });
+    const mintAs = async (
+      workload: string,
+      grant: GithubAppTokenGrant,
+      repositories: string[],
+      permissions: Record<string, 'read' | 'write'>
+    ) =>
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(depsIndex, 'production', workload),
+        caller: {
+          workload,
+          identity: 'github',
+          channel: 'http',
+          run: {
+            jobWorkflowRef:
+              'Kilo-Org/kilo-workflow/.github/workflows/weekly-deps-bump.yml@refs/heads/main',
+            runId: '3001',
+            runAttempt: '1',
+          },
+        },
+        grant,
+        repositories,
+        permissions,
+        requestedAt: Date.now(),
+      });
+
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('ci-kwf-deps-bump', depsGrant);
+    const installed = fake();
+    const minted = await mintAs('ci-kwf-deps-bump', depsGrant, ['Kilo-Org/kilo-workflow'], {
+      contents: 'write',
+      pull_requests: 'write',
+    });
+    expect(minted.status).toBe('minted');
+    const lookup = installed.calls.find(call => call.method === 'GET');
+    expect(decodeJwt(lookup?.authorization?.slice('Bearer '.length) ?? '')).toMatchObject({
+      iss: PUB_CLIENT_ID,
+    });
+    const create = installed.calls.find(call => call.method === 'POST');
+    expect(create?.path).toBe(`/app/installations/${PUB_INSTALLATION_ID}/access_tokens`);
+    expect(create?.body).toEqual({
+      repositories: ['kilo-workflow'],
+      permissions: { contents: 'write', pull_requests: 'write' },
+    });
+
+    // A different GitHub workload holding a bypassed kwf-publisher grant is refused.
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('ci-other', depsGrant);
+    expect(
+      await mintAs('ci-other', depsGrant, ['Kilo-Org/kilo-workflow'], { contents: 'write' })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // Another repository in grant and request is refused.
+    const otherRepoGrant: GithubAppTokenGrant = { ...depsGrant, repositories: ['Kilo-Org/cloud'] };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('ci-kwf-deps-bump', otherRepoGrant);
+    expect(
+      await mintAs('ci-kwf-deps-bump', otherRepoGrant, ['Kilo-Org/cloud'], { contents: 'write' })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // workflows or issues on ci-kwf-deps-bump are refused in the grant or the request.
+    for (const name of ['workflows', 'issues'] as const) {
+      const extraPermGrant: GithubAppTokenGrant = {
+        ...depsGrant,
+        permissions: { contents: 'write', pull_requests: 'write', [name]: 'write' },
+      };
+      GithubAppTokenDO.policyIndexOverride = syntheticOverride('ci-kwf-deps-bump', extraPermGrant);
+      expect(
+        await mintAs('ci-kwf-deps-bump', extraPermGrant, ['Kilo-Org/kilo-workflow'], {
+          contents: 'write',
+        }),
+        `${name} in grant`
+      ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+      expect(
+        await mintAs('ci-kwf-deps-bump', extraPermGrant, ['Kilo-Org/kilo-workflow'], {
+          [name]: 'write',
+        }),
+        `${name} in request`
+      ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    }
+
+    // More than 4 mints/hour is refused even inside the general GitHub ceiling of 12.
+    const hourlyGrant: GithubAppTokenGrant = { ...depsGrant, maxPerHour: 5 };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('ci-kwf-deps-bump', hourlyGrant);
+    expect(
+      await mintAs('ci-kwf-deps-bump', hourlyGrant, ['Kilo-Org/kilo-workflow'], {
+        contents: 'write',
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // A per-run limit is refused even when the caller names its run.
+    const runLimitedGrant: GithubAppTokenGrant = { ...depsGrant, maxPerRun: 2 };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('ci-kwf-deps-bump', runLimitedGrant);
+    expect(
+      await mintAs('ci-kwf-deps-bump', runLimitedGrant, ['Kilo-Org/kilo-workflow'], {
+        contents: 'write',
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
+  it('denies kilo-env-sync at the DO boundary for multi-repo grants or non-actions_variables permissions', async () => {
+    const envIndex = loadPolicies({
+      'ci-env-sync-github.yaml': `
+workload: ci-env-sync-github
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production-env-sync
+  refs: [refs/heads/main]
+  jobWorkflowRefs:
+    - Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main
+  callerWorkflowRefs:
+    - Kilo-Org/cloud/.github/workflows/sync-env-vars.yml@refs/heads/main
+  events:
+    - push
+    - schedule
+    - workflow_dispatch
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-env-sync
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      actions_variables: write
+    maxPerHour: 12
+    maxPerRun: 2
+`,
+    });
+    const envPolicy = envIndex.get('production', 'ci-env-sync-github');
+    const envGrant = envPolicy === null ? undefined : githubAppTokenGrant(envPolicy);
+    if (envGrant === undefined) throw new Error('no ci-env-sync-github grant');
+
+    const syntheticOverride = (grant: GithubAppTokenGrant): PolicyIndex => ({
+      ...envIndex,
+      get: (_environment, name) => {
+        const policy = envIndex.get('production', name);
+        return policy !== null && name === 'ci-env-sync-github'
+          ? { ...policy, dynamic: [grant] }
+          : policy;
+      },
+    });
+    fake();
+    const mintAs = async (
+      grant: GithubAppTokenGrant,
+      repositories: string[],
+      permissions: Record<string, 'read' | 'write'>
+    ) =>
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(
+          envIndex,
+          'production',
+          'ci-env-sync-github'
+        ),
+        caller: {
+          workload: 'ci-env-sync-github',
+          identity: 'github',
+          channel: 'http',
+          run: {
+            jobWorkflowRef:
+              'Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main',
+            runId: '2001',
+            runAttempt: '1',
+          },
+        },
+        grant,
+        repositories,
+        permissions,
+        requestedAt: Date.now(),
+      });
+
+    // Multi-repo grant is refused even if caller narrows to one repo.
+    const multiRepoGrant: GithubAppTokenGrant = {
+      ...envGrant,
+      repositories: ['Kilo-Org/cloud', 'Kilo-Org/bouncer'],
+    };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride(multiRepoGrant);
+    expect(
+      await mintAs(multiRepoGrant, ['Kilo-Org/cloud'], { actions_variables: 'write' })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // Any permission other than actions_variables in grant is refused.
+    const extraPermGrant: GithubAppTokenGrant = {
+      ...envGrant,
+      permissions: { actions_variables: 'write', contents: 'read' },
+    };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride(extraPermGrant);
+    expect(
+      await mintAs(extraPermGrant, ['Kilo-Org/cloud'], { actions_variables: 'write' })
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
   });
 

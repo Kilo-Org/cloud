@@ -1,19 +1,32 @@
 import {
+  UTS_AUTHORITY_VERSION_HEADER,
+  UTS_SERVICE_ACCOUNTS_HEADER,
+  UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
+  UtsOrgServiceAccountCreateResponseSchema,
+  UTS_ORGS_PURPOSE_HEADER,
+  UTS_ORGS_PURPOSE_SIGNIN,
+  UTS_PENDING_WORKOS_INVITE_HEADER,
+  UTS_SIGNIN_ADMISSION_EXPLICIT,
+  UTS_SIGNIN_ADMISSION_HEADER,
   UTS_SSO_RESOLVE_PATH,
   UTS_SSO_RESOLVE_SCOPE,
   UtsOrgsListResponseSchema,
   UtsSsoResolveResponseSchema,
+  signInAdmissionOf,
 } from '@kilocode/uts-contracts';
+
 import type { WaitUntil } from '../db/client';
 import type { Env, UtsConfig } from '../env';
 import { readBoundedText } from '../request-body';
-import { postWeb } from '../web-internal';
-import type { OrgsDirectory, SignInOrgAdmission, SsoAuthority } from './ports';
-
-const ORGS_PURPOSE_HEADER = 'x-uts-orgs-purpose';
-const PENDING_WORKOS_INVITE_HEADER = 'x-uts-pending-workos-invite';
+import { postWeb, type WebBrokerProof } from '../web-internal';
+import type {
+  OrgsDirectory,
+  ServiceAccountCreator,
+  SignInOrgAdmission,
+  SsoAuthority,
+} from './ports';
 
 /** The step of the call that refused it; ids and outcomes only, never a token or an input. */
 type AuthorityStage = 'unavailable' | 'token' | 'request' | 'http' | 'response';
@@ -59,11 +72,12 @@ async function readWebAnswer(
   config: UtsConfig,
   context: WaitUntil,
   call: { scope: string; path: string; body: unknown; headers?: Record<string, string> },
-  event: 'uts.sso_authority.failed' | 'uts.orgs_directory.failed'
+  event: 'uts.sso_authority.failed' | 'uts.orgs_directory.failed',
+  brokerProof: WebBrokerProof
 ): Promise<{ body: unknown; headers: Headers } | null> {
   const startedAt = Date.now();
   const elapsed = () => Date.now() - startedAt;
-  const posted = await postWeb(binding, config, context, call);
+  const posted = await postWeb(binding, config, context, { ...call, brokerProof });
   if (posted.status === 'unavailable') {
     logAuthorityFailed(event, {
       stage: 'unavailable',
@@ -129,15 +143,22 @@ async function readWebAnswer(
 export function stsSsoAuthority(
   binding: Env['STS'],
   config: UtsConfig,
-  context: WaitUntil
+  context: WaitUntil,
+  brokerProof: WebBrokerProof
 ): SsoAuthority {
   return async input => {
     const answer = await readWebAnswer(
       binding,
       config,
       context,
-      { scope: UTS_SSO_RESOLVE_SCOPE, path: UTS_SSO_RESOLVE_PATH, body: input },
-      'uts.sso_authority.failed'
+      {
+        scope: UTS_SSO_RESOLVE_SCOPE,
+        path: UTS_SSO_RESOLVE_PATH,
+        body: input,
+        headers: { [UTS_AUTHORITY_VERSION_HEADER]: '1' },
+      },
+      'uts.sso_authority.failed',
+      brokerProof
     );
     const parsed = UtsSsoResolveResponseSchema.safeParse(answer?.body);
     if (!parsed.success) return { outcome: 'retry' };
@@ -157,15 +178,25 @@ export function stsSsoAuthority(
 export function stsOrgsDirectory(
   binding: Env['STS'],
   config: UtsConfig,
-  context: WaitUntil
+  context: WaitUntil,
+  brokerProof: WebBrokerProof
 ): OrgsDirectory {
   return async input => {
     const answer = await readWebAnswer(
       binding,
       config,
       context,
-      { scope: UTS_ORGS_LIST_SCOPE, path: UTS_ORGS_LIST_PATH, body: input },
-      'uts.orgs_directory.failed'
+      {
+        scope: UTS_ORGS_LIST_SCOPE,
+        path: UTS_ORGS_LIST_PATH,
+        body: input,
+        headers: {
+          [UTS_AUTHORITY_VERSION_HEADER]: '1',
+          [UTS_SERVICE_ACCOUNTS_HEADER]: '1',
+        },
+      },
+      'uts.orgs_directory.failed',
+      brokerProof
     );
     const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
     return parsed.success ? parsed.data : { outcome: 'retry' };
@@ -173,15 +204,48 @@ export function stsOrgsDirectory(
 }
 
 /**
+ * Creates a new Service Account for an organization on behalf of an owner/admin approving
+ * an inference-only Third-Party OAuth 2.1 consent request.
+ */
+export function stsServiceAccountCreator(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: WaitUntil,
+  brokerProof: WebBrokerProof
+): ServiceAccountCreator {
+  return async input => {
+    const answer = await readWebAnswer(
+      binding,
+      config,
+      context,
+      {
+        scope: UTS_ORGS_LIST_SCOPE,
+        path: UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH,
+        body: input,
+      },
+      'uts.orgs_directory.failed',
+      brokerProof
+    );
+    const parsed = UtsOrgServiceAccountCreateResponseSchema.safeParse(answer?.body);
+    return parsed.success ? parsed.data : { outcome: 'retry' };
+  };
+}
+
+/**
  * Live WorkOS sign-in admission for one imported account in one organization, read from Web's
- * `/api/internal/uts/orgs/list` with `x-uts-orgs-purpose: signin`. Keeps the strict JSON body
- * unchanged for rolling deploys and reads `x-uts-pending-workos-invite: 1` only for sign-in, never
- * for consent pickers or token exchanges.
+ * `/api/internal/uts/orgs/list`. The call negotiates the explicit body verdict
+ * (`x-uts-signin-admission: explicit-v1`) beside the sign-in purpose: a new Web answers
+ * `signInAdmission` in the body and drops the legacy header, an old Web ignores the negotiation
+ * header, keeps its strict legacy body, and attests a pending invitation by
+ * `x-uts-pending-workos-invite: 1` alone. `signInAdmissionOf` prefers the body verdict when one
+ * arrives and falls back to the header translation otherwise, so either pairing decides the
+ * same admission. A failed call or an unreadable body is `unavailable`, never an admission.
  */
 export function stsSignInOrgAdmission(
   binding: Env['STS'],
   config: UtsConfig,
-  context: WaitUntil
+  context: WaitUntil,
+  brokerProof: WebBrokerProof
 ): SignInOrgAdmission {
   return async input => {
     const answer = await readWebAnswer(
@@ -192,19 +256,20 @@ export function stsSignInOrgAdmission(
         scope: UTS_ORGS_LIST_SCOPE,
         path: UTS_ORGS_LIST_PATH,
         body: input,
-        headers: { [ORGS_PURPOSE_HEADER]: 'signin' },
+        headers: {
+          [UTS_ORGS_PURPOSE_HEADER]: UTS_ORGS_PURPOSE_SIGNIN,
+          [UTS_SIGNIN_ADMISSION_HEADER]: UTS_SIGNIN_ADMISSION_EXPLICIT,
+        },
       },
-      'uts.orgs_directory.failed'
+      'uts.orgs_directory.failed',
+      brokerProof
     );
     const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
-    if (!parsed.success || parsed.data.outcome === 'retry') return 'unavailable';
-    if (parsed.data.outcome === 'not_found') return 'not_member';
-    const isMember = parsed.data.organizations.some(
-      item => item.id.toLowerCase() === input.appOrganizationId.toLowerCase()
+    if (!parsed.success) return 'unavailable';
+    return signInAdmissionOf(
+      parsed.data,
+      input.appOrganizationId,
+      answer?.headers.get(UTS_PENDING_WORKOS_INVITE_HEADER) === '1'
     );
-    if (isMember) return 'member';
-    return answer?.headers.get(PENDING_WORKOS_INVITE_HEADER) === '1'
-      ? 'pending_workos_invite'
-      : 'not_member';
   };
 }

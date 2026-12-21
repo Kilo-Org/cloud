@@ -13,7 +13,7 @@ workload: audit-relay
 environments: [development]
 identity:
   kind: worker-binding
-secrets: [AUDIT_RELAY_AXIOM_TOKEN, INFISICAL_EU_AUDIT_READ_TOKEN]
+secrets: [AUDIT_RELAY_AXIOM_TOKEN]
 environmentGrants:
   development:
     secrets: [AUDIT_RELAY_SLACK_WEBHOOK_PAGE]

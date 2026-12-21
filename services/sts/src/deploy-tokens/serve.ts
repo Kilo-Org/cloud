@@ -14,10 +14,12 @@ import type { CiCaller } from '../ci-serve';
 import { callCiObject, githubAuditCaller, revokeThroughObject } from '../ci-serve';
 import { DEPLOY_TOKEN_OBJECT_DEADLINE_MS, DEPLOY_TOKEN_RETRY_AFTER_SECONDS } from '../constants';
 import type { DeployTokenRevokeOutcome } from '../dos/DeployTokenDO';
+import { mintDoCapability } from '../dos/capability-auth';
 import { getDeployTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import { cloudflareDeployGrant } from '../policy/schema';
+import { selectDeployTokenScriptTags } from './script-selection';
 
 const UNAVAILABLE = {
   status: 'unavailable',
@@ -47,11 +49,10 @@ export function recordDeployTokenDenial(
 
 /**
  * A Cloudflare deploy token for a verified GitHub job (design 4.4, 4.5, 6.1 job 3): the policy must
- * list a `cloudflare-deploy` grant (default deny; the loader admits one only on a GitHub policy
- * bound to a protected environment, and a production one only on `refs/heads/main`). Then one
- * deploy-token object hop, bounded by `DEPLOY_TOKEN_OBJECT_DEADLINE_MS` and never retried (a
- * creation has a side effect at Cloudflare), which enforces the workload's limits, mints the
- * token and commits its audit row.
+ * list a `cloudflare-deploy` grant. The loader checks the environment name and production ref,
+ * not GitHub's environment protection settings. The deploy-token object enforces the workload's
+ * limits, mints the token and commits its audit row. The hop is bounded by
+ * `DEPLOY_TOKEN_OBJECT_DEADLINE_MS` and never retried because token creation has a side effect.
  */
 export async function serveDeployToken(
   env: Env,
@@ -81,11 +82,8 @@ export async function serveDeployToken(
     recordDeployTokenDenial(env, config, caller, waitUntil, 'identity_rejected', 'create');
     return { status: 'denied', reason: 'identity_rejected' };
   }
-  if (
-    grant.scriptTags !== undefined &&
-    grant.allowAllScripts !== true &&
-    parsed.data.script === undefined
-  ) {
+  const { script } = parsed.data;
+  if (!selectDeployTokenScriptTags(grant, script).ok) {
     recordDeployTokenDenial(env, config, caller, waitUntil, 'script_not_allowed', 'create');
     return { status: 'denied', reason: 'script_not_allowed' };
   }
@@ -99,14 +97,17 @@ export async function serveDeployToken(
     label: 'deploy-token',
     workload: caller.workload,
     call: async () =>
-      await getDeployTokenStub(env, config).mint({
-        environment: config.environment,
-        caller: auditCaller,
-        grant,
-        ...(parsed.data.script === undefined ? {} : { script: parsed.data.script }),
-        requestedAt,
-        policyIdentityDigest: identityDigest,
-      }),
+      await getDeployTokenStub(env, config).mint(
+        {
+          environment: config.environment,
+          caller: auditCaller,
+          grant,
+          ...(script === undefined ? {} : { script }),
+          requestedAt,
+          policyIdentityDigest: identityDigest,
+        },
+        await mintDoCapability(env, 'DeployTokenDO', 'mint', config.environment)
+      ),
     deadlineMs: DEPLOY_TOKEN_OBJECT_DEADLINE_MS,
   });
   if (result === null) return UNAVAILABLE;
@@ -149,7 +150,10 @@ export async function serveDeployTokenRevoke(
   const result = await revokeThroughObject({
     getStub: options => getDeployTokenStub(env, config, options),
     revoke: async (stub): Promise<DeployTokenRevokeOutcome> =>
-      stub.revoke({ environment: config.environment, caller: auditCaller, tokenId }),
+      stub.revoke(
+        { environment: config.environment, caller: auditCaller, tokenId },
+        await mintDoCapability(env, 'DeployTokenDO', 'revoke', config.environment)
+      ),
     label: 'deploy-token',
     workload: caller.workload,
     deadlineMs: DEPLOY_TOKEN_OBJECT_DEADLINE_MS,

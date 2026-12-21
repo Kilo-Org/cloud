@@ -25,7 +25,6 @@ type FeatureValues = Record<OrganizationFeature, string>;
 function toFeatureValues(features: OrganizationFeatures): FeatureValues {
   return {
     byok_private_providers: features.byok_private_providers.join('\n'),
-    gateway_settings: features.gateway_settings.join('\n'),
     org_permission_policy: features.org_permission_policy.join('\n'),
   };
 }
@@ -47,7 +46,6 @@ function OrganizationFeaturesPreview({
   const trpc = useTRPC();
   const parsed = OrganizationFeaturesInputSchema.safeParse({
     byok_private_providers: parseOrganizationIds(values.byok_private_providers),
-    gateway_settings: parseOrganizationIds(values.gateway_settings),
     org_permission_policy: parseOrganizationIds(values.org_permission_policy),
   });
   const features = parsed.success ? parsed.data : DEFAULT_ORGANIZATION_FEATURES;
@@ -182,7 +180,6 @@ export function OrganizationFeaturesContent() {
     if (!values) return;
     const parsed = OrganizationFeaturesInputSchema.safeParse({
       byok_private_providers: parseOrganizationIds(values.byok_private_providers),
-      gateway_settings: parseOrganizationIds(values.gateway_settings),
       org_permission_policy: parseOrganizationIds(values.org_permission_policy),
     });
     if (!parsed.success) {
@@ -197,10 +194,10 @@ export function OrganizationFeaturesContent() {
     <div className="grid w-full gap-6 xl:grid-cols-2 xl:items-start">
       <Card className="min-w-0">
         <CardHeader>
-          <CardTitle>Organization Features</CardTitle>
+          <CardTitle>Organization features</CardTitle>
           <CardDescription>
-            Enable features for specific organizations, one organization ID per line. Changes apply
-            within about a minute.
+            Choose which organizations can use each feature. Enter one organization ID per line.
+            Changes take effect within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-6">

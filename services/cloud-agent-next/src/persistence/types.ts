@@ -1,8 +1,8 @@
 import type { Env, SandboxId, SessionId, SessionContext } from '../types.js';
 
 import type { MCPSecretValue } from '../router/schemas.js';
+import type { TerminalErrorCode } from '../shared/terminal-errors.js';
 import type { SessionMetadata } from './session-metadata.js';
-import type { RuntimeSkillInput } from '../shared/runtime-profile.js';
 
 /**
  * Local MCP server configuration (runs a command).
@@ -45,58 +45,6 @@ export type MCPRemoteServerConfig = {
  */
 export type MCPServerConfig = MCPLocalServerConfig | MCPRemoteServerConfig;
 
-export type RuntimeSkill = RuntimeSkillInput;
-
-/**
- * Runtime agent injected from the web app's merged profile stack. Stored in
- * the CLI's AgentConfig shape and passed through to
- * `KILO_CONFIG_CONTENT.agent.<slug>` at session preparation time.
- *
- * Permission is typed loosely here to match the zod schema — the web-app
- * service layer does the tight validation before values land in the DO.
- */
-export type PermissionAction = 'allow' | 'ask' | 'deny';
-export type PermissionConfig = PermissionAction | Record<string, unknown>;
-
-export type RuntimeAgent = {
-  slug: string;
-  name: string;
-  config: {
-    prompt?: string;
-    description?: string;
-    mode?: 'subagent' | 'primary' | 'all';
-    model?: string | null;
-    variant?: string;
-    temperature?: number;
-    top_p?: number;
-    steps?: number;
-    hidden?: boolean;
-    disable?: boolean;
-    color?: string;
-    permission?: PermissionConfig;
-    options?: Record<string, unknown>;
-  };
-};
-
-export type RuntimeKiloCommand = {
-  name: string;
-  template: string;
-  description?: string | null;
-  agent?: string | null;
-  model?: string | null;
-  subtask?: boolean;
-};
-
-/**
- * Instruction file injected from the web app's merged profile stack. Each entry
- * is materialized to `${SESSION_HOME}/.kilocode/rules/<name>.md` at session
- * preparation time, alongside the Cloud-Agent-owned `cloud-agent.md`.
- */
-export type RuntimeInstruction = {
-  name: string;
-  content: string;
-};
-
 export type CloudAgentSessionState = SessionMetadata;
 
 /**
@@ -105,6 +53,10 @@ export type CloudAgentSessionState = SessionMetadata;
 export type OperationResult<T = void> = {
   success: boolean;
   error?: string;
+  /** Typed terminal failure code; absent on older actors' results. */
+  errorCode?: TerminalErrorCode;
+  /** Whether the terminal failure may be retried; absent on older actors' results. */
+  retryable?: boolean;
   data?: T;
 };
 

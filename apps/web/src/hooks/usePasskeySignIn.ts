@@ -189,7 +189,7 @@ export async function runPasskeySignIn(
         throw new PasskeySignInError('expired');
       }
       if (outcome === PASSKEY_BROWSER_SESSION_READY) {
-        const completed = await continueWebPasskey(receipt);
+        const completed = await continueWebPasskey(receipt, callbackUrl);
         if (completed !== PASSKEY_BROWSER_SESSION_SIGNED_IN)
           throw new PasskeySignInError('expired');
         const destination = URL.parse(callbackUrl, window.location.origin);
@@ -218,13 +218,16 @@ export async function runPasskeySignIn(
   }
 }
 
-async function continueWebPasskey(receipt: string): Promise<string | undefined> {
+async function continueWebPasskey(
+  receipt: string,
+  callbackUrl?: string
+): Promise<string | undefined> {
   const response = await fetch(AUTHENTICATE_ROUTE, {
     method: 'POST',
     mode: 'same-origin',
     redirect: 'error',
     headers: { 'Content-Type': 'application/json', [PASSKEY_WEB_SIGN_IN_HEADER]: '1' },
-    body: JSON.stringify({ action: 'continue', receipt }),
+    body: JSON.stringify({ action: 'continue', receipt, callbackUrl }),
   });
   if (!response.ok) return undefined;
   const parsed = ContinuedPasskeySchema.safeParse(await response.json().catch(() => null));

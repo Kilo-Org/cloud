@@ -1,9 +1,14 @@
-import { connection, NextResponse } from 'next/server';
+import { connection } from 'next/server';
 import { MODELS_BY_PROVIDER_ADMIN_URL } from '@kilocode/db/schema';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getGatewayCatalogAuth, resolveGatewayBearer } from './gateway-bearer';
 import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
-import { CATALOG_CACHE_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/handlers/catalog-cache-headers';
+import {
+  catalogJsonResponse,
+  hasNonAnonymousAuthorization,
+  withoutHeadBody,
+  type CatalogCacheScope,
+} from '@kilocode/web-shared/lib/ai-gateway/handlers/catalog-cache-headers';
 import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
 import {
   isModelAllowedForProviderKey,
@@ -27,7 +32,7 @@ export async function handleModelsByProviderRequest(request: Request) {
 
   const bearer = await resolveGatewayBearer(request.headers);
   const auth = await getGatewayCatalogAuth(request.headers, bearer ?? undefined);
-  if (auth?.authFailedResponse) return auth.authFailedResponse;
+  if (auth?.authFailedResponse) return withoutHeadBody(request, auth.authFailedResponse);
   if (auth?.organizationId && auth.user) {
     // Filter to the caller's own member-effective access so the catalog agrees
     // with what the gateway (`llm-proxy.ts`) will actually allow. Owners
@@ -35,7 +40,7 @@ export async function handleModelsByProviderRequest(request: Request) {
     // dedicated `organizations.groups.getPolicyEditorData` endpoint for the full
     // catalog + ceiling instead of this one.
     const policy =
-      bearer?.kind === 'uts-org-bot'
+      bearer?.kind === 'uts-org-bot' && bearer.botUserId === undefined
         ? await resolveOrganizationDefaultModelPolicy({ organizationId: auth.organizationId })
         : await resolveOrganizationMemberModelPolicy({
             organizationId: auth.organizationId,
@@ -60,20 +65,25 @@ export async function handleModelsByProviderRequest(request: Request) {
       if (models.length > 0) providers.push({ ...provider, models });
     }
     // Per-caller body: must never populate a shared cache entry.
-    return NextResponse.json(
+    return catalogJsonResponse(
+      request,
       {
         ...snapshot,
         providers,
         total_providers: providers.length,
         total_models: providers.reduce((total, provider) => total + provider.models.length, 0),
       },
-      { headers: CATALOG_CACHE_HEADERS.perCaller }
+      { cacheScope: 'perCaller' }
     );
   }
 
-  // Organization members receive a filtered body from this route, so the
-  // catalog responses stay out of shared caches.
-  return NextResponse.json(snapshot, {
-    headers: CATALOG_CACHE_HEADERS.shared,
+  // Organization members receive a filtered body from this route, and any
+  // authenticated caller or credential-bearing request must never share a
+  // cache entry with the public catalog.
+  const cacheScope: CatalogCacheScope =
+    auth?.user || hasNonAnonymousAuthorization(request.headers) ? 'perCaller' : 'shared';
+  return catalogJsonResponse(request, snapshot, {
+    cacheScope,
+    cacheRoute: 'models-by-provider',
   });
 }

@@ -167,6 +167,7 @@ describe('workspace authority adoption', () => {
       authorizationId: stored.id,
       worktreeId: worktreeFor(root),
       organizationId: null,
+      delegationExpiresAt: stored.delegationExpiresAt,
     });
     const page = await workspace.listChildren({ limit: 10 });
     expect(page.sessions.map(entry => entry.cloudAgentSessionId)).toEqual(children);
@@ -421,7 +422,10 @@ describe('workspace authority delegation', () => {
     );
     expect(rejectedChild?.message).toContain('server-allocated');
     const rejectedChat = await delegationOutcome(
-      workspace.authorizeChat({ chatSessionId: 'workspace_not-a-uuid' })
+      workspace.authorizeChat({
+        chatSessionId: 'workspace_not-a-uuid',
+        expectedOrganizationId: null,
+      })
     );
     expect(rejectedChat?.message).toContain('server-allocated');
 

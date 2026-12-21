@@ -1,4 +1,14 @@
 import { z } from 'zod';
+import { RetryAfterSchema } from './bundle';
+import {
+  SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
+  SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
+  SECRET_CRUD_DECISIONS,
+  STS_SECRET_CRUD,
+  STS_SECRET_CRUD_APPROVE,
+} from './service-names';
+
+export { STS_SECRET_CRUD, STS_SECRET_CRUD_APPROVE };
 
 /**
  * Self-serve secret CRUD (Step 14 / IMP-18). Split custody:
@@ -17,23 +27,18 @@ import { z } from 'zod';
  * reads exist only for the isolated `dev` Infisical environment.
  */
 
-export const STS_SECRET_CRUD = { audience: 'sts', scope: 'sts:secret-crud' } as const;
-
-/**
- * The UTS-issued staff scope for approval decisions: registered in `@kilocode/uts-contracts`
- * with `stepUp: true`, so UTS itself refuses the mint without a fresh passkey ceremony on
- * the staff browser session. STS requires this scope (not the base scope) on
- * challenge/approve/reject, on top of its own nonce + spent-`jti` binding.
- */
-export const STS_SECRET_CRUD_APPROVE = {
-  audience: 'sts',
-  scope: 'sts:secret-crud.approve',
-} as const;
-
 /** Header carrying the staff member's UTS access token (`Bearer <token>`). */
 export const UTS_STAFF_AUTHORIZATION_HEADER = 'x-uts-staff-authorization';
 /** Opt-in header (`1`) asking STS to include `rejectedBySub` in secret-CRUD views; absent keeps legacy strict-object views. */
 export const STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER = 'x-sts-secret-crud-include-rejected-by';
+/**
+ * Opt-in (`1`) asking STS to include `requesterSub`, `reasonCode` and `ticketRef` in a
+ * secret-CRUD challenge view; absent keeps the legacy six-field view. The challenge lookup
+ * travels over the broker RPC, so an RPC caller sends the equivalent `{ includeContext: true }`
+ * option instead of this header; either way an older consumer never receives fields its
+ * strict-object schema would reject.
+ */
+export const STS_SECRET_CRUD_CHALLENGE_CONTEXT_HEADER = 'x-sts-challenge-context';
 
 const BASE = '/v1/internal/secret-crud';
 export const STS_SECRET_CRUD_LIST_METADATA_PATH = `${BASE}/list-metadata`;
@@ -138,6 +143,15 @@ export const SECRET_CHANGE_REQUEST_STATUSES = [
 ] as const;
 export const SecretChangeRequestStatusSchema = z.enum(SECRET_CHANGE_REQUEST_STATUSES);
 export type SecretChangeRequestStatus = z.infer<typeof SecretChangeRequestStatusSchema>;
+const ACTIVE_SECRET_CHANGE_REQUEST_STATUSES: ReadonlySet<SecretChangeRequestStatus> = new Set([
+  'pending_approvals',
+  'approved_awaiting_write',
+  'executing',
+]);
+/** Lifecycle statuses that still occupy the active queue and per-key/per-requester caps. */
+export const SECRET_CHANGE_REQUEST_ACTIVE_STATUSES = SECRET_CHANGE_REQUEST_STATUSES.filter(status =>
+  ACTIVE_SECRET_CHANGE_REQUEST_STATUSES.has(status)
+);
 
 /** One production change request as the BFF may see it: subjects and metadata, never a value. */
 export const SecretChangeRequestViewSchema = z.strictObject({
@@ -199,15 +213,21 @@ export const SecretCrudListRequestsRequestSchema = z.strictObject({
 export const SecretCrudApprovalChallengeRequestSchema = z.strictObject({
   requestId: z.uuid(),
   /** The decision the approver is about to confirm on the UTS origin; STS records it with the challenge. */
-  decision: z.enum(['approve', 'reject']),
+  decision: z.enum(SECRET_CRUD_DECISIONS),
 });
 export const SecretCrudApproveRequestSchema = z.strictObject({
   requestId: z.uuid(),
-  approvalNonce: z.string().min(32).max(128),
+  approvalNonce: z
+    .string()
+    .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
+    .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
 });
 export const SecretCrudRejectRequestSchema = z.strictObject({
   requestId: z.uuid(),
-  approvalNonce: z.string().min(32).max(128),
+  approvalNonce: z
+    .string()
+    .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
+    .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
 });
 export const SecretCrudOpenSlotRequestSchema = z.strictObject({ requestId: z.uuid() });
 export const SecretCrudExecuteWriteRequestSchema = z.strictObject({
@@ -307,7 +327,7 @@ export const SecretCrudResultSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('invalid_request') }),
   z.strictObject({
     status: z.literal('unavailable'),
-    retryAfterSeconds: z.number().int().positive(),
+    retryAfterSeconds: RetryAfterSchema,
   }),
 ]);
 export type SecretCrudResult = z.infer<typeof SecretCrudResultSchema>;
@@ -348,12 +368,19 @@ export type SecretCrudChallengeLookupRequest = z.infer<
 >;
 export const SecretCrudChallengeLookupResultSchema = z.nullable(
   z.strictObject({
-    decision: z.enum(['approve', 'reject']),
+    decision: z.enum(SECRET_CRUD_DECISIONS),
     operation: SecretChangeOperationSchema,
     environment: z.literal('production'),
     folder: SecretFolderSchema,
     key: SecretKeySchema,
     approverSub: z.string().min(1),
+    // Opt-in only (`STS_SECRET_CRUD_CHALLENGE_CONTEXT_HEADER`): STS surfaces requester/reason/
+    // ticket for the passkey confirmation page solely when the caller opts in, so a consumer
+    // on the legacy strict-object schema never sees keys it would reject. Older producers omit
+    // all three and the page renders unchanged.
+    requesterSub: z.string().min(1).optional(),
+    reasonCode: SecretChangeReasonCodeSchema.optional(),
+    ticketRef: TicketRefSchema.optional(),
   })
 );
 export type SecretCrudChallengeLookupResult = z.infer<typeof SecretCrudChallengeLookupResultSchema>;

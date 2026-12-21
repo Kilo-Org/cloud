@@ -11,14 +11,14 @@ const mockUpdateReviewHeadShaAndCheckRun = jest.fn();
 const mockTryDispatchPendingReviews = jest.fn();
 const mockCancelReview = jest.fn();
 const mockAddReactionToPR = jest.fn();
+const mockCreateGitHubInstallationClientScope = jest.fn(() => ({ get: jest.fn() }));
 const mockResolveMergeHeadContent = jest.fn();
 const mockFindReviewCoveringHeads = jest.fn();
 const mockGetCheckRunConclusion = jest.fn();
 const mockFindLatestCheckRunId = jest.fn();
 const mockGetPRHeadCommit = jest.fn();
-const mockIsCouncilEntitledForOwner = jest.fn();
 const mockLogBranchExclusionSkip = jest.fn();
-const mockReadAutomatedReviewAdmission = jest.fn();
+const mockReadAutomatedReviewEntitlement = jest.fn();
 const mockLogAutomatedReviewAdmissionSkipped = jest.fn();
 const mockRetryFailedCodeReview = jest.fn();
 
@@ -42,12 +42,9 @@ jest.mock('@/lib/agent-config/db/agent-configs', () => ({
     mockGetAgentConfigForOwner(owner, agentType, platform),
 }));
 
-jest.mock('@/lib/code-reviews/core/council-entitlement', () => ({
-  isCouncilEntitledForOwner: (...args: unknown[]) => mockIsCouncilEntitledForOwner(...args),
-}));
-
 jest.mock('@/lib/code-reviews/core/organization-admission', () => ({
-  readAutomatedReviewAdmission: (...args: unknown[]) => mockReadAutomatedReviewAdmission(...args),
+  readAutomatedReviewEntitlement: (...args: unknown[]) =>
+    mockReadAutomatedReviewEntitlement(...args),
   logAutomatedReviewAdmissionSkipped: (...args: unknown[]) =>
     mockLogAutomatedReviewAdmissionSkipped(...args),
 }));
@@ -83,6 +80,7 @@ jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => ({
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   addReactionToPR: (...args: unknown[]) => mockAddReactionToPR(...args),
   createCheckRun: (...args: unknown[]) => mockCreateCheckRun(...args),
+  createGitHubInstallationClientScope: () => mockCreateGitHubInstallationClientScope(),
   findLatestCheckRunId: (...args: unknown[]) => mockFindLatestCheckRunId(...args),
   getCheckRunConclusion: (...args: unknown[]) => mockGetCheckRunConclusion(...args),
   getPRHeadCommit: (...args: unknown[]) => mockGetPRHeadCommit(...args),
@@ -153,13 +151,16 @@ beforeEach(() => {
   });
   mockCancelReview.mockResolvedValue({ success: true, reviewId: 'old-review' });
   mockAddReactionToPR.mockResolvedValue(undefined);
+  mockCreateGitHubInstallationClientScope.mockImplementation(() => ({ get: jest.fn() }));
   mockResolveMergeHeadContent.mockResolvedValue({ kind: 'not_merge' });
   mockFindReviewCoveringHeads.mockResolvedValue(null);
   mockGetCheckRunConclusion.mockResolvedValue(undefined);
   mockFindLatestCheckRunId.mockResolvedValue(undefined);
   mockGetPRHeadCommit.mockResolvedValue('abc123');
-  mockIsCouncilEntitledForOwner.mockResolvedValue(false);
-  mockReadAutomatedReviewAdmission.mockResolvedValue('admitted');
+  mockReadAutomatedReviewEntitlement.mockResolvedValue({
+    admission: 'admitted',
+    councilEntitled: false,
+  });
 });
 
 describe('resolvePullRequestCheckoutRef', () => {
@@ -251,7 +252,10 @@ describe('handlePullRequest', () => {
       is_enabled: true,
       config: {},
     });
-    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'access_blocked',
+      councilEntitled: false,
+    });
     const integration = platformIntegration();
 
     const response = await handlePullRequest(pullRequestPayload(), integration);
@@ -260,7 +264,7 @@ describe('handlePullRequest', () => {
     expect(await response.json()).toEqual({
       message: 'Organization trial has expired. Code review skipped.',
     });
-    expect(mockReadAutomatedReviewAdmission).toHaveBeenCalledWith(
+    expect(mockReadAutomatedReviewEntitlement).toHaveBeenCalledWith(
       {
         type: 'org',
         id: integration.owned_by_organization_id,
@@ -277,7 +281,10 @@ describe('handlePullRequest', () => {
   it('still migrates an in-flight review to a covered merge head for a blocked organization', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
-    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'access_blocked',
+      councilEntitled: false,
+    });
     mockFindActiveReviewsForPR.mockResolvedValue(['review-1']);
     mockResolveMergeHeadContent.mockResolvedValue({
       kind: 'review_content',
@@ -301,7 +308,10 @@ describe('handlePullRequest', () => {
   it('still carries a finished verdict to a covered merge head for a blocked organization', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
-    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'access_blocked',
+      councilEntitled: false,
+    });
     mockResolveMergeHeadContent.mockResolvedValue({
       kind: 'review_content',
       shas: ['merge-sha', 'content-sha'],
@@ -332,7 +342,10 @@ describe('handlePullRequest', () => {
   it('still cancels a superseded review for a blocked organization', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
-    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'access_blocked',
+      councilEntitled: false,
+    });
     mockFindActiveReviewsForPR.mockResolvedValue(['running-review']);
     mockCancelSupersededReviewsForPR.mockResolvedValue([
       {
@@ -358,7 +371,8 @@ describe('handlePullRequest', () => {
     expect(mockCancelReview).toHaveBeenCalledWith(
       'running-review',
       'Superseded by new push',
-      'running-attempt'
+      'running-attempt',
+      'superseded'
     );
     expect(mockCreateCodeReviewIfAbsent).not.toHaveBeenCalled();
     expect(mockCreateCheckRun).not.toHaveBeenCalled();
@@ -371,9 +385,9 @@ describe('handlePullRequest', () => {
       is_enabled: true,
       config: {},
     });
-    mockReadAutomatedReviewAdmission
-      .mockResolvedValueOnce('access_blocked')
-      .mockResolvedValueOnce('admitted');
+    mockReadAutomatedReviewEntitlement
+      .mockResolvedValueOnce({ admission: 'access_blocked', councilEntitled: false })
+      .mockResolvedValueOnce({ admission: 'admitted', councilEntitled: false });
 
     const skipped = await handlePullRequest(pullRequestPayload(), platformIntegration());
 
@@ -389,7 +403,10 @@ describe('handlePullRequest', () => {
   it('does not count a bot-authored pull request as an entitlement skip', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
-    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'access_blocked',
+      councilEntitled: false,
+    });
     const base = pullRequestPayload();
 
     const response = await handlePullRequest(
@@ -409,14 +426,17 @@ describe('handlePullRequest', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ message: 'Skipped bot-authored PR' });
-    expect(mockReadAutomatedReviewAdmission).not.toHaveBeenCalled();
+    expect(mockReadAutomatedReviewEntitlement).not.toHaveBeenCalled();
     expect(mockLogAutomatedReviewAdmissionSkipped).not.toHaveBeenCalled();
   });
 
   it('does not count an already-reviewed head as an entitlement skip', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
-    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'access_blocked',
+      councilEntitled: false,
+    });
     mockFindExistingReview.mockResolvedValue({ id: 'review-1', session_id: 'session-1' });
 
     const response = await handlePullRequest(pullRequestPayload(), platformIntegration());
@@ -427,14 +447,17 @@ describe('handlePullRequest', () => {
       reviewId: 'review-1',
       sessionId: 'session-1',
     });
-    expect(mockReadAutomatedReviewAdmission).not.toHaveBeenCalled();
+    expect(mockReadAutomatedReviewEntitlement).not.toHaveBeenCalled();
     expect(mockLogAutomatedReviewAdmissionSkipped).not.toHaveBeenCalled();
   });
 
   it('returns a generic failure when the entitlement lookup fails', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
-    mockReadAutomatedReviewAdmission.mockResolvedValue('check_failed');
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'check_failed',
+      councilEntitled: false,
+    });
 
     const response = await handlePullRequest(pullRequestPayload(), platformIntegration());
 
@@ -467,12 +490,149 @@ describe('handlePullRequest', () => {
       { status: 'completed', conclusion: 'cancelled' },
       'standard'
     );
+    expect(mockUpdateCheckRun.mock.calls[0]).toHaveLength(6);
+  });
+
+  it('starts the eyes reaction while check creation is still pending', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    const checkRun = Promise.withResolvers<number>();
+    mockCreateCheckRun.mockReturnValueOnce(checkRun.promise);
+    const reactionStarted = Promise.withResolvers<void>();
+    mockAddReactionToPR.mockImplementationOnce(async () => {
+      reactionStarted.resolve();
+    });
+
+    const handling = handlePullRequest(
+      pullRequestPayload(),
+      platformIntegration({ github_app_type: 'standard' })
+    );
+    await reactionStarted.promise;
+
+    expect(mockCreateCheckRun).toHaveBeenCalledTimes(1);
+    expect(mockUpdateCheckRunId).not.toHaveBeenCalled();
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+
+    checkRun.resolve(98765);
+    const response = await handling;
+
+    expect(response.status).toBe(202);
+    expect(mockCreateCheckRun.mock.calls[0][6]).toBe(mockAddReactionToPR.mock.calls[0][6]);
+    expect(mockUpdateCheckRunId).toHaveBeenCalledWith('review-1', 98765);
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for check ID persistence before dispatching pending reviews', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    const persistence = Promise.withResolvers<void>();
+    const persistenceStarted = Promise.withResolvers<void>();
+    mockUpdateCheckRunId.mockImplementationOnce(() => {
+      persistenceStarted.resolve();
+      return persistence.promise;
+    });
+
+    const handling = handlePullRequest(pullRequestPayload(), platformIntegration());
+    await persistenceStarted.promise;
+
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+
+    persistence.resolve();
+    const response = await handling;
+
+    expect(response.status).toBe(202);
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {
+      name: 'check creation failure',
+      arrangeFailure: () => {
+        mockCreateCheckRun.mockRejectedValueOnce(new Error('check run failed'));
+      },
+      effectSucceeded: () => {
+        expect(mockAddReactionToPR).toHaveBeenCalledTimes(1);
+        expect(mockUpdateCheckRunId).not.toHaveBeenCalled();
+      },
+    },
+    {
+      name: 'eyes reaction failure',
+      arrangeFailure: () => {
+        mockAddReactionToPR.mockRejectedValueOnce(new Error('reaction failed'));
+      },
+      effectSucceeded: () => {
+        expect(mockCreateCheckRun).toHaveBeenCalledTimes(1);
+        expect(mockUpdateCheckRunId).toHaveBeenCalledWith('review-1', 98765);
+      },
+    },
+  ])('returns 202 despite an independent $name', async ({ arrangeFailure, effectSucceeded }) => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    arrangeFailure();
+
+    const response = await handlePullRequest(pullRequestPayload(), platformIntegration());
+
+    expect(response.status).toBe(202);
+    effectSucceeded();
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards the lite app type explicitly on the shared review effect scope', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+
+    const response = await handlePullRequest(
+      pullRequestPayload(),
+      platformIntegration({ github_app_type: 'lite' })
+    );
+
+    expect(response.status).toBe(202);
+    const scope = mockCreateGitHubInstallationClientScope.mock.results[0].value;
+    expect(mockCreateCheckRun).not.toHaveBeenCalled();
+    expect(mockAddReactionToPR).toHaveBeenCalledWith(
+      '98765',
+      'acme',
+      'widgets',
+      42,
+      'eyes',
+      'lite',
+      scope
+    );
+  });
+
+  it('creates a distinct client scope for each newly created review delivery', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    mockCreateCodeReviewIfAbsent
+      .mockResolvedValueOnce({ reviewId: 'review-1', created: true })
+      .mockResolvedValueOnce({ reviewId: 'review-2', created: true });
+
+    const first = await handlePullRequest(
+      pullRequestPayload(),
+      platformIntegration({ github_app_type: 'standard' })
+    );
+    const second = await handlePullRequest(
+      pullRequestPayload(),
+      platformIntegration({ github_app_type: 'standard' })
+    );
+
+    expect(first.status).toBe(202);
+    expect(second.status).toBe(202);
+    expect(mockCreateGitHubInstallationClientScope).toHaveBeenCalledTimes(2);
+    const firstScope = mockCreateCheckRun.mock.calls[0][6];
+    const secondScope = mockCreateCheckRun.mock.calls[1][6];
+    expect(firstScope).not.toBe(secondScope);
+    expect(mockAddReactionToPR.mock.calls[0][6]).toBe(firstScope);
+    expect(mockAddReactionToPR.mock.calls[1][6]).toBe(secondScope);
   });
 
   it('restarts a review cancelled when its pull request closed unmerged', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
-    mockReadAutomatedReviewAdmission.mockResolvedValue('admitted');
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'admitted',
+      councilEntitled: false,
+    });
     mockFindExistingReview.mockResolvedValue({
       id: 'review-1',
       status: 'cancelled',
@@ -528,7 +688,10 @@ describe('handlePullRequest', () => {
   it('does not restart a closed review for an access-blocked organization', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
-    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'access_blocked',
+      councilEntitled: false,
+    });
     mockFindExistingReview.mockResolvedValue({
       id: 'review-1',
       status: 'cancelled',
@@ -580,8 +743,10 @@ describe('handlePullRequest', () => {
         council_enabled_repository_ids: [123],
       },
     });
-    mockIsCouncilEntitledForOwner.mockResolvedValue(false);
-    mockReadAutomatedReviewAdmission.mockResolvedValue('admitted');
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'admitted',
+      councilEntitled: false,
+    });
     mockFindExistingReview.mockResolvedValue({
       id: 'review-1',
       status: 'cancelled',
@@ -610,7 +775,10 @@ describe('handlePullRequest', () => {
       is_enabled: true,
       config: { council: { enabled: false } },
     });
-    mockReadAutomatedReviewAdmission.mockResolvedValue('admitted');
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'admitted',
+      councilEntitled: false,
+    });
     mockFindExistingReview.mockResolvedValue({
       id: 'review-1',
       status: 'cancelled',
@@ -652,6 +820,8 @@ describe('handlePullRequest', () => {
       reviewId: 'existing-review',
     });
     expect(mockCreateCheckRun).not.toHaveBeenCalled();
+    expect(mockAddReactionToPR).not.toHaveBeenCalled();
+    expect(mockCreateGitHubInstallationClientScope).not.toHaveBeenCalled();
     expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
   });
 
@@ -692,7 +862,10 @@ describe('handlePullRequest', () => {
     it('creates a council review when entitled + council active + repo opted in', async () => {
       mockGetBotUserId.mockResolvedValue('bot-user-1');
       mockGetAgentConfigForOwner.mockResolvedValue(councilConfig);
-      mockIsCouncilEntitledForOwner.mockResolvedValue(true);
+      mockReadAutomatedReviewEntitlement.mockResolvedValue({
+        admission: 'admitted',
+        councilEntitled: true,
+      });
 
       await handlePullRequest(pullRequestPayload(), platformIntegration());
 
@@ -702,13 +875,16 @@ describe('handlePullRequest', () => {
       );
     });
 
-    it('falls back to standard when the repo has not opted into council (entitlement not queried)', async () => {
+    it('falls back to standard when the repo has not opted into council without a second entitlement lookup', async () => {
       mockGetBotUserId.mockResolvedValue('bot-user-1');
       mockGetAgentConfigForOwner.mockResolvedValue({
         ...councilConfig,
         config: { ...councilConfig.config, council_enabled_repository_ids: [999] },
       });
-      mockIsCouncilEntitledForOwner.mockResolvedValue(true);
+      mockReadAutomatedReviewEntitlement.mockResolvedValue({
+        admission: 'admitted',
+        councilEntitled: true,
+      });
 
       await handlePullRequest(pullRequestPayload(), platformIntegration());
 
@@ -716,14 +892,17 @@ describe('handlePullRequest', () => {
         expect.anything(),
         expect.objectContaining({ reviewType: 'standard' })
       );
-      // Entitlement is only looked up when the repo opted in + council is active.
-      expect(mockIsCouncilEntitledForOwner).not.toHaveBeenCalled();
+      // The single admission snapshot supplies both answers; no second lookup runs.
+      expect(mockReadAutomatedReviewEntitlement).toHaveBeenCalledTimes(1);
     });
 
     it('falls back to standard when the org is not council-entitled', async () => {
       mockGetBotUserId.mockResolvedValue('bot-user-1');
       mockGetAgentConfigForOwner.mockResolvedValue(councilConfig);
-      mockIsCouncilEntitledForOwner.mockResolvedValue(false);
+      mockReadAutomatedReviewEntitlement.mockResolvedValue({
+        admission: 'admitted',
+        councilEntitled: false,
+      });
 
       await handlePullRequest(pullRequestPayload(), platformIntegration());
 
@@ -731,13 +910,16 @@ describe('handlePullRequest', () => {
         expect.anything(),
         expect.objectContaining({ reviewType: 'standard' })
       );
-      expect(mockIsCouncilEntitledForOwner).toHaveBeenCalled();
+      expect(mockReadAutomatedReviewEntitlement).toHaveBeenCalledTimes(1);
     });
 
     it('hard-excludes a bot-authored PR from council (downgrades to standard)', async () => {
       mockGetBotUserId.mockResolvedValue('bot-user-1');
       mockGetAgentConfigForOwner.mockResolvedValue(councilConfig);
-      mockIsCouncilEntitledForOwner.mockResolvedValue(true);
+      mockReadAutomatedReviewEntitlement.mockResolvedValue({
+        admission: 'admitted',
+        councilEntitled: true,
+      });
 
       const payload = pullRequestPayload();
       payload.pull_request.user.type = 'Bot';
@@ -752,7 +934,10 @@ describe('handlePullRequest', () => {
     it('hard-excludes a fork PR from council (downgrades to standard)', async () => {
       mockGetBotUserId.mockResolvedValue('bot-user-1');
       mockGetAgentConfigForOwner.mockResolvedValue(councilConfig);
-      mockIsCouncilEntitledForOwner.mockResolvedValue(true);
+      mockReadAutomatedReviewEntitlement.mockResolvedValue({
+        admission: 'admitted',
+        councilEntitled: true,
+      });
 
       // Head repo differs from the base repo → resolvePullRequestCheckoutRef marks it a fork PR.
       const payload = pullRequestPayload();
@@ -768,7 +953,10 @@ describe('handlePullRequest', () => {
     it('hard-excludes a fork PR whose fork was deleted (null head.repo) from council', async () => {
       mockGetBotUserId.mockResolvedValue('bot-user-1');
       mockGetAgentConfigForOwner.mockResolvedValue(councilConfig);
-      mockIsCouncilEntitledForOwner.mockResolvedValue(true);
+      mockReadAutomatedReviewEntitlement.mockResolvedValue({
+        admission: 'admitted',
+        councilEntitled: true,
+      });
 
       // GitHub nulls head.repo when the contributor deletes their fork; this must still be a fork.
       const payload = pullRequestPayload();
@@ -792,7 +980,10 @@ describe('handlePullRequest', () => {
     it('runs council when the required-label gate is satisfied', async () => {
       mockGetBotUserId.mockResolvedValue('bot-user-1');
       mockGetAgentConfigForOwner.mockResolvedValue(labelGatedConfig);
-      mockIsCouncilEntitledForOwner.mockResolvedValue(true);
+      mockReadAutomatedReviewEntitlement.mockResolvedValue({
+        admission: 'admitted',
+        councilEntitled: true,
+      });
 
       const payload = pullRequestPayload();
       payload.pull_request.labels = [{ name: 'Council' }]; // case-insensitive match
@@ -807,7 +998,10 @@ describe('handlePullRequest', () => {
     it('downgrades to standard when the required label is missing', async () => {
       mockGetBotUserId.mockResolvedValue('bot-user-1');
       mockGetAgentConfigForOwner.mockResolvedValue(labelGatedConfig);
-      mockIsCouncilEntitledForOwner.mockResolvedValue(true);
+      mockReadAutomatedReviewEntitlement.mockResolvedValue({
+        admission: 'admitted',
+        councilEntitled: true,
+      });
 
       const payload = pullRequestPayload();
       payload.pull_request.labels = [{ name: 'bug' }];
@@ -977,13 +1171,15 @@ describe('handlePullRequest', () => {
       1,
       'queued-review',
       'Superseded by new push',
-      'queued-attempt'
+      'queued-attempt',
+      'superseded'
     );
     expect(mockCancelReview).toHaveBeenNthCalledWith(
       2,
       'running-review',
       'Superseded by new push',
-      'running-attempt'
+      'running-attempt',
+      'superseded'
     );
     expect(mockUpdateCheckRun).toHaveBeenCalledWith(
       '98765',
@@ -1393,7 +1589,8 @@ describe('handlePullRequest', () => {
       expect(mockCancelReview).toHaveBeenCalledWith(
         'running-review',
         'Superseded by new push',
-        'running-attempt'
+        'running-attempt',
+        'superseded'
       );
       expect(mockUpdateCheckRun).toHaveBeenCalledWith(
         '98765',

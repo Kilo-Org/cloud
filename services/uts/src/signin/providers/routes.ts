@@ -1,4 +1,12 @@
-import { UtsOAuthProviderSchema, utsProviderCallbackPath } from '@kilocode/uts-contracts';
+import {
+  UTS_LINK_HANDOFF_PARAM,
+  UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH,
+  UtsOAuthProviderSchema,
+  isUtsOpenAiWebConnectState,
+  utsAppReturnPath,
+  utsProviderCallbackPath,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import { jsonResponse } from '../../responses';
 import {
   type SignInMethods,
@@ -8,7 +16,7 @@ import {
   refusalPage,
   returnPathOf,
 } from '../flows';
-import { appSignInHref, messagePage, unavailablePage } from '../pages';
+import { appOriginOf, appSignInHref, messagePage, unavailablePage } from '../pages';
 import { logMisconfigured } from './config';
 import { authorizationUrl, providerIdentity } from './exchange';
 import { specWithEndpoints } from './specs';
@@ -32,6 +40,10 @@ export async function handleProviderRequest(
   if (match === null) return null;
   const provider = UtsOAuthProviderSchema.safeParse(match[1]);
   if (!provider.success) return null;
+  if (provider.data === 'openai' && match[2] === 'callback') {
+    const relayed = relayOpenAiWebConnectCallback(request, methods.config.environment);
+    if (relayed !== null) return relayed;
+  }
   const settings = methods.settings.providers[provider.data];
   if (settings.status === 'off') return null;
   if (settings.status === 'unavailable') {
@@ -78,8 +90,11 @@ export async function handleProviderRequest(
       provider.data,
       {
         returnTo: returnPathOf(params.get('return_to')),
+        webReturnPath:
+          params.get('return_to') === null ? null : utsAppReturnPath(params.get('return_to') ?? ''),
         intent: params.get('intent'),
         gatePass: params.get('gate_pass'),
+        handoff: params.get(UTS_LINK_HANDOFF_PARAM),
         ssoDomain: null,
         answer: 'redirect',
       },
@@ -110,6 +125,50 @@ export async function handleProviderRequest(
       nonce: secrets.nonce,
     })
   );
+}
+
+const OPENAI_WEB_CONNECT_RELAY_PARAMS = [
+  'code',
+  'state',
+  'iss',
+  'error',
+  'error_description',
+] as const;
+
+/**
+ * Forwards OpenAI's callback for Web's standalone ChatGPT BYOK connect flow (`state` tagged with
+ * `UTS_OPENAI_WEB_CONNECT_STATE_PREFIX`) from UTS's registered callback URL to Web's hardcoded
+ * `/auth/openai/callback` on the environment's Web origin. Web still enforces its `__Host-` binder
+ * cookie, linking session, live browser session, PKCE verifier, and OIDC nonce before exchanging
+ * the code.
+ */
+function relayOpenAiWebConnectCallback(
+  request: Request,
+  environment: UtsEnvironment
+): Response | null {
+  if (request.method !== 'GET') return null;
+  const incoming = new URL(request.url).searchParams;
+  const state = incoming.get('state');
+  if (!isUtsOpenAiWebConnectState(state)) return null;
+  for (const name of OPENAI_WEB_CONNECT_RELAY_PARAMS) {
+    if (incoming.getAll(name).length > 1) return null;
+  }
+  if (incoming.get('code') === null && incoming.get('error') === null) return null;
+  const appOrigin = appOriginOf(environment);
+  if (appOrigin === null) return null;
+  const target = new URL(UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH, appOrigin);
+  for (const name of OPENAI_WEB_CONNECT_RELAY_PARAMS) {
+    const value = incoming.get(name);
+    if (value !== null) target.searchParams.set(name, value);
+  }
+  return new Response(null, {
+    status: 303,
+    headers: {
+      Location: target.toString(),
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+    },
+  });
 }
 
 /** True unless the browser marked the request as a subresource load or a prefetch. */

@@ -27,14 +27,26 @@ import {
 } from './kilo-read/args.mjs';
 import { ANALYTICS_ENGINE_COMMANDS } from './kilo-read/analytics-engine.mjs';
 import { AXIOM_COMMANDS } from './kilo-read/axiom.mjs';
+import { POSTHOG_COMMANDS } from './kilo-read/posthog.mjs';
 import { R2_COMMANDS } from './kilo-read/r2.mjs';
+import { PYLON_COMMANDS } from './kilo-read/pylon.mjs';
 import { SENTRY_COMMANDS } from './kilo-read/sentry.mjs';
 
 const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const ALLOWED_HTTPS_ORIGINS = new Set([DEFAULT_ORIGIN]);
 const LOCAL_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 // Mirrors `INTERNAL_READ_PROXY_KNOWN_SERVICES` in `packages/sts-contracts`.
-export const SUPPORTED_SERVICES = ['db', 'axiom', 'sentry', 'r2', 'analytics-engine'];
+export const SUPPORTED_SERVICES = [
+  'db',
+  'axiom',
+  'sentry',
+  'r2',
+  'analytics-engine',
+  'billing',
+  'posthog',
+  'pylon',
+  'perf-profile',
+];
 export const TOKEN_PATTERN = new RegExp(
   `^kilo_irp_(${SUPPORTED_SERVICES.join('|')})_[A-Za-z0-9_-]{43}$`
 );
@@ -752,6 +764,8 @@ export const COMMANDS = {
   ...AXIOM_COMMANDS,
   ...R2_COMMANDS,
   ...SENTRY_COMMANDS,
+  ...POSTHOG_COMMANDS,
+  ...PYLON_COMMANDS,
 };
 
 export async function main(

@@ -1,7 +1,9 @@
 import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
+  KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   isGuardedMcpTarget,
+  mcpInvokeRequiredOrganizationMatches,
   mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
 } from '@kilocode/uts-contracts';
@@ -38,11 +40,56 @@ import {
 import { MCP_SCOPE } from './auth/http';
 import {
   callCatalogEndpoint,
+  decodeStringifiedInput,
   executeProtectedCall,
   MAX_RESULT_BYTES,
   requestProtectedCall,
 } from './call';
-import { MCP_DELEGATED_READ_PATHS, MCP_ORG_PENDING_INTERACTIONS_PATH } from './uts/paths';
+import {
+  isMcpDelegatedReadPath,
+  MCP_DELEGATED_READ_PATHS,
+  MCP_ORG_PENDING_INTERACTIONS_PATH,
+} from './uts/paths';
+import { resourceMetadataUrlOf } from './uts/reader';
+import { extractTraceContext, logTracedMcpOperation, type TraceContext } from './trace';
+import { discoveryRoute } from './discovery';
+import {
+  getSkill,
+  listResources,
+  listSkills,
+  PUBLIC_SKILL_TTL_MS,
+  readResource,
+  resourceReadParamsSchema,
+  skillGetParamsSchema,
+  SKILLS_EXTENSION_ID,
+} from './skills';
+import {
+  CALL_RESULT_VIEWER_URI,
+  CATALOG_EXPLORER_URI,
+  listAppResources,
+  MCP_APP_MIME_TYPE,
+  MCP_APPS_EXTENSION_ID,
+  readAppResource,
+} from './mcp-apps';
+import {
+  cancelMcpTask,
+  getMcpTask,
+  getMcpTaskResult,
+  listMcpTasks,
+  taskIdParamsSchema,
+  TASKS_EXTENSION_ID,
+  tasksListParamsSchema,
+} from './tasks';
+import {
+  extractModernMeta,
+  HEADER_MISMATCH_ERROR_CODE,
+  MODERN_PROTOCOL_VERSION,
+  PRIVATE_DISCOVERY_TTL_MS,
+  UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE,
+  validateModernHeaders,
+  validatePresentMcpHeaders,
+  wrapResultForVersion,
+} from './protocol-2026';
 import { isUtsBearer } from './uts/bearer';
 import { isGuardedRow } from './search';
 import { fetchUserIsAdmin } from './oauth/kilo-pairing';
@@ -91,7 +138,10 @@ import {
 } from './uts/runtime';
 import { DelegationRefused } from './uts/delegation';
 import {
+  InsufficientScopeError,
   JsonRpcFailure,
+  ProtocolAuthorityFailure,
+  UnknownToolFailure,
   type Catalog,
   type ForwardedAuth,
   type GrantProps,
@@ -108,6 +158,13 @@ import OAuthProvider, {
   type ResolveExternalTokenResult,
 } from '@cloudflare/workers-oauth-provider';
 import type { ZodError } from 'zod';
+
+declare global {
+  interface Env {
+    STS_BROKER_CALLER_HMAC_KEY?: string;
+  }
+}
+
 /** The bundled catalog dumped by apps/web/src/scripts/mcp-catalog (s1). */
 const catalog = catalogJson as unknown as Catalog;
 /** Delegated callers see only the procedures covered by their consent. */
@@ -134,8 +191,43 @@ const INTERNAL_ERROR = -32000;
 /** The library already authenticated the request; this is the post-auth "no Kilo token bound" case. */
 const UNAUTHORIZED = -32001;
 
-const PROTOCOL_VERSION = '2025-06-18';
-const SERVER_INFO = { name: 'kilo-mcp', title: 'Kilo MCP', version: '1.0.0' } as const;
+const LEGACY_PROTOCOL_VERSION = '2025-11-25';
+export const SUPPORTED_PROTOCOL_VERSIONS_ORDERED = [
+  MODERN_PROTOCOL_VERSION,
+  '2025-11-25',
+  '2025-06-18',
+  '2025-03-26',
+] as const;
+const SUPPORTED_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = Object.fromEntries(
+  SUPPORTED_PROTOCOL_VERSIONS_ORDERED.map(version => [version, true as const])
+);
+const LEGACY_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = {
+  '2025-03-26': true,
+  '2025-06-18': true,
+  '2025-11-25': true,
+};
+const TOOLS_WITH_PATH_HEADER: Readonly<Record<string, true>> = {
+  call: true,
+  call_protected: true,
+};
+export const SERVER_INFO = {
+  name: 'kilo-mcp',
+  title: 'Kilo MCP',
+  version: '1.0.0',
+  description: 'Kilo Code cloud platform API and Cloud Agent orchestration server.',
+  websiteUrl: 'https://kilo.ai',
+  icons: [
+    {
+      src: 'https://app.kilo.ai/favicon/android-chrome-192x192.png',
+      mimeType: 'image/png',
+      sizes: ['192x192'],
+    },
+    {
+      src: 'https://app.kilo.ai/favicon/favicon.svg',
+      mimeType: 'image/svg+xml',
+    },
+  ],
+} as const;
 
 /**
  * The published tool names. `tools/call` accepts any string as `name`, so the
@@ -159,7 +251,8 @@ const MAX_TOP_SEARCH_PATHS = 3;
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id',
+  'Access-Control-Allow-Headers':
+    'Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Mcp-Param-Path',
   'Access-Control-Expose-Headers': 'Mcp-Session-Id, WWW-Authenticate, Retry-After',
 };
 
@@ -187,9 +280,13 @@ function jsonRpcError(
   id: string | number | null,
   code: number,
   message: string,
-  data?: Record<string, unknown>
+  data?: Record<string, unknown>,
+  status = 200
 ): Response {
-  return jsonResponse({ jsonrpc: '2.0', id, error: { code, message, ...(data ? { data } : {}) } });
+  return jsonResponse(
+    { jsonrpc: '2.0', id, error: { code, message, ...(data ? { data } : {}) } },
+    status
+  );
 }
 
 /** Render zod issues without echoing any caller value (paths and messages only). */
@@ -205,6 +302,7 @@ function describeZodIssues(error: ZodError): string {
 const TOOLS = [
   {
     name: 'search',
+    title: 'Search Kilo API Catalog',
     description:
       'Search the Kilo API catalog for endpoints that match a task. ALWAYS run search first: the call tool only accepts paths this catalog publishes, and search returns the path, summary, and input schema you need for the call. Every result carries a kind: "query" reads data, "mutation" changes it.',
     inputSchema: {
@@ -225,9 +323,44 @@ const TOOLS = [
       required: ['query'],
       additionalProperties: false,
     },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        results: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string' },
+              kind: { type: 'string', enum: ['query', 'mutation'] },
+              summary: { type: 'string' },
+              inputSchema: { type: 'object' },
+              tags: { type: 'array', items: { type: 'string' } },
+              requiresApproval: { type: 'boolean' },
+            },
+            required: ['path', 'kind', 'summary', 'inputSchema', 'tags'],
+          },
+        },
+        truncated: { type: 'boolean' },
+        message: { type: 'string' },
+      },
+      required: ['results'],
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    _meta: {
+      ui: {
+        resourceUri: CATALOG_EXPLORER_URI,
+      },
+    },
   },
   {
     name: 'call',
+    title: 'Call Kilo API Endpoint',
     description:
       'Call a Kilo API endpoint by its catalog path. Run search first to find a valid path and its input schema — paths outside the catalog and inputs that violate the published schema are rejected before any request is made. A call to a "mutation" path changes data, so call one only when the user asked for that change; if such a call fails with an ambiguous transport error, check the current state before retrying.',
     inputSchema: {
@@ -236,6 +369,7 @@ const TOOLS = [
         path: {
           type: 'string',
           description: 'A catalog endpoint path returned by search, e.g. "organizations.list".',
+          'x-mcp-header': 'Path',
         },
         input: {
           description:
@@ -244,6 +378,17 @@ const TOOLS = [
       },
       required: ['path'],
       additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    _meta: {
+      ui: {
+        resourceUri: CALL_RESULT_VIEWER_URI,
+      },
     },
   },
 ] as const;
@@ -255,6 +400,7 @@ const TOOLS = [
  */
 const SEND_FEEDBACK_TOOL = {
   name: 'send_feedback',
+  title: 'Send Kilo Platform Feedback',
   description:
     'Report a bug, missing endpoint, schema mismatch, confusing error, or feature request about Kilo MCP or the Kilo platform. Batch everything you want to report into one call: the endpoint accepts at most one submission per account per minute.',
   inputSchema: {
@@ -285,6 +431,12 @@ const SEND_FEEDBACK_TOOL = {
     required: ['feedback_text'],
     additionalProperties: false,
   },
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
 } as const;
 
 /**
@@ -296,6 +448,7 @@ const SEND_FEEDBACK_TOOL = {
 const PROTECTED_TOOLS = [
   {
     name: 'call_protected',
+    title: 'Request Protected Admin/Debug Call',
     description:
       'Call an admin or debug Kilo API endpoint with OTP approval. This does NOT run the endpoint: it validates the input, records the call exactly as submitted, and returns a request_id and an expiry. Ask the user to read the current code from their authenticator app, then call submit_otp with that request_id and that code. The endpoint and payload are fixed once this returns, and the call runs at most once, when the code is accepted.',
     inputSchema: {
@@ -305,6 +458,7 @@ const PROTECTED_TOOLS = [
           type: 'string',
           description:
             'An admin or debug catalog endpoint path returned by search, e.g. "organizations.admin.getMetrics". The call tool refuses these paths.',
+          'x-mcp-header': 'Path',
         },
         input: {
           description:
@@ -314,9 +468,16 @@ const PROTECTED_TOOLS = [
       required: ['path'],
       additionalProperties: false,
     },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
   },
   {
     name: 'submit_otp',
+    title: 'Approve Protected Call with OTP',
     description:
       "Approve and run the admin or debug call that call_protected recorded. The code comes from the user's authenticator app, never from the model or the transcript. This tool takes only the request_id from call_protected and the current otp: the endpoint and payload were fixed when call_protected returned and cannot change here.",
     inputSchema: {
@@ -334,6 +495,12 @@ const PROTECTED_TOOLS = [
       },
       required: ['request_id', 'otp'],
       additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
     },
   },
 ] as const;
@@ -373,18 +540,21 @@ export function canUseSendFeedback(auth: ForwardedAuth, activeCatalog: Catalog):
 }
 
 /** The ordinary unknown-tool refusal; an unpublished name is never disclosed. */
-function unknownTool(name: string, includeSendFeedback = false): JsonRpcFailure {
+function unknownTool(name: string, includeSendFeedback = false): UnknownToolFailure {
   const available = includeSendFeedback ? 'search, call, send_feedback' : 'search, call';
-  return new JsonRpcFailure(
-    INVALID_PARAMS,
-    `Unknown tool "${name}". Available tools: ${available}.`
-  );
+  return new UnknownToolFailure(`Unknown tool "${name}". Available tools: ${available}.`);
 }
 
 type McpHandlerDeps = {
   catalog: Catalog;
   webBaseUrl: string;
   requireOrgPendingInteractionsConsent?: boolean;
+  /**
+   * Optional scope step-up resolver for narrow UTS callers (`kilo-mcp:catalog.read`).
+   * Returns the required scope when the path is a valid unguarded procedure reachable
+   * under a broader scope for this caller's org, or `null` otherwise.
+   */
+  resolveStepUpScope?: (path: string, input: unknown, auth: ForwardedAuth) => string | null;
   fetchImpl?: typeof fetch;
   /**
    * The pending protected-request store (o2). A guarded call without it is
@@ -447,20 +617,47 @@ function grantKiloToken(authorization: string): string {
 const FEEDBACK_TOOL_POINTER =
   'For bugs, missing endpoints, schema issues, or confusing errors in Kilo MCP, call the send_feedback tool and batch everything into one submission: it accepts at most one submission per minute.';
 
-/** An MCP tools/call success payload. */
+/** An MCP tools/call result payload conforming to CallToolResult. */
 type ToolResult = {
   content: Array<{ type: 'text'; text: string }>;
-  truncated?: true;
+  structuredContent?: Record<string, unknown>;
+  isError?: true;
+  _meta?: Record<string, unknown>;
 };
 
 /**
- * Wrap a capped serialized payload as a tool result, marking it truncated when
- * the cap cut it so the client knows the text is incomplete.
+ * Wrap a capped serialized payload as a tool result, marking truncation under
+ * `_meta["ai.kilo/truncated"]` so the payload conforms strictly to MCP
+ * `CallToolResult`.
  */
-function toolResult(outcome: { text: string; truncated: boolean }): ToolResult {
+function toolResult(
+  outcome: { text: string; truncated: boolean },
+  structuredContent?: Record<string, unknown>
+): ToolResult {
   return {
     content: [{ type: 'text', text: outcome.text }],
-    ...(outcome.truncated ? { truncated: true as const } : {}),
+    ...(structuredContent !== undefined ? { structuredContent } : {}),
+    ...(outcome.truncated ? { _meta: { 'ai.kilo/truncated': true } } : {}),
+  };
+}
+
+/**
+ * Convert a tool-level validation or execution failure into an MCP
+ * `CallToolResult` with `isError: true` (SEP-1303) so models receive the error
+ * in context and can self-correct.
+ */
+function toolErrorResult(error: JsonRpcFailure, includeFeedback: boolean): ToolResult {
+  const text = includeFeedback ? `${error.message}\n\n${FEEDBACK_TOOL_POINTER}` : error.message;
+  return {
+    isError: true,
+    content: [{ type: 'text', text }],
+    _meta: {
+      'ai.kilo/error': {
+        code: error.code,
+        ...(error.data ?? {}),
+        ...(includeFeedback ? { feedback: FEEDBACK_TOOL_POINTER } : {}),
+      },
+    },
   };
 }
 
@@ -479,21 +676,30 @@ function utf8ByteLength(text: string): number {
  * the end instead — the ranking already puts the best matches first — and say
  * in the payload how many were dropped, so nothing is lost silently.
  */
-function cappedSearchResults(results: SearchResult[]): { text: string; truncated: boolean } {
-  const full = JSON.stringify({ results });
-  if (utf8ByteLength(full) <= MAX_RESULT_BYTES) return { text: full, truncated: false };
+function cappedSearchResults(results: SearchResult[]): {
+  text: string;
+  truncated: boolean;
+  payload: Record<string, unknown>;
+} {
+  const fullPayload = { results };
+  const full = JSON.stringify(fullPayload);
+  if (utf8ByteLength(full) <= MAX_RESULT_BYTES) {
+    return { text: full, truncated: false, payload: fullPayload };
+  }
   for (let kept = results.length - 1; kept >= 0; kept -= 1) {
     const dropped = results.length - kept;
-    const text = JSON.stringify({
+    const payload = {
       results: results.slice(0, kept),
       truncated: true,
       message: `Dropped ${dropped} of ${results.length} results to stay within the ${MAX_RESULT_BYTES}-byte tool-result cap. Use a narrower query or a lower "limit" to see them.`,
-    });
-    if (utf8ByteLength(text) <= MAX_RESULT_BYTES) return { text, truncated: true };
+    };
+    const text = JSON.stringify(payload);
+    if (utf8ByteLength(text) <= MAX_RESULT_BYTES) return { text, truncated: true, payload };
   }
   // Unreachable in practice: an empty result list with the drop notice is far
   // under the cap.
-  return { text: JSON.stringify({ results: [], truncated: true }), truncated: true };
+  const emptyPayload = { results: [], truncated: true };
+  return { text: JSON.stringify(emptyPayload), truncated: true, payload: emptyPayload };
 }
 
 /** JSON object guard used only to recover the JSON-RPC `id` from a malformed envelope. */
@@ -591,7 +797,8 @@ async function runTool(
   deps: McpHandlerDeps,
   analytics: McpAnalytics,
   callerIdentity: AnalyticsIdentity,
-  sessionHash: string | undefined
+  sessionHash: string | undefined,
+  trace: TraceContext | undefined
 ): Promise<ToolResult> {
   const feedbackAvailable = canUseSendFeedback(auth, deps.catalog);
   if (
@@ -601,13 +808,29 @@ async function runTool(
     throw new JsonRpcFailure(UNAUTHORIZED, 'Cloud Agent authority has expired');
   }
   if (auth.cloudAgentAuthority?.environmentSetup && (name === 'call' || name === 'search')) {
-    throw new JsonRpcFailure(INVALID_PARAMS, 'Environment setup requires its dedicated tools');
+    throw new UnknownToolFailure('Environment setup requires its dedicated tools');
   }
   if (auth.cloudAgentAuthority && ENVIRONMENT_SETUP_TOOL_NAMES.has(name)) {
-    return toolResult(await runEnvironmentSetupTool({ name, args, auth, ...deps }));
+    return toolResult(
+      await runEnvironmentSetupTool({
+        name,
+        args,
+        auth,
+        ...deps,
+        ...(trace ? { trace } : {}),
+      })
+    );
   }
   if (auth.cloudAgentAuthority) {
-    return toolResult(await runChildSessionTool({ name, args, auth, ...deps }));
+    return toolResult(
+      await runChildSessionTool({
+        name,
+        args,
+        auth,
+        ...deps,
+        ...(trace ? { trace } : {}),
+      })
+    );
   }
   if (name === 'search') {
     const parsed = searchArgsSchema.safeParse(args);
@@ -660,12 +883,14 @@ async function runTool(
           ? ' Some endpoints matching this query are admin or debug endpoints and are hidden for this connection. If you are a Kilo admin, reconnect the Kilo MCP server and tick "Enable admin and debug actions" at sign-in to allow them; admin and debug calls then need a code from your authenticator app.'
           : ''
       }`;
-      return toolResult({ text: JSON.stringify({ results: [], message }), truncated: false });
+      const emptyPayload = { results: [], message };
+      return toolResult({ text: JSON.stringify(emptyPayload), truncated: false }, emptyPayload);
     }
     // Every hit carries its published input schema, and a 50-row result can
     // exceed the tool-result cap: drop the lowest-ranked hits so the payload
     // stays parseable JSON and names how many were dropped.
-    return toolResult(cappedSearchResults(results));
+    const capped = cappedSearchResults(results);
+    return toolResult(capped, capped.payload);
   }
   if (name === 'call') {
     const parsed = callArgsSchema.safeParse(args);
@@ -686,6 +911,16 @@ async function runTool(
         'Reconnect with organization consent for this procedure.'
       );
     }
+    if (
+      auth.credential === 'uts' &&
+      !Object.prototype.hasOwnProperty.call(deps.catalog, path) &&
+      deps.resolveStepUpScope
+    ) {
+      const requiredScope = deps.resolveStepUpScope(path, input, auth);
+      if (requiredScope !== null) {
+        throw new InsufficientScopeError(requiredScope);
+      }
+    }
     const outcome = await callCatalogEndpoint({
       catalog: deps.catalog,
       path,
@@ -693,6 +928,7 @@ async function runTool(
       auth,
       webBaseUrl: deps.webBaseUrl,
       ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+      ...(trace ? { trace } : {}),
     });
     return toolResult(outcome);
   }
@@ -726,6 +962,7 @@ async function runTool(
       auth,
       webBaseUrl: deps.webBaseUrl,
       ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+      ...(trace ? { trace } : {}),
     });
     return toolResult(outcome);
   }
@@ -753,10 +990,7 @@ async function runTool(
       webBaseUrl: deps.webBaseUrl,
       ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
     });
-    return {
-      content: [{ type: 'text', text: outcome.text }],
-      ...(outcome.truncated ? { truncated: true as const } : {}),
-    };
+    return toolResult(outcome);
   }
   if (name === 'submit_otp') {
     if (auth.credential === 'uts' || !canUseProtectedActions(auth)) {
@@ -874,27 +1108,41 @@ async function runTool(
           auth,
           webBaseUrl: deps.webBaseUrl,
           ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+          ...(trace ? { trace } : {}),
         });
-        return {
-          content: [{ type: 'text', text: result.text }],
-          ...(result.truncated ? { truncated: true as const } : {}),
-        };
+        return toolResult(result);
       }
     }
   }
   throw unknownTool(name, feedbackAvailable);
 }
 
+function instructionsFor(auth: ForwardedAuth, feedbackSuffix: string): string {
+  const baseInstructions = auth.cloudAgentAuthority
+    ? `${CHILD_SESSION_INSTRUCTIONS}${auth.cloudAgentAuthority.environmentSetup ? ` ${ENVIRONMENT_SETUP_INSTRUCTIONS}` : ''}`
+    : canUseProtectedActions(auth)
+      ? 'This server exposes the Kilo API through two tools: search (find catalog endpoints) and call (invoke one by path). Search before every call. Each result carries a kind: "query" reads data, "mutation" changes it. Call a mutation path only when the user asked for that change, and if it fails with an ambiguous transport error, check the current state before retrying. This connection may also run admin and debug endpoints: use call_protected to submit one, then submit_otp with the code the user reads from their authenticator app to approve it. The endpoint and payload are fixed once call_protected returns.'
+      : 'This server exposes the Kilo API through two tools: search (find catalog endpoints) and call (invoke one by path). Search before every call. Each result carries a kind: "query" reads data, "mutation" changes it. Call a mutation path only when the user asked for that change, and if it fails with an ambiguous transport error, check the current state before retrying.';
+  return `${baseInstructions}${feedbackSuffix}`;
+}
+
 async function handleRpcMessage(
   message: JsonRpcEnvelope,
   auth: ForwardedAuth,
   deps: McpHandlerDeps,
-  sessionHash: string | undefined
+  sessionHash: string | undefined,
+  headerProtocolVersion: string | undefined,
+  isModern: boolean,
+  modernClientName: string | undefined
 ): Promise<Response> {
   const id = message.id ?? null;
   const method = message.method;
   const analytics = deps.analytics ?? noopAnalytics;
   const callerIdentity = identity(auth);
+  const trace = extractTraceContext(message.params);
+  const effectiveProtocolVersion = isModern
+    ? MODERN_PROTOCOL_VERSION
+    : (headerProtocolVersion ?? '2025-03-26');
 
   // Notifications carry no id and get no JSON-RPC response body.
   if (id === null && method.startsWith('notifications/')) {
@@ -906,7 +1154,55 @@ async function handleRpcMessage(
 
   try {
     switch (method) {
+      case 'server/discover': {
+        if (!isModern) {
+          return jsonRpcError(
+            id,
+            METHOD_NOT_FOUND,
+            'Unknown method "server/discover" in legacy protocol version.'
+          );
+        }
+        analytics.sessionStarted({
+          identity: callerIdentity,
+          protocolVersion: MODERN_PROTOCOL_VERSION,
+          ...(modernClientName !== undefined ? { clientName: modernClientName } : {}),
+          ...(sessionHash !== undefined ? { sessionHash } : {}),
+        });
+        return jsonRpcResult(
+          id ?? 0,
+          wrapResultForVersion(
+            {
+              supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS_ORDERED],
+              capabilities: {
+                tools: {},
+                resources: {},
+                extensions: {
+                  [SKILLS_EXTENSION_ID]: {},
+                  [MCP_APPS_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] },
+                  ...(auth.cloudAgentAuthority
+                    ? { [TASKS_EXTENSION_ID]: { list: {}, cancel: {} } }
+                    : {}),
+                },
+              },
+              instructions: instructionsFor(auth, feedbackSuffix),
+              ttlMs: PRIVATE_DISCOVERY_TTL_MS,
+              cacheScope: 'private',
+            },
+            true,
+            SERVER_INFO
+          )
+        );
+      }
       case 'initialize': {
+        if (isModern) {
+          return jsonRpcError(
+            id,
+            METHOD_NOT_FOUND,
+            'Unknown method "initialize" in protocol 2026-07-28; use "server/discover".',
+            undefined,
+            404
+          );
+        }
         const parsed = initializeParamsSchema.safeParse(message.params ?? {});
         if (!parsed.success) {
           throw new JsonRpcFailure(
@@ -915,7 +1211,11 @@ async function handleRpcMessage(
           );
         }
         const params = parsed.data;
-        const protocolVersion = params.protocolVersion ?? PROTOCOL_VERSION;
+        const protocolVersion =
+          params.protocolVersion !== undefined &&
+          Object.prototype.hasOwnProperty.call(LEGACY_PROTOCOL_VERSIONS, params.protocolVersion)
+            ? params.protocolVersion
+            : LEGACY_PROTOCOL_VERSION;
         const clientName = params.clientInfo?.name;
         analytics.sessionStarted({
           identity: callerIdentity,
@@ -923,40 +1223,266 @@ async function handleRpcMessage(
           ...(clientName !== undefined ? { clientName } : {}),
           ...(sessionHash !== undefined ? { sessionHash } : {}),
         });
-        const baseInstructions = auth.cloudAgentAuthority
-          ? `${CHILD_SESSION_INSTRUCTIONS}${auth.cloudAgentAuthority.environmentSetup ? ` ${ENVIRONMENT_SETUP_INSTRUCTIONS}` : ''}`
-          : canUseProtectedActions(auth)
-            ? 'This server exposes the Kilo API through two tools: search (find catalog endpoints) and call (invoke one by path). Search before every call. Each result carries a kind: "query" reads data, "mutation" changes it. Call a mutation path only when the user asked for that change, and if it fails with an ambiguous transport error, check the current state before retrying. This connection may also run admin and debug endpoints: use call_protected to submit one, then submit_otp with the code the user reads from their authenticator app to approve it. The endpoint and payload are fixed once call_protected returns.'
-            : 'This server exposes the Kilo API through two tools: search (find catalog endpoints) and call (invoke one by path). Search before every call. Each result carries a kind: "query" reads data, "mutation" changes it. Call a mutation path only when the user asked for that change, and if it fails with an ambiguous transport error, check the current state before retrying.';
         return jsonRpcResult(id ?? 0, {
           protocolVersion,
-          capabilities: { tools: {} },
+          capabilities: {
+            tools: {},
+            resources: {},
+            extensions: {
+              [SKILLS_EXTENSION_ID]: {},
+              [MCP_APPS_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] },
+              ...(auth.cloudAgentAuthority
+                ? { [TASKS_EXTENSION_ID]: { list: {}, cancel: {} } }
+                : {}),
+            },
+          },
           serverInfo: SERVER_INFO,
-          instructions: `${baseInstructions}${feedbackSuffix}`,
+          instructions: instructionsFor(auth, feedbackSuffix),
         });
       }
       case 'ping':
+        if (isModern) {
+          return jsonRpcError(
+            id,
+            METHOD_NOT_FOUND,
+            'Unknown method "ping" in protocol 2026-07-28.',
+            undefined,
+            404
+          );
+        }
         return jsonRpcResult(id ?? 0, {});
+      case 'skills/list': {
+        return jsonRpcResult(
+          id ?? 0,
+          wrapResultForVersion(
+            {
+              skills: await listSkills(),
+              ...(isModern ? { ttlMs: PUBLIC_SKILL_TTL_MS, cacheScope: 'public' } : {}),
+            },
+            isModern,
+            SERVER_INFO
+          )
+        );
+      }
+      case 'skills/get': {
+        const parsed = skillGetParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid skills/get params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        const skill = await getSkill(parsed.data.uri);
+        if (!skill) {
+          throw new JsonRpcFailure(INVALID_PARAMS, `Skill not found: "${parsed.data.uri}".`);
+        }
+        return jsonRpcResult(
+          id ?? 0,
+          wrapResultForVersion(
+            {
+              skill,
+              ...(isModern ? { ttlMs: PUBLIC_SKILL_TTL_MS, cacheScope: 'public' } : {}),
+            },
+            isModern,
+            SERVER_INFO
+          )
+        );
+      }
+      case 'resources/list': {
+        return jsonRpcResult(
+          id ?? 0,
+          wrapResultForVersion(
+            {
+              resources: [...listResources(), ...listAppResources()],
+              ...(isModern ? { ttlMs: PUBLIC_SKILL_TTL_MS, cacheScope: 'public' } : {}),
+            },
+            isModern,
+            SERVER_INFO
+          )
+        );
+      }
+      case 'resources/templates/list': {
+        return jsonRpcResult(
+          id ?? 0,
+          wrapResultForVersion(
+            {
+              resourceTemplates: [],
+              ...(isModern ? { ttlMs: PUBLIC_SKILL_TTL_MS, cacheScope: 'public' } : {}),
+            },
+            isModern,
+            SERVER_INFO
+          )
+        );
+      }
+      case 'resources/read': {
+        const parsed = resourceReadParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid resources/read params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        const content = readResource(parsed.data.uri) ?? readAppResource(parsed.data.uri);
+        if (!content) {
+          throw new JsonRpcFailure(INVALID_PARAMS, `Resource not found: "${parsed.data.uri}".`);
+        }
+        return jsonRpcResult(
+          id ?? 0,
+          wrapResultForVersion(
+            {
+              contents: [content],
+              ...(isModern ? { ttlMs: PUBLIC_SKILL_TTL_MS, cacheScope: 'public' } : {}),
+            },
+            isModern,
+            SERVER_INFO
+          )
+        );
+      }
+      case 'tasks/list': {
+        if (!auth.cloudAgentAuthority) {
+          return jsonRpcError(
+            id,
+            METHOD_NOT_FOUND,
+            'Unknown method "tasks/list".',
+            undefined,
+            isModern ? 404 : 200
+          );
+        }
+        const parsed = tasksListParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid tasks/list params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        const listed = await listMcpTasks(
+          {
+            auth,
+            catalog: deps.catalog,
+            webBaseUrl: deps.webBaseUrl,
+            ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+            ...(trace ? { trace } : {}),
+          },
+          parsed.data?.cursor
+        );
+        return jsonRpcResult(id ?? 0, wrapResultForVersion(listed, isModern, SERVER_INFO));
+      }
+      case 'tasks/get': {
+        if (!auth.cloudAgentAuthority) {
+          return jsonRpcError(
+            id,
+            METHOD_NOT_FOUND,
+            'Unknown method "tasks/get".',
+            undefined,
+            isModern ? 404 : 200
+          );
+        }
+        const parsed = taskIdParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid tasks/get params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        const task = await getMcpTask(
+          {
+            auth,
+            catalog: deps.catalog,
+            webBaseUrl: deps.webBaseUrl,
+            ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+            ...(trace ? { trace } : {}),
+          },
+          parsed.data.taskId
+        );
+        return jsonRpcResult(id ?? 0, wrapResultForVersion(task, isModern, SERVER_INFO));
+      }
+      case 'tasks/cancel': {
+        if (!auth.cloudAgentAuthority) {
+          return jsonRpcError(
+            id,
+            METHOD_NOT_FOUND,
+            'Unknown method "tasks/cancel".',
+            undefined,
+            isModern ? 404 : 200
+          );
+        }
+        const parsed = taskIdParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid tasks/cancel params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        const cancelled = await cancelMcpTask(
+          {
+            auth,
+            catalog: deps.catalog,
+            webBaseUrl: deps.webBaseUrl,
+            ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+            ...(trace ? { trace } : {}),
+          },
+          parsed.data.taskId
+        );
+        return jsonRpcResult(id ?? 0, wrapResultForVersion(cancelled, isModern, SERVER_INFO));
+      }
+      case 'tasks/result': {
+        if (!auth.cloudAgentAuthority) {
+          return jsonRpcError(
+            id,
+            METHOD_NOT_FOUND,
+            'Unknown method "tasks/result".',
+            undefined,
+            isModern ? 404 : 200
+          );
+        }
+        const parsed = taskIdParamsSchema.safeParse(message.params);
+        if (!parsed.success) {
+          throw new JsonRpcFailure(
+            INVALID_PARAMS,
+            `Invalid tasks/result params: ${describeZodIssues(parsed.error)}`
+          );
+        }
+        const taskResult = await getMcpTaskResult(
+          {
+            auth,
+            catalog: deps.catalog,
+            webBaseUrl: deps.webBaseUrl,
+            ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+            ...(trace ? { trace } : {}),
+          },
+          parsed.data.taskId
+        );
+        return jsonRpcResult(id ?? 0, wrapResultForVersion(taskResult, isModern, SERVER_INFO));
+      }
       case 'tools/list': {
         const generalTools = feedbackAvailable ? [...TOOLS, SEND_FEEDBACK_TOOL] : [...TOOLS];
-        return jsonRpcResult(id ?? 0, {
-          tools: auth.cloudAgentAuthority
-            ? [
-                ...childSessionToolsForList(
-                  auth.cloudAgentAuthority,
-                  await workspaceFolderToolsVisible({
-                    auth,
-                    catalog: deps.catalog,
-                    webBaseUrl: deps.webBaseUrl,
-                    ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-                  })
-                ),
-                ...environmentSetupTools(auth.cloudAgentAuthority),
-              ]
-            : canUseProtectedActions(auth)
-              ? [...generalTools, ...PROTECTED_TOOLS]
-              : generalTools,
-        });
+        const tools = auth.cloudAgentAuthority
+          ? [
+              ...childSessionToolsForList(
+                auth.cloudAgentAuthority,
+                await workspaceFolderToolsVisible({
+                  auth,
+                  catalog: deps.catalog,
+                  webBaseUrl: deps.webBaseUrl,
+                  ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+                })
+              ),
+              ...environmentSetupTools(auth.cloudAgentAuthority),
+            ]
+          : canUseProtectedActions(auth)
+            ? [...generalTools, ...PROTECTED_TOOLS]
+            : generalTools;
+        return jsonRpcResult(
+          id ?? 0,
+          wrapResultForVersion(
+            {
+              tools,
+              ...(isModern ? { ttlMs: PRIVATE_DISCOVERY_TTL_MS, cacheScope: 'private' } : {}),
+            },
+            isModern,
+            SERVER_INFO
+          )
+        );
       }
       case 'tools/call': {
         const parsed = toolsCallParamsSchema.safeParse(message.params);
@@ -987,19 +1513,43 @@ async function handleRpcMessage(
             deps,
             analytics,
             callerIdentity,
-            sessionHash
+            sessionHash,
+            trace
           );
+          const durationMs = performance.now() - startedAt;
+          if (trace) {
+            logTracedMcpOperation({
+              trace,
+              method,
+              protocolVersion: effectiveProtocolVersion,
+              toolName: analyticsTool,
+              success: true,
+              durationMs,
+            });
+          }
           analytics.toolCalled({
             identity: callerIdentity,
             tool: analyticsTool,
             ...(path !== undefined ? { path } : {}),
             success: true,
             errorClass: 'none',
-            latencyMs: performance.now() - startedAt,
+            latencyMs: durationMs,
+            ...(result._meta?.['ai.kilo/truncated'] === true ? { truncated: true } : {}),
             ...(sessionHash !== undefined ? { sessionHash } : {}),
           });
-          return jsonRpcResult(id ?? 0, result);
+          return jsonRpcResult(id ?? 0, wrapResultForVersion(result, isModern, SERVER_INFO));
         } catch (error) {
+          const durationMs = performance.now() - startedAt;
+          if (trace) {
+            logTracedMcpOperation({
+              trace,
+              method,
+              protocolVersion: effectiveProtocolVersion,
+              toolName: analyticsTool,
+              success: false,
+              durationMs,
+            });
+          }
           const errorClass = classifyToolError(error);
           const schemaLocations = extractSchemaLocationsFromError(error);
           analytics.toolCalled({
@@ -1008,7 +1558,7 @@ async function handleRpcMessage(
             ...(path !== undefined ? { path } : {}),
             success: false,
             errorClass,
-            latencyMs: performance.now() - startedAt,
+            latencyMs: durationMs,
             ...(schemaLocations !== undefined ? { schemaLocations } : {}),
             ...(sessionHash !== undefined ? { sessionHash } : {}),
           });
@@ -1029,14 +1579,21 @@ async function handleRpcMessage(
               ...(sessionHash !== undefined ? { sessionHash } : {}),
             });
           }
-          // Point failed tools/call responses at `send_feedback` when the
-          // connection exposes it (and the failure was not in `send_feedback`
-          // itself). Connections without `send_feedback` get no feedback field.
+          const includeFeedback = feedbackAvailable && toolName !== 'send_feedback';
+          // Unknown tools and auth errors stay JSON-RPC protocol errors (SEP-1303);
+          // input validation and execution errors return `isError: true` tool results.
           if (
             error instanceof JsonRpcFailure &&
-            feedbackAvailable &&
-            toolName !== 'send_feedback'
+            !(error instanceof UnknownToolFailure) &&
+            !(error instanceof ProtocolAuthorityFailure) &&
+            error.code !== UNAUTHORIZED
           ) {
+            return jsonRpcResult(
+              id ?? 0,
+              wrapResultForVersion(toolErrorResult(error, includeFeedback), isModern, SERVER_INFO)
+            );
+          }
+          if (error instanceof JsonRpcFailure && includeFeedback) {
             throw new JsonRpcFailure(error.code, error.message, {
               ...error.data,
               feedback: FEEDBACK_TOOL_POINTER,
@@ -1046,7 +1603,13 @@ async function handleRpcMessage(
         }
       }
       default:
-        return jsonRpcError(id, METHOD_NOT_FOUND, `Unknown method "${method}".`);
+        return jsonRpcError(
+          id,
+          METHOD_NOT_FOUND,
+          `Unknown method "${method}".`,
+          undefined,
+          isModern ? 404 : 200
+        );
     }
   } catch (error) {
     if (error instanceof JsonRpcFailure) {
@@ -1062,6 +1625,54 @@ async function handleRpcMessage(
  * The caller passes the grant-derived `auth` the OAuth provider authenticated
  * (see `apiHandler`); this handler never reads the request's bearer itself.
  */
+/** True when `Content-Type` carries media type `application/json` (parameters allowed). */
+function isJsonMediaType(header: string | null): boolean {
+  if (header === null) return false;
+  return header.split(';')[0]?.trim().toLowerCase() === 'application/json';
+}
+
+/**
+ * Determine whether a `kilo-mcp:catalog.read` UTS caller targeting `path` can
+ * step up to a broader consent scope for this org (SEP-835 / RFC 6750).
+ * Guarded, unknown, and org-mismatched paths return `null`.
+ */
+export function resolveUtsStepUpScope(
+  path: string,
+  input: unknown,
+  auth: ForwardedAuth,
+  orgPendingInteractionsEnabled: boolean
+): string | null {
+  if (auth.credential !== 'uts' || auth.catalogScope !== KILO_MCP_CATALOG_READ_SCOPE) {
+    return null;
+  }
+  // Check the narrow org pending-interactions scope first when enabled so a caller
+  // needing only that read procedure is never steered into broad catalog.invoke.
+  if (orgPendingInteractionsEnabled && path === MCP_ORG_PENDING_INTERACTIONS_PATH) {
+    const pendingRow = utsOrgPendingInteractionsCatalog[path];
+    if (!pendingRow) return null;
+    const decoded = decodeStringifiedInput(pendingRow.inputSchema, input);
+    return mcpInvokeRequiredOrganizationMatches(auth.organizationId ?? null, decoded)
+      ? KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+      : null;
+  }
+  const invokeRow = Object.prototype.hasOwnProperty.call(utsInvokeCatalog, path)
+    ? utsInvokeCatalog[path]
+    : undefined;
+  if (invokeRow !== undefined) {
+    const decoded = decodeStringifiedInput(invokeRow.inputSchema, input);
+    const inputlessModel =
+      invokeRow.path === 'models.list' || isMcpDelegatedReadPath(invokeRow.path);
+    const schemas =
+      inputlessModel && Object.keys(invokeRow.inputSchema).length === 0
+        ? []
+        : [invokeRow.inputSchema];
+    const tenant = mcpInvokeTenantForTarget(invokeRow.path, schemas);
+    if (mcpInvokeTenantMatches(auth.organizationId ?? null, decoded, tenant)) {
+      return KILO_MCP_CATALOG_INVOKE_SCOPE;
+    }
+  }
+  return null;
+}
 export function createMcpHandler(deps: McpHandlerDeps) {
   return async function handleMcp(request: Request, auth: ForwardedAuth): Promise<Response> {
     if (request.method === 'OPTIONS') {
@@ -1070,7 +1681,16 @@ export function createMcpHandler(deps: McpHandlerDeps) {
     if (request.method !== 'POST') {
       return withCorsHeaders(new Response('Method not allowed', { status: 405 }));
     }
-
+    if (!isJsonMediaType(request.headers.get('Content-Type'))) {
+      return jsonResponse(
+        {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: INVALID_REQUEST, message: 'Content-Type must be application/json.' },
+        },
+        415
+      );
+    }
     let raw: unknown;
     try {
       raw = await request.json();
@@ -1095,6 +1715,91 @@ export function createMcpHandler(deps: McpHandlerDeps) {
         'Expected a JSON-RPC 2.0 request with a string "method".'
       );
     }
+
+    const reqId = parsed.data.id ?? null;
+    const headerProtocolVersion = request.headers.get('MCP-Protocol-Version')?.trim();
+    const normalizedHeaderVersion =
+      headerProtocolVersion && headerProtocolVersion.length > 0 ? headerProtocolVersion : undefined;
+    const modernMeta = extractModernMeta(parsed.data.params);
+
+    // Check header-vs-body version mismatch before checking whether the version is supported
+    // so a mismatched header/body always returns HeaderMismatch (-32020) per SEP-2243.
+    if (
+      normalizedHeaderVersion !== undefined &&
+      modernMeta.protocolVersion !== undefined &&
+      normalizedHeaderVersion !== modernMeta.protocolVersion
+    ) {
+      return jsonRpcError(
+        reqId,
+        HEADER_MISMATCH_ERROR_CODE,
+        `Header mismatch: MCP-Protocol-Version "${normalizedHeaderVersion}" does not match params._meta "${modernMeta.protocolVersion}".`,
+        undefined,
+        400
+      );
+    }
+
+    const requestedVersion = modernMeta.protocolVersion ?? normalizedHeaderVersion;
+
+    if (
+      requestedVersion !== undefined &&
+      !Object.prototype.hasOwnProperty.call(SUPPORTED_PROTOCOL_VERSIONS, requestedVersion)
+    ) {
+      return jsonRpcError(
+        reqId,
+        UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE,
+        'Unsupported protocol version',
+        {
+          supported: [...SUPPORTED_PROTOCOL_VERSIONS_ORDERED],
+          requested: requestedVersion,
+        },
+        400
+      );
+    }
+
+    const isNotification = reqId === null && parsed.data.method.startsWith('notifications/');
+    if (isNotification) {
+      return withCorsHeaders(new Response(null, { status: 202 }));
+    }
+
+    const isModern =
+      requestedVersion === MODERN_PROTOCOL_VERSION ||
+      (parsed.data.method === 'server/discover' && requestedVersion === undefined);
+
+    if (isModern) {
+      const validationFailure = validateModernHeaders({
+        request,
+        method: parsed.data.method,
+        params: parsed.data.params,
+        meta: modernMeta,
+        toolsWithPathHeader: TOOLS_WITH_PATH_HEADER,
+      });
+      if (validationFailure !== null) {
+        return jsonRpcError(
+          reqId,
+          validationFailure.kind === 'invalid_meta' ? INVALID_PARAMS : HEADER_MISMATCH_ERROR_CODE,
+          validationFailure.message,
+          undefined,
+          400
+        );
+      }
+    } else {
+      const validationFailure = validatePresentMcpHeaders({
+        request,
+        method: parsed.data.method,
+        params: parsed.data.params,
+        toolsWithPathHeader: TOOLS_WITH_PATH_HEADER,
+      });
+      if (validationFailure !== null) {
+        return jsonRpcError(
+          reqId,
+          HEADER_MISMATCH_ERROR_CODE,
+          validationFailure.message,
+          undefined,
+          400
+        );
+      }
+    }
+
     // Hash only verified server-issued grant session IDs; never hash a
     // caller-controlled header such as `Mcp-Session-Id`.
     const sessionHash = await hashSessionId(
@@ -1102,11 +1807,34 @@ export function createMcpHandler(deps: McpHandlerDeps) {
     );
 
     try {
-      return await handleRpcMessage(parsed.data, auth, deps, sessionHash);
+      return await handleRpcMessage(
+        parsed.data,
+        auth,
+        deps,
+        sessionHash,
+        normalizedHeaderVersion,
+        isModern,
+        modernMeta.clientName
+      );
     } catch (error) {
       if (auth.credential === 'uts' && error instanceof DelegationRefused) {
         return withCorsHeaders(
           delegationRefusalResponse(request, error.refusal, auth.catalogScope)
+        );
+      }
+      if (error instanceof InsufficientScopeError) {
+        const headers = new Headers({
+          'cache-control': 'no-store',
+          'www-authenticate': `Bearer error="insufficient_scope", scope="${error.requiredScope}", resource_metadata="${resourceMetadataUrlOf(request.url)}"`,
+        });
+        return withCorsHeaders(
+          Response.json(
+            {
+              error: 'insufficient_scope',
+              error_description: `Additional scope "${error.requiredScope}" is required for this procedure.`,
+            },
+            { status: 403, headers }
+          )
         );
       }
       throw error;
@@ -1224,7 +1952,8 @@ const defaultHandler: ExportedHandler<Env> = {
  *
  * On a verified identity the returned props are exactly the ones the API handler forwards to
  * apps/web. Anything else returns `null`, which the library turns into a generic `invalid_token`
- * challenge. No `audience` is supplied because `resourceMetadata.resource` is unset.
+ * challenge. The audience is the canonical `/mcp` resource for the request's origin, matching the
+ * resource the provider is configured with for that request.
  */
 export async function resolveExternalToken(
   input: ResolveExternalTokenInput<Env>
@@ -1252,37 +1981,59 @@ export async function resolveExternalToken(
       ...(organizationId ? { organizationId } : {}),
       ...(scope ? { cloudAgentAuthority: scope, adminEnabled: false, adminEligible: false } : {}),
     },
+    audience: resourceFromRequest(input.request),
   };
+}
+
+/**
+ * The canonical protected resource served by this worker for a request's origin. The
+ * provider is constructed per request from the origin, matching this worker's dynamic
+ * dev/prod issuer and the resource path clients already connect to (`/mcp`).
+ */
+function resourceFromRequest(request: Request): string {
+  return `${new URL(request.url).origin}/mcp`;
 }
 
 /**
  * The worker: `@cloudflare/workers-oauth-provider` owns the OAuth 2.1 protocol
  * endpoints (token, DCR, metadata) and the /mcp audience check; this module
- * supplies the /mcp JSON-RPC handler and the browser consent handler. Leaving
- * `resource`/`authorization_servers` unset makes the library derive the issuer
- * from the request origin, matching this worker's dynamic dev/prod issuer.
+ * supplies the /mcp JSON-RPC handler and the browser consent handler. The
+ * issuer is derived from the request origin, matching this worker's dynamic
+ * dev/prod issuer; the resource is the request origin's `/mcp` endpoint.
  */
-export const providerOptions: OAuthProviderOptions<Env> = {
-  apiRoute: '/mcp',
-  apiHandler,
-  defaultHandler,
-  authorizeEndpoint: '/authorize',
-  tokenEndpoint: '/token',
-  clientRegistrationEndpoint: '/register',
-  scopesSupported: [MCP_SCOPE],
-  accessTokenTTL: 3600,
-  // Session lifetime policy lives in ./oauth/session-lifetime: one month, with
-  // the DCR record outliving the grant so a lapsed session re-authorizes.
-  refreshTokenTTL: REFRESH_TOKEN_TTL_SECONDS,
-  clientRegistrationTTL: CLIENT_REGISTRATION_TTL_SECONDS,
-  resourceMetadata: {
-    resource_name: 'Kilo MCP',
-    scopes_supported: [MCP_SCOPE],
-    bearer_methods_supported: ['header'],
-  },
-  tokenExchangeCallback: options => tokenExchangeCallback(options),
-  resolveExternalToken,
-};
+function providerOptionsFor(resource: string): OAuthProviderOptions<Env> {
+  return {
+    apiRoute: '/mcp',
+    apiHandler,
+    defaultHandler,
+    authorizeEndpoint: '/authorize',
+    tokenEndpoint: '/token',
+    clientRegistrationEndpoint: '/register',
+    scopesSupported: [MCP_SCOPE],
+    accessTokenTTL: 3600,
+    // Session lifetime policy lives in ./oauth/session-lifetime: one month, with
+    // the DCR record outliving the grant so a lapsed session re-authorizes.
+    refreshTokenTTL: REFRESH_TOKEN_TTL_SECONDS,
+    clientRegistrationTTL: CLIENT_REGISTRATION_TTL_SECONDS,
+    resourceMetadata: {
+      resource,
+      resource_name: 'Kilo MCP',
+      bearer_methods_supported: ['header'],
+    },
+    requiredScopes: [MCP_SCOPE],
+    tokenExchangeCallback: options => tokenExchangeCallback(options),
+    resolveExternalToken,
+  };
+}
+
+/**
+ * The provider configuration for the production canonical resource. Request
+ * handling uses `providerOptionsFor(resourceFromRequest(request))`; this value
+ * serves non-request callers (the Durable Object's grant revocation).
+ */
+export const providerOptions: OAuthProviderOptions<Env> = providerOptionsFor(
+  'https://mcp.kiloapps.io/mcp'
+);
 
 function fetchWithProvider(
   request: Request,
@@ -1292,7 +2043,7 @@ function fetchWithProvider(
 ): Promise<Response> {
   const analytics = createMcpAnalytics({ env, ctx });
   const provider = new OAuthProvider<Env>({
-    ...providerOptions,
+    ...providerOptionsFor(resourceFromRequest(request)),
     onError: error => onError(error, { analytics, ...attribution }),
   });
   return provider.fetch(request, env, ctx);
@@ -1334,6 +2085,8 @@ export class KiloMcpOAuthStore extends OAuthStore {
 }
 
 async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const discovery = await discoveryRoute(request, SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS_ORDERED);
+  if (discovery !== null) return discovery;
   // `wrangler types` reads each service binding as a plain `Fetcher`; the RPC
   // methods are the target entrypoints' (uts/runtime.ts McpUtsEnv), so narrow
   // the generated Env once at the worker boundary.
@@ -1354,9 +2107,12 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise
       // the legacy org-consent gate never apply to it, and the selected catalog
       // is already the consent's scope. Search still runs its full semantic and
       // telemetry path, and the restricted catalog drops out-of-scope matches.
+      const orgPendingEnabled = usesOrgPendingInteractions(env);
       const handler = createMcpHandler({
         catalog,
         webBaseUrl: env.WEB_BASE_URL,
+        resolveStepUpScope: (path, input, callerAuth) =>
+          resolveUtsStepUpScope(path, input, callerAuth, orgPendingEnabled),
         semanticCandidates: createSemanticCandidates(env),
         ...(env.SEARCH_RATE_LIMITER ? { searchAllowance: env.SEARCH_RATE_LIMITER } : {}),
         analytics: createMcpAnalytics({ env, ctx }),

@@ -1,6 +1,5 @@
 import type { AgentMemory, PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import { MAX_MEMORY_COUNT, MAX_MEMORY_NOTE_LENGTH } from '@/src/shared/agent-memories';
-import { AgentMemoryStoreFullError } from '@/src/shared/agent-memories-storage';
 
 export const MEMORY_DELETE_PREVIEW_LENGTH = 40;
 export const MEMORY_DRAFT_PREVIEW_LINE_COUNT = 3;
@@ -10,17 +9,55 @@ export type SaveCardView =
   | { kind: 'loadError' }
   | { kind: 'full' }
   | { kind: 'saveError'; message: string }
-  | { kind: 'draft' }
-  | { kind: 'confirmation' };
-
-export type SaveErrorClassification = 'full' | 'retryable';
+  | { kind: 'draft' };
 
 const collapseWhitespace = (value: string): string => value.trim().replaceAll(/\s+/g, ' ');
 
-/** First ~3 lines of selection text for the draft card preview. */
-export const buildDraftSelectionPreview = (text: string): string => {
+export interface DraftSelectionPreview {
+  preview: string;
+  isTruncated: boolean;
+  totalLines: number;
+  hiddenLines: number;
+  hiddenChars: number;
+}
+
+/** First ~3 lines of selection text plus metadata about hidden content. */
+export const buildDraftSelectionPreview = (text: string): DraftSelectionPreview => {
   const lines = text.split(/\r?\n/);
-  return lines.slice(0, MEMORY_DRAFT_PREVIEW_LINE_COUNT).join('\n');
+  if (lines.length > MEMORY_DRAFT_PREVIEW_LINE_COUNT && lines.at(-1) === '') {
+    lines.pop();
+  }
+  const visibleLines = lines.slice(0, MEMORY_DRAFT_PREVIEW_LINE_COUNT);
+  const hiddenLines = lines.slice(MEMORY_DRAFT_PREVIEW_LINE_COUNT);
+
+  let visibleChars = 0;
+  for (let index = 0; index < visibleLines.length; index += 1) {
+    visibleChars += visibleLines[index]?.length ?? 0;
+    if (index < visibleLines.length - 1) {
+      visibleChars += text[visibleChars] === '\r' ? 2 : 1;
+    }
+  }
+
+  return {
+    hiddenChars: hiddenLines.length > 0 ? text.length - visibleChars : 0,
+    hiddenLines: hiddenLines.length,
+    isTruncated: hiddenLines.length > 0,
+    preview: visibleLines.join('\n'),
+    totalLines: lines.length,
+  };
+};
+
+/** Formats the hidden-content notice for truncated selection previews. */
+export const formatDraftSelectionHiddenNotice = ({
+  hiddenChars,
+  hiddenLines,
+}: Pick<DraftSelectionPreview, 'hiddenChars' | 'hiddenLines'>): string => {
+  const lineLabel = hiddenLines === 1 ? 'line' : 'lines';
+  const charLabel = hiddenChars === 1 ? 'character' : 'characters';
+  return (
+    `${hiddenLines} more ${lineLabel} (${hiddenChars} ${charLabel}) hidden. ` +
+    'Show full selection to review all saved text.'
+  );
 };
 
 /** First ~40 chars of note-or-text for delete accessible names and list rows. */
@@ -48,38 +85,24 @@ export const deriveNoteCharacterCount = (note: string) => ({
   max: MAX_MEMORY_NOTE_LENGTH,
 });
 
-export const classifySaveError = (error: unknown): SaveErrorClassification => {
-  if (error instanceof AgentMemoryStoreFullError) {
-    return 'full';
-  }
-  if (error instanceof Error && error.name === 'AgentMemoryStoreFullError') {
-    return 'full';
-  }
-  return 'retryable';
-};
-
 export const deriveSaveCardState = ({
   isLoaded,
   loadError,
   memories,
   pendingDraft,
-  savedConfirmation,
   saveError,
-  fullOutcome,
 }: {
   isLoaded: boolean;
   loadError: boolean;
   memories: readonly AgentMemory[];
   pendingDraft: PendingAgentMemoryDraft | undefined;
-  savedConfirmation: boolean;
   saveError: string | undefined;
-  fullOutcome: boolean;
 }): SaveCardView => {
   if (!isLoaded) {
     return { kind: 'hidden' };
   }
 
-  if (pendingDraft === undefined && !savedConfirmation) {
+  if (pendingDraft === undefined) {
     return { kind: 'hidden' };
   }
 
@@ -91,17 +114,9 @@ export const deriveSaveCardState = ({
     return { kind: 'full' };
   }
 
-  if (!loadError && pendingDraft !== undefined && fullOutcome) {
-    return { kind: 'full' };
-  }
-
-  if (pendingDraft !== undefined && saveError !== undefined) {
+  if (saveError !== undefined) {
     return { kind: 'saveError', message: saveError };
   }
 
-  if (pendingDraft !== undefined) {
-    return { kind: 'draft' };
-  }
-
-  return { kind: 'confirmation' };
+  return { kind: 'draft' };
 };

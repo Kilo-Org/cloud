@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { egressDomainSchema } from './egress-allowlist';
 import { setupScriptSchema } from './setup-script';
 
@@ -15,7 +16,7 @@ const checkSchema = z
     expect: z.string().min(1).max(500),
   })
   .strict();
-const childSessionIdSchema = z.templateLiteral(['workspace_', z.uuid()]);
+const childSessionIdSchema = cloudAgentSessionIdSchema;
 
 export const environmentSetupAgentOperations = {
   getDraft: { kind: 'query', schema: z.object({ runId, auditCursor }).strict() },
@@ -131,6 +132,7 @@ export const environmentSetupAgentOperations = {
 export const environmentSetupChildOperations = {
   getEgressAudit: {
     kind: 'query',
+    workerManagement: true,
     schema: z
       .object({
         cloudAgentSessionId: childSessionIdSchema,

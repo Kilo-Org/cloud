@@ -43,6 +43,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  isConfirmedProductionRuntime: () => false,
   get USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID() {
     return mockTokenEncryptionConfig.keyId;
   },
@@ -161,6 +162,7 @@ describe('GitHub user authorization', () => {
       .where(eq(user_github_app_tokens.kilo_user_id, user.id));
     expect(authorization?.access_token_encrypted).toBe(`envelope:new-access-token:${accessAad}`);
     expect(authorization?.refresh_token_encrypted).toBe(`envelope:new-refresh-token:${refreshAad}`);
+    expect(mockGetAuthenticated).toHaveBeenCalledTimes(1);
   });
 
   it('does not store a callback grant when token encryption configuration is missing', async () => {
@@ -187,14 +189,12 @@ describe('GitHub user authorization', () => {
     expect(mockEncryptKeyedEnvelope).not.toHaveBeenCalled();
   });
 
-  it('does not persist a callback grant invalidated before serialized storage', async () => {
+  it('does not persist a callback grant when the user lookup fails', async () => {
     const user = await insertTestUser();
     jest.spyOn(global, 'fetch').mockResolvedValueOnce(exchangeResponse());
-    mockGetAuthenticated
-      .mockResolvedValueOnce({ data: { id: 101, login: 'octocat' } })
-      .mockRejectedValueOnce(
-        Object.assign(new Error('synthetic-github-grant-detail'), { status: 401 })
-      );
+    mockGetAuthenticated.mockRejectedValueOnce(
+      Object.assign(new Error('synthetic-github-grant-detail'), { status: 401 })
+    );
 
     await expect(
       exchangeAndStoreGitHubUserAuthorization({
@@ -208,6 +208,7 @@ describe('GitHub user authorization', () => {
       status: 401,
     });
 
+    expect(mockGetAuthenticated).toHaveBeenCalledTimes(1);
     await expect(
       db
         .select()

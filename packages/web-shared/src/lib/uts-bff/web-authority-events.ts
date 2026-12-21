@@ -1,13 +1,22 @@
 import {
   CredentialRemovalRequestSchema,
+  CredentialResetRequestSchema,
   EmailSyncRequestSchema,
   MembershipRemovedRequestSchema,
   SubjectOperationRequestSchema,
   UTS_SUBJECT_OPERATIONS,
+  WorkosRelinkRequestSchema,
   type SubjectOperation,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { webAccountCopyEnabled } from './account-import-config';
+
+export class WebAuthorityHoldUnavailable extends Error {
+  constructor(message = 'Could not confirm the authority change. Try again shortly.') {
+    super(message);
+    this.name = 'WebAuthorityHoldUnavailable';
+  }
+}
 
 const common = { operation_id: true, subject: true, source_version: true } as const;
 
@@ -29,6 +38,8 @@ export const webAuthorityPayloads = {
   }),
   email: EmailSyncRequestSchema.omit(common),
   'credential-removal': CredentialRemovalRequestSchema.omit(common),
+  'credential-reset': CredentialResetRequestSchema.omit(common),
+  'workos-relink': WorkosRelinkRequestSchema.omit(common),
   'membership-removed': MembershipRemovedRequestSchema.omit(common),
 };
 
@@ -38,14 +49,8 @@ export type WebAuthorityEvent = {
   [Kind in WebAuthorityKind]: { kind: Kind; body: z.input<(typeof webAuthorityPayloads)[Kind]> };
 }[WebAuthorityKind];
 
-export function legacyWebAuthorityEnabled(): boolean {
-  return (
-    process.env.UTS_WEB_AUTHORITY_SCRUB === 'on' && process.env.UTS_WEB_AUTHORITY_OUTBOX === 'on'
-  );
-}
-
 export function webAuthorityEnabled(): boolean {
-  return webAccountCopyEnabled() || legacyWebAuthorityEnabled();
+  return webAccountCopyEnabled();
 }
 
 export function webAuthorityHoldEnabled(): boolean {
@@ -58,11 +63,23 @@ export function webAuthorityHoldEnabled(): boolean {
  * read and the prepare it guards.
  */
 export function fencedWebAuthorityWriters(): boolean {
-  return legacyWebAuthorityEnabled() || webAuthorityHoldEnabled();
+  return webAuthorityHoldEnabled();
 }
 
 export function isSubjectOperation(kind: string): kind is SubjectOperation {
   return Object.hasOwn(UTS_SUBJECT_OPERATIONS, kind);
+}
+
+/**
+ * The snapshot version before a version row exists: the authority version when one does, else
+ * the user row's update time. Never seeds a version; an unrelated profile edit can move the
+ * fallback input, and historical accounts keep this acceptance.
+ */
+export function authorityVersionOrUserUpdatedAt(
+  authorityVersion: number | null | undefined,
+  userUpdatedAt: string
+): number {
+  return authorityVersion ?? Date.parse(userUpdatedAt);
 }
 
 export function invalidatesWebAccountCopy(
@@ -75,6 +92,8 @@ export function invalidatesWebAccountCopy(
     case 'end-device-sessions':
     case 'revoke-api-credentials':
     case 'credential-removal':
+    case 'credential-reset':
+    case 'workos-relink':
       return true;
     case 'email':
       return event.body.move?.kind === 'unconfirmed';

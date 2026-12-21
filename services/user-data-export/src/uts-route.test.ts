@@ -72,6 +72,7 @@ beforeAll(async () => {
 function exportEnv(fixture: UtsFixture): ExportEnv {
   return {
     STS: testSts({ NEXTAUTH_SECRET }),
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
     WORKER_ENV: fixture.environment,
     UTS_FEED: fixture.feed,
     STS_ENVIRONMENT: 'production',

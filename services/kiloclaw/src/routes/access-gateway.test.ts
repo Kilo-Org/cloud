@@ -386,3 +386,79 @@ describe('access-gateway token derivation on per-instance hosts', () => {
     expect(response.status).toBe(403);
   });
 });
+
+describe('access-gateway access code validation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('rejects an auth_code containing a NUL byte without a database lookup', async () => {
+    const app = buildApp();
+
+    const response = await app.fetch(
+      new Request(
+        `https://claw.kilosessions.ai/kilo-access-gateway?userId=${USER_ID}&auth_code=ABCDE-FGH%00J`
+      ),
+      envBindings()
+    );
+
+    expect(response.status).toBe(401);
+    expect(await response.text()).toContain('Invalid or expired access code');
+    expect(vi.mocked(getWorkerDb)).not.toHaveBeenCalled();
+    expect(vi.mocked(validateAndRedeemAccessCode)).not.toHaveBeenCalled();
+  });
+
+  it('does not log the access code when the lookup fails', async () => {
+    const app = buildApp();
+    const code = 'ABCDE-FGHJK';
+    const dbError = new Error(`Failed query: select ... params: ${code},${USER_ID}`, {
+      cause: Object.assign(new Error(`bad value ${code}`), { code: '22021' }),
+    });
+    vi.mocked(validateAndRedeemAccessCode).mockRejectedValueOnce(dbError);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const response = await app.fetch(
+        new Request(
+          `https://claw.kilosessions.ai/kilo-access-gateway?userId=${USER_ID}&auth_code=${code}`
+        ),
+        envBindings()
+      );
+
+      expect(response.status).toBe(500);
+      expect(vi.mocked(validateAndRedeemAccessCode)).toHaveBeenCalledOnce();
+      expect(consoleError).toHaveBeenCalledWith('[access-gateway] access code lookup failed', {
+        name: 'Error',
+        code: '22021',
+      });
+      const logged = consoleError.mock.calls
+        .map(args => args.map(arg => (arg instanceof Error ? arg.message : JSON.stringify(arg))))
+        .join('\n');
+      expect(logged).not.toContain(code);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+});
+
+describe('access-gateway userId validation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('rejects a userId containing a NUL byte without a database lookup', async () => {
+    const app = buildApp();
+
+    const response = await app.fetch(
+      new Request(
+        'https://claw.kilosessions.ai/kilo-access-gateway?userId=abc%00&auth_code=ABCDE-FGHJK'
+      ),
+      envBindings()
+    );
+
+    expect(response.status).toBe(401);
+    expect(await response.text()).toContain('Invalid or expired access code');
+    expect(vi.mocked(getWorkerDb)).not.toHaveBeenCalled();
+    expect(vi.mocked(validateAndRedeemAccessCode)).not.toHaveBeenCalled();
+  });
+});

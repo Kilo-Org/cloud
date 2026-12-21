@@ -16,6 +16,7 @@ jest.mock('@/lib/integrations/platforms/github/user-authorization', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  isConfirmedProductionRuntime: () => false,
   get USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID() {
     return 'github-token-key-v1';
   },

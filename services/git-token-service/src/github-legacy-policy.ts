@@ -21,12 +21,41 @@ type GitHubCapabilityUpstream =
       requiresScopedExchange?: true;
     };
 
-// Reads may reach the whole repository-confined REST surface. Writes are confined to
-// the resource families agent sessions actually use, so a sealed legacy capability
-// cannot change repository administration: hooks, settings, secrets, environments,
-// Actions permissions and dispatch, branch protection, collaborators, transfer, or
-// deletion stay unreachable even with a valid session.
+// Reads are confined to the resource families within the session repository
+// permission ceiling. Writes are likewise confined to the resource families agent
+// sessions actually use, so a sealed legacy capability cannot change repository
+// administration: hooks, settings, secrets, environments, Actions permissions and
+// dispatch, branch protection, collaborators, transfer, or deletion stay
+// unreachable even with a valid session. The read allowlist matters for unscoped
+// provided_token credentials, which cannot be exchanged for a GitHub-scoped token.
 const GITHUB_REPOSITORY_READ_METHODS = ['GET', 'HEAD'];
+const GITHUB_REPOSITORY_READ_PATHS: readonly RegExp[] = [
+  /^$/,
+  /^languages$/,
+  /^topics$/,
+  /^license$/,
+  /^readme(?:\/.*)?$/,
+  /^contents(?:\/.*)?$/,
+  /^branches$/,
+  /^branches\/[^/]+$/,
+  /^tags$/,
+  /^(?:tarball|zipball)(?:\/.*)?$/,
+  /^releases(?:\/.*)?$/,
+  /^commits(?:\/.*)?$/,
+  /^statuses(?:\/.*)?$/,
+  /^compare\/.+$/,
+  /^git\/(?:refs|blobs|trees|commits|tags)(?:\/.*)?$/,
+  /^pulls(?:\/.*)?$/,
+  /^issues(?:\/.*)?$/,
+  /^labels(?:\/.*)?$/,
+  /^milestones(?:\/.*)?$/,
+  /^assignees(?:\/.*)?$/,
+  /^actions\/(?:workflows|runs|jobs|artifacts|caches)(?:\/.*)?$/,
+  /^check-runs(?:\/.*)?$/,
+  /^check-suites(?:\/.*)?$/,
+];
+const GITHUB_UPLOAD_READ_PATH =
+  /^\/repos\/[^/]+\/[^/]+\/releases\/(?:[1-9]\d*\/assets|assets\/[1-9]\d*)$/;
 const GITHUB_REPOSITORY_WRITE_PATHS: Readonly<Partial<Record<string, readonly RegExp[]>>> = {
   POST: [
     /^pulls$/,
@@ -89,6 +118,20 @@ function parseGitHubRepositoryId(url: URL): number | null {
 function isRepositoryApiPath(path: string, repository: { owner: string; repo: string }): boolean {
   const prefix = repositoryApiPath(repository);
   return path === prefix || path.startsWith(`${prefix}/`);
+}
+
+function isAllowedRepositoryApiRead(
+  method: string,
+  path: string,
+  repository: { owner: string; repo: string }
+): boolean {
+  if (!GITHUB_REPOSITORY_READ_METHODS.includes(method)) return false;
+  const prefix = repositoryApiPath(repository);
+  const suffix = path.slice(prefix.length).replace(/^\/+/, '');
+  // The decoded suffix is sufficient for `%2F`-encoded label names: they decode
+  // under `labels/...` (or `issues/.../labels/...`) and match below, while
+  // `branches/main%2Fprotection` decodes to a protection path and stays rejected.
+  return GITHUB_REPOSITORY_READ_PATHS.some(pattern => pattern.test(suffix));
 }
 
 function isAllowedRepositoryApiWrite(
@@ -231,11 +274,19 @@ export function parseGitHubCapabilityRequest(
 export function validateLegacyGitHubRequest(
   requestMethod: string,
   requestUrl: string,
-  repository: { owner: string; repo: string; permissionScope?: 'repository' }
+  repository: {
+    owner: string;
+    repo: string;
+    permissionScope?: 'repository';
+    source?: 'user' | 'installation';
+    repositoryId?: number;
+  }
 ): GitHubCapabilityUpstream {
   const parsed = parseGitHubCapabilityRequest(requestMethod, requestUrl);
   if (parsed.failure) return { failure: parsed.failure };
-  const { url, method, path, encodedPath } = parsed.request;
+  const { url, method } = parsed.request;
+  let { path, encodedPath } = parsed.request;
+  let repositoryId: number | undefined;
 
   if (url.hostname === 'api.github.com') {
     if (path === '/user') {
@@ -250,16 +301,43 @@ export function validateLegacyGitHubRequest(
         ? { failure: null, credential: 'pinned', isGraphql: true, requiresScopedExchange: true }
         : { failure: 'invalid_upstream_request' };
     }
+    const numeric = /^\/repositories\/([^/]*)(\/.*)?$/.exec(path);
+    if (numeric) {
+      // `/repositories/<id>` is the session repository only when `<id>` is its numeric
+      // GitHub ID; redemption verifies the returned repositoryId against GitHub.
+      const [, rawId, rest = ''] = numeric;
+      const id = /^[1-9][0-9]*$/.test(rawId) ? Number(rawId) : NaN;
+      const encodedPrefix = `/repositories/${rawId}`;
+      if (
+        !Number.isSafeInteger(id) ||
+        (encodedPath !== encodedPrefix && !encodedPath.startsWith(`${encodedPrefix}/`)) ||
+        (repository.repositoryId !== undefined && id !== repository.repositoryId)
+      ) {
+        return { failure: 'repository_mismatch' };
+      }
+      const canonical = repositoryApiPath(repository);
+      path = `${canonical}${rest}`;
+      encodedPath = `${canonical}${encodedPath.slice(encodedPrefix.length)}`;
+      repositoryId = id;
+    }
     if (!isRepositoryApiPath(path, repository)) return { failure: 'repository_mismatch' };
-    return GITHUB_REPOSITORY_READ_METHODS.includes(method) ||
-      isAllowedRepositoryApiWrite(method, path, encodedPath, repository)
+    if (
+      !isAllowedRepositoryApiRead(method, path, repository) &&
+      !isAllowedRepositoryApiWrite(method, path, encodedPath, repository)
+    ) {
+      return { failure: 'invalid_upstream_request' };
+    }
+    return repositoryId === undefined
       ? { failure: null, credential: 'pinned' }
-      : { failure: 'invalid_upstream_request' };
+      : { failure: null, credential: 'pinned', repositoryId };
   }
   if (url.hostname === 'uploads.github.com') {
     if (path === GITHUB_USER_ATTACHMENT_PATH) {
       if (method !== 'POST') return { failure: 'invalid_upstream_request' };
-      // Attachments need the user's OAuth token, which repository-only authority never grants.
+      // Attachments need the user's OAuth token, which installation authority never grants.
+      if (repository.source !== 'user') {
+        return { failure: 'invalid_upstream_request' };
+      }
       if (repository.permissionScope === 'repository') {
         return { failure: 'invalid_upstream_request' };
       }
@@ -269,9 +347,9 @@ export function validateLegacyGitHubRequest(
         : { failure: null, credential: 'user', repositoryId, requiresScopedExchange: true };
     }
     if (!isRepositoryApiPath(path, repository)) return { failure: 'repository_mismatch' };
-    // The upload host serves release assets only; every other method stays a read.
+    // The upload host serves release assets only; reads stay confined to them.
     const uploadAllowed =
-      GITHUB_REPOSITORY_READ_METHODS.includes(method) ||
+      (GITHUB_REPOSITORY_READ_METHODS.includes(method) && GITHUB_UPLOAD_READ_PATH.test(path)) ||
       (method === 'POST' && /^\/repos\/[^/]+\/[^/]+\/releases\/[1-9]\d*\/assets$/.test(path)) ||
       (method === 'DELETE' && /^\/repos\/[^/]+\/[^/]+\/releases\/assets\/[1-9]\d*$/.test(path));
     return uploadAllowed
@@ -296,6 +374,34 @@ export function validateLegacyGitHubRequest(
       : { failure: 'repository_mismatch' };
   }
   return { failure: 'upstream_host_not_allowed' };
+}
+
+export function validateReadOnlyGitHubRequest(
+  requestMethod: string,
+  requestUrl: string,
+  repository: { owner: string; repo: string }
+): RedeemGitHubSessionCapabilityFailureReason | null {
+  const parsed = parseGitHubCapabilityRequest(requestMethod, requestUrl);
+  if (parsed.failure) return parsed.failure;
+  const { url } = parsed.request;
+  if (url.hostname !== 'github.com') return 'upstream_host_not_allowed';
+  const [, owner, repo, ...suffix] = url.pathname.split('/');
+  if (
+    owner?.toLowerCase() !== repository.owner ||
+    repo?.toLowerCase() !== `${repository.repo}.git`
+  ) {
+    return 'repository_mismatch';
+  }
+  const operation = suffix.join('/');
+  if (
+    (requestMethod === 'GET' &&
+      operation === 'info/refs' &&
+      url.search === '?service=git-upload-pack') ||
+    (requestMethod === 'POST' && operation === 'git-upload-pack' && !url.href.includes('?'))
+  ) {
+    return null;
+  }
+  return 'invalid_upstream_request';
 }
 
 export function decodePathnameIteratively(pathname: string): string | null {

@@ -17,10 +17,17 @@ jest.mock('@kilocode/db/client', () => ({
   getWorkerDb: (...args: unknown[]) => mockGetWorkerDb(...args),
 }));
 
-const mockAdmitsInteractiveOrganizationCredential = jest.fn();
+// The identity check builds a Drizzle wrapper around the checked-out client; the fake below
+// already exposes the query builder directly.
+jest.mock('drizzle-orm/node-postgres', () => ({
+  drizzle: (client: unknown) => client,
+}));
+
+const mockAdmitsInteractiveOrganizationCredentialFromRow = jest.fn();
 jest.mock('@kilocode/worker-utils/organization-sso', () => ({
-  admitsInteractiveOrganizationCredential: (...args: unknown[]) =>
-    mockAdmitsInteractiveOrganizationCredential(...args),
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/worker-utils/organization-sso'),
+  admitsInteractiveOrganizationCredentialFromRow: (...args: unknown[]) =>
+    mockAdmitsInteractiveOrganizationCredentialFromRow(...args),
 }));
 
 import type { WorkerDb } from '@kilocode/db/client';
@@ -59,18 +66,56 @@ const dbState: { account: AccountRow[]; membership: { role: string }[] } = {
 };
 
 /**
- * Stands in for the two reads the account rule makes: the account row from `kilocode_users`, and
- * the membership row that `findOrganizationMemberRole` resolves.
+ * Stands in for the combined account, membership and organization read. A missing membership row
+ * is what a removed member, a never-member and a soft-deleted organization all look like.
  */
 function database() {
-  const select = () => ({
-    from: (table: unknown) => {
-      const rows = table === kilocode_users ? dbState.account : dbState.membership;
-      const limit = async () => rows;
-      return { where: () => ({ limit }), innerJoin: () => ({ where: () => ({ limit }) }) };
-    },
-  });
-  return { select } as unknown as Pick<WorkerDb, 'select'>;
+  const select = () => {
+    let table: unknown;
+    const limit = async () => {
+      if (table !== kilocode_users) return [];
+      const account = dbState.account[0];
+      if (account === undefined) return [];
+      const membership = dbState.membership[0];
+      return [
+        {
+          ...account,
+          organizationRole: membership?.role ?? null,
+          organizationDeletedAt: null,
+          id: ORGANIZATION_ID,
+          domains: [],
+          parentOrganizationId: null,
+          parentId: null,
+          parentDeletedAt: null,
+          parentDomains: [],
+          parentParentOrganizationId: null,
+          workosOrganizationId: null,
+          parentWorkosOrganizationId: null,
+        },
+      ];
+    };
+    const chain: Record<string, unknown> = {
+      from: (value: unknown) => {
+        table = value;
+        return chain;
+      },
+      leftJoin: () => chain,
+      innerJoin: () => chain,
+      where: () => chain,
+      limit,
+    };
+    return chain;
+  };
+  const db: {
+    select: typeof select;
+    release: jest.Mock;
+    $client: { connect: jest.Mock };
+  } = {
+    select,
+    release: jest.fn(),
+    $client: { connect: jest.fn(async () => db) },
+  };
+  return db as unknown as Pick<WorkerDb, 'select'>;
 }
 
 function activeAccount(role: string | null): void {
@@ -172,7 +217,7 @@ function advertisedMetadataPath(response: Response): string {
 beforeEach(() => {
   trackAttribution.mockReset().mockReturnValue({ ok: true });
   mockGetWorkerDb.mockReset().mockImplementation(() => database());
-  mockAdmitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
+  mockAdmitsInteractiveOrganizationCredentialFromRow.mockReset().mockResolvedValue(true);
   activeAccount('member');
 });
 
@@ -246,7 +291,7 @@ describe('the track route with UTS on', () => {
   });
 
   it('refuses an interactive organization token the live SSO policy does not admit', async () => {
-    mockAdmitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    mockAdmitsInteractiveOrganizationCredentialFromRow.mockResolvedValue(false);
     const response = await call(
       await token(dev, { scope: WRITE_SCOPE }),
       '/attributions/track',
@@ -255,11 +300,15 @@ describe('the track route with UTS on', () => {
 
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toEqual({ success: false, error: 'sso_required' });
-    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
-      organizationId: ORGANIZATION_ID,
-      amr: undefined,
-      tokenOrganizationId: ORGANIZATION_ID,
-    });
+    expect(mockAdmitsInteractiveOrganizationCredentialFromRow).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        organizationId: ORGANIZATION_ID,
+        amr: undefined,
+        tokenOrganizationId: ORGANIZATION_ID,
+        organization: expect.objectContaining({ id: ORGANIZATION_ID, domains: [] }),
+      })
+    );
     expect(trackAttribution).not.toHaveBeenCalled();
   });
 
@@ -271,11 +320,14 @@ describe('the track route with UTS on', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
-      organizationId: ORGANIZATION_ID,
-      amr: ['sso'],
-      tokenOrganizationId: ORGANIZATION_ID,
-    });
+    expect(mockAdmitsInteractiveOrganizationCredentialFromRow).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        organizationId: ORGANIZATION_ID,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION_ID,
+      })
+    );
     expect(trackAttribution).toHaveBeenCalledTimes(1);
   });
 
@@ -287,12 +339,15 @@ describe('the track route with UTS on', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
-      organizationId: ORGANIZATION_ID,
-      amr: ['sso'],
-      tokenOrganizationId: ORGANIZATION_ID,
-      ssoOrganizationId: 'org_target',
-    });
+    expect(mockAdmitsInteractiveOrganizationCredentialFromRow).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        organizationId: ORGANIZATION_ID,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION_ID,
+        ssoOrganizationId: 'org_target',
+      })
+    );
   });
 });
 

@@ -1,8 +1,11 @@
 import type {
   SsoEnforcement,
+  UtsOrgServiceAccountCreateRequest,
+  UtsOrgServiceAccountCreateResponse,
   UtsOrgsListItem,
   UtsOrgsListRequest,
   UtsOrgsListResponse,
+  UtsSignInAdmission,
   UtsSsoMisconfiguredReason,
   UtsSsoResolveRequest,
   UtsSsoResolveResponse,
@@ -18,15 +21,22 @@ export type SsoAuthority = (input: UtsSsoResolveRequest) => Promise<UtsSsoResolv
 /** The organizations a Web account acts in, as the consent picker needs them. */
 export type OrgsDirectory = (input: UtsOrgsListRequest) => Promise<UtsOrgsListResponse>;
 
+/** Creates an organization Service Account inline during OAuth 2.1 consent approval. */
+export type ServiceAccountCreator = (
+  input: UtsOrgServiceAccountCreateRequest
+) => Promise<UtsOrgServiceAccountCreateResponse>;
+
 /**
- * Whether an imported account may complete a WorkOS sign-in for one organization: either it holds
- * an active membership, or Web attested a live, unexpired WorkOS restoration invitation newer than
- * any removal tombstone so the browser can reach `/users/accept-invite/[token]`.
+ * Whether an imported account may complete a WorkOS sign-in for one organization, as the explicit
+ * verdict Web answers: `member` holds an active membership, `invited` holds a live, unexpired
+ * WorkOS restoration invitation newer than any removal tombstone so the browser can reach
+ * `/users/accept-invite/[token]`, `denied` refuses it outright, and `unavailable` refuses and
+ * retries.
  */
 export type SignInOrgAdmission = (input: {
   appUserId: string;
   appOrganizationId: string;
-}) => Promise<'member' | 'pending_workos_invite' | 'not_member' | 'unavailable'>;
+}) => Promise<UtsSignInAdmission>;
 
 /**
  * One normalized answer. `ok` carries the whole authority so a caller binds a session without a
@@ -51,14 +61,14 @@ export type OrgAuthority =
 
 /** One organization the account acts in, as the consent picker offers it. */
 export type OrgsList =
-  | { kind: 'ok'; organizations: readonly UtsOrgsListItem[] }
+  | { kind: 'ok'; organizations: readonly UtsOrgsListItem[]; authorityVersion?: number }
   | { kind: 'absent' }
   | { kind: 'unavailable' };
 
 /** The one membership a single-organization check needs, asked for by its id. */
 export type OrgMembership =
-  | { kind: 'ok'; organization: UtsOrgsListItem }
-  | { kind: 'absent' }
+  | { kind: 'ok'; organization: UtsOrgsListItem; authorityVersion?: number }
+  | { kind: 'absent'; authorityVersion?: number }
   | { kind: 'unavailable' };
 
 /** The ports one authority read needs: Web's organization list and its SSO resolution. */
@@ -78,8 +88,13 @@ export type OrgSsoAuthority = OrgAuthority | { kind: 'not_checked' };
  * authority-gated action refuses and retries, never fails open.
  */
 export type OrgAuthorityAnswer =
-  | { kind: 'member'; organization: UtsOrgsListItem; sso: OrgSsoAuthority }
-  | { kind: 'not_member' }
+  | {
+      kind: 'member';
+      organization: UtsOrgsListItem;
+      sso: OrgSsoAuthority;
+      authorityVersion?: number;
+    }
+  | { kind: 'not_member'; authorityVersion?: number }
   | { kind: 'unavailable' };
 
 /**
@@ -113,7 +128,13 @@ export function orgAuthorityOf(response: UtsSsoResolveResponse): OrgAuthority {
 export function orgsListOf(response: UtsOrgsListResponse): OrgsList {
   switch (response.outcome) {
     case 'ok':
-      return { kind: 'ok', organizations: response.organizations };
+      return {
+        kind: 'ok',
+        organizations: response.organizations,
+        ...(response.authority_version === undefined
+          ? {}
+          : { authorityVersion: response.authority_version }),
+      };
     case 'not_found':
       return { kind: 'absent' };
     case 'retry':
@@ -137,7 +158,11 @@ export async function orgMembershipOf(
   const organization = listed.organizations.find(
     item => item.id.toLowerCase() === orgId.toLowerCase()
   );
-  return organization === undefined ? { kind: 'absent' } : { kind: 'ok', organization };
+  const version =
+    listed.authorityVersion === undefined ? {} : { authorityVersion: listed.authorityVersion };
+  return organization === undefined
+    ? { kind: 'absent', ...version }
+    : { kind: 'ok', organization, ...version };
 }
 
 /** The authority of the organization policy that holds `domain`, as Web answers it. */
@@ -156,6 +181,18 @@ export async function ssoAuthorityForConnection(
   return orgAuthorityOf(await sso({ kind: 'connection', workosConnectionId }));
 }
 
+/**
+ * The live authority of a WorkOS connection a session was minted under, or `null` when the
+ * session names no connection. Callers keep their own handling for a missing target or an
+ * unbound SSO port.
+ */
+export async function sessionSsoAuthority(
+  sso: SsoAuthority,
+  connection: string | null
+): Promise<OrgAuthority | null> {
+  return connection === null ? null : await ssoAuthorityForConnection(sso, connection);
+}
+
 /** The authority of one app organization, as Web answers it. */
 export async function ssoAuthorityForOrganization(
   sso: SsoAuthority,
@@ -170,6 +207,59 @@ export async function ssoAuthorityForOrganization(
  * carries the selected organization's WorkOS proof needs the authority to compare it against.
  */
 export type OrgAuthorityOptions = { requireSsoAuthority?: boolean };
+
+const REQUIRED_SSO_HINT_TTL_MS = 5 * 60 * 1000;
+const REQUIRED_SSO_HINT_MAX_SIZE = 1024;
+
+/**
+ * Organization ids whose live membership recently reported a required SSO policy. This is only a
+ * prefetch hint: it carries no membership, role, enforcement or authority answer, so every
+ * authorization decision still uses the live responses. Entries expire and are evicted oldest
+ * first to keep the map bounded per isolate.
+ */
+const requiredSsoHints = new Map<string, number>();
+
+const requiredSsoHintKey = (orgId: string): string => orgId.toLowerCase();
+
+/** Drops one organization's prefetch hint, e.g. after its policy stops requiring SSO. */
+export function invalidateRequiredSsoHint(orgId: string): void {
+  if (requiredSsoHints.delete(orgId)) return;
+  const key = requiredSsoHintKey(orgId);
+  if (key !== orgId) requiredSsoHints.delete(key);
+}
+
+/** Clears every required-SSO prefetch hint. */
+export function resetRequiredSsoHints(): void {
+  requiredSsoHints.clear();
+}
+
+function rememberRequiredSsoHint(orgId: string): void {
+  if (requiredSsoHints.has(orgId)) return;
+  const key = requiredSsoHintKey(orgId);
+  if (requiredSsoHints.has(key)) return;
+  while (requiredSsoHints.size >= REQUIRED_SSO_HINT_MAX_SIZE) {
+    const oldest = requiredSsoHints.keys().next().value;
+    if (oldest === undefined) break;
+    requiredSsoHints.delete(oldest);
+  }
+  requiredSsoHints.set(key, Date.now() + REQUIRED_SSO_HINT_TTL_MS);
+}
+
+function requiredSsoHintExpiry(orgId: string): number {
+  let expiresAt = requiredSsoHints.get(orgId);
+  let key = orgId;
+  if (expiresAt === undefined) {
+    key = requiredSsoHintKey(orgId);
+    if (key === orgId) return 0;
+    expiresAt = requiredSsoHints.get(key);
+    if (expiresAt === undefined) return 0;
+  }
+  if (expiresAt <= Date.now()) {
+    requiredSsoHints.delete(key);
+    return 0;
+  }
+  return expiresAt;
+}
 
 /**
  * One account's authority in one organization, read before the caller opens a transaction: the
@@ -186,26 +276,72 @@ export async function resolveOrgAuthority(
 ): Promise<OrgAuthorityAnswer> {
   const requireSsoAuthority = options.requireSsoAuthority === true;
   // A scope that always carries the organization's WorkOS proof needs the live authority
-  // whatever the membership says, so both reads go out together; the membership answer still
-  // decides first, and a failed authority stays retryable.
-  const [membership, requiredAuthority]: [OrgMembership, OrgAuthority | null] = requireSsoAuthority
-    ? await Promise.all([
-        orgMembershipOf(ports.orgs, accountId, orgId),
-        ssoAuthorityForOrganization(ports.sso, orgId),
-      ])
-    : [await orgMembershipOf(ports.orgs, accountId, orgId), null];
-  if (membership.kind === 'unavailable') return { kind: 'unavailable' };
-  if (membership.kind === 'absent') return { kind: 'not_member' };
+  // whatever the membership says, and a required-SSO hint predicts the same for the next read of
+  // a required organization, so both reads go out together. The membership answer still decides
+  // first, and a failed authority stays retryable.
+  const hintExpiry = requiredSsoHintExpiry(orgId);
+  let membership: OrgMembership;
+  let resolvedAuthority: OrgAuthority | undefined;
+  let pendingAuthority: Promise<OrgAuthority | null> | null = null;
+  if (requireSsoAuthority) {
+    const [membershipResult, authorityResult] = await Promise.allSettled([
+      orgMembershipOf(ports.orgs, accountId, orgId),
+      ssoAuthorityForOrganization(ports.sso, orgId),
+    ]);
+    if (membershipResult.status === 'rejected') throw membershipResult.reason;
+    if (authorityResult.status === 'rejected') throw authorityResult.reason;
+    membership = membershipResult.value;
+    resolvedAuthority = authorityResult.value;
+  } else if (hintExpiry > 0) {
+    // The membership decides first, so a speculative authority failure never fails the read.
+    // The failure handler stays attached while membership is in flight so a rejected read is
+    // never unhandled; a failed speculative read falls back to a live read only if required.
+    try {
+      pendingAuthority = ports
+        .sso({ kind: 'organization', appOrganizationId: orgId })
+        .then(orgAuthorityOf, () => null);
+    } catch {
+      pendingAuthority = null;
+    }
+    try {
+      membership = await orgMembershipOf(ports.orgs, accountId, orgId);
+    } catch (error) {
+      if (pendingAuthority !== null) await pendingAuthority;
+      throw error;
+    }
+  } else {
+    membership = await orgMembershipOf(ports.orgs, accountId, orgId);
+  }
+  if (membership.kind === 'unavailable') {
+    if (pendingAuthority !== null) await pendingAuthority;
+    return { kind: 'unavailable' };
+  }
+  const version =
+    membership.authorityVersion === undefined
+      ? {}
+      : { authorityVersion: membership.authorityVersion };
+  if (membership.kind === 'absent') {
+    if (pendingAuthority !== null) await pendingAuthority;
+    return { kind: 'not_member', ...version };
+  }
   const { organization } = membership;
   const required = organization.ssoEnforcement === 'required';
-  if (!required && !requireSsoAuthority) {
-    return { kind: 'member', organization, sso: { kind: 'not_checked' } };
+  if (required) {
+    if (hintExpiry === 0) rememberRequiredSsoHint(orgId);
+  } else if (hintExpiry > 0) {
+    invalidateRequiredSsoHint(orgId);
   }
-  const sso = requiredAuthority ?? (await ssoAuthorityForOrganization(ports.sso, orgId));
+  if (!required && !requireSsoAuthority) {
+    if (pendingAuthority !== null) await pendingAuthority;
+    return { kind: 'member', organization, sso: { kind: 'not_checked' }, ...version };
+  }
+  const prefetched = pendingAuthority === null ? null : await pendingAuthority;
+  const sso =
+    resolvedAuthority ?? prefetched ?? (await ssoAuthorityForOrganization(ports.sso, orgId));
   // A policy that requires SSO, or a scope that requires its evidence, cannot be decided without
   // a live authority: a failed read is a retryable refusal, never a terminal denial.
   if (sso.kind === 'unavailable') return { kind: 'unavailable' };
-  return { kind: 'member', organization, sso };
+  return { kind: 'member', organization, sso, ...version };
 }
 
 /** The same read for a request that may name no organization, which needs no answer. */

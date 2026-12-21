@@ -1,11 +1,18 @@
 import {
   readLegacyBinding,
   secretsSource as sharedSecretsSource,
+  workerBrokerProofFromEnv,
   workerSecretsFor,
   type BundleBinding,
   type LegacySecretValue,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+
+export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
+
+export function stsBrokerProof(env: StsBrokerEnv) {
+  return workerBrokerProofFromEnv(env, 'kilo-code-review-worker', env.ENVIRONMENT);
+}
 
 /**
  * Canonical shared bundle names mapped to the original Worker bindings. Production reads the
@@ -31,11 +38,12 @@ type BindingName = (typeof BINDINGS)[CodeReviewInfraSecretName];
  * reads the bundle. An absent selector means `secrets-store`; any other value refuses every read.
  * A failed bundle read fails the read; it never falls back.
  */
-export type CodeReviewInfraSecretsEnv = Partial<Record<BindingName, LegacySecretValue>> & {
-  ENVIRONMENT?: string;
-  SECRETS_SOURCE?: string;
-  STS?: BundleBinding;
-};
+export type CodeReviewInfraSecretsEnv = StsBrokerEnv &
+  Partial<Record<BindingName, LegacySecretValue>> & {
+    ENVIRONMENT?: string;
+    SECRETS_SOURCE?: string;
+    STS?: BundleBinding;
+  };
 
 export type SecretsSource = 'secrets-store' | 'sts';
 
@@ -68,7 +76,7 @@ export async function readCodeReviewInfraSecret(
   ctx?: SecretsExecutionContext
 ): Promise<string> {
   if (secretsSource(env) === 'sts') {
-    return workerSecretsFor(env.STS).get(name, ctx);
+    return workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) }).get(name, ctx);
   }
   return readLegacyBinding(env, BINDINGS[name]);
 }

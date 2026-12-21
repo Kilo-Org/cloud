@@ -1,3 +1,7 @@
+import {
+  STS_UTS_SANDBOX_GRANT_ISSUE,
+  STS_UTS_SANDBOX_TOKEN_MINT,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { SubjectSchema } from './subjects';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
@@ -38,9 +42,9 @@ export const UTS_SANDBOX_GRANT_PATH = '/internal/sandbox-grants';
 export const UTS_SANDBOX_TOKEN_PATH = '/internal/sandbox-tokens';
 
 /** The STS scope (audience `uts`) the issue route requires. */
-export const UTS_SANDBOX_GRANT_ISSUE_SCOPE = 'uts:sandbox-grant.issue';
+export const UTS_SANDBOX_GRANT_ISSUE_SCOPE = STS_UTS_SANDBOX_GRANT_ISSUE.scope;
 /** The STS scope (audience `uts`) the broker mint route requires. */
-export const UTS_SANDBOX_TOKEN_MINT_SCOPE = 'uts:sandbox-token.mint';
+export const UTS_SANDBOX_TOKEN_MINT_SCOPE = STS_UTS_SANDBOX_TOKEN_MINT.scope;
 
 /** The one workload the routes admit, as the STS token names it. */
 export const UTS_SANDBOX_WORKLOAD = 'cloud-agent-next';
@@ -48,6 +52,7 @@ export const UTS_SANDBOX_WORKLOAD = 'cloud-agent-next';
 /** A grant lives at most 24 hours, the runtime authorization's own maximum. */
 export const UTS_SANDBOX_GRANT_MAX_TTL_SECONDS = 24 * 60 * 60;
 export const UTS_SANDBOX_GRANT_MIN_TTL_SECONDS = 60;
+export const UTS_SANDBOX_GRANT_MAX_SCOPES = 64;
 
 /** A broker token lives at most 5 minutes; renewal mints again from the same grant. */
 export const UTS_SANDBOX_TOKEN_MAX_LIFETIME_SECONDS = 300;
@@ -68,7 +73,7 @@ export const SandboxGrantRequestSchema = z.strictObject({
   authorization_id: ResourceIdSchema,
   allocation_id: ResourceIdSchema,
   org: z.uuid().optional(),
-  scopes: z.array(UtsScopeSchema).min(1).max(64),
+  scopes: z.array(UtsScopeSchema).min(1).max(UTS_SANDBOX_GRANT_MAX_SCOPES),
   ttl: z
     .number()
     .int()
@@ -117,7 +122,8 @@ export type SandboxTokenResponse = z.infer<typeof SandboxTokenResponseSchema>;
  * * `subject_reset`: the account's tokens were reset after this request arrived, less a fixed
  *   10-second clock-skew bound; the launch it carries predates the reset. A launch within 10
  *   seconds after a reset is refused this way too, and a retry after the window succeeds.
- * * `sso_required`: the organization requires SSO and the account has no active SSO proof for it.
+ * * `sso_required`: the organization requires SSO; sandbox grants carry no SSO proof, so the
+ *   request is unconditionally refused whenever the target organization requires SSO.
  *
  * A scope outside the sandbox destination allowlist, or one the organization role does not admit,
  * answers `400 invalid_scope`.
@@ -140,7 +146,8 @@ export type SandboxGrantDenial = (typeof SANDBOX_GRANT_DENIALS)[number];
  *   admits it for the account's current organization role.
  * * `account_inactive`: the grant's account is missing or blocked.
  * * `membership_denied`: the account is no longer an active member of the grant's organization.
- * * `sso_required`: the grant's organization requires SSO and the proof is no longer current.
+ * * `sso_required`: the grant's organization requires SSO; sandbox grants carry no SSO proof, so
+ *   the mint is unconditionally refused whenever the organization requires SSO.
  *
  * A mint in the same second as an account reset answers `503 temporarily_unavailable`; a retry
  * after that second succeeds when the grant still holds.

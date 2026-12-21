@@ -73,6 +73,8 @@ vi.mock('@kilocode/harness-sdk/plugins/remote-mcp', () => ({
       this.kind = fields.kind;
     }
   },
+  clearRemoteMcpSessions: vi.fn(),
+  invalidateRemoteMcpSessions: vi.fn(),
   remoteMcpTools: () => Effect.succeed([tool]),
 }));
 

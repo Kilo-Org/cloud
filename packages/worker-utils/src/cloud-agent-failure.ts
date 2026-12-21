@@ -3,7 +3,17 @@ import type { CloudAgentSessionFailureStage } from '@kilocode/db/schema';
 
 export type { CloudAgentSessionFailureStage } from '@kilocode/db/schema';
 
-export { SANDBOX_UNREACHABLE_MESSAGE } from '@kilocode/app-shared/cloud-agent';
+import {
+  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
+  type CloudAgentFailureResponsibility,
+} from '@kilocode/app-shared/cloud-agent';
+import { REPOSITORY_CLONE_TIMEOUT_MESSAGE } from '@kilocode/app-shared/code-review';
+
+export {
+  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
+  SANDBOX_UNREACHABLE_MESSAGE,
+  type CloudAgentFailureResponsibility,
+} from '@kilocode/app-shared/cloud-agent';
 
 export const CLOUD_AGENT_FAILURE_STAGES = [
   'pre_dispatch',
@@ -35,6 +45,7 @@ export const CLOUD_AGENT_FAILURE_CODES = [
   'payment_required',
   'admission_billing_unavailable',
   'container_limit_reached',
+  'compute_account_limit_reached',
   'account_blocked',
   'user_interrupt',
   'container_shutdown',
@@ -94,6 +105,8 @@ const USER_FAILURE_MESSAGES = {
     'Sandbox billing or capacity verification is unavailable. Try again shortly.',
   container_limit_reached:
     'Concurrent container limit reached. Stop an existing container before starting another.',
+  compute_account_limit_reached:
+    'The compute account reached its quota limit. Free unused resources or request a quota increase in the compute account, then try again.',
   account_blocked: 'This account is blocked.',
   user_interrupt: 'The message was interrupted by the user',
   container_shutdown: 'The agent container shut down',
@@ -102,7 +115,7 @@ const USER_FAILURE_MESSAGES = {
 } as const satisfies Record<CloudAgentFailureCode, string>;
 
 const WORKSPACE_FAILURE_MESSAGES = {
-  git_clone_timeout: 'Repository clone timed out',
+  git_clone_timeout: REPOSITORY_CLONE_TIMEOUT_MESSAGE,
   git_checkout_timeout: 'Repository checkout timed out',
   commit_read_timeout: 'Reading the repository commit timed out',
   git_authentication_failed: 'Repository authentication failed',
@@ -218,14 +231,7 @@ export function toAdmissionFailureCode(code: string | undefined): CloudAgentAdmi
     : 'UNKNOWN';
 }
 
-export const CLOUD_AGENT_FAILURE_RESPONSIBILITIES = [
-  'platform',
-  'provider',
-  'user',
-  'unknown',
-] as const;
 export const CloudAgentFailureResponsibilitySchema = z.enum(CLOUD_AGENT_FAILURE_RESPONSIBILITIES);
-export type CloudAgentFailureResponsibility = z.infer<typeof CloudAgentFailureResponsibilitySchema>;
 
 export const CLOUD_AGENT_FAILURE_REASONS = [
   'insufficient_credits',
@@ -275,6 +281,7 @@ export const CLOUD_AGENT_FAILURE_REASONS = [
   'session_import_failed',
   'setup_command_timeout',
   'container_limit_reached',
+  'compute_account_limit_reached',
   'account_blocked',
   'admission_capacity',
   'admission_not_found',
@@ -565,6 +572,8 @@ export function classifyCloudAgentFailure(
   switch (input.code) {
     case 'container_limit_reached':
       return classified('user', 'container_limit_reached');
+    case 'compute_account_limit_reached':
+      return classified('user', 'compute_account_limit_reached');
     case 'account_blocked':
       return classified('user', 'account_blocked');
     case 'workspace_setup_failed':

@@ -21,7 +21,10 @@ import {
 import {
   buildSessionAttachPayload,
   isReadOnlyBitbucketReview,
+  openSessionMcpServers,
 } from '../../sandbox-session/attach-payload.js';
+import type { EnvelopeKeys } from '../../kms-envelope.js';
+import type { MCPServerConfig } from '../../persistence/types.js';
 import {
   McpAttachValidationError,
   McpConfigurationError,
@@ -153,7 +156,9 @@ export function controlPlaneRouteSpecFromAttachPayload(
     kiloSessionId: ids.kiloSessionId,
     directory: payload.directory,
     ...(payload.branch ? { branch: payload.branch } : {}),
+    ...(payload.requestedBranch === undefined ? {} : { requestedBranch: payload.requestedBranch }),
     ...(payload.branchMode ? { branchMode: payload.branchMode } : {}),
+    ...(payload.expectedHeadSha ? { expectedHeadSha: payload.expectedHeadSha } : {}),
     ...(payload.baseBranch ? { baseBranch: payload.baseBranch } : {}),
     ...(payload.baseSha ? { baseSha: payload.baseSha } : {}),
     ...(git ? { git } : {}),
@@ -170,20 +175,41 @@ export function controlPlaneRouteSpecFromAttachPayload(
   };
 }
 
+function mcpConfigurationFailure(
+  error: McpConfigurationError
+): RegistrationBuilderConfigurationError {
+  return new RegistrationBuilderConfigurationError(
+    mcpValidationMessage(mcpConfigurationFailureReason(error))
+  );
+}
+
+/**
+ * Opens `profile.mcpServers` transiently so registration fails closed before any route is
+ * prepared. A failure is the builder's sanitized configuration error; a transient KMS failure
+ * keeps its retryable error.
+ */
+export async function openRegistrationMcpServers(
+  metadata: SessionMetadata,
+  keys: EnvelopeKeys
+): Promise<Record<string, MCPServerConfig> | undefined> {
+  try {
+    return await openSessionMcpServers(metadata, keys);
+  } catch (error) {
+    if (error instanceof McpConfigurationError) throw mcpConfigurationFailure(error);
+    throw error;
+  }
+}
+
 function materializeAttachPayload(
   metadata: SessionMetadata,
-  mcpPrivateKey: string | undefined
+  openedMcpServers: Record<string, MCPServerConfig> | undefined
 ): { payload: SessionAttachPayload; roots: ControlPlaneWorkspaceRoot[] | undefined } {
   try {
-    const attach = buildSessionAttachPayload(metadata, undefined, mcpPrivateKey);
+    const attach = buildSessionAttachPayload(metadata, undefined, openedMcpServers);
     const workspace = sessionWorkspace(metadata, attach.git);
     return { payload: { ...attach, directory: workspace.directory }, roots: workspace.roots };
   } catch (error) {
-    if (error instanceof McpConfigurationError) {
-      throw new RegistrationBuilderConfigurationError(
-        mcpValidationMessage(mcpConfigurationFailureReason(error))
-      );
-    }
+    if (error instanceof McpConfigurationError) throw mcpConfigurationFailure(error);
     throw error;
   }
 }
@@ -192,15 +218,15 @@ function materializeAttachPayload(
  * Builds the DO registration from grouped metadata and the Worker's selection.
  * One owner: the DO records the given selection rather than re-deriving it (H2).
  * `runtimeIsolation` retains the original layout for existing allocations.
- * The Sandbox omits it on frames for negotiated worktree runtimes. `mcpPrivateKey` decrypts `profile.mcpServers` transiently to fail
- * closed before any route is prepared; the encrypted snapshot rides the
- * DO-private credential source and only the Sandbox DO decrypts it before a
- * frame.
+ * The Sandbox omits it on frames for negotiated worktree runtimes. `openedMcpServers` is
+ * `openRegistrationMcpServers` of the same metadata, so `profile.mcpServers` fails closed before
+ * any route is prepared; the encrypted snapshot rides the DO-private credential source and only
+ * the Sandbox DO decrypts it before a frame.
  */
 export function buildControlPlaneSessionRegistration(
   metadata: SessionMetadata,
   sandboxSelection: ControlPlaneSandboxSelection,
-  mcpPrivateKey?: string,
+  openedMcpServers?: Record<string, MCPServerConfig>,
   runtimeConfiguration?: {
     containmentEnabled: boolean;
     workerUrl: string | undefined;
@@ -285,7 +311,7 @@ export function buildControlPlaneSessionRegistration(
       'Runtime credential proxy configuration is unavailable'
     );
   }
-  const { payload, roots } = materializeAttachPayload(metadata, mcpPrivateKey);
+  const { payload, roots } = materializeAttachPayload(metadata, openedMcpServers);
   if (payload.mcp !== undefined) {
     const validated = parseSessionAttachMcpServers(payload.mcp);
     if (!validated.success) throw new McpAttachValidationError(validated.reason);

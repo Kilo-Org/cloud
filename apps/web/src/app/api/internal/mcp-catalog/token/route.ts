@@ -9,8 +9,8 @@
  * which ask the gateway for reader-facing release notes. The CLI and the notes
  * script authenticate against the gateway with a user API token for the benchmarking
  * service account, not a maintainer's login. Production accepts only the scoped STS bearer of one
- * of the three trusted CI jobs and never reads the shared secret; outside production,
- * `MCP_CATALOG_TOKEN_RECEIVER_AUTH` keeps selecting the legacy shared secret or a dual arm.
+ * of the three trusted CI jobs and never reads the shared secret. Outside production,
+ * the route accepts either credential.
  *
  * The minted token is a full user API token (includes `apiTokenPepper`) so the
  * gateway accepts it as a real user token. It expires in 1 hour — one catalog

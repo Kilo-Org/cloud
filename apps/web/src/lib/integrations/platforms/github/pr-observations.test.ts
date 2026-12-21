@@ -5,6 +5,7 @@ import {
   PR_OBSERVATION_LIMIT,
   prMergeabilitySchema,
   reducePrObservation,
+  reducePrObservations,
   type PrObservationEvent,
 } from './pr-observations';
 
@@ -514,5 +515,20 @@ describe('webhook-only PR observations', () => {
       state = apply(state, comment(100 + index));
     expect(state?.threads).toHaveLength(PR_OBSERVATION_LIMIT);
     expect(getPrObservationSummary(apply(state, comment()), head)?.truncated).toBe(true);
+  });
+  it('matches sequential reduction when events are applied as a batch', () => {
+    const events = [
+      check(1, 'build'),
+      check(2, 'lint'),
+      comment(100),
+      thread('resolved'),
+      check(1, 'build', 1, 'success'),
+      check(3, 'stale', 1, 'failure', oldHead),
+      thread('unresolved'),
+    ].filter((event): event is PrObservationEvent => event !== null);
+    let sequential: ReturnType<typeof reducePrObservation> = null;
+    for (const event of events) sequential = reducePrObservation(sequential, head, event);
+    expect(reducePrObservations(null, head, events)).toEqual(sequential);
+    expect(reducePrObservations(sequential, head, [])).toEqual(sequential);
   });
 });

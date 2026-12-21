@@ -6,7 +6,7 @@ import type * as IdempotencyModule from './idempotency.js';
 import type { HonoContext } from '../hono-context.js';
 import type { V1Auth } from './auth.js';
 import { V1Failure } from './errors.js';
-import { rememberAuth } from './http.js';
+import type { V1Handler } from './http.js';
 
 const requireEnvironmentAccess = vi.fn();
 const resolveTarget = vi.fn();
@@ -46,34 +46,47 @@ vi.mock('./idempotency.js', async importOriginal => ({
 vi.mock('../request-context.js', () => ({ requestContext: () => undefined }));
 vi.mock('../db/pg.js', () => ({ getPgDb: () => ({}) }));
 
-const { environmentBuildHandlers } = await import('./environment-builds.js');
+const { environmentBuildHandlers: rawEnvironmentBuildHandlers } =
+  await import('./environment-builds.js');
 
 const environmentId = '00000000-0000-4000-8000-000000000001';
 const buildId = '00000000-0000-4000-8000-0000000000b1';
 const auth = { principal: { userId: 'user-1', orgId: null }, token: 'internal' } as V1Auth;
+
+type TestContext = Context<HonoContext> & { v1Auth: V1Auth };
 
 function context(
   url: string,
   params: Record<string, string>,
   body?: unknown,
   headers: Record<string, string> = {}
-): Context<HonoContext> {
+): TestContext {
   const raw = new Request(url, {
     method: 'POST',
     headers: { ...headers, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  rememberAuth(raw, auth);
   return {
     env: { ENVIRONMENT_BUILD: { getByName } },
+    v1Auth: auth,
     req: {
       url,
       raw,
       param: (name: string) => params[name],
       header: (name: string) => raw.headers.get(name) ?? undefined,
     },
-  } as unknown as Context<HonoContext>;
+  } as unknown as TestContext;
 }
+
+function directHandlers<H extends Readonly<Record<string, V1Handler>>>(
+  handlers: H
+): { [K in keyof H]: (c: TestContext) => Promise<Response> } {
+  return Object.fromEntries(
+    Object.entries(handlers).map(([id, handler]) => [id, (c: TestContext) => handler(c, c.v1Auth)])
+  ) as { [K in keyof H]: (c: TestContext) => Promise<Response> };
+}
+
+const environmentBuildHandlers = directHandlers(rawEnvironmentBuildHandlers);
 
 async function failure(promise: Promise<unknown>): Promise<V1Failure> {
   const error = await promise.catch((caught: unknown) => caught);
@@ -106,7 +119,7 @@ beforeEach(() => {
     target: { provider: 'cloudflare-containers', instance: 'standard-3' },
   });
   assertBillableBalance.mockResolvedValue(undefined);
-  admitTarget.mockResolvedValue(undefined);
+  admitTarget.mockResolvedValue({ policy: 'charged', skipComputeBalance: false });
   acceptedBuild.mockResolvedValue({ kind: 'none' });
 });
 
@@ -149,10 +162,12 @@ describe('POST /v1/environments/:id/builds', () => {
       )
     );
     expect(error.status).toBe(403);
+    expect(admitTarget).toHaveBeenCalled();
+    expect(assertBillableBalance).not.toHaveBeenCalled();
     expect(requestBuild).not.toHaveBeenCalled();
   });
 
-  it('enforces the balance minimum before the coordinator records a build', async () => {
+  it('enforces the balance minimum after target admission and before the coordinator records a build', async () => {
     claimIdempotency.mockResolvedValue({
       kind: 'fresh',
       resourceId: 'request-1',
@@ -171,8 +186,34 @@ describe('POST /v1/environments/:id/builds', () => {
       )
     );
     expect(error.status).toBe(402);
-    expect(admitTarget).not.toHaveBeenCalled();
+    expect(admitTarget).toHaveBeenCalled();
+    expect(assertBillableBalance).toHaveBeenCalled();
     expect(requestBuild).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { policy: 'exempt', admitted: true },
+    { policy: 'shadow', admitted: true },
+  ])('skips the compute balance for a %j managed target', async ({ policy, admitted }) => {
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: 'request-1',
+      complete: vi.fn().mockResolvedValue(undefined),
+      fail: vi.fn(),
+    });
+    admitTarget.mockResolvedValue({ policy, skipComputeBalance: admitted });
+    requestBuild.mockResolvedValue({ status: 'accepted', buildId, created: true });
+    const response = await request(
+      context(
+        `https://x.test/v1/environments/${environmentId}/builds`,
+        { id: environmentId },
+        { expectedRevision: 2 },
+        { 'idempotency-key': 'k1' }
+      )
+    );
+    expect(response.status).toBe(202);
+    expect(assertBillableBalance).not.toHaveBeenCalled();
+    expect(requestBuild).toHaveBeenCalled();
   });
 
   it('admits the resolved target and records the build with the admitted provider', async () => {

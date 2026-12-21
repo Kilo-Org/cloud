@@ -15,11 +15,11 @@ import {
   addUtcDays,
   addUtcHours,
   createFetchBudget,
+  exchangeInfisicalOidcToken,
   fetchInfisicalAuditWindow,
   infisicalAuditEvent,
   infisicalExportErrorDetail,
   infisicalHourlyKey,
-  infisicalJsonl,
   parseInfisicalJsonl,
   sha256Hex,
   utcDayStart,
@@ -84,6 +84,7 @@ type WindowExport = {
 
 const AXIOM_TOKEN_SECRET = 'AUDIT_RELAY_AXIOM_TOKEN';
 const AXIOM_EVENTS_PER_POST = 500;
+const UTF8_ENCODER = new TextEncoder();
 
 function environmentFor(env: Pick<Env, 'AUDIT_ENVIRONMENT'>): 'development' | 'production' {
   if (env.AUDIT_ENVIRONMENT === 'production') return 'production';
@@ -172,8 +173,8 @@ async function verifyExisting(
 }
 
 /** The canonical JSONL digest used for every archive key and replay check. */
-async function digestOf(logs: readonly SanitizedInfisicalAuditLog[]): Promise<string> {
-  return sha256Hex(new TextEncoder().encode(infisicalJsonl(logs)));
+async function digestOfJsonl(jsonl: string): Promise<string> {
+  return sha256Hex(UTF8_ENCODER.encode(jsonl));
 }
 
 /** Saves one immutable gzip JSONL object and verifies an existing copy. */
@@ -184,7 +185,7 @@ async function putJsonl(
   budget: FetchBudget
 ): Promise<'written' | 'existing'> {
   assertDeadline(budget);
-  const jsonlBytes = new TextEncoder().encode(jsonl);
+  const jsonlBytes = UTF8_ENCODER.encode(jsonl);
   if (jsonlBytes.byteLength > MAX_ARCHIVE_EXPANDED_BYTES) {
     throw new InfisicalAuditFetchError('size');
   }
@@ -254,7 +255,7 @@ async function readArchivedPart(
     MAX_ARCHIVE_EXPANDED_BYTES
   );
   if (text === null) throw new Error('daily_part_corrupt');
-  if ((await sha256Hex(new TextEncoder().encode(text))) !== digest) throw new Error(mismatch);
+  if ((await sha256Hex(UTF8_ENCODER.encode(text))) !== digest) throw new Error(mismatch);
   return parseInfisicalJsonl(text);
 }
 
@@ -290,7 +291,9 @@ async function ensureDailyPart(
         'daily_part_digest_mismatch',
         budget
       );
-      await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget);
+      if (logs.length > 0) {
+        await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget);
+      }
       recorded.posted = true;
       await registry.writeInfisicalAuditCursor(cursor);
     }
@@ -309,17 +312,19 @@ async function ensureDailyPart(
         http,
         budget
       );
-      const jsonl = infisicalJsonl(fetched.logs);
-      const digest = await sha256Hex(new TextEncoder().encode(jsonl));
+      const jsonl = fetched.jsonl;
+      const digest = await digestOfJsonl(jsonl);
       const key = dailyPartKey(day, label, digest);
       await putJsonl(env, key, jsonl, budget);
+      const empty = fetched.logs.length === 0;
       progress.hours[label] = {
         key,
         digest,
         events: fetched.logs.length,
-        posted: fetched.logs.length === 0,
+        posted: empty,
       };
       await registry.writeInfisicalAuditCursor(cursor);
+      if (empty) return;
       await postAxiom(env, key, digest, fetched.logs, cursor, http, budget);
       progress.hours[label].posted = true;
       await registry.writeInfisicalAuditCursor(cursor);
@@ -360,13 +365,13 @@ async function ensureDailyPart(
   // the caller records it and the finished slices stay archived as evidence.
   if (result.gaps.length > 0) throw new InfisicalAuditFetchError('size');
   const manifest = JSON.stringify({ hour: hourIso, slices: result.entries, gaps: [] });
-  const digest = await sha256Hex(new TextEncoder().encode(manifest));
+  const digest = await sha256Hex(UTF8_ENCODER.encode(manifest));
   const key = `${dailyDir(day)}hour-${label}-manifest-${digest}.json`;
   assertDeadline(budget);
   const stored = await putImmutable(
     env.AUDIT_ARCHIVE,
     key,
-    new TextEncoder().encode(manifest),
+    UTF8_ENCODER.encode(manifest),
     'application/json'
   );
   if (stored === 'existing') await verifyExisting(env, key, manifest, 'json');
@@ -401,13 +406,13 @@ async function finishDay(
   if (hours.length + gaps.length !== 24) throw new Error('daily_progress_incomplete');
   const events = hours.reduce((total, hour) => total + hour.events, 0);
   const manifest = JSON.stringify({ day: dayKey(day), hours, gaps }, null, 0);
-  const digest = await sha256Hex(new TextEncoder().encode(manifest));
+  const digest = await sha256Hex(UTF8_ENCODER.encode(manifest));
   const key = manifestKey(day, digest);
   assertDeadline(budget);
   const stored = await putImmutable(
     env.AUDIT_ARCHIVE,
     key,
-    new TextEncoder().encode(manifest),
+    UTF8_ENCODER.encode(manifest),
     'application/json'
   );
   if (stored === 'existing') await verifyExisting(env, key, manifest, 'json');
@@ -652,8 +657,9 @@ async function fetchSlicedHour(
             budget
           );
           if (
+            logs.length > 0 &&
             (await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget)) ===
-            'ok'
+              'ok'
           )
             axiom = 'ok';
           recorded.posted = true;
@@ -682,8 +688,8 @@ async function fetchSlicedHour(
         http,
         budget
       );
-      const jsonl = infisicalJsonl(fetched.logs);
-      const digest = await sha256Hex(new TextEncoder().encode(jsonl));
+      const jsonl = fetched.jsonl;
+      const digest = await digestOfJsonl(jsonl);
       const key = sliceKeyFor(label, digest);
       // The archive write is part of the slice: a permanent archive size failure gaps
       // only this slice, never the whole hour.
@@ -706,6 +712,7 @@ async function fetchSlicedHour(
     bytes += fetched.bytes;
     progress.slices[label] = entry;
     await checkpoint(true);
+    if (entry.posted) continue;
     try {
       if (
         (await postAxiom(env, entry.key, entry.digest, fetched.logs, cursor, http, budget)) === 'ok'
@@ -787,13 +794,13 @@ async function deliverHourSliced(
     budget
   );
   const manifest = JSON.stringify({ hour: hourIso, slices: result.entries, gaps: result.gaps });
-  const digest = await sha256Hex(new TextEncoder().encode(manifest));
+  const digest = await sha256Hex(UTF8_ENCODER.encode(manifest));
   const key = hourlyManifestKey(hour, digest);
   assertDeadline(budget);
   const archive = await putImmutable(
     env.AUDIT_ARCHIVE,
     key,
-    new TextEncoder().encode(manifest),
+    UTF8_ENCODER.encode(manifest),
     'application/json'
   );
   if (archive === 'existing') await verifyExisting(env, key, manifest, 'json');
@@ -827,8 +834,8 @@ async function deliverHourWhole(
     http,
     budget
   );
-  const jsonl = infisicalJsonl(fetched.logs);
-  const digest = await digestOf(fetched.logs);
+  const jsonl = fetched.jsonl;
+  const digest = await digestOfJsonl(jsonl);
   const key = infisicalHourlyKey(hour, digest);
   const archive = await putJsonl(env, key, jsonl, budget);
   cursor.pendingHourly = { hourStart: hour.toISOString(), key, digest };
@@ -874,9 +881,9 @@ async function deliverHour(
 }
 
 /** The read-only Infisical token, or why there is none to use. */
-async function readExportToken(
-  env: Env
-): Promise<{ token: string } | { missing: 'missing' | 'empty' }> {
+type ExportToken = { token: string } | { missing: 'missing' | 'empty' };
+
+async function readExportToken(env: Env): Promise<ExportToken> {
   let token: string;
   try {
     token = await secretsFor(env).get(INFISICAL_AUDIT_TOKEN_SECRET);
@@ -914,7 +921,42 @@ export async function runInfisicalAuditExport(
     return { status: 'skipped', reason: 'disabled' };
   }
 
-  const secret = await readExportToken(env);
+  const baseUrl = env.INFISICAL_AUDIT_URL ?? INFISICAL_AUDIT_DEFAULT_URL;
+  const oidcIdentityId = env.INFISICAL_AUDIT_IDENTITY_ID?.trim() ?? '';
+  let secret: ExportToken;
+  if (
+    env.AUDIT_ENVIRONMENT === 'production' ||
+    env.INFISICAL_AUDIT_OIDC !== undefined ||
+    oidcIdentityId !== ''
+  ) {
+    // Fail closed: production, or any OIDC configuration, never falls back to a stored token.
+    if (env.INFISICAL_AUDIT_OIDC === undefined) {
+      const detail = 'oidc_binding_missing';
+      console.error(JSON.stringify({ event: 'infisical_audit.export_failed', error: detail }));
+      return { status: 'failed', detail };
+    }
+    if (oidcIdentityId === '') {
+      const detail = 'oidc_identity_missing';
+      console.error(JSON.stringify({ event: 'infisical_audit.export_failed', error: detail }));
+      return { status: 'failed', detail };
+    }
+    try {
+      secret = {
+        token: await exchangeInfisicalOidcToken(
+          baseUrl,
+          oidcIdentityId,
+          env.INFISICAL_AUDIT_OIDC,
+          http
+        ),
+      };
+    } catch (error) {
+      const detail = infisicalExportErrorDetail(error);
+      console.error(JSON.stringify({ event: 'infisical_audit.export_failed', error: detail }));
+      return { status: 'failed', detail };
+    }
+  } else {
+    secret = await readExportToken(env);
+  }
   const registry = getRegistryDOStub(env);
   const cursor = await registry.readInfisicalAuditCursor();
   if ('missing' in secret) {
@@ -937,7 +979,6 @@ export async function runInfisicalAuditExport(
   ) {
     await registry.writeInfisicalAuditCursor(cursor);
   }
-  const baseUrl = env.INFISICAL_AUDIT_URL ?? INFISICAL_AUDIT_DEFAULT_URL;
   const previousHour = addUtcHours(utcHourStart(now), -1);
   const yesterday = addUtcDays(utcDayStart(now), -1);
   const hourlyBudget: FetchBudget = createFetchBudget(100, 4 * 60 * 1000);
@@ -1002,15 +1043,10 @@ export async function runInfisicalAuditExport(
         'hourly_pending_digest_mismatch',
         hourlyBudget
       );
-      const axiom = await postAxiom(
-        env,
-        pending.key,
-        pending.digest,
-        logs,
-        cursor,
-        http,
-        hourlyBudget
-      );
+      const axiom =
+        logs.length === 0
+          ? 'skipped'
+          : await postAxiom(env, pending.key, pending.digest, logs, cursor, http, hourlyBudget);
       logHour(pendingStart, {
         events: logs.length,
         bytes: 0,

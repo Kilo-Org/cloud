@@ -35,7 +35,7 @@ import {
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import { eq } from 'drizzle-orm';
-import { auth_audit_logs } from '@kilocode/db/schema';
+import { auth_audit_logs, uts_web_authority_versions } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   authAuditEmailHash,
@@ -88,6 +88,38 @@ describe('POST /api/auth/pending-link/verify', () => {
       blocked_reason: null,
     } as never);
     mockEligibility.mockResolvedValue({ ok: true, existingUser: true } as never);
+  });
+
+  it('refuses verification once live quarantine withdraws the verified primary address', async () => {
+    const userId = `pending-verify-${crypto.randomUUID()}`;
+    mockGetPending.mockResolvedValue({
+      ...(pendingRow('challenge-1') as object),
+      kilo_user_id: userId,
+    } as never);
+    mockFindUser.mockResolvedValue({
+      id: userId,
+      google_user_email: 'user@example.com',
+      blocked_reason: null,
+    } as never);
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: userId,
+      source_version: 3,
+      mailbox_unconfirmed: true,
+    });
+    try {
+      const response = await POST(verifyRequest());
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'EMAIL_CODE_NOT_ALLOWED' });
+      expect(mockReserve).not.toHaveBeenCalled();
+      expect(mockComplete).not.toHaveBeenCalled();
+    } finally {
+      await db
+        .delete(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, userId));
+      await db.delete(auth_audit_logs).where(eq(auth_audit_logs.user_id, userId));
+    }
   });
 
   it('answers 409 CODE_NOT_REQUESTED and never reserves without a challenge', async () => {
@@ -161,8 +193,11 @@ describe('POST /api/auth/pending-link/verify', () => {
     expect(mockComplete).not.toHaveBeenCalled();
   });
 
-  it('refuses a foreign Origin before reading the link', async () => {
-    const response = await POST(verifyRequest({ Origin: 'https://evil.example' }));
+  it.each<[string, Record<string, string>]>([
+    ['a foreign Origin', { Origin: 'https://evil.example' }],
+    ['a cross-site Fetch Metadata report', { 'Sec-Fetch-Site': 'cross-site' }],
+  ])('refuses %s before reading the link', async (_label, headers) => {
+    const response = await POST(verifyRequest(headers));
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'INVALID_ORIGIN' });

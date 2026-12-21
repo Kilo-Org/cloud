@@ -1,8 +1,10 @@
 import {
+  KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_GRANT_TYPES,
+  firstPartyClient,
   isPersonalRuntimeControlScope,
 } from '@kilocode/uts-contracts';
 import { failureResponse, oauthError } from '../oauth/errors';
@@ -10,9 +12,9 @@ import type { Params } from '../oauth/params';
 import { CodeVerifierSchema, s256Challenge } from '../oauth/pkce';
 import {
   grantError,
+  multipleClientAuthentication,
   required,
   signMinted,
-  tokenEndpointUrl,
   tokenSelection,
 } from '../oauth/token-endpoint';
 import { jsonResponse } from '../responses';
@@ -28,23 +30,20 @@ import {
 } from './client-auth';
 import type { Minted } from '../grants/store';
 import { WEB_MINT_CLIENT as WEB_CLIENT, type WebClientDeps } from './deps';
-import {
-  accountHeld,
-  invalidClient,
-  invalidSession,
-  sessionFields,
-  webClientUnavailable,
-} from './responses';
+import { accountHeld, invalidSession, sessionFields, webClientUnavailable } from './responses';
 import type { WebSession } from './store';
 
 /**
  * The token endpoint for `kilo-web` (design 5.1, 5.3): a request that carries a client assertion.
  * `authorization_code` serves it: the code the browser brought back to the BFF's callback, with its
- * PKCE verifier and no DPoP proof (browser grants are not DPoP-bound). The answer names the browser
- * session and its handle, derived from the code and the verifier, so a retry inside the code's
- * lifetime gets the same session and handle with new access tokens.
+ * PKCE verifier and no DPoP proof (browser grants are not DPoP-bound). `UTS_BROWSER_RECOVERY_GRANT_TYPE`
+ * serves the browser recovery exchange with the same code, PKCE verifier, and no DPoP proof, plus the
+ * signed recovery request whose proof must match the authenticated recovery assertion. The answer
+ * names the browser session and its handle, derived from the code and the verifier, so a retry inside
+ * the code's lifetime gets the same session and handle with new access tokens.
  *
- * Every other grant is `unauthorized_client`: the BFF holds no refresh token.
+ * Every other grant is `unauthorized_client`: the BFF uses only the code and browser recovery
+ * exchanges and holds no refresh token.
  */
 
 /** Browser grants are not DPoP-bound, so a DPoP proof is refused rather than ignored. */
@@ -113,8 +112,21 @@ async function exchangeWebCode(
 ): Promise<Response> {
   const code = required(params, 'code');
   if (code instanceof Response) return code;
-  const redirectUri = required(params, 'redirect_uri');
-  if (redirectUri instanceof Response) return redirectUri;
+  const redirectParam = params.one('redirect_uri');
+  let redirectUri: string;
+  if (redirectParam.status === 'present') {
+    redirectUri = redirectParam.value;
+  } else if (redirectParam.status === 'absent') {
+    const webClient = firstPartyClient(KILO_WEB_CLIENT_ID);
+    const uris =
+      webClient?.kind === 'confidential_web' ? webClient.redirectUris[deps.config.environment] : [];
+    if (uris.length !== 1) {
+      return oauthError('invalid_request', 400, 'redirect_uri is required once');
+    }
+    redirectUri = uris[0];
+  } else {
+    return oauthError('invalid_request', 400, 'redirect_uri is required once');
+  }
   const verifier = required(params, 'code_verifier');
   if (verifier instanceof Response) return verifier;
   if (!CodeVerifierSchema.safeParse(verifier).success) {
@@ -166,7 +178,9 @@ async function exchangeWebCode(
       ...selection,
     })
   );
-  if (result.outcome === 'assertion_replay') return invalidClient();
+  if (result.outcome === 'assertion_replay') {
+    return oauthError('invalid_client', 400, 'client authentication failed');
+  }
   // A prepared hold masks the account of a valid code: the same callback can complete once it
   // aborts, and the code was not consumed, so the browser keeps its transaction and retries.
   if (result.outcome === 'account_held') {
@@ -191,12 +205,21 @@ export async function handleWebClientToken(
     const auth = await authenticateWebClient(
       params,
       keys,
-      tokenEndpointUrl(deps.config),
+      deps.config.endpoints.issuer,
       Math.floor(deps.now() / 1000)
     );
     if (auth.status === 'absent') return null;
+    // The assertion is the one client authentication method: an `Authorization` header or a
+    // `client_secret` beside it is a second (RFC 7521 section 4.2.1).
+    const authorization = request.headers.get('Authorization');
+    if (authorization !== null || params.all('client_secret').length > 0) {
+      return multipleClientAuthentication(authorization);
+    }
+
     if (auth.status === 'unavailable' || keys.status !== 'ready') return webClientUnavailable();
-    if (auth.status === 'refused') return invalidClient();
+    if (auth.status === 'refused') {
+      return oauthError('invalid_client', 400, 'client authentication failed');
+    }
     switch (grantType) {
       case UTS_GRANT_TYPES.authorizationCode:
         if (

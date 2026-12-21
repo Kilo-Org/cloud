@@ -6,12 +6,7 @@ import { type UserWebConnection } from '@kilocode/cloud-agent-sdk/user-web-conne
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
-import {
-  clearActiveToken,
-  getActiveToken,
-  setActiveToken,
-  setSignOutTeardownActive,
-} from '@/lib/auth/token-owner';
+import { clearActiveToken, getActiveToken, setActiveToken } from '@/lib/auth/token-owner';
 import {
   beginAuthenticatedOwner,
   getAuthenticatedOwner,
@@ -149,7 +144,6 @@ function currentSocket() {
 function beginReplacement() {
   mocks.auth.token = undefined;
   mocks.auth.isSigningOut = true;
-  setSignOutTeardownActive(true);
   setSignOutActive(true);
   bumpAuthEpoch();
   beginAuthenticatedOwner();
@@ -158,7 +152,6 @@ function beginReplacement() {
 
 function commitCredentials() {
   setActiveToken('account-b-token', null);
-  setSignOutTeardownActive(false);
   setSignOutActive(false);
   mocks.auth.token = 'account-b-token';
   mocks.auth.isSigningOut = false;
@@ -176,7 +169,6 @@ beforeEach(() => {
   mocks.auth.token = 'account-a-token';
   mocks.auth.isSigningOut = false;
   setSignOutActive(false);
-  setSignOutTeardownActive(false);
   bumpAuthEpoch();
   beginAuthenticatedOwner();
   setActiveToken('account-a-token', null);

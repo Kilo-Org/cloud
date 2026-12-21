@@ -27,6 +27,7 @@ export const FAILED_RUN_DIAGNOSTIC_MESSAGES: Partial<Record<CloudAgentFailureCod
   wrapper_error_after_activity: 'Wrapper failed after agent activity',
   missing_assistant_reply: 'No assistant reply was produced',
   payment_required: 'Model request failed: insufficient credits',
+  compute_account_limit_reached: 'Compute account limit reached',
   unclassified: 'Run failed without a classified cause',
 };
 

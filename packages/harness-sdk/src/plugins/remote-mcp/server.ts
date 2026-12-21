@@ -1,4 +1,5 @@
 import { getToolUiResourceUri } from '@modelcontextprotocol/ext-apps/app-bridge';
+import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { Data } from 'effect';
 
 import type { RemoteMcpTool } from './client.js';
@@ -11,8 +12,8 @@ import type { RemoteMcpTool } from './client.js';
  * whole of what a caller hands over, and a caller with two servers writes two
  * of them.
  *
- * The tools a server offers are named `mcp_<server>_<tool>` in this harness, so
- * a model that reads a transcript sees which server it called. That is why the
+ * The tools a server offers are named after the server in this harness, so a
+ * model that reads a transcript sees which server it called. That is why the
  * id is the caller's and not the server's own name: it is part of every tool
  * name the model is given.
  */
@@ -82,8 +83,17 @@ const wordsOf: Readonly<Record<RemoteMcpFailure, string>> = {
  * itself already carries its own words, and they are more use than anything
  * this file could write about it.
  */
-const explain = (error: RemoteMcpError): string =>
-  error.kind === 'protocol' && typeof error.cause === 'string' ? error.cause : wordsOf[error.kind];
+const explain = (error: RemoteMcpError): string => {
+  if (error.kind === 'protocol') {
+    if (typeof error.cause === 'string' && error.cause.length > 0) {
+      return error.cause;
+    }
+    if (error.cause instanceof McpError && error.cause.message.length > 0) {
+      return error.cause.message;
+    }
+  }
+  return wordsOf[error.kind];
+};
 
 /**
  * Whether a server id or a tool name may be part of a tool name.
@@ -93,8 +103,19 @@ const explain = (error: RemoteMcpError): string =>
  */
 const callableName = (name: string): boolean => /^[A-Za-z0-9_-]+$/u.test(name);
 
-/** The name the model is offered a remote tool under. */
-const mcpToolName = (server: RemoteMcpServer, tool: string): string => `mcp_${server.id}_${tool}`;
+/**
+ * The name the model is offered a remote tool under.
+ *
+ * An id without an underscore keeps the plain `mcp_<id>_<tool>` form, so
+ * existing tool names and cached prompt prefixes stay unchanged. Because both
+ * id and tool names may contain underscores, an id that contains one (or is
+ * empty) is length-prefixed after a double underscore instead: the two forms
+ * cannot collide, and the length makes the boundary unambiguous.
+ */
+const mcpToolName = (server: RemoteMcpServer, tool: string): string =>
+  server.id.length > 0 && !server.id.includes('_')
+    ? `mcp_${server.id}_${tool}`
+    : `mcp__${server.id.length}_${server.id}_${tool}`;
 
 /**
  * The MCP Apps view a tool's metadata names, if it names one.

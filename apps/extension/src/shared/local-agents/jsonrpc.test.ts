@@ -60,6 +60,47 @@ describe('json-rpc parsing', () => {
     expect(parseJsonRpcMessage({ id: 1, jsonrpc: '2.0' })).toBeNull();
     expect(parseJsonRpcMessage({ id: 1, jsonrpc: '2.0', result: 'text' })).toBeNull();
   });
+
+  it('accepts null ids on requests and responses', () => {
+    expect(
+      parseJsonRpcMessage({ id: null, jsonrpc: '2.0', method: 'session.open', params: {} })
+    ).toStrictEqual({ id: null, kind: 'request', method: 'session.open', params: {} });
+    expect(
+      parseJsonRpcMessage({ id: null, jsonrpc: '2.0', result: { sessionHandle: 'h' } })
+    ).toStrictEqual({
+      id: null,
+      kind: 'response',
+      outcome: { ok: true, result: { sessionHandle: 'h' } },
+    });
+    expect(
+      parseJsonRpcMessage({
+        error: { code: LOCAL_AGENT_ERROR_CODES.tabBusy, message: 'busy' },
+        id: null,
+        jsonrpc: '2.0',
+      })
+    ).toStrictEqual({
+      id: null,
+      kind: 'response',
+      outcome: { code: LOCAL_AGENT_ERROR_CODES.tabBusy, message: 'busy', ok: false },
+    });
+  });
+
+  it('rejects requests with invalid ids instead of treating them as notifications', () => {
+    for (const id of [true, {}, [], undefined]) {
+      expect(parseJsonRpcMessage({ id, jsonrpc: '2.0', method: 'session.open' })).toBeNull();
+    }
+  });
+
+  it('rejects responses carrying both result and error', () => {
+    expect(
+      parseJsonRpcMessage({
+        error: { code: LOCAL_AGENT_ERROR_CODES.tabBusy, message: 'busy' },
+        id: 1,
+        jsonrpc: '2.0',
+        result: { ok: true },
+      })
+    ).toBeNull();
+  });
 });
 
 describe('json-rpc builders', () => {
@@ -78,6 +119,22 @@ describe('json-rpc builders', () => {
     ).toStrictEqual({
       error: { code: -32_001, message: 'nope' },
       id: 1,
+      jsonrpc: '2.0',
+    });
+    expect(buildResultMessage(null, { ok: true })).toStrictEqual({
+      id: null,
+      jsonrpc: '2.0',
+      result: { ok: true },
+    });
+    expect(
+      buildErrorMessage({
+        code: LOCAL_AGENT_ERROR_CODES.tabBusy,
+        id: null,
+        message: 'busy',
+      })
+    ).toStrictEqual({
+      error: { code: -32_002, message: 'busy' },
+      id: null,
       jsonrpc: '2.0',
     });
     expect(

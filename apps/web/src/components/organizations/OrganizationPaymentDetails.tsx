@@ -2,13 +2,15 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams, usePathname, useRouter } from 'next/navigation';
-import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { toast } from 'sonner';
 import type {
   OrganizationRole,
   TimePeriod,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { OrganizationContextProvider } from './OrganizationContext';
+import {
+  OrganizationAdminContextProvider,
+  useEffectiveOrganizationRole,
+} from './OrganizationContextWrapper';
 import { OrganizationPageHeader } from './OrganizationPageHeader';
 import { OrganizationInvoicesCard } from './OrganizationInvoicesCard';
 import { OrganizationAutoTopUpToggle } from './OrganizationAutoTopUpToggle';
@@ -25,19 +27,18 @@ import { PiggyBank, Bell, Clock } from 'lucide-react';
 import { useExpiringCredits } from './useExpiringCredits';
 import { OrganizationCreditPurchaseHistory } from './OrganizationCreditPurchaseHistory';
 import { OrganizationBillingDetailsCard } from './OrganizationBillingDetailsCard';
+import { LockableContainer } from './LockableContainer';
 import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 
 type Props = {
   organizationId: string;
   role: OrganizationRole;
-  isAutoTopUpEnabled: boolean;
 };
 
-export function OrganizationPaymentDetails({ organizationId, role, isAutoTopUpEnabled }: Props) {
+export function OrganizationPaymentDetails({ organizationId, role }: Props) {
   const [timePeriod, setTimePeriod] = useState<TimePeriod>('year');
   const [isSpendingAlertsModalOpen, setIsSpendingAlertsModalOpen] = useState(false);
-  const userRole = role;
-  const { isAdmin: isKiloAdmin } = useBrowserViewer();
+  const { userRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const expiringCreditGroups = useExpiringCredits(organizationId);
   const searchParams = useSearchParams();
@@ -66,7 +67,7 @@ export function OrganizationPaymentDetails({ organizationId, role, isAutoTopUpEn
   }, [searchParams, pathname, router]);
 
   return (
-    <OrganizationContextProvider value={{ userRole, isKiloAdmin, isAutoTopUpEnabled }}>
+    <OrganizationAdminContextProvider role={role}>
       <div className="flex w-full flex-col gap-y-8">
         <OrganizationPageHeader
           organizationId={organizationId}
@@ -97,39 +98,43 @@ export function OrganizationPaymentDetails({ organizationId, role, isAutoTopUpEn
                     )}
                     className="text-2xl font-semibold"
                   />
-                  <TooltipProvider>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button
-                          type="button"
-                          onClick={() => setIsSpendingAlertsModalOpen(true)}
-                          className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
-                        >
-                          <Bell className="text-muted-foreground hover:text-foreground h-4 w-4" />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        <p>Configure Low Balance Alert</p>
-                      </TooltipContent>
-                    </Tooltip>
-                  </TooltipProvider>
+                  <LockableContainer>
+                    <TooltipProvider>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            onClick={() => setIsSpendingAlertsModalOpen(true)}
+                            className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
+                          >
+                            <Bell className="text-muted-foreground hover:text-foreground h-4 w-4" />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          <p>Configure Low Balance Alert</p>
+                        </TooltipContent>
+                      </Tooltip>
+                    </TooltipProvider>
+                  </LockableContainer>
                 </div>
               </div>
-              <CreditPurchaseOptions amounts={[100, 500, 1000]} organizationId={organizationId} />
+              <LockableContainer>
+                <CreditPurchaseOptions amounts={[100, 500, 1000]} organizationId={organizationId} />
+              </LockableContainer>
             </CardContent>
           </Card>
 
           {/* Auto Top-Up Card */}
-          {isAutoTopUpEnabled && (
-            <Card>
-              <CardHeader>
-                <CardTitle>Automatic Top-Up</CardTitle>
-              </CardHeader>
-              <CardContent>
+          <Card>
+            <CardHeader>
+              <CardTitle>Automatic Top-Up</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <LockableContainer>
                 <OrganizationAutoTopUpToggle organizationId={organizationId} />
-              </CardContent>
-            </Card>
-          )}
+              </LockableContainer>
+            </CardContent>
+          </Card>
         </div>
 
         {expiringCreditGroups.length > 0 && (
@@ -150,11 +155,13 @@ export function OrganizationPaymentDetails({ organizationId, role, isAutoTopUpEn
             </CardContent>
           </Card>
         )}
-        {canManageOrganizationBilling(role) && (
-          <OrganizationBillingDetailsCard organizationId={organizationId} />
+        {canManageOrganizationBilling(userRole) && (
+          <LockableContainer>
+            <OrganizationBillingDetailsCard organizationId={organizationId} />
+          </LockableContainer>
         )}
 
-        {(canManageOrganizationBilling(role) || isKiloAdmin) && (
+        {(canManageOrganizationBilling(userRole) || isKiloAdmin) && (
           <OrganizationCreditPurchaseHistory organizationId={organizationId} />
         )}
 
@@ -174,12 +181,14 @@ export function OrganizationPaymentDetails({ organizationId, role, isAutoTopUpEn
           </TabsContent>
         </Tabs>
       </div>
-      <SpendingAlertsModal
-        open={isSpendingAlertsModalOpen}
-        onOpenChange={setIsSpendingAlertsModalOpen}
-        organizationId={organizationId}
-        settings={organizationData?.settings}
-      />
-    </OrganizationContextProvider>
+      <LockableContainer>
+        <SpendingAlertsModal
+          open={isSpendingAlertsModalOpen}
+          onOpenChange={setIsSpendingAlertsModalOpen}
+          organizationId={organizationId}
+          settings={organizationData?.settings}
+        />
+      </LockableContainer>
+    </OrganizationAdminContextProvider>
   );
 }

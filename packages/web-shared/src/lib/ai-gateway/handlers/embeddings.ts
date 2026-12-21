@@ -11,18 +11,11 @@ import {
   inferenceProvidersNotAllowedResponse,
   modelDoesNotExistResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
-import { makeErrorReadable } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-rewrite';
 import { countAndStoreEmbeddingUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import {
   getEffectiveProviderPrivacy,
   providerPreferencesSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
-import { emitApiMetricsForResponse } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
-import { archivedResponseIds } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
-import {
-  responseUsageContext,
-  rewriteBilledResponse_UsageEndpoint,
-} from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.usageEndpoints';
 import {
   buildUpstreamBody,
   type EmbeddingProxyRequest,
@@ -32,6 +25,7 @@ import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/provider
 import { getNonChatGatewayOptions } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import {
+  accountAndRewriteUsageResponse,
   handleUsageEndpointRequest,
   type UsageEndpoint,
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/usage-endpoint-pipeline';
@@ -115,31 +109,22 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
   },
 
   async buildUpstreamBody(input) {
-    const { body, provider, userByok, dataRegion } = input;
-    // The organization's provider preferences replace the request's own, as on OpenRouter.
-    const routingPreferences =
-      input.organizationProvider ?? providerPreferencesSchema.optional().parse(body.provider);
-    if (input.organizationProvider) body.provider = input.organizationProvider;
+    const { body, provider, userByok, dataRegion, providerOverrides } = input;
     body.safety_identifier = input.safetyIdentifier;
-
-    const effectivePrivacy = getEffectiveProviderPrivacy(
-      input.requestProvider,
-      input.organizationSettings?.data_collection
-    );
-    const providerPreferences =
-      Object.keys(effectivePrivacy).length > 0
-        ? { ...body.provider, ...effectivePrivacy }
-        : body.provider;
     if (provider.type !== 'vercel') {
+      if (providerOverrides) body.provider = { ...body.provider, ...providerOverrides };
       return {
-        body: buildUpstreamBody(
-          { ...body, ...(providerPreferences && { provider: providerPreferences }) },
-          input.requestedModelLowerCased
-        ),
+        body: buildUpstreamBody(body, input.requestedModelLowerCased),
       };
     }
 
     // Vercel names models by its own ids and takes routing options under `providerOptions`.
+    const routingPreferences =
+      providerOverrides ?? providerPreferencesSchema.optional().parse(body.provider);
+    const effectivePrivacy = getEffectiveProviderPrivacy(
+      input.requestProvider,
+      input.organizationSettings?.data_collection
+    );
     body.model = await mapModelIdToVercel(body.model);
     const upstreamBody = buildUpstreamBody(
       { ...body, provider: undefined },
@@ -163,49 +148,11 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
     return { body: upstreamBody, inferenceRegion: dataRegion };
   },
 
-  accountAndRespond: async upstream => {
-    const { response, usageContext, provider, userByok } = upstream;
-    // makeErrorReadable reads a clone, which must be taken before the accounting reads the body.
-    const errorResponse = response.status >= 400 ? response.clone() : null;
-    const accounting = countAndStoreEmbeddingUsage(
-      response,
-      usageContext,
-      upstream.requestSpan,
-      provider
-    );
-    const responseIds = archivedResponseIds(
-      upstream.usageId,
-      upstream.vercelRequestId,
-      accounting.statsPromise.then(stats => stats?.messageId)
-    );
-    emitApiMetricsForResponse(
-      upstream.metricsParams,
-      accounting.statsPromise,
-      upstream.requestStartedAt
-    );
-
-    if (errorResponse) {
-      const readableError = await makeErrorReadable({
-        provider: provider.type,
-        requestedModel: upstream.requestedModelLowerCased,
-        request: null,
-        response: errorResponse,
-        userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
-        responseIds,
-      });
-      if (readableError) return readableError;
-    }
-
-    // The accounting reads the body once; the response reports the cost the ledger row bills.
-    return await rewriteBilledResponse_UsageEndpoint({
-      response,
-      body: accounting.bodyPromise,
-      billed: accounting.pricedStatsPromise,
-      usageContext: responseUsageContext(usageContext),
-      responseIds,
-      vercelRequestId: upstream.vercelRequestId,
-    });
-  },
+  accountAndRespond: upstream =>
+    accountAndRewriteUsageResponse(upstream, {
+      mode: 'single-read',
+      countAndStoreUsage: countAndStoreEmbeddingUsage,
+    }),
 };
 
 export async function handleEmbeddingsRequest(

@@ -10,8 +10,17 @@ import {
   sessionSyncRelayResource,
   type SessionSyncLiveRole,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
-import { isUtsTicket, redeemUtsTicket } from '@kilocode/worker-uts-auth/ticket';
-import { userBearerFamily } from '@kilocode/worker-uts-auth';
+import { STS_UTS_TICKETS_REDEEM } from '@kilocode/sts-contracts/service-names';
+import {
+  isUtsTicket,
+  redeemUtsTicket,
+  UTS_TICKET_REDEEM_TIMEOUT_MS,
+} from '@kilocode/worker-uts-auth/ticket';
+import {
+  runWithFeedAuthWaitUntil,
+  stsFeedAuthFromEnv,
+  userBearerFamily,
+} from '@kilocode/worker-uts-auth';
 
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -24,7 +33,8 @@ import {
 } from '../auth';
 import type { Env } from '../env';
 import { principalSchema, sessionIDSchema, tenantSchema, userIDSchema } from '../protocol';
-import { sameTicket } from './protocol';
+import { rateLimit } from '../rate-limit';
+import { requireWebSocketUpgrade, sameTicket, socketTicket } from './protocol';
 
 export type LiveRole = SessionSyncLiveRole;
 export type LiveAudience = 'session-relay' | 'session-presence' | 'session-notifications';
@@ -271,7 +281,8 @@ export async function redeemLiveTicket(
   token: string,
   audience: LiveAudience,
   role: LiveRole,
-  sessionID?: string
+  sessionID?: string,
+  ctx?: SecretsExecutionContext
 ): Promise<RedeemedLiveTicket> {
   if (!env.ENVIRONMENT || !isUtsTicket(token)) return { ok: false, retryable: false };
   const resource =
@@ -289,11 +300,34 @@ export async function redeemLiveTicket(
   // a redemption, and the legacy path is unchanged.
   const binding = env.UTS_TICKETS;
   if (binding === undefined) return { ok: false, retryable: false };
-  const check = await redeemUtsTicket(binding, token, {
-    audience: SESSION_SYNC_LIVE_AUDIENCE,
-    purpose: SESSION_SYNC_LIVE_PURPOSE,
-    resource,
-  });
+  // Production carries the caller's STS token; a deployment without STS keeps the binding-only call.
+  const mint = stsFeedAuthFromEnv(env, env.ENVIRONMENT, 'session-sync', STS_UTS_TICKETS_REDEEM);
+  let auth: string | undefined;
+  if (mint !== undefined) {
+    const signal = AbortSignal.timeout(UTS_TICKET_REDEEM_TIMEOUT_MS);
+    try {
+      auth =
+        ctx === undefined
+          ? await mint(signal)
+          : await runWithFeedAuthWaitUntil(
+              mint,
+              work => ctx.waitUntil(work),
+              () => mint(signal)
+            );
+    } catch {
+      return { ok: false, retryable: true };
+    }
+  }
+  const check = await redeemUtsTicket(
+    binding,
+    token,
+    {
+      audience: SESSION_SYNC_LIVE_AUDIENCE,
+      purpose: SESSION_SYNC_LIVE_PURPOSE,
+      resource,
+    },
+    auth
+  );
   if (check.kind === 'invalid') return { ok: false, retryable: false };
   if (check.kind === 'unavailable') return { ok: false, retryable: check.retryable };
   if (check.accountId.length > 255) return { ok: false, retryable: false };
@@ -319,6 +353,79 @@ export async function redeemLiveTicket(
   return claims.success ? { ok: true, ticket: claims.data } : { ok: false, retryable: false };
 }
 
+/** Route-specific socket scope parsed before an opaque ticket is redeemed. */
+export type SocketTicketScope = { role: LiveRole; sessionID?: string };
+
+export type AuthorizedSocketTicket = {
+  ticket: LiveTicket;
+  /** Original request for legacy tickets; signed handoff request for redeemed UTS tickets. */
+  request: Request;
+};
+
+function socketTicketError(code: string, message: string, status: number): Response {
+  return Response.json(
+    { error: { code, message } },
+    { status, headers: { 'cache-control': 'no-store' } }
+  );
+}
+
+/**
+ * Authenticates a WebSocket upgrade through the shared ticket pipeline: upgrade check, ticket
+ * extraction, opaque UTS redemption, rate limiting, account authorization, optional
+ * route-specific authorization, and signed handoff forwarding before crossing into a DO.
+ */
+export async function authorizeSocketTicket(
+  request: Request,
+  env: Env,
+  options: {
+    audience: LiveAudience;
+    invalidMessage: string;
+    scope: () => SocketTicketScope | Response;
+    legacySessionID?: string;
+    authorize?: (ticket: LiveTicket) => Promise<Response | undefined>;
+    ctx?: SecretsExecutionContext;
+  }
+): Promise<AuthorizedSocketTicket | Response> {
+  const upgradeRequired = requireWebSocketUpgrade(request);
+  if (upgradeRequired) return upgradeRequired;
+  const token = socketTicket(request);
+  const invalid = () => socketTicketError('invalid_ticket', options.invalidMessage, 401);
+  if (!token) return invalid();
+  if (isUtsTicket(token)) {
+    const scope = options.scope();
+    if (scope instanceof Response) return scope;
+    const redeemed = await redeemLiveTicket(
+      env,
+      token,
+      options.audience,
+      scope.role,
+      scope.sessionID,
+      options.ctx
+    );
+    if (!redeemed.ok) {
+      return redeemed.retryable
+        ? socketTicketError('auth_unavailable', 'Authentication is temporarily unavailable', 503)
+        : invalid();
+    }
+    const ticket = redeemed.ticket;
+    const denied =
+      (await rateLimit(env.USER_REQUEST_LIMITER, ticket.userID)) ??
+      (await authorizeUtsAccount(env, ticket)) ??
+      (options.authorize ? await options.authorize(ticket) : undefined);
+    if (denied) return denied;
+    return {
+      ticket,
+      request: await forwardLiveTicket(request, env, ticket, options.ctx),
+    };
+  }
+  const ticket = await verifyTicket(token, env, options.audience, options.ctx);
+  if (!ticket) return invalid();
+  if (options.legacySessionID !== undefined && ticket.sessionID !== options.legacySessionID) {
+    return invalid();
+  }
+  return { ticket, request };
+}
+
 /** A socket renews only in its original credential family, for the same identity and role. */
 export async function verifyLiveTicket(
   token: string,
@@ -329,14 +436,20 @@ export async function verifyLiveTicket(
   if (expected.sid === undefined) {
     return verifyTicket(token, env, expected.aud, ctx);
   }
+  if (!env.ENVIRONMENT || !isUtsTicket(token) || env.UTS_TICKETS === undefined) {
+    return undefined;
+  }
   const redeemed = await redeemLiveTicket(
     env,
     token,
     expected.aud,
     expected.role,
-    expected.sessionID
+    expected.sessionID,
+    ctx
   );
   if (!redeemed.ok || !sameTicket(expected, redeemed.ticket)) return undefined;
+  // The account check runs only for a ticket that redeemed and kept expected's Principal, so an
+  // invalid, replayed, or wrong-device ticket never opens an account database connection.
   const denied = await authorizeUtsAccount(env, redeemed.ticket);
   return denied ? undefined : redeemed.ticket;
 }

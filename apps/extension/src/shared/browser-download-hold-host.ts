@@ -85,7 +85,7 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
   /** Tabs this worker forgot before its record was read: restoring one would re-register a page that is gone. */
   const detached = new Set<number>();
   /** A registration made before the record was read; a close or detach since then wins over it (see `applyPending`). */
-  const pending: { apply: () => void; session: string; tabId?: number }[] = [];
+  const pending: { apply: () => boolean; session: string; tabId?: number }[] = [];
   /** Restored once, before the first write: a write must not erase a record this worker has not read yet. */
   const { promise: hydration, resolve: hydrated } = Promise.withResolvers<void>();
 
@@ -120,6 +120,39 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
     return created;
   };
 
+  /** Whether a mirror value is an object we can compare key by key. */
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- structural comparison of mirror values written by this worker.
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+
+  /** Whether two mirror values carry the same facts, ignoring optional properties written as `undefined`. */
+  const sameValue = (left: unknown, right: unknown): boolean => {
+    if (Object.is(left, right)) {
+      return true;
+    }
+
+    if (Array.isArray(left) || Array.isArray(right)) {
+      return (
+        Array.isArray(left) &&
+        Array.isArray(right) &&
+        left.length === right.length &&
+        left.every((value, index) => sameValue(value, right[index]))
+      );
+    }
+
+    if (!isRecord(left) || !isRecord(right)) {
+      return false;
+    }
+
+    const leftKeys = Object.keys(left).filter(key => left[key] !== undefined);
+    const rightKeys = Object.keys(right).filter(key => right[key] !== undefined);
+
+    return (
+      leftKeys.length === rightKeys.length &&
+      leftKeys.every(key => sameValue(left[key], right[key]))
+    );
+  };
+
   const write = async (): Promise<void> => {
     // A write before the record is read would replace it with this worker's partial view of it.
     await hydration;
@@ -130,11 +163,10 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
    * A tab or an approval a waking call registered: written after the record is read, so the record's older copy of the
    * same fact cannot replace it, and dropped when a close or a detach has since ended what it names.
    */
-  const register = (session: string, apply: () => void, tabId?: number): void => {
+  const register = (session: string, apply: () => boolean, tabId?: number): void => {
     if (decision.kind === 'restoring') {
       pending.push(tabId === undefined ? { apply, session } : { apply, session, tabId });
-    } else {
-      apply();
+    } else if (apply()) {
       void write();
     }
   };
@@ -210,8 +242,10 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
   });
 
   void (async (): Promise<void> => {
+    let stored: HoldState = {};
+
     try {
-      const stored = await readState(storageOf());
+      stored = await readState(storageOf());
 
       // A registration that arrived while the record was being read is this worker's newest fact, so it lands first
       // And the record merges into it — never over it. The drain reads `closed`/`detached` again, so a close or a
@@ -223,7 +257,10 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
     } finally {
       // Whatever was registered while the record was applied lands last, over the record's older copy.
       applyPending();
-      void write();
+      // A record that already matches the mirror is left alone: a worker that only restored has nothing new to save.
+      if (!sameValue(state, stored)) {
+        void write();
+      }
       detached.clear();
 
       // Whatever the record said, the hold is answerable now: a decision may wait no longer than the read, and never
@@ -248,24 +285,31 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
       register(need.session, () => {
         const record = recordOf(need.session);
 
-        if (record !== undefined) {
-          record.need = need;
+        if (record === undefined || sameValue(record.need, need)) {
+          return false;
         }
+
+        record.need = need;
+
+        return true;
       });
     },
     closeSession: session => {
       hold.closeSession(session);
-      delete state[session];
       // A session closed before the record was read is gone for good: restoring it would re-register a tab of a
       // Session that no longer exists, and a download on that page would be reported to nobody.
       closed.add(session);
-      void write();
+
+      if (state[session] !== undefined) {
+        delete state[session];
+        void write();
+      }
     },
     drain: session => {
       const record = state[session];
       const reports = mergeReports(hold.drain(session), record?.owed ?? []);
 
-      if (record !== undefined) {
+      if (record !== undefined && record.owed.length > 0) {
         record.owed = [];
         void write();
       }
@@ -294,14 +338,24 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
     tab: input => {
       if ('detach' in input) {
         // A tab forgotten before the record was read may not come back: the record still lists it.
-        detached.add(input.detach);
+        if (decision.kind === 'restoring') {
+          detached.add(input.detach);
+        }
+
+        let changed = false;
 
         for (const record of Object.values(state)) {
-          record.tabs = record.tabs.filter(tab => tab.tabId !== input.detach);
+          if (record.tabs.some(tab => tab.tabId === input.detach)) {
+            record.tabs = record.tabs.filter(tab => tab.tabId !== input.detach);
+            changed = true;
+          }
         }
 
         hold.tab(input);
-        void write();
+
+        if (changed) {
+          void write();
+        }
 
         return;
       }
@@ -319,9 +373,19 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
         () => {
           const record = recordOf(input.session);
 
-          if (record !== undefined) {
-            record.tabs = [...record.tabs.filter(tab => tab.tabId !== input.tabId), input];
+          if (record === undefined) {
+            return false;
           }
+
+          const existing = record.tabs.find(tab => tab.tabId === input.tabId);
+
+          if (existing !== undefined && sameValue(existing, input)) {
+            return false;
+          }
+
+          record.tabs = [...record.tabs.filter(tab => tab.tabId !== input.tabId), input];
+
+          return true;
         },
         input.tabId
       );

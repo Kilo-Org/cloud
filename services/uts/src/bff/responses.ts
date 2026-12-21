@@ -1,3 +1,9 @@
+import {
+  UTS_BROWSER_ACCOUNT_HELD_ERROR,
+  UTS_BROWSER_INVALID_SESSION_ERROR,
+  UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
+} from '@kilocode/uts-contracts';
+import { stepUpChallenge } from '../gates/challenge';
 import { oauthError } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import type { WebSession } from './store';
@@ -19,17 +25,22 @@ export function webClientUnavailable(): Response {
 }
 
 export function accountHeld(): Response {
-  return jsonResponse({ error: 'account_held' }, 503, { 'Retry-After': '2' });
+  return jsonResponse({ error: UTS_BROWSER_ACCOUNT_HELD_ERROR }, 503, { 'Retry-After': '2' });
 }
 
-/** A missing, bad, expired, replayed or wrong-audience assertion, or an unknown `kid`. */
+/**
+ * A missing, bad, expired, replayed or wrong-audience assertion, or an unknown `kid` on the
+ * internal BFF browser-session API (`/account/browser-sessions/*`, `/account/workflow-grants`).
+ * Keeps HTTP 401 so `web-shared` maps key-rotation skew to retryable `unavailable` rather than a
+ * non-retryable 400 `invalid_request`; OAuth `POST /token` uses HTTP 400 per RFC 6749 section 5.2.
+ */
 export function invalidClient(): Response {
   return oauthError('invalid_client', 401, 'client authentication failed');
 }
 
 /** The handle names no live session: one answer for every case, so it is no oracle. */
 export function invalidSession(): Response {
-  return oauthError('invalid_session', 401, 'the session is not live');
+  return oauthError(UTS_BROWSER_INVALID_SESSION_ERROR, 401, 'the session is not live');
 }
 
 /**
@@ -41,13 +52,17 @@ export function orgDenied(): Response {
 }
 
 /** Design 5.11: a step-up lasts 10 minutes, so a scope that needs one asks for that `max_age`. */
-const STEP_UP_SECONDS = 600;
 const STEP_UP_DESCRIPTION = 'this scope needs a passkey check within the last 10 minutes';
 
-/** RFC 9470: the scope needs a fresher sign-in. */
+/**
+ * RFC 9470: the scope needs a fresher sign-in. No `acr_values`: only the session's own passkey
+ * step-up clears it, which an `/authorize` sign-in at any level does not.
+ */
 export function stepUpRequired(): Response {
   return oauthError('insufficient_user_authentication', 401, STEP_UP_DESCRIPTION, {
-    'WWW-Authenticate': `Bearer error="insufficient_user_authentication", error_description="${STEP_UP_DESCRIPTION}", max_age="${STEP_UP_SECONDS}"`,
+    'WWW-Authenticate': stepUpChallenge(STEP_UP_DESCRIPTION, {
+      maxAge: UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
+    }),
   });
 }
 

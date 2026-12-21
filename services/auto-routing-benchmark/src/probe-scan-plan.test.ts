@@ -99,4 +99,62 @@ describe('probe case count plan (production migrations)', () => {
     expect(rows).toHaveLength(30);
     expect(rows.find(row => row.model === 'vendor/measured')!.probes).toBe(1);
   });
+
+  it('runs every 30-pair chunk in one D1 batch round trip', async () => {
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    insertRun('run-1');
+    insertCase('run-1', 'vendor/measured', 'case-0');
+    const pairs = Array.from({ length: 65 }, (_, index) => ({
+      runId: 'run-1',
+      model: index === 0 ? 'vendor/measured' : `vendor/model-${index}`,
+      variant: 'high',
+    }));
+    const rows = await countProbeCaseResults(db, {
+      pairs,
+      caseIds: ['case-0', 'case-1'],
+      revision: 3,
+    });
+    expect(rows).toHaveLength(65);
+    expect(rows.find(row => row.model === 'vendor/measured')!.probes).toBe(1);
+    expect(roundTrips).toBe(1);
+
+    roundTrips = 0;
+    expect(
+      await countProbeCaseResults(db, { pairs: [], caseIds: ['case-0'], revision: 3 })
+    ).toEqual([]);
+    expect(await countProbeCaseResults(db, { pairs, caseIds: [], revision: 3 })).toEqual([]);
+    expect(roundTrips).toBe(0);
+  });
+
+  it('deduplicates repeated pairs before chunking statements', async () => {
+    const rawDb = sqliteD1(sqlite);
+    const batchSizes: number[] = [];
+    const db = {
+      ...rawDb,
+      batch(statements: D1PreparedStatement[]) {
+        batchSizes.push(statements.length);
+        return rawDb.batch(statements);
+      },
+    } as D1Database;
+    insertRun('run-1');
+    insertCase('run-1', 'vendor/measured', 'case-0');
+    const uniquePairs = Array.from({ length: 20 }, (_, index) => ({
+      runId: 'run-1',
+      model: index === 0 ? 'vendor/measured' : `vendor/model-${index}`,
+      variant: 'high',
+    }));
+
+    const rows = await countProbeCaseResults(db, {
+      pairs: [...uniquePairs, ...uniquePairs],
+      caseIds: ['case-0', 'case-1'],
+      revision: 3,
+    });
+
+    expect(rows).toHaveLength(20);
+    expect(rows.find(row => row.model === 'vendor/measured')!.probes).toBe(1);
+    expect(batchSizes).toEqual([1]);
+  });
 });

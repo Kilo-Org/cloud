@@ -29,7 +29,12 @@ type QueryOptionsRecord = { path: string; input: unknown };
 
 const mockQueryOptionsRecords: QueryOptionsRecord[] = [];
 const mockRecentRepositoriesInputs: unknown[] = [];
-const mockUseQueryCalls: { __testKind?: string; enabled?: boolean; input?: unknown }[] = [];
+const mockUseQueryCalls: {
+  __testKind?: string;
+  enabled?: boolean;
+  input?: unknown;
+  queryKey?: readonly unknown[];
+}[] = [];
 let mockBrowserStatus: { status: 'authenticated' | 'unauthenticated'; family: 'uts' | null } | null;
 let mockLegacyStatus: 'loading' | 'authenticated';
 let mockRelayEnabled: boolean;
@@ -112,7 +117,7 @@ function mockCreateTrpc(path: string[] = []): unknown {
           return {
             ...options,
             __testKind: path.join('.'),
-            queryKey: [...path],
+            queryKey: [path, { input, type: 'query' }],
             queryFn: input === skipToken ? skipToken : jest.fn(),
             input,
           };
@@ -365,6 +370,14 @@ jest.mock('@/components/ui/alert-dialog', () => {
 const currentUserId = 'user-1';
 const organizationId = '3f1c7a58-6a5d-4b0f-9c1e-5e9f0b2a7d41';
 
+function readRecentRepositoriesQueryKey(): readonly unknown[] {
+  const call = mockUseQueryCalls.find(
+    entry => entry.__testKind === 'cliSessionsV2.recentRepositories'
+  );
+  if (!call?.queryKey) throw new Error('Missing recentRepositories query key');
+  return call.queryKey;
+}
+
 function readRecentRepositoriesInput(): { organizationId: unknown; updatedSince: unknown } {
   expect(mockRecentRepositoriesInputs).toHaveLength(1);
   const input = mockRecentRepositoriesInputs[0];
@@ -394,7 +407,6 @@ async function mountLayout(
   props: {
     currentUserId: string;
     organizationId?: string;
-    tenantRosterEnabled?: boolean;
     children?: ReactNode;
   },
   browserMode: BrowserSessionMode = 'nextauth'
@@ -721,16 +733,53 @@ describe('CloudSidebarLayout recentRepositories query input', () => {
       mounted.cleanup();
     }
   });
+
+  it('scopes the recentRepositories cache key by the signed-in user without sending userId', async () => {
+    const mounted = await mountLayout({ currentUserId });
+    try {
+      const queryKey = readRecentRepositoriesQueryKey();
+      expect(queryKey[1]).toEqual(expect.objectContaining({ userId: currentUserId }));
+      const options = queryKey[1] as { input: Record<string, unknown> };
+      expect(options.input).not.toHaveProperty('userId');
+      expect(options.input.organizationId).toBeNull();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  it('changes the recentRepositories cache key when the signed-in user changes in the same scope', async () => {
+    const otherUserId = 'synthetic-user-b';
+    const first = await mountLayout({ currentUserId });
+    try {
+      const queryKey = readRecentRepositoriesQueryKey();
+      expect(queryKey[1]).toEqual(expect.objectContaining({ userId: currentUserId }));
+    } finally {
+      first.cleanup();
+    }
+    mockQueryOptionsRecords.length = 0;
+    mockRecentRepositoriesInputs.length = 0;
+    mockUseQueryCalls.length = 0;
+    const second = await mountLayout({ currentUserId: otherUserId });
+    try {
+      const queryKey = readRecentRepositoriesQueryKey();
+      expect(queryKey[1]).toEqual(expect.objectContaining({ userId: otherUserId }));
+      expect((queryKey[1] as { input: Record<string, unknown> }).input).not.toHaveProperty(
+        'userId'
+      );
+    } finally {
+      second.cleanup();
+    }
+  });
 });
 
 it.each([
-  ['unauthenticated', 'uts', true, { status: 'unauthenticated', family: null }],
-  ['unresolved with the flag off', 'unresolved', false, null],
+  ['unauthenticated', 'uts', { status: 'unauthenticated', family: null }],
+  ['unresolved', 'unresolved', null],
 ] as const)(
   'does not start an account-wide roster from an organization view (%s)',
-  async (_name, mode, tenantRosterEnabled, status) => {
+  async (_name, mode, status) => {
     mockBrowserStatus = status;
-    const mounted = await mountLayout({ currentUserId, organizationId, tenantRosterEnabled }, mode);
+    const mounted = await mountLayout({ currentUserId, organizationId }, mode);
     try {
       const rosterRequests = mockUseQueryCalls.filter(
         call => call.__testKind === 'activeSessions.list'
@@ -745,27 +794,21 @@ it.each([
   }
 );
 
-it.each([true, false])(
-  'queries the exact organization roster for confirmed UTS (flag %s)',
-  async tenantRosterEnabled => {
-    mockBrowserStatus = { status: 'authenticated', family: 'uts' };
-    const mounted = await mountLayout(
-      { currentUserId, organizationId, tenantRosterEnabled },
-      'uts'
+it('queries the exact organization roster for confirmed UTS', async () => {
+  mockBrowserStatus = { status: 'authenticated', family: 'uts' };
+  const mounted = await mountLayout({ currentUserId, organizationId }, 'uts');
+  try {
+    const rosterRequests = mockUseQueryCalls.filter(
+      call => call.__testKind === 'activeSessions.list'
     );
-    try {
-      const rosterRequests = mockUseQueryCalls.filter(
-        call => call.__testKind === 'activeSessions.list'
-      );
-      expect(rosterRequests).toContainEqual(
-        expect.objectContaining({ enabled: true, input: { organizationId } })
-      );
-      expect(rosterRequests).not.toContainEqual(expect.objectContaining({ input: undefined }));
-    } finally {
-      mounted.cleanup();
-    }
+    expect(rosterRequests).toContainEqual(
+      expect.objectContaining({ enabled: true, input: { organizationId } })
+    );
+    expect(rosterRequests).not.toContainEqual(expect.objectContaining({ input: undefined }));
+  } finally {
+    mounted.cleanup();
   }
-);
+});
 
 it('queries and refreshes only the exact organization roster for confirmed legacy auth', async () => {
   mockLegacyStatus = 'authenticated';

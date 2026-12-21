@@ -54,6 +54,7 @@ asserts they match. The initial allowlist is four counts-only scripts:
 - `revoke-device-sessions-for-secret-rotation` (read lane for dry-run, write lane for apply)
 - `backfill-free-trial-end-at` (write lane, apply only)
 - `cleanup-stale-membership-removals` (read lane for dry-run, write lane for apply)
+- `bind-directory-root-organization` (read lane for dry-run, write lane for apply)
 
 Each entry declares:
 
@@ -71,6 +72,19 @@ numbers, mode/lane mismatches, a lease whose target or role-name prefix does not
 timeout above the request, and a timestamp whose calendar fields do not exist. Every refusal prints
 one fixed code (`prod-operator: refused (invalid_reason)`) and never an operator-supplied flag, value,
 or reason.
+
+The secret-rotation revoke script never sends a realtime socket close itself: the runner holds
+no service credentials, so an `apply` run writes one durable
+`device_session_realtime_closes` outbox row per receiver per revoked session under the
+`app-dml` lease (zero direct `fetch` from GitHub Actions), and the web cron drainer
+(`dispatch-device-session-realtime-closes`, every minute) delivers them with retry. Apply
+always passes `--require-realtime-close` exactly once, which fails the run when any
+secret-rotation session lacks outbox rows for a receiver or has a terminally failed close.
+On a direct script run, `--retry-realtime-closes` enqueues rows for sessions an earlier run
+revoked and reports the outbox pending/sending/failed counts; it is inert in dry-run. In
+runner `apply` it adds nothing, because the forced `--require-realtime-close` already runs
+the same authoritative enqueue pass and reports those counts. The parsed summary carries
+`realtimeClosesEnqueued` and `realtimeClosesPending` (plus sending/failed) as counts only.
 
 `--preflight` validates every input, including each script's full argument grammar and ISO
 calendar, before the workflow asks STS for a production lease, and emits the script's install
@@ -169,6 +183,25 @@ When a script is done:
 2. Run the full `ci-wiring` suite; the workflow choice list and registry must stay identical.
 3. Keep the dated script file in `apps/web/src/scripts/` until a separate cleanup PR. Removing an
    entry from the allowlist ends CI access immediately even while the file remains.
+
+## Unified HTTP operator routes (default for new jobs)
+
+For any new operator job — DB-only or DB + external APIs (WorkOS, Stripe, Mailgun), whether it
+takes 10 seconds or 3 days — prefer an internal operator route on `apps/web`
+(`apps/web/src/app/api/internal/operator/<op>/route.ts`) wrapped with `createOperatorRouteHandler`:
+
+- **Control plane (GitHub Actions):** `run-http-read` (`dry-run`, `web:operator.read`) and
+  `run-http-write` (`apply`, peer-approved, `web:operator.write`) run
+  `scripts/prod-operator/http-loop.mjs` with zero `pnpm install`, zero DB credentials, and zero raw
+  vendor secrets. Before each batch, the loop exchanges a fresh GitHub OIDC JWT at STS for a
+  short-lived token, calls `POST https://app.kilo.ai/api/internal/operator/<op>`, prints the opaque
+  `nextCursor` and counts, and loops until `nextCursor === null`.
+- **Secret & domain plane (`apps/web`):** `apps/web` already holds Postgres and external API keys
+  and domain helpers. Each route enforces the STS scope (`read` rejects `apply`), validates args
+  with Zod, executes one bounded idempotent batch, and returns counts + opaque cursor only.
+- **Keep direct STS DB-lease scripts** (`run-read-only` / `run-write`) only for bootstrap or
+  recovery probes that must run when `apps/web` itself is unavailable (such as
+  `check-production-db-startup`).
 
 ## External API secrets
 

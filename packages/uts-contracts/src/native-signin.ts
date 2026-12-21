@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { UTS_MAX_ATTESTATION_CHARS, UtsAttestationTypeSchema } from './attestation';
+import { UTS_MAX_ATTESTATION_CHARS, UtsEmailStartAttestationTypeSchema } from './attestation';
 import { KILO_MOBILE_CLIENT_ID } from './clients';
 import { UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES } from './oauth';
 import { UtsScopeSchema } from './token';
@@ -98,7 +98,7 @@ export type UtsNativeChallengeResponse = z.infer<typeof UtsNativeChallengeRespon
  */
 export const UtsNativeEmailStartAttestationSchema = z
   .strictObject({
-    type: UtsAttestationTypeSchema,
+    type: UtsEmailStartAttestationTypeSchema,
     proof: z.string().min(1).max(UTS_MAX_ATTESTATION_CHARS),
     key_id: z.string().min(1).max(256).optional(),
   })
@@ -195,13 +195,17 @@ export const UtsNativeTokenResponseSchema = z.strictObject({
  * `link_required` (no UTS account holds this identity: sign up or link on the web),
  * `sso_required` (the address's organization requires SSO: sign in through the organisation),
  * `email_unverified` (the identity's address is not proved), `account_blocked`,
+ * `method_in_use` (the sign-in method belongs to another account: use another method),
  * `attestation_required` (the device proof is missing or names a key UTS does not hold: attest a
  * new key over a fresh challenge and retry), `invalid_code` (retry the code, or request a new
  * email), `code_locked` (the code's entries are exhausted: request a new email), `codes_stopped`
  * (codes are stopped for the address: use the emailed link or the browser sign-in),
+ * `recipient_not_allowed` (the address cannot receive a sign-in email), `delivery_failed` (the
+ * sign-in email could not be sent), `rate_limited` (retry with `Retry-After`),
  * `invalid_scope`/`invalid_target`/`invalid_request`/`invalid_client`/`invalid_grant` (the request
- * cannot succeed as sent), `method_unavailable` (the method is off in this environment), and
- * `temporarily_unavailable` (retry with `Retry-After`).
+ * cannot succeed as sent), `method_unavailable` (the method is off in this environment),
+ * `grant_limit` (the account hit its active grant cap), and `temporarily_unavailable` (retry with
+ * `Retry-After`).
  */
 export const UTS_NATIVE_SIGNIN_ERRORS = [
   'invalid_request',
@@ -209,6 +213,7 @@ export const UTS_NATIVE_SIGNIN_ERRORS = [
   'invalid_scope',
   'invalid_target',
   'invalid_grant',
+  'grant_limit',
   'link_required',
   'sso_required',
   'email_unverified',

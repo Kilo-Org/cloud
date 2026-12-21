@@ -14,19 +14,27 @@ import {
   UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_BROWSER_SESSION_END_PATH,
+  UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH,
+  UTS_BROWSER_METHOD_ADD_PROVIDER_PARAM,
+  UTS_BROWSER_METHOD_ADD_RETURN_PATH_PARAM,
+  UTS_BROWSER_SESSION_METHOD_ADD_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_DEVICE_REVOKE_PATH,
   UTS_DEVICE_LIST_PATH,
+  UTS_LINK_HANDOFF_PARAM,
   UTS_RESOURCE_ORIGINS,
   UTS_TICKET_LIFETIME_SECONDS,
+  UtsOAuthProviderSchema,
   UtsScopeSchema,
   UtsTicketPurposeSchema,
   UtsTicketResourceSchema,
   parsePreviewTicketResource,
   resourceOriginOf,
   ticketMappingOfScope,
+  utsAppReturnPath,
+  utsProviderStartPath,
 } from '@kilocode/uts-contracts';
 
 import { z } from 'zod';
@@ -36,6 +44,7 @@ import { signMinted } from '../oauth/token-endpoint';
 import { jsonResponse } from '../responses';
 import type { FeedEntry } from '../revocation/entries';
 import { clientScopeRefusal } from '../scopes/policy';
+import { sealLinkHandoff } from '../signin/link-handoff';
 import { randomCredential, sha256 } from '../token/credentials';
 import { type JtiUse, authenticateBrowserSessionCall } from './client-auth';
 import { type WebClientDeps, WEB_MINT_CLIENT } from './deps';
@@ -51,20 +60,25 @@ import {
 import type { HandleInput } from './store';
 
 /**
- * The browser-session API of the web BFF (design 5.3, 5.5): `read`, `token`, `end` and `end-all`
- * under `/account/browser-sessions/`, and `/account/devices/{list,revoke}`. Each is a form POST with the
- * `kilo-web` client assertion for its exact URL and the session handle, and runs one SQL statement,
- * which also records the assertion's `jti`. A handle is counted against its per-isolate allowance
- * before the statement (src/bff/limits.ts). The revoking calls answer 200 only once a feed object
- * that vouches for its list took the entries, else 503 with `Retry-After`; a repeat returns the
- * entries still in the feed, so the retry publishes them. An org-bound `token` needs a live
- * direct membership or an effective membership vouched for by the authenticated BFF.
+ * The browser-session API of the web BFF (design 5.3, 5.5): `read`, `token`, `tickets`,
+ * `method-add`, `end` and `end-all` under `/account/browser-sessions/`, plus
+ * `/account/devices/{list,revoke}`. Each is a form POST with the `kilo-web` client assertion for
+ * the issuer and the session handle, and runs inside a bounded identity-store transaction. The
+ * session snapshot statement records the assertion's `jti` for snapshot-based calls; revoking
+ * calls record it with a separate insert. A handle is counted
+ * against its per-isolate allowance before the store transaction (src/bff/limits.ts). The revoking
+ * calls answer 200 only once a feed object that vouches for its list took the entries, else 503
+ * with `Retry-After`; a repeat returns the entries still in the feed, so the retry publishes them.
+ * An org-bound `token` needs a live membership whose effective role permits the scope and, where
+ * the organization requires SSO, a stored session SSO proof matching the organization's live
+ * authority.
  */
 
 const BROWSER_SESSION_PATHS = [
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_BROWSER_SESSION_TICKET_PATH,
+  UTS_BROWSER_SESSION_METHOD_ADD_PATH,
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_DEVICE_REVOKE_PATH,
@@ -359,6 +373,72 @@ async function mintSessionTicket(
   return jsonResponse(body, 200, { Pragma: 'no-cache' });
 }
 
+/**
+ * A `kilo-web` link start: opens the Tier A `method_add` pass of the live session the handle names
+ * and answers the issuer's provider start URL with a 120-second sealed handoff bound to that pass,
+ * session, account, provider and app return page. The seal key is read before the statement, so a
+ * missing key never spends the assertion or leaves an unusable pass.
+ */
+async function startMethodAdd(
+  params: Params,
+  deps: WebClientDeps,
+  input: HandleInput
+): Promise<Response> {
+  const providerParam = params.one(UTS_BROWSER_METHOD_ADD_PROVIDER_PARAM);
+  const provider =
+    providerParam.status === 'present'
+      ? UtsOAuthProviderSchema.safeParse(providerParam.value)
+      : null;
+  if (provider === null || !provider.success) {
+    return oauthError('invalid_request', 400, 'provider must name one OAuth provider');
+  }
+  const returnParam = params.one(UTS_BROWSER_METHOD_ADD_RETURN_PATH_PARAM);
+  if (returnParam.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'return_path repeats');
+  }
+  const returnPath =
+    returnParam.status === 'present'
+      ? utsAppReturnPath(returnParam.value)
+      : UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH;
+  if (returnPath === null) {
+    return oauthError('invalid_request', 400, 'return_path must be a relative app page');
+  }
+  const sealKey = await deps.sealKey?.();
+  if (sealKey === undefined) {
+    return oauthError('invalid_request', 404, 'method add is not served here');
+  }
+  if (sealKey.status === 'unavailable') return temporarilyUnavailable();
+  const result = await deps.sessions(sessions =>
+    sessions.openMethodAdd({ ...input, provider: provider.data })
+  );
+  if (result.outcome !== 'opened') return refusal(result.outcome);
+  const handoff = await sealLinkHandoff(
+    sealKey.key,
+    {
+      gatePassId: result.gatePassId,
+      sessionId: result.sessionId,
+      accountId: result.accountId,
+      provider: provider.data,
+      returnPath,
+    },
+    deps.now()
+  );
+  const start = new URL(utsProviderStartPath(provider.data), deps.config.endpoints.issuer);
+  start.searchParams.set('intent', 'link');
+  start.searchParams.set(UTS_LINK_HANDOFF_PARAM, handoff.sealed);
+  start.searchParams.set('return_to', returnPath);
+  const expiresAtMs = Math.min(handoff.expiresAtMs, result.expiresAt.getTime());
+  return jsonResponse(
+    {
+      gate_pass: result.gatePassId,
+      link_start_url: start.toString(),
+      expires_at: Math.floor(expiresAtMs / 1000),
+    },
+    200,
+    { Pragma: 'no-cache' }
+  );
+}
+
 async function serve(
   path: BrowserSessionPath,
   params: Params,
@@ -376,6 +456,8 @@ async function serve(
       return await mintSessionToken(params, deps, input);
     case UTS_BROWSER_SESSION_TICKET_PATH:
       return await mintSessionTicket(params, deps, input);
+    case UTS_BROWSER_SESSION_METHOD_ADD_PATH:
+      return await startMethodAdd(params, deps, input);
     case UTS_BROWSER_SESSION_END_PATH: {
       const result = await deps.sessions(sessions => sessions.end(input));
       if (result.outcome !== 'ended' && result.outcome !== 'already_ended') {
@@ -436,7 +518,7 @@ export async function handleBrowserSessionRequest(
     const caller = await authenticateBrowserSessionCall(
       form.params,
       await deps.keys(),
-      `${deps.config.endpoints.issuer}${pathname}`,
+      deps.config.endpoints.issuer,
       nowMs,
       deps.windows
     );

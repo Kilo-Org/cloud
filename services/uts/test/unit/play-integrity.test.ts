@@ -164,7 +164,7 @@ describe('playIntegrityDecoder', () => {
     const { key, publicPem } = await serviceAccount();
     const { calls, fetcher } = standIn(200, { tokenPayloadExternal: rawVerdict() });
     const decode = playIntegrityDecoder({
-      key,
+      auth: { kind: 'service_account_key', key },
       packageName: PACKAGE,
       endpoints,
       fetcher,
@@ -203,7 +203,7 @@ describe('playIntegrityDecoder', () => {
     const { key } = await serviceAccount();
     const { fetcher } = standIn(status, body);
     const decode = playIntegrityDecoder({
-      key,
+      auth: { kind: 'service_account_key', key },
       packageName: PACKAGE,
       endpoints,
       fetcher,
@@ -233,7 +233,7 @@ describe('playIntegrityDecoder', () => {
       return new Response('not JSON', { status: 200 });
     };
     const decode = playIntegrityDecoder({
-      key,
+      auth: { kind: 'service_account_key', key },
       packageName: PACKAGE,
       endpoints,
       fetcher,
@@ -267,7 +267,7 @@ describe('playIntegrityDecoder', () => {
       );
     };
     const decode = playIntegrityDecoder({
-      key,
+      auth: { kind: 'service_account_key', key },
       packageName: PACKAGE,
       endpoints,
       fetcher,
@@ -300,7 +300,7 @@ describe('playIntegrityDecoder', () => {
       });
     };
     const decode = playIntegrityDecoder({
-      key,
+      auth: { kind: 'service_account_key', key },
       packageName: PACKAGE,
       endpoints,
       fetcher,
@@ -331,7 +331,7 @@ describe('playIntegrityDecoder', () => {
       });
     };
     const decode = playIntegrityDecoder({
-      key,
+      auth: { kind: 'service_account_key', key },
       packageName: PACKAGE,
       endpoints,
       fetcher,
@@ -352,7 +352,7 @@ describe('playIntegrityDecoder', () => {
     const { key } = await serviceAccount();
     const refused = standIn(401);
     const decode = playIntegrityDecoder({
-      key,
+      auth: { kind: 'service_account_key', key },
       packageName: PACKAGE,
       endpoints,
       fetcher: refused.fetcher,
@@ -384,7 +384,7 @@ describe('playIntegrityDecoder', () => {
         : Response.json({ tokenPayloadExternal: rawVerdict() });
     };
     const decode = playIntegrityDecoder({
-      key,
+      auth: { kind: 'service_account_key', key },
       packageName: PACKAGE,
       endpoints,
       fetcher,
@@ -404,7 +404,7 @@ describe('playIntegrityDecoder', () => {
     const { key } = await serviceAccount();
     const { calls, fetcher } = standIn(200, { tokenPayloadExternal: rawVerdict() });
     const decode = playIntegrityDecoder({
-      key,
+      auth: { kind: 'service_account_key', key },
       packageName: PACKAGE,
       endpoints,
       fetcher,
@@ -430,7 +430,7 @@ describe('playIntegrityDecoder', () => {
       return Response.json({ tokenPayloadExternal: rawVerdict() });
     };
     const decode = playIntegrityDecoder({
-      key,
+      auth: { kind: 'service_account_key', key },
       packageName: PACKAGE,
       endpoints,
       fetcher,
@@ -464,7 +464,7 @@ describe('playIntegrityDecoder', () => {
         return Response.json({ tokenPayloadExternal: rawVerdict() });
       };
       const decode = playIntegrityDecoder({
-        key,
+        auth: { kind: 'service_account_key', key },
         packageName: PACKAGE,
         endpoints,
         fetcher,
@@ -506,7 +506,7 @@ describe('playIntegrityDecoder', () => {
       return new Response('nope', { status: 500 });
     };
     const decode = playIntegrityDecoder({
-      key,
+      auth: { kind: 'service_account_key', key },
       packageName: PACKAGE,
       endpoints,
       fetcher,
@@ -521,5 +521,114 @@ describe('playIntegrityDecoder', () => {
       reason: 'credential',
     });
     expect(calls).toEqual([endpoints.tokenUri, endpoints.tokenUri]);
+  });
+
+  it('decodes directly through the GCP federated_credentials binding without signing or sending Authorization', async () => {
+    const bindingCalls: { url: string; headers: Headers; redirect?: string; body: string }[] = [];
+    const fallbackFetcher = vi.fn<typeof fetch>();
+    const decode = playIntegrityDecoder({
+      auth: {
+        kind: 'federated',
+        binding: {
+          fetch: async (input, init) => {
+            bindingCalls.push({
+              url: input instanceof Request ? input.url : input.toString(),
+              headers: new Headers(init?.headers),
+              redirect: init?.redirect,
+              body: typeof init?.body === 'string' ? init.body : '',
+            });
+            return Response.json({ tokenPayloadExternal: rawVerdict() });
+          },
+        },
+      },
+      packageName: PACKAGE,
+      endpoints,
+      fetcher: fallbackFetcher,
+      now: Date.now,
+    });
+
+    const token = playIntegrityToken();
+    expect(await decode(token)).toMatchObject({ status: 'decoded' });
+    expect(fallbackFetcher).not.toHaveBeenCalled();
+    expect(bindingCalls).toHaveLength(1);
+    expect(bindingCalls[0].url).toBe(`${endpoints.apiBase}/${PACKAGE}:decodeIntegrityToken`);
+    expect(bindingCalls[0].headers.get('authorization')).toBeNull();
+    expect(bindingCalls[0].headers.get('content-type')).toBe('application/json');
+    expect(bindingCalls[0].redirect).toBe('manual');
+    expect(JSON.parse(bindingCalls[0].body)).toEqual({ integrityToken: token });
+  });
+
+  it('maps federated 401/403 to credential, 429 to quota cooldown, and 3xx to upstream', async () => {
+    let now = NOW;
+    const statuses = [401, 403, 307, 429, 200];
+    let idx = 0;
+    const decode = playIntegrityDecoder({
+      auth: {
+        kind: 'federated',
+        binding: {
+          fetch: async () => {
+            const status = statuses[idx++] ?? 200;
+            if (status === 429) {
+              return Response.json({}, { status: 429, headers: { 'Retry-After': '20' } });
+            }
+            if (status === 307) {
+              return new Response(null, {
+                status: 307,
+                headers: { Location: 'https://evil.invalid' },
+              });
+            }
+            if (status === 200) return Response.json({ tokenPayloadExternal: rawVerdict() });
+            return Response.json({}, { status });
+          },
+        },
+      },
+      packageName: PACKAGE,
+      endpoints,
+      fetcher: vi.fn<typeof fetch>(),
+      now: () => now,
+    });
+
+    expect(await decode(playIntegrityToken())).toEqual({
+      status: 'unavailable',
+      reason: 'credential',
+    });
+    expect(await decode(playIntegrityToken())).toEqual({
+      status: 'unavailable',
+      reason: 'credential',
+    });
+    expect(await decode(playIntegrityToken())).toEqual({
+      status: 'unavailable',
+      reason: 'upstream',
+    });
+    expect(await decode(playIntegrityToken())).toEqual({ status: 'unavailable', reason: 'quota' });
+    now += 19_000;
+    expect(await decode(playIntegrityToken())).toEqual({ status: 'unavailable', reason: 'quota' });
+    expect(idx).toBe(4);
+    now += 2_000;
+    expect(await decode(playIntegrityToken())).toMatchObject({ status: 'decoded' });
+    expect(idx).toBe(5);
+  });
+
+  it.each([
+    ['gcp_exchange_denied: invalid_grant', 'credential'],
+    ['gcp_impersonation_denied: permission denied', 'credential'],
+    ['gcp_identity_provider_invalid: bad provider', 'credential'],
+    ['gcp_unavailable: temporary failure', 'upstream'],
+  ] as const)('classifies thrown federated binding error %s as %s', async (message, reason) => {
+    const decode = playIntegrityDecoder({
+      auth: {
+        kind: 'federated',
+        binding: {
+          fetch: async () => {
+            throw new Error(message);
+          },
+        },
+      },
+      packageName: PACKAGE,
+      endpoints,
+      fetcher: vi.fn<typeof fetch>(),
+      now: Date.now,
+    });
+    expect(await decode(playIntegrityToken())).toEqual({ status: 'unavailable', reason });
   });
 });

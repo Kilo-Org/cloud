@@ -1,0 +1,1 @@
+CREATE INDEX `IX_benchmark_profiles_ready_lookup` ON `benchmark_profiles` (`router`,`engine_identity`,`repetitions`,`model`) WHERE "benchmark_profiles"."status" = 'ready' AND "benchmark_profiles"."run_id" IS NOT NULL AND "benchmark_profiles"."run_id" <> '';

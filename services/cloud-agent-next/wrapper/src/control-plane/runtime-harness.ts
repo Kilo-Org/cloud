@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { CLOUD_AGENT_RULES_DIRECTORY_SEGMENTS } from '../../../src/shared/cloud-agent-rules.js';
 import { selectedRuntimeCli } from '../../../src/shared/runtime-distribution.js';
 import {
   CLOUD_WEB_SEARCH_DISABLED_ENV,
@@ -71,7 +72,7 @@ export function kilo2RuntimeEnvironment(env: Record<string, string>): Record<str
     const plugin = z
       .object({
         package: z.string(),
-        options: z.object({ url: z.url(), secret: z.string().min(1) }),
+        options: z.object({ url: z.url() }),
       })
       .parse(JSON.parse(env.KILO_CLOUD_WAKEUP_PLUGIN));
     config.plugins = [...z.array(z.unknown()).parse(config.plugins ?? []), plugin];
@@ -80,6 +81,15 @@ export function kilo2RuntimeEnvironment(env: Record<string, string>): Record<str
       'cloud-wakeup': 'allow',
     };
   }
+  // Hosted sessions must not start unowned Flow sessions. Remove the built-in Flow plugin
+  // after configured plugins so repository enablement cannot restore it.
+  config.plugins = [
+    ...z
+      .array(z.unknown())
+      .parse(config.plugins ?? [])
+      .filter(plugin => plugin !== '-kilocode.flow'),
+    '-kilocode.flow',
+  ];
   if (env[CLOUD_WEB_SEARCH_DISABLED_ENV] === '1') config.websearch = false;
   else if (env[CLOUD_WEB_SEARCH_PROVIDER_ENV]) {
     config.websearch = {
@@ -92,7 +102,7 @@ export function kilo2RuntimeEnvironment(env: Record<string, string>): Record<str
     config.instructions = [
       ...new Set([
         ...z.array(z.string()).parse(config.instructions ?? []),
-        path.join(env.HOME, '.kilocode', 'rules', '*.md'),
+        path.join(env.HOME, ...CLOUD_AGENT_RULES_DIRECTORY_SEGMENTS, '*.md'),
       ]),
     ];
     const skills = z

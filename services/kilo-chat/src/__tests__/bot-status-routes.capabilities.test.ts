@@ -37,6 +37,7 @@ const SECRET = 'test-gateway-secret';
 
 function makeEnv(pushEvent?: ReturnType<typeof vi.fn>): Env {
   const baseEnv = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
     STS: stsBinding({ GATEWAY_TOKEN_SECRET: SECRET }),
   } as unknown as Env;

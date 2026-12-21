@@ -1,5 +1,11 @@
 import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
-import { signerOfTokenKid, UTS_ENDPOINTS, UTS_SIGNER_COUNT } from '@kilocode/uts-contracts';
+import {
+  mintFeedRpcProof,
+  signerOfTokenKid,
+  UTS_ENDPOINTS,
+  UTS_SIGNER_COUNT,
+  withRpcResult,
+} from '@kilocode/uts-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { UtsKeySetDO } from '../../src/dos/UtsKeySetDO';
@@ -19,6 +25,7 @@ import {
   resetKeySetShards,
   resetSigner,
   restartSigner,
+  fixtureRpcAuth,
 } from './support';
 import { config, env } from './test-env';
 
@@ -54,15 +61,17 @@ describe('SignerKeys entrypoint reads', () => {
       answer: z.strictObject({ signers: z.array(z.unknown()) }),
     });
     const result: unknown = await env.FEED_MINT.signerKeys();
-    const previous = PreviousReleaseRead.safeParse(result);
-    if (typeof result === 'object' && result !== null && Symbol.dispose in result) {
-      const dispose = result[Symbol.dispose];
-      if (typeof dispose === 'function') dispose.call(result);
-    }
-    expect(previous.success).toBe(true);
+    expect(withRpcResult(result, raw => PreviousReleaseRead.safeParse(raw)).success).toBe(true);
     const asked = await readSignerKeys(env.FEED_MINT, { feeds: true });
     if (asked.status !== 'answered') throw new Error(`answered ${asked.status}`);
     expect(asked.answer.feeds).toHaveLength(2);
+  });
+
+  it('disposes an RPC result that fails validation', async () => {
+    const dispose = vi.fn();
+    const binding = { signerKeys: async () => ({ [Symbol.dispose]: dispose }) };
+    await expect(readSignerKeys(binding)).rejects.toThrow();
+    expect(dispose).toHaveBeenCalledOnce();
   });
 
   it('answers the feed caller with every signer exactly once, each read now', async () => {
@@ -101,11 +110,13 @@ describe('SignerKeys entrypoint reads', () => {
         } finally {
           clock.mockRestore();
         }
-        // Signer 0's kids changed, so `held-keys` is rewritten; the feed keys and their read
-        // times for this store are unchanged in kind, so `held-feed-keys` is not rewritten.
-        expect(put.mock.calls.map(call => (typeof call[0] === 'string' ? call[0] : ''))).toEqual([
-          'held-keys',
-        ]);
+        // Signer 0's kids changed, so per-slot `held-keys:*` entries are rewritten; the feed
+        // keys and their read times for this store are unchanged in kind, so `held-feed-keys`
+        // is not rewritten.
+        expect(put.mock.calls).toHaveLength(1);
+        expect(Object.keys(put.mock.calls[0]?.[0] as Record<string, unknown>)).toContain(
+          'held-keys:0'
+        );
       } finally {
         put.mockRestore();
       }
@@ -131,9 +142,10 @@ describe('SignerKeys entrypoint reads', () => {
           } finally {
             clock.mockRestore();
           }
-          expect(put.mock.calls.map(call => (typeof call[0] === 'string' ? call[0] : ''))).toEqual([
-            'held-keys',
-          ]);
+          expect(put.mock.calls).toHaveLength(1);
+          expect(Object.keys(put.mock.calls[0]?.[0] as Record<string, unknown>)).toContain(
+            'held-keys:0'
+          );
         } finally {
           put.mockRestore();
         }
@@ -181,7 +193,7 @@ describe('SignerKeys entrypoint reads', () => {
       await runInDurableObject(getFeedStub(env, config, 0), (_instance, state) =>
         state.abort('test restore feed 0')
       ).catch(() => undefined);
-      await getFeedStub(env, config, 0).publicKeys();
+      await getFeedStub(env, config, 0).publicKeys(fixtureRpcAuth('feed', 'publicKeys'));
     }
   });
 
@@ -242,8 +254,22 @@ describe('SignerKeys entrypoint reads', () => {
       environment: 'production' as const,
       endpoints: UTS_ENDPOINTS.production,
     };
+    const key = 'uts-feed-rpc-test-key-production-0001';
+    const proof = await mintFeedRpcProof(key, {
+      entrypoint: 'SignerKeys',
+      method: 'jwks',
+      environment: 'production',
+      caller: 'uts-feed',
+    });
     expect(
-      await signerKeysRead(env, production, { caller: 'uts-feed' }, 0, { feeds: true })
+      await signerKeysRead(
+        { ...env, UTS_FEED_RPC_HMAC_KEY: key },
+        production,
+        { caller: 'uts-feed' },
+        0,
+        { feeds: true },
+        proof
+      )
     ).toEqual({
       status: 'misconfigured',
     });

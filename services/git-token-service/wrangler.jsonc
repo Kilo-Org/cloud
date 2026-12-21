@@ -4,10 +4,29 @@
   "name": "git-token-service",
   "main": "src/index.ts",
   "compatibility_date": "2025-09-15",
-  "compatibility_flags": ["nodejs_compat", "enhanced_error_serialization"],
+  "compatibility_flags": [
+    "nodejs_compat",
+    "enhanced_error_serialization",
+    "webcrypto_modern_algorithms",
+  ],
   "workers_dev": false,
   "preview_urls": false,
   "logpush": true,
+  "federated_credentials": [
+    {
+      "binding": "GITHUB_COMMIT_SIGNING_KMS",
+      "provider": "aws",
+      "role_arn": "arn:aws:iam::023203259720:role/git-signing-signer",
+      "region": "eu-central-1",
+    },
+    {
+      "binding": "KMS_GCP",
+      "provider": "gcp",
+      "workload_identity_provider": "projects/1000529458754/locations/global/workloadIdentityPools/cloudflare-workers/providers/kilo-federated",
+      "service_account": "kilo-kms-git-token-service@kilocode.iam.gserviceaccount.com",
+      "scopes": ["https://www.googleapis.com/auth/cloudkms"],
+    },
+  ],
   "routes": [
     {
       "pattern": "git-token-service.kilosessions.ai",
@@ -33,8 +52,6 @@
     // Public Ed25519 keys only. The matching private key is the Web workload secret
     // GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY, delivered to Web by STS.
     "GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS": "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"kilo-web-gts-20261204\",\"x\":\"dVPEPvd9LF2ErDlvlOzcOll6icVmYXl-wAbTY47wYbs\"}]}",
-    // Production admits only STS service tokens; the switch governs non-production deployments.
-    "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
     "GITHUB_EGRESS_ORIGIN": "https://ghe.kiloapps.io",
     "GITHUB_EGRESS_ORG_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     // Kilo's own organization. Kept here so a deploy cannot drop the enrollment. Do not commit
@@ -44,6 +61,8 @@
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://git-token-service.kilosessions.ai",
     "WORKER_ENV": "production",
+    "GITHUB_COMMIT_SIGNING_KMS_ACCOUNT_ID": "023203259720",
+    "GITHUB_COMMIT_SIGNING_KMS_REGION": "eu-central-1",
   },
   "observability": {
     "enabled": true,

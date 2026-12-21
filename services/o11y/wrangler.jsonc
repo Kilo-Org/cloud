@@ -12,11 +12,11 @@
   // https://developers.cloudflare.com/workers/observability/traces/spans-and-attributes/
   "observability": {
     "enabled": true,
-    "logs": { "enabled": true, "invocation_logs": true },
+    "logs": { "enabled": true, "invocation_logs": false },
     "traces": { "enabled": false },
   },
   "logpush": true,
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "dev": { "port": 8829 },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   /**

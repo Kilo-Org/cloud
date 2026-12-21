@@ -1,0 +1,133 @@
+import { KILO_API_AUDIENCE, KILO_API_PROFILE_READ_SCOPE } from '@kilocode/uts-contracts';
+import { beforeEach, expect, it, vi } from 'vitest';
+
+import { MobileUtsError } from './uts-error';
+import { requestUtsTokens } from './uts-protocol';
+
+const mocks = vi.hoisted(() => ({
+  issuer: '',
+  fetch: vi.fn<(url: string, init: RequestInit) => Promise<Response>>(),
+  dpopProof: vi.fn((_key: string, _url: string, nonce?: string) => `proof.${nonce ?? ''}`),
+  appUtsTokenProof: vi.fn((_key: string, _environment: string, nonce?: string) =>
+    Promise.resolve(`native.${nonce ?? ''}`)
+  ),
+}));
+
+vi.mock('expo/fetch', () => ({ fetch: mocks.fetch }));
+vi.mock('./uts-config', () => ({
+  mobileUtsConfig: () => ({ environment: 'development', issuer: mocks.issuer }),
+}));
+vi.mock('./uts-dpop', () => ({ dpopProof: mocks.dpopProof }));
+vi.mock('./uts-widget-key', () => ({ appUtsTokenProof: mocks.appUtsTokenProof }));
+
+const JS_KEY = 'a'.repeat(64);
+const NATIVE_KEY = 'native:development:0b6f3c2e-8d4a-4f1b-9c7e-2a5d6e8f0b1c';
+const issued = {
+  access_token: 'access-token',
+  audience: KILO_API_AUDIENCE,
+  expires_in: 600,
+  scope: KILO_API_PROFILE_READ_SCOPE,
+  token_type: 'Bearer',
+};
+const tokens = {
+  access_token: issued.access_token,
+  expires_in: 600,
+  issued_tokens: [issued],
+  scope: issued.scope,
+  token_type: 'Bearer',
+};
+
+const refreshForm = () =>
+  new URLSearchParams({ grant_type: 'refresh_token', refresh_token: 'refresh-grant' });
+const nonceChallenge = (fresh: string) =>
+  Response.json({ error: 'use_dpop_nonce' }, { status: 400, headers: { 'DPoP-Nonce': fresh } });
+/** The server nonce each request's proof carried, in request order. */
+const provedNonces = () => mocks.dpopProof.mock.calls.map(call => call[2]);
+/** The server nonce each native widget key proof carried, in request order. */
+const nativeProvedNonces = () => mocks.appUtsTokenProof.mock.calls.map(call => call[2]);
+
+beforeEach(() => {
+  // An issuer of its own, so the nonce one test leaves behind never reaches another.
+  mocks.issuer = `https://${crypto.randomUUID()}.uts.example.test`;
+  mocks.fetch.mockReset();
+  mocks.dpopProof.mockClear();
+  mocks.appUtsTokenProof.mockClear();
+});
+
+it('answers a use_dpop_nonce refusal once with its nonce and proves the next request with the latest one', async () => {
+  mocks.fetch
+    .mockResolvedValueOnce(nonceChallenge('nonce-1'))
+    .mockImplementation(() =>
+      Promise.resolve(Response.json(tokens, { headers: { 'DPoP-Nonce': 'nonce-2' } }))
+    );
+
+  await expect(requestUtsTokens(JS_KEY, refreshForm())).resolves.toMatchObject(tokens);
+  expect(mocks.fetch.mock.calls[1]?.[1].headers).toMatchObject({ DPoP: 'proof.nonce-1' });
+  await requestUtsTokens(JS_KEY, refreshForm());
+
+  expect(provedNonces()).toStrictEqual([undefined, 'nonce-1', 'nonce-2']);
+});
+
+it('stops after one retry when the issuer refuses the fresh nonce too', async () => {
+  mocks.fetch
+    .mockResolvedValueOnce(nonceChallenge('nonce-1'))
+    .mockResolvedValueOnce(nonceChallenge('nonce-2'));
+
+  await expect(requestUtsTokens(JS_KEY, refreshForm())).rejects.toMatchObject({
+    code: 'use_dpop_nonce',
+  });
+
+  expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  expect(provedNonces()).toStrictEqual([undefined, 'nonce-1']);
+});
+
+it.each([
+  ['an empty body', ''],
+  ['a non-JSON HTML gateway page', '<html><body>502 Bad Gateway</body></html>'],
+])('rejects a non-OK response with %s as a server_error', async (_label, body) => {
+  mocks.fetch.mockResolvedValueOnce(new Response(body, { status: 502 }));
+  const request = requestUtsTokens(JS_KEY, refreshForm());
+
+  await expect(request).rejects.toBeInstanceOf(MobileUtsError);
+  await expect(request).rejects.toMatchObject({ code: 'server_error' });
+});
+
+it.each([
+  ['an empty body', ''],
+  ['a non-JSON body', '<html><body>Unexpected page</body></html>'],
+])('rejects an OK response with %s as an invalid_response', async (_label, body) => {
+  mocks.fetch.mockResolvedValueOnce(new Response(body, { status: 200 }));
+  const request = requestUtsTokens(JS_KEY, refreshForm());
+
+  await expect(request).rejects.toBeInstanceOf(MobileUtsError);
+  await expect(request).rejects.toMatchObject({ code: 'invalid_response' });
+});
+
+it('answers a use_dpop_nonce refusal once with a fresh native widget key proof naming its nonce', async () => {
+  mocks.fetch
+    .mockResolvedValueOnce(nonceChallenge('nonce-1'))
+    .mockImplementation(() =>
+      Promise.resolve(Response.json(tokens, { headers: { 'DPoP-Nonce': 'nonce-2' } }))
+    );
+
+  await expect(requestUtsTokens(NATIVE_KEY, refreshForm())).resolves.toMatchObject(tokens);
+  expect(mocks.fetch.mock.calls[1]?.[1].headers).toMatchObject({ DPoP: 'native.nonce-1' });
+  await requestUtsTokens(NATIVE_KEY, refreshForm());
+
+  expect(nativeProvedNonces()).toStrictEqual([undefined, 'nonce-1', 'nonce-2']);
+  expect(mocks.appUtsTokenProof).toHaveBeenCalledWith(NATIVE_KEY, 'development', 'nonce-1');
+  expect(mocks.dpopProof).not.toHaveBeenCalled();
+});
+
+it('stops after one native widget key retry when the issuer refuses the fresh nonce too', async () => {
+  mocks.fetch
+    .mockResolvedValueOnce(nonceChallenge('nonce-1'))
+    .mockResolvedValueOnce(nonceChallenge('nonce-2'));
+
+  await expect(requestUtsTokens(NATIVE_KEY, refreshForm())).rejects.toMatchObject({
+    code: 'use_dpop_nonce',
+  });
+
+  expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  expect(nativeProvedNonces()).toStrictEqual([undefined, 'nonce-1']);
+});

@@ -53,6 +53,16 @@ export function getSandboxProviderLabel(provider: unknown): SandboxProviderLabel
   return known === undefined ? 'Unknown' : PROVIDER_DESCRIPTORS[known].label;
 }
 
+/**
+ * Whether a snapshot describes an allocated sandbox. No provider descriptor uses the
+ * `Unknown` label, so the projection reports it exactly when there is no allocation.
+ */
+export function sandboxStatusHasAllocation(
+  snapshot: Pick<SandboxStatusSnapshot, 'provider'>
+): boolean {
+  return snapshot.provider !== 'Unknown';
+}
+
 export const SandboxStatusDetailCodeSchema = z.enum([
   'sandbox_ready',
   'sandbox_stopped',

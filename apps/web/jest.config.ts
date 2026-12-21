@@ -42,9 +42,19 @@ const config: Config = {
     '^(\\.{1,2}/.+)\\.js$': '$1',
     '^@/(.*)$': '<rootDir>/src/$1',
     '^server-only$': '<rootDir>/src/tests/setup/__mocks__/server-only.js',
+    '^node:test$': '<rootDir>/src/tests/setup/__mocks__/node-test.ts',
   },
-  roots: ['<rootDir>', '<rootDir>/../../packages/web-shared', '<rootDir>/../ai-gateway'],
-  testMatch: ['**/src/**/*.test.ts', '<rootDir>/../../packages/db/src/**/*.test.ts'],
+  roots: [
+    '<rootDir>',
+    '<rootDir>/../../packages/web-shared',
+    '<rootDir>/../ai-gateway',
+    '<rootDir>/../../tools/oxlint/credentialed-fetch/test',
+  ],
+  testMatch: [
+    '**/src/**/*.test.ts',
+    '<rootDir>/../../packages/db/src/**/*.test.ts',
+    '<rootDir>/../../tools/oxlint/credentialed-fetch/test/*.test.ts',
+  ],
   testPathIgnorePatterns: [
     '<rootDir>/../../.kilocode/',
     '<rootDir>/../../services/cloud-agent-next/',
@@ -56,13 +66,13 @@ const config: Config = {
     '<rootDir>/../../packages/encryption/',
     '<rootDir>/../../packages/worker-utils/',
     // Script tests are DB-backed and run via `pnpm script`, not jest — except
-    // the mcp-catalog unit tests, which only exercise pure library code.
-    '<rootDir>/src/scripts/(?!mcp-catalog/)',
+    // the mcp-catalog and script-outcome unit tests, which only exercise pure library code.
+    '<rootDir>/src/scripts/(?!mcp-catalog/|lib/script-outcome\\.test\\.ts$)',
     '<rootDir>/../../.worktrees/',
   ],
   modulePathIgnorePatterns: ['<rootDir>/../../.worktrees/'],
   transformIgnorePatterns: [
-    'node_modules/.pnpm/(?!(@assistant-ui|assistant-cloud|assistant-stream|radix-ui|zustand|safe-content-frame|nanoid@|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook|bottleneck|p-limit|yocto-queue|jose@|ai@|@ai-sdk|@standard-schema|@workflow|eventsource-parser|cbor2|@cto\\.af|htmlparser2@|domhandler@|domutils@|dom-serializer@|domelementtype@|entities@))',
+    'node_modules/.pnpm/(?!(@assistant-ui|assistant-cloud|assistant-stream|radix-ui|zustand|safe-content-frame|nanoid@|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook|bottleneck|p-limit|yocto-queue|jose@|ai@|@ai-sdk|@standard-schema|@workflow|eventsource-parser|cbor2|@cto\\.af|asn1js@|@peculiar\\+utils|htmlparser2@|domhandler@|domutils@|dom-serializer@|domelementtype@|entities@))',
   ],
 
   // Parallel execution configuration

@@ -6,6 +6,7 @@ import { signIn } from 'next-auth/react';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import * as z from 'zod';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import { AuthProviderIdSchema, getProviderById } from '@/lib/auth/provider-metadata';
 import { SignInButton } from '@/components/auth/SigninButton';
 import { PasskeySignInButton } from '@/components/auth/sign-in/PasskeySignInButton';
@@ -28,16 +29,26 @@ const SIGN_IN_TO_COMPLETE_URL = `/users/sign_in?callbackPath=${encodeURIComponen
 /** The page code for a session the server could not check: the link is kept for a retry. */
 const SESSION_UNAVAILABLE = 'SESSION_UNAVAILABLE';
 
-const summarySchema = z.object({
+const summaryBaseShape = {
   provider: AuthProviderIdSchema,
   email: z.string(),
   displayName: z.string().nullable(),
-  accountEmail: z.string(),
   kind: z.enum(['existing_account', 'explicit_link']),
-  methods: z.array(AuthProviderIdSchema),
   emailCode: z.boolean(),
   expiresAt: z.string(),
-});
+};
+
+// Pre-proof summaries carry no accountEmail/methods: the server sends them
+// only to a session that already proved it is the target account.
+const summarySchema = z.discriminatedUnion('proven', [
+  z.object({ proven: z.literal(false), ...summaryBaseShape }),
+  z.object({
+    proven: z.literal(true),
+    ...summaryBaseShape,
+    accountEmail: z.string(),
+    methods: z.array(AuthProviderIdSchema),
+  }),
+]);
 
 const verifyResponseSchema = z.object({
   token: z.string(),
@@ -48,7 +59,8 @@ const completeResponseSchema = z.object({
   redirectTo: z.string(),
 });
 
-const TERMINAL_ERRORS = ['ACCOUNT-ALREADY-LINKED', 'PROVIDER-ALREADY-LINKED'] as const;
+const { accountAlreadyLinked, providerAlreadyLinked } = PENDING_LINK_FAILURES;
+const TERMINAL_ERRORS = [accountAlreadyLinked, providerAlreadyLinked] as const;
 type TerminalError = (typeof TERMINAL_ERRORS)[number];
 
 function isTerminalError(error: string | undefined): error is TerminalError {
@@ -62,15 +74,15 @@ export function pendingLinkErrorMessage(error: string): string {
       return 'Sign in first, then come back to finish adding this method.';
     case SESSION_UNAVAILABLE:
       return 'Your sign-in could not be checked. Nothing changed and this request is kept. Try again.';
-    case 'WRONG_ACCOUNT':
+    case PENDING_LINK_FAILURES.wrongAccount:
       return 'You signed in with a different account.';
-    case 'LINKING-FAILED':
+    case PENDING_LINK_FAILURES.linkingFailed:
       return 'The sign-in method could not be added. Try again.';
-    case 'ACCOUNT-ALREADY-LINKED':
+    case accountAlreadyLinked:
       return 'This account is already linked to another user.';
-    case 'PROVIDER-ALREADY-LINKED':
+    case providerAlreadyLinked:
       return 'This account already has this type of sign-in method linked.';
-    case 'EXPIRED':
+    case PENDING_LINK_FAILURES.expired:
       return 'This request has expired. Start again from sign-in.';
     case 'CODE_NOT_REQUESTED':
       return 'Request a code first, then enter it here.';
@@ -183,7 +195,7 @@ export function PendingLinkForm({
       }
       const parsed = errorResponseSchema.safeParse(await response.json().catch(() => null));
       const error = parsed.success ? parsed.data.error : 'UNKNOWN';
-      if (error === 'EXPIRED') {
+      if (error === PENDING_LINK_FAILURES.expired) {
         setView({ kind: 'expired' });
       } else if (error === 'TOO_MANY_CODES') {
         setCodeCapReached(true);
@@ -224,7 +236,7 @@ export function PendingLinkForm({
       }
       const parsed = errorResponseSchema.safeParse(await response.json().catch(() => null));
       const error = parsed.success ? parsed.data.error : 'UNKNOWN';
-      if (error === 'EXPIRED') {
+      if (error === PENDING_LINK_FAILURES.expired) {
         setView({ kind: 'expired' });
       } else if (error === 'CODE_NOT_REQUESTED') {
         setCodeSent(false);
@@ -241,7 +253,7 @@ export function PendingLinkForm({
         setCodeSent(false);
       } else if (isTerminalError(error)) {
         setTerminalError(error);
-      } else if (error === 'WRONG_ACCOUNT') {
+      } else if (error === PENDING_LINK_FAILURES.wrongAccount) {
         setBannerError(error);
       } else {
         setRetryableError(pendingLinkErrorMessage(error));
@@ -255,11 +267,11 @@ export function PendingLinkForm({
 
   /** Shows a refused completion that the code dialog does not explain. */
   const showCompleteError = useCallback((error: string) => {
-    if (error === 'EXPIRED') {
+    if (error === PENDING_LINK_FAILURES.expired) {
       setView({ kind: 'expired' });
     } else if (isTerminalError(error)) {
       setTerminalError(error);
-    } else if (error === 'WRONG_ACCOUNT' || error === 'SESSION_REQUIRED') {
+    } else if (error === PENDING_LINK_FAILURES.wrongAccount || error === 'SESSION_REQUIRED') {
       setBannerError(error);
     } else {
       setRetryableError(pendingLinkErrorMessage(error));
@@ -284,7 +296,7 @@ export function PendingLinkForm({
       );
       if (response.ok) {
         const parsed = completeResponseSchema.safeParse(await response.json().catch(() => null));
-        if (!parsed.success) return 'LINKING-FAILED';
+        if (!parsed.success) return PENDING_LINK_FAILURES.linkingFailed;
         window.location.assign(parsed.data.redirectTo);
         return null;
       }
@@ -303,7 +315,7 @@ export function PendingLinkForm({
       const error = await postComplete();
       if (error) showCompleteError(error);
     } catch {
-      setRetryableError(pendingLinkErrorMessage('LINKING-FAILED'));
+      setRetryableError(pendingLinkErrorMessage(PENDING_LINK_FAILURES.linkingFailed));
     } finally {
       setBusy(false);
     }
@@ -477,19 +489,23 @@ export function PendingLinkForm({
   const { summary } = view;
   const providerName = getProviderById(summary.provider).name;
   const identityLabel = summary.displayName || summary.email;
-  const oauthMethods = summary.methods.filter(
-    method => method !== 'email' && method !== 'passkey' && method !== 'fake-login'
-  );
-  const hasPasskey = summary.methods.includes('passkey');
+  const oauthMethods = summary.proven
+    ? summary.methods.filter(
+        method => method !== 'email' && method !== 'passkey' && method !== 'fake-login'
+      )
+    : [];
+  const hasPasskey = summary.proven && summary.methods.includes('passkey');
   const hasPageOnlyMethod =
-    summary.methods.includes('fake-login') ||
-    (summary.methods.includes('email') && !summary.emailCode);
+    summary.proven &&
+    (summary.methods.includes('fake-login') ||
+      (summary.methods.includes('email') && !summary.emailCode));
 
-  const wrongAccountBanner = bannerError === 'WRONG_ACCOUNT' && (
+  const wrongAccountBanner = bannerError === PENDING_LINK_FAILURES.wrongAccount && (
     <div role="alert" className="mb-6 rounded-md bg-red-950 p-4 text-sm text-red-300">
       <p className="mb-3">
-        You signed in with a different account. Sign out, then sign in with the account that uses{' '}
-        {summary.accountEmail}.
+        {summary.proven
+          ? `You signed in with a different account. Sign out, then sign in with the account that uses ${summary.accountEmail}.`
+          : 'You signed in with a different account. Sign out, then sign in with the account this request belongs to.'}
       </p>
       <button
         type="button"
@@ -525,7 +541,10 @@ export function PendingLinkForm({
   );
   const needsEmailedCode = summary.kind === 'existing_account';
 
-  if (confirm) {
+  // The confirmation screen names the target account, so it renders only for a
+  // proven summary. A confirm arrival without proof falls through to the
+  // pre-proof view below.
+  if (confirm && summary.proven) {
     return (
       <div className="w-full max-w-sm">
         <h1 className="text-foreground mb-4 text-center text-2xl font-semibold">
@@ -587,17 +606,19 @@ export function PendingLinkForm({
         Add {providerName} to your account
       </h1>
       <p className="text-muted-foreground mb-8 text-center text-sm">
-        {summary.kind === 'explicit_link'
-          ? `Finish adding ${providerName} (${identityLabel}) as a sign-in method for ${summary.accountEmail}.`
-          : `An account already uses ${summary.accountEmail}. Prove the account is yours and ${providerName} is added as a sign-in method.`}
+        {!summary.proven
+          ? 'An account already uses this email address. Prove the account is yours to finish linking.'
+          : summary.kind === 'explicit_link'
+            ? `Finish adding ${providerName} (${identityLabel}) as a sign-in method for ${summary.accountEmail}.`
+            : `An account already uses ${summary.accountEmail}. Prove the account is yours and ${providerName} is added as a sign-in method.`}
       </p>
 
       {wrongAccountBanner}
       {sessionRequiredBanner}
       {bannerError &&
-        bannerError !== 'WRONG_ACCOUNT' &&
+        bannerError !== PENDING_LINK_FAILURES.wrongAccount &&
         bannerError !== 'SESSION_REQUIRED' &&
-        bannerError !== 'EXPIRED' &&
+        bannerError !== PENDING_LINK_FAILURES.expired &&
         !isTerminalError(bannerError) && (
           <p role="alert" className="mb-6 rounded-md bg-red-950 p-4 text-sm text-red-300">
             {pendingLinkErrorMessage(bannerError)}
@@ -653,7 +674,18 @@ export function PendingLinkForm({
         </div>
       )}
 
-      {(oauthMethods.length > 0 || hasPasskey || hasPageOnlyMethod) && (
+      {!summary.proven && (
+        <div className="space-y-3">
+          <Link
+            href={SIGN_IN_TO_COMPLETE_URL}
+            className="bg-primary text-primary-foreground hover:bg-primary-hover focus-visible:ring-ring inline-block w-full rounded-md px-4 py-2 text-center text-sm font-medium focus-visible:ring-2 focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:content-center"
+          >
+            Sign in with an existing method
+          </Link>
+        </div>
+      )}
+
+      {summary.proven && (oauthMethods.length > 0 || hasPasskey || hasPageOnlyMethod) && (
         <div className="space-y-3">
           <p className="text-muted-foreground text-center text-sm">
             Or sign in with a method this account already has
@@ -685,7 +717,7 @@ export function PendingLinkForm({
         </div>
       )}
 
-      {!summary.emailCode && summary.methods.length === 0 && (
+      {summary.proven && !summary.emailCode && summary.methods.length === 0 && (
         <p role="alert" className="rounded-md bg-red-950 p-4 text-sm text-red-300">
           No sign-in method is available to prove this account. Contact support for help.
         </p>

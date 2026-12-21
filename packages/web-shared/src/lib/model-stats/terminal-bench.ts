@@ -1,14 +1,29 @@
-import { ModelStatsBenchmarksSchema } from '@kilocode/db/schema';
+import { z } from 'zod';
 import {
-  getModelStatsSnapshot,
-  type ModelStatsCacheEntry,
+  getCatalogModelStatsSnapshot,
+  type ModelStatsCatalogEntry,
+  type ModelStatsCatalogSnapshot,
   type ModelStatsLoadClient,
-  type ModelStatsSnapshot,
 } from './model-stats-cache';
 import { lookupModelWithKiloGatewayFallback } from './model-id-lookup';
 
-const TerminalBenchSchema = ModelStatsBenchmarksSchema.unwrap()
-  .pick({ kiloBench: true })
+const TerminalBenchSchema = z
+  .object({
+    kiloBench: z
+      .object({
+        evals: z
+          .record(
+            z.string(),
+            z.object({
+              overallScore: z.number(),
+              nAttempts: z.number().nullable().optional(),
+              avgAttemptCostUsd: z.number().nullable().optional(),
+            })
+          )
+          .optional(),
+      })
+      .optional(),
+  })
   .optional();
 
 export type TerminalBenchSummary = {
@@ -30,7 +45,7 @@ export type TerminalBenchSummaries = ReadonlyMap<string, TerminalBenchSummary>;
  * serving the last known-good scores rather than stripping every entry's benchmark data.
  */
 export function summarizeTerminalBench(
-  entries: readonly ModelStatsCacheEntry[],
+  entries: readonly ModelStatsCatalogEntry[],
   customLlmIds: ReadonlySet<string>
 ): TerminalBenchSummaries {
   const summaries = new Map<string, TerminalBenchSummary>();
@@ -40,7 +55,7 @@ export function summarizeTerminalBench(
     if (stat.isActive !== true || customLlmIds.has(stat.openrouterId.toLowerCase())) continue;
     const result = TerminalBenchSchema.safeParse(stat.benchmarks);
     if (!result.success) continue;
-    const bench = result.data?.kiloBench?.evals['terminal-bench'];
+    const bench = result.data?.kiloBench?.evals?.['terminal-bench'];
     if (
       !bench ||
       (bench.nAttempts ?? 0) < 5 ||
@@ -71,9 +86,9 @@ export function terminalBenchFor(
  * TTL expiry or `invalidateModelStatsCache`) gets its own entry, and the WeakMap releases the old
  * one with the snapshot.
  */
-const summariesBySnapshot = new WeakMap<ModelStatsSnapshot, TerminalBenchSummaries>();
+const summariesBySnapshot = new WeakMap<ModelStatsCatalogSnapshot, TerminalBenchSummaries>();
 
-function summariesOf(snapshot: ModelStatsSnapshot): TerminalBenchSummaries {
+function summariesOf(snapshot: ModelStatsCatalogSnapshot): TerminalBenchSummaries {
   const cached = summariesBySnapshot.get(snapshot);
   if (cached) return cached;
   const summaries = summarizeTerminalBench(snapshot.entries, snapshot.customLlmIds);
@@ -88,6 +103,6 @@ function summariesOf(snapshot: ModelStatsSnapshot): TerminalBenchSummaries {
 export async function getTerminalBenchSummaries({
   fromDb,
 }: { fromDb?: ModelStatsLoadClient } = {}): Promise<TerminalBenchSummaries> {
-  const snapshot = await getModelStatsSnapshot({ fromDb }).catch(() => null);
+  const snapshot = await getCatalogModelStatsSnapshot({ fromDb }).catch(() => null);
   return snapshot ? summariesOf(snapshot) : new Map();
 }

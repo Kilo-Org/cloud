@@ -227,6 +227,7 @@ describe('POST /api/device-auth/codes', () => {
     const data = await response.json();
 
     expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(data.code).toBe('poll-secret-value-for-the-requesting-client');
     expect(data.user_code).toBe('ABCD-EFGH');
     expect(data.device_code).toBe('base64url-device-secret');

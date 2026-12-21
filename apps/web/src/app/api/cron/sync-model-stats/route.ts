@@ -1,4 +1,4 @@
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { captureException } from '@sentry/nextjs';
@@ -16,8 +16,6 @@ import { syncArtificialAnalysisBenchmarks } from '@/lib/model-stats/sync-artific
 import { syncOpenRouterModels } from '@/lib/model-stats/sync-openrouter';
 import { syncInternalUsageStats } from '@/lib/model-stats/sync-internal-data';
 import { invalidateModelStatsCache } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
-import { ENKRYPT_SYNC_ENABLED } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { ENKRYPT_MODEL_MAPPINGS } from '@/lib/model-stats/enkrypt-identity';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
@@ -35,11 +33,8 @@ import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferre
  * Note: Models are never automatically deactivated - only users can deactivate models.
  */
 export async function GET(request: NextRequest) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  const authHeader = request.headers.get('authorization');
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
 
   const run = createScheduledJobRun({
     jobName: 'web.sync_model_stats',
@@ -81,11 +76,9 @@ export async function GET(request: NextRequest) {
       `[sync-model-stats] Found ${preferredModelData.length} preferred models out of ${allModels.length} total`
     );
 
-    const additionalModelIds = ENKRYPT_SYNC_ENABLED
-      ? [...new Set(ENKRYPT_MODEL_MAPPINGS.map(({ modelId }) => modelId))].filter(modelId =>
-          enhancedModelsMap.has(modelId)
-        )
-      : [];
+    const additionalModelIds = [
+      ...new Set(ENKRYPT_MODEL_MAPPINGS.map(({ modelId }) => modelId)),
+    ].filter(modelId => enhancedModelsMap.has(modelId));
     if (additionalModelIds.length > 0) {
       const rawModelIds = new Set(allModels.map(model => model.id));
       for (const modelId of additionalModelIds) {
@@ -96,9 +89,7 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const catalogSync = ENKRYPT_SYNC_ENABLED
-      ? syncOpenRouterModels(allModels, monitoredModels, additionalModelIds)
-      : syncOpenRouterModels(allModels, monitoredModels);
+    const catalogSync = syncOpenRouterModels(allModels, monitoredModels, additionalModelIds);
     const [catalogResult, ...otherResults] = await Promise.allSettled([
       catalogSync,
       catalogSync.then(() => syncArtificialAnalysisBenchmarks()),

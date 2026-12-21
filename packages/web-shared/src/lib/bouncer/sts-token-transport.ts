@@ -4,7 +4,6 @@ import {
   type HeldServiceTokens,
   type IdentityTokenSource,
 } from '@kilocode/service-token-client';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   BouncerStsConfigError,
   type BouncerTransport,
@@ -12,7 +11,10 @@ import {
 } from '@kilocode/web-shared/lib/bouncer/sts-auth-contract';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { deploymentStsIdentity } from '@kilocode/web-shared/lib/sts-deployment-identity';
-import { stsEnvironmentOfRuntime } from '@kilocode/web-shared/lib/sts-deployment';
+import {
+  stsEnvironmentOfRuntime,
+  stsIssuerOfDeployment,
+} from '@kilocode/web-shared/lib/sts-deployment';
 
 /**
  * The token client of the shared Bouncer client, loaded by `sts-auth.ts` at install (and on the
@@ -53,10 +55,12 @@ export function createBouncerTransportFor(options: {
   if (environment !== 'production') {
     throw new BouncerStsConfigError('Bouncer accepts STS tokens from production deployments only');
   }
-  if (options.stsUrl !== STS_ISSUERS.production) {
+  // Only the exact production `STS_URL` resolves; any other value fails closed.
+  const stsIssuer = stsIssuerOfDeployment(options.runtime, options.stsUrl);
+  if (stsIssuer === null) {
     throw new BouncerStsConfigError('STS_URL is not the production STS issuer');
   }
-  const { tokens, exchangeReady, skipJitter } = options.connect(STS_ISSUERS.production);
+  const { tokens, exchangeReady, skipJitter } = options.connect(stsIssuer);
   return {
     read: async (target, ctx) => await tokens.get(target, ctx),
     getHeld: (target, ctx) => tokens.getHeld(target, ctx),
@@ -182,6 +186,8 @@ export function connectBouncerSts(options: {
       // Every token is for audience `bouncer`, one per STS call, so a batch window only delays a
       // cold mint; reads of one synchronous run still share the attempt and its identity step.
       batchWindowMs: 0,
+      // Leave one signer deadline before short tokens stop serving.
+      minRenewalLeadMs: 5_000,
       // The HTTP client already parsed the answer: counting a mint must not clone and re-parse
       // the body. A skip asked for while this mint was already past its identity step ends with
       // the answer, as it did when the counting fetch settled.

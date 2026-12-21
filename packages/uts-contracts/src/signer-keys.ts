@@ -14,8 +14,10 @@ import {
  * The mint Worker's named entrypoint that answers the feed Worker's signer-keys read. Only the
  * feed Worker binds it, with `props: { caller: '<feed deployment name>' }`; a service binding
  * delivers `props` to a named entrypoint, as for the STS broker. Placement does not apply to a
- * named entrypoint, so the read and its 16 signer calls run where the feed Worker runs
- * (design 5.2, 5.7).
+ * named entrypoint, so it runs where the feed Worker runs, but it does not read the signer
+ * objects in place: each read forwards to one of the mint Worker's 8 EU `UtsKeySetDO` key-set
+ * shards (`<environment>:keyset:<0-7>`), which serve a 5-second cached combined answer or read
+ * the 16 signer objects and 2 feed objects for all feed isolates (design 3, 5.2, 5.7).
  */
 export const UTS_SIGNER_KEYS_ENTRYPOINT = 'SignerKeys';
 
@@ -131,9 +133,8 @@ export type SignerKeysAnswer = z.infer<typeof SignerKeysAnswerSchema>;
 
 /**
  * The result of one `signerKeys()` call: the whole answer, which carries each signer's keys or
- * failure; `refused` when the binding's `props.caller` is not the feed Worker of the mint Worker's
- * own environment; or `misconfigured` when the key-set shard that answers it refused to load
- * under its name or jurisdiction, a deploy error that no retry fixes.
+ * failure; `refused` when the caller fails admission; or `misconfigured` when the key-set shard
+ * refuses to load under its name or jurisdiction, a deploy error that no retry fixes.
  */
 export const SignerKeysReadSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('answered'), answer: SignerKeysAnswerSchema }),
@@ -158,4 +159,6 @@ export type SignerKeysRequest = z.infer<typeof SignerKeysRequestSchema>;
  * stays open until it runs, so the caller disposes the result once it holds the validated copy.
  * https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/
  */
-export type SignerKeysBinding = { signerKeys(request?: SignerKeysRequest): Promise<unknown> };
+export type SignerKeysBinding = {
+  signerKeys(request?: SignerKeysRequest, auth?: string): Promise<unknown>;
+};

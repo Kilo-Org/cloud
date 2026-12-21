@@ -23,6 +23,7 @@ export const V1_ROUTES = [
   { id: 'GET /v1/openapi.json', method: 'GET', path: '/v1/openapi.json' },
   { id: 'GET /v1/me', method: 'GET', path: '/v1/me' },
   { id: 'GET /v1/sandboxes/options', method: 'GET', path: '/v1/sandboxes/options' },
+  { id: 'POST /v1/sandboxes/preflight', method: 'POST', path: '/v1/sandboxes/preflight' },
   { id: 'POST /v1/sandboxes', method: 'POST', path: '/v1/sandboxes' },
   { id: 'GET /v1/sandboxes', method: 'GET', path: '/v1/sandboxes' },
   { id: 'GET /v1/sandboxes/:id', method: 'GET', path: '/v1/sandboxes/:id' },
@@ -56,6 +57,17 @@ export const V1_ROUTES = [
     path: '/v1/sandboxes/:id/processes/:pid/signal',
   },
   { id: 'POST /v1/sandboxes/:id/exec', method: 'POST', path: '/v1/sandboxes/:id/exec' },
+  { id: 'POST /v1/sandboxes/:id/terminals', method: 'POST', path: '/v1/sandboxes/:id/terminals' },
+  {
+    id: 'GET /v1/sandboxes/:id/terminals/:tid/connect',
+    method: 'GET',
+    path: '/v1/sandboxes/:id/terminals/:tid/connect',
+  },
+  {
+    id: 'DELETE /v1/sandboxes/:id/terminals/:tid',
+    method: 'DELETE',
+    path: '/v1/sandboxes/:id/terminals/:tid',
+  },
   { id: 'GET /v1/sandboxes/:id/files', method: 'GET', path: '/v1/sandboxes/:id/files' },
   { id: 'PUT /v1/sandboxes/:id/files', method: 'PUT', path: '/v1/sandboxes/:id/files' },
   { id: 'DELETE /v1/sandboxes/:id/files', method: 'DELETE', path: '/v1/sandboxes/:id/files' },
@@ -135,6 +147,24 @@ export const V1_ROUTES = [
 
 export type V1RouteId = (typeof V1_ROUTES)[number]['id'];
 
+export const FACTORY_WORKFLOW_ROUTES: ReadonlySet<V1RouteId> = new Set<V1RouteId>([
+  'POST /v1/sandboxes',
+  'POST /v1/sandboxes/preflight',
+  'GET /v1/sandboxes/:id',
+  'DELETE /v1/sandboxes/:id',
+  'POST /v1/sandboxes/:id/stop',
+  'POST /v1/sandboxes/:id/chats',
+  'GET /v1/chats/:id',
+  'POST /v1/chats/:id/messages',
+  'GET /v1/chats/:id/interactions',
+  'POST /v1/chats/:id/interactions/:iid/reply',
+  'POST /v1/chats/:id/interactions/:iid/reject',
+  'GET /v1/chats/:id/turns/:messageId',
+  'GET /v1/chats/:id/turns/:messageId/digest',
+  'GET /v1/chats/:id/events',
+  'POST /v1/chats/:id/stop',
+]);
+
 /** The public OpenAPI document needs no credential. */
 export const V1_PUBLIC_ROUTE_IDS: ReadonlySet<V1RouteId> = new Set<V1RouteId>([
   'GET /v1/openapi.json',
@@ -146,6 +176,7 @@ export const V1_ENTITLEMENT_EXEMPT_ROUTES: ReadonlySet<V1RouteId> = new Set<V1Ro
   'PATCH /v1/sandboxes/:id',
   'DELETE /v1/sandboxes/:id',
   'POST /v1/sandboxes/:id/stop',
+  'DELETE /v1/sandboxes/:id/terminals/:tid',
   'DELETE /v1/chats/:id',
   'POST /v1/chats/:id/interrupt',
   'POST /v1/chats/:id/stop',
@@ -160,6 +191,7 @@ export const SANDBOX_V1_ROUTE_SCOPES: Readonly<Record<V1RouteId, readonly Sandbo
   'GET /v1/openapi.json': [],
   'GET /v1/me': [use, read, config],
   'GET /v1/sandboxes/options': [use, read],
+  'POST /v1/sandboxes/preflight': [use],
   'POST /v1/sandboxes': [use],
   'GET /v1/sandboxes': [use, read],
   'GET /v1/sandboxes/:id': [use, read],
@@ -178,6 +210,10 @@ export const SANDBOX_V1_ROUTE_SCOPES: Readonly<Record<V1RouteId, readonly Sandbo
   'GET /v1/sandboxes/:id/processes/:pid/output': [use],
   'POST /v1/sandboxes/:id/processes/:pid/signal': [use],
   'POST /v1/sandboxes/:id/exec': [use],
+  // An interactive shell runs arbitrary commands, exactly as exec does.
+  'POST /v1/sandboxes/:id/terminals': [use],
+  'GET /v1/sandboxes/:id/terminals/:tid/connect': [use],
+  'DELETE /v1/sandboxes/:id/terminals/:tid': [use],
   'GET /v1/sandboxes/:id/files': [use],
   'PUT /v1/sandboxes/:id/files': [use],
   'DELETE /v1/sandboxes/:id/files': [use],

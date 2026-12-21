@@ -64,7 +64,7 @@ const context: MicrodollarUsageContext = {
   },
   promptInfo: { system_prompt_kind: 'kilo' },
   is_free: false,
-  custom_llm_pricing: null,
+  pricing: null,
   isStreaming: false,
   prior_microdollar_usage: 0,
   project_id: null,
@@ -85,7 +85,6 @@ const context: MicrodollarUsageContext = {
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    USAGE_PUBLISHER_AUTH: 'legacy',
     USAGE_INGEST_PUBLISH_SECRET: publishSecret,
   });
   send.mockClear();

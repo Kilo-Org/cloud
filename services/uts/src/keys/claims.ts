@@ -1,14 +1,27 @@
 import {
   KILO_API_MCP_CALL_SCOPE,
+  OIDC_BACKCHANNEL_LOGOUT_EVENT,
   isPersonalRuntimeControlScope,
+  UTS_SERVICE_NAME_PATTERN,
   UtsAccessTokenClaimsSchema,
+  UtsAcrSchema,
   UtsProcedureTargetSchema,
 } from '@kilocode/uts-contracts';
-import type { z } from 'zod';
+import { z } from 'zod';
 
 /** Design 5.7 header: `alg: EdDSA`, `typ: at+jwt`, and the signing key's `kid`. */
+/** Legacy default token JWS algorithm; active signers read `publicJwk.alg` directly. */
 export const UTS_TOKEN_ALG = 'EdDSA';
 export const UTS_TOKEN_TYPE = 'at+jwt';
+
+/** OIDC Core 2: an ID token is a plain JWT, signed with the same `EdDSA` keys as access tokens. */
+export const UTS_ID_TOKEN_TYPE = 'JWT';
+
+/** The longest lifetime of a UTS ID token. */
+export const UTS_MAX_ID_TOKEN_LIFETIME_SECONDS = 10 * 60;
+
+/** The longest lifetime of a UTS Logout Token: its receiver acts on it as it arrives. */
+export const UTS_MAX_LOGOUT_TOKEN_LIFETIME_SECONDS = 2 * 60;
 
 /**
  * The longest lifetime any UTS-signed token has: the bench CI bot token, the bot token and the
@@ -74,3 +87,85 @@ export const SignableClaimsSchema = UtsAccessTokenClaimsSchema.refine(
     'lifetime over the UTS maximum'
   );
 export type SignableClaims = z.infer<typeof SignableClaimsSchema>;
+
+const IdTokenNumericDateSchema = z.number().int().positive();
+
+/**
+ * The `aud` of a token for a relying party: the client's URL `client_id`, never a UTS service
+ * name, so no access-token verifier accepts it.
+ */
+const ClientAudienceSchema = z
+  .url()
+  .refine(
+    aud => !UTS_SERVICE_NAME_PATTERN.test(aud),
+    'aud must be a client URL, not a service name'
+  );
+
+/**
+ * The claims of a UTS ID token, exactly (OIDC Core 2 and 3.1.3.6): `iss sub aud iat exp auth_time
+ * amr acr nonce at_hash email email_verified`. `acr` is the sign-in's level, optional so a token
+ * minted before UTS emitted it still verifies. `aud` is the client's URL `client_id`, never a UTS
+ * service name, so no access-token verifier accepts an ID token and no ID-token claim set passes
+ * `SignableClaimsSchema`. `at_hash` is the base64url left half of the access token's SHA-512 digest
+ * (the Ed25519 hash, OpenID Connect Token Hash Algorithm Implementer's Guide, table 1): 32 bytes.
+ * `email` and `email_verified` come only with the `email` scope, and always together. `amr` holds
+ * only IANA-registered RFC 8176 values and is absent when no registered value applies.
+ */
+export const SignableIdTokenClaimsSchema = z
+  .strictObject({
+    iss: z.url(),
+    sub: z.string().min(1).max(255),
+    aud: ClientAudienceSchema,
+    iat: IdTokenNumericDateSchema,
+    exp: IdTokenNumericDateSchema,
+    auth_time: IdTokenNumericDateSchema,
+    // Keep DO RPC admission tolerant of legacy UTS method names during deploy/rollback skew;
+    // `idTokenClaims` in `src/token/mint.ts` enforces IANA RFC 8176 values via `rfc8176AmrOf`.
+    amr: z.array(z.string().min(1)).min(1).max(8).optional(),
+    acr: UtsAcrSchema.optional(),
+    // Matches the `authorization_codes_nonce_check` the nonce was stored under.
+    nonce: z
+      .string()
+      .min(1)
+      .max(512)
+      .refine(nonce => !/\p{Cc}/u.test(nonce), 'nonce must not contain control characters')
+      .optional(),
+    at_hash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    email: z.string().min(1).optional(),
+    email_verified: z.boolean().optional(),
+  })
+  .refine(
+    claims =>
+      claims.exp > claims.iat && claims.exp - claims.iat <= UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
+    'id_token lifetime must be 1..600s'
+  )
+  .refine(
+    claims => (claims.email === undefined) === (claims.email_verified === undefined),
+    'email and email_verified come together'
+  );
+export type SignableIdTokenClaims = z.infer<typeof SignableIdTokenClaimsSchema>;
+
+/**
+ * The claims of a UTS Logout Token, exactly (OIDC Back-Channel Logout 1.0 section 2.4): `iss sub
+ * aud iat exp jti sid events`, with `events` holding only the back-channel logout member as an
+ * empty object. The schema is strict, so a `nonce` claim, which section 2.4 forbids so a Logout
+ * Token can never pass as an ID Token, is refused, as is any other claim. `aud` is the client's
+ * URL `client_id`, as for an ID token.
+ */
+export const SignableLogoutTokenClaimsSchema = z
+  .strictObject({
+    iss: z.url(),
+    sub: z.string().min(1).max(255),
+    aud: ClientAudienceSchema,
+    iat: IdTokenNumericDateSchema,
+    exp: IdTokenNumericDateSchema,
+    jti: z.uuid(),
+    sid: z.string().min(1).max(255),
+    events: z.strictObject({ [OIDC_BACKCHANNEL_LOGOUT_EVENT]: z.strictObject({}) }),
+  })
+  .refine(
+    claims =>
+      claims.exp > claims.iat && claims.exp - claims.iat <= UTS_MAX_LOGOUT_TOKEN_LIFETIME_SECONDS,
+    'logout_token lifetime must be 1..120s'
+  );
+export type SignableLogoutTokenClaims = z.infer<typeof SignableLogoutTokenClaimsSchema>;

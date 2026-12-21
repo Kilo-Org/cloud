@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { getOAuthApi, type OAuthProviderOptions } from '@cloudflare/workers-oauth-provider';
 import backfillPreviousRefreshTokenSql from '../../drizzle/0013_backfill_previous_refresh_token.sql';
 import { hashRefreshToken, TOKEN_REQUEST_MAX_BYTES } from '../oauth/refresh-reuse';
+import { createFakeDoState, type FakeDoStateRecorder } from '../test-support/fake-do-state';
 
 // `cloudflare:workers` does not exist under plain node vitest; the DO under
 // test only extends its DurableObject base, so a stub base class is enough.
@@ -25,99 +26,6 @@ const {
   KiloMcpOAuthStore,
   providerOptions: shippedProviderOptions,
 } = await import('../index');
-
-// Test support, inlined: a fake `DurableObjectStorage` whose `sql.exec`
-// delegates to a real `node:sqlite` database, so these tests run the REAL
-// drizzle durable-sqlite driver, the REAL generated migration SQL, and real
-// SQLite semantics inside plain node vitest.
-type CursorRow = Record<string, unknown>;
-
-function toSqliteParam(value: unknown): string | number | bigint | null | Uint8Array {
-  if (value === undefined) return null;
-  if (typeof value === 'boolean') return value ? 1 : 0;
-  return value as string | number | bigint | Uint8Array | null;
-}
-
-function sqlExec(db: DatabaseSync, query: string, ...params: unknown[]) {
-  const rows = db.prepare(query).all(...params.map(toSqliteParam)) as CursorRow[];
-  const arrays = rows.map(row => Object.values(row));
-  let index = 0;
-  const iterator = {
-    next: (): IteratorResult<CursorRow> =>
-      index < rows.length
-        ? { value: rows[index++], done: false }
-        : { value: undefined as never, done: true },
-  };
-  return {
-    toArray: () => rows,
-    one: () => rows[0],
-    raw: () => ({ toArray: () => arrays, one: () => arrays[0] }),
-    next: () => iterator.next(),
-    [Symbol.iterator]: () => iterator,
-  };
-}
-
-/**
- * What the fake storage saw, for tests that assert on the shape of the SQL the
- * store issued and on the alarm it scheduled.
- */
-type FakeDoStateRecorder = {
-  statements: { query: string; params: unknown[] }[];
-  alarms: number[];
-};
-
-function alarmTimeMs(time: number | Date | string): number {
-  if (time instanceof Date) return time.getTime();
-  return typeof time === 'number' ? time : Date.parse(time);
-}
-
-/** A `DurableObjectState`-shaped fake for constructing the DO under test. */
-function createFakeDoState(db: DatabaseSync, recorder?: FakeDoStateRecorder) {
-  const kv = new Map<string, unknown>();
-  let ready: Promise<unknown> = Promise.resolve();
-  let alarm: number | null = null;
-  return {
-    waitUntil: (_promise: Promise<unknown>) => {},
-    /** Resolves once the constructor's migration finished; lets a test drop a table safely. */
-    whenReady: () => ready,
-    storage: {
-      sql: {
-        exec: (query: string, ...params: unknown[]) => {
-          recorder?.statements.push({ query, params });
-          return sqlExec(db, query, ...params);
-        },
-      },
-      transactionSync: <T>(callback: () => T): T => {
-        db.exec('BEGIN');
-        try {
-          const result = callback();
-          db.exec('COMMIT');
-          return result;
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
-      },
-      get: async (key: string) => kv.get(key),
-      put: async (key: string, value: unknown) => {
-        kv.set(key, value);
-      },
-      getAlarm: async () => alarm,
-      setAlarm: async (time: number | Date | string) => {
-        alarm = alarmTimeMs(time);
-        recorder?.alarms.push(alarm);
-      },
-      deleteAlarm: async () => {
-        alarm = null;
-      },
-    },
-    blockConcurrencyWhile: <T>(callback: () => Promise<T>): Promise<T> => {
-      const migration = callback();
-      ready = migration;
-      return migration;
-    },
-  };
-}
 
 const NOW = '2026-09-09T12:00:00.000Z';
 const LATER = '2026-09-09T12:05:00.000Z';
@@ -350,6 +258,22 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
     );
     expect(indexNames('mcp_protected_requests')).toContain('idx_mcp_protected_requests_expires_at');
   });
+
+  it('drops the dead pending-authorization table and its indexes', () => {
+    const tables = db
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+      .all() as Array<{ name: string }>;
+    expect(tables.map(row => row.name)).not.toContain('oauth_pending_authorizations');
+    const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type='index'").all() as Array<{
+      name: string;
+    }>;
+    expect(indexes.map(row => row.name)).not.toContain(
+      'uq_oauth_pending_authorizations_device_auth_code'
+    );
+    expect(indexes.map(row => row.name)).not.toContain(
+      'idx_oauth_pending_authorizations_expires_at'
+    );
+  });
 });
 
 describe('production token routing (real provider + DO SQLite)', () => {
@@ -412,6 +336,8 @@ describe('production token routing (real provider + DO SQLite)', () => {
       authorizeEndpoint: '/authorize',
       tokenEndpoint: '/token',
       scopesSupported: ['mcp'],
+      resourceMetadata: { resource: 'https://kilo-mcp.test/mcp' },
+      requiredScopes: ['mcp'],
     };
     const helpers = getOAuthApi(providerOptions, env);
     // DCR is not served: the Worker answers `/register` with 404 and UTS owns
@@ -475,91 +401,6 @@ describe('production token routing (real provider + DO SQLite)', () => {
     expect(exchanged.status).toBe(200);
     const initial = (await exchanged.json()) as { refresh_token: string; access_token: string };
     const refresh = (token: string) => post({ grant_type: 'refresh_token', refresh_token: token });
-    /**
-     * Drive the REAL browser consent flow (`/authorize` -> `/authorize/status`
-     * -> `/authorize/org`) so the completion path's client-record renewal runs,
-     * and return the authorization code the client would exchange. Only the
-     * apps/web device-auth pairing calls are stubbed, on the global fetch the
-     * consent deps fall back to when no `fetchImpl` is injected.
-     */
-    const signIn = async (): Promise<string> => {
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async (input: string | URL) => {
-          const url = String(input);
-          if (url.endsWith('/api/device-auth/codes')) {
-            return Response.json({
-              code: 'PAIR-1',
-              user_code: 'SHOW-CODE',
-              requestingClient: {
-                clientId: client.clientId,
-                clientName: 'Test Client',
-                redirectOrigin: 'https://client.test',
-              },
-            });
-          }
-          if (url.endsWith('/api/device-auth/codes/PAIR-1')) {
-            return Response.json({
-              status: 'approved',
-              token: 'kilo-token-2',
-              userId: 'user-2',
-              requestingClient: {
-                clientId: client.clientId,
-                clientName: 'Test Client',
-                redirectOrigin: 'https://client.test',
-              },
-              clientConfirmed: true,
-            });
-          }
-          throw new Error(`unexpected fetch during the consent flow: ${url}`);
-        })
-      );
-      const url = new URL('https://kilo-mcp.test/authorize');
-      url.searchParams.set('client_id', client.clientId);
-      url.searchParams.set('redirect_uri', 'https://client.test/cb');
-      url.searchParams.set('response_type', 'code');
-      url.searchParams.set('code_challenge', challenge);
-      url.searchParams.set('code_challenge_method', 'S256');
-      url.searchParams.set('scope', 'mcp');
-      url.searchParams.set('state', 'state');
-      url.searchParams.set('resource', 'https://kilo-mcp.test/mcp');
-      const page = await worker.fetch(
-        new Request(url),
-        env,
-        context as unknown as ExecutionContext
-      );
-      expect(page.status).toBe(200);
-      // The pending record the consent page just created carries its own id
-      // and the flow token the page set as the binding cookie.
-      const row = db
-        .prepare(
-          'SELECT id, flow_token FROM oauth_pending_authorizations ORDER BY created_at DESC LIMIT 1'
-        )
-        .get() as { id: string; flow_token: string } | undefined;
-      const id = row?.id ?? '';
-      const cookie = `kilo_mcp_flow_${id}=${row?.flow_token ?? ''}`;
-      const status = await worker.fetch(
-        new Request(`https://kilo-mcp.test/authorize/status?id=${encodeURIComponent(id)}`, {
-          headers: { Cookie: cookie },
-        }),
-        env,
-        context as unknown as ExecutionContext
-      );
-      expect(status.status).toBe(200);
-      const chosen = await worker.fetch(
-        new Request(`https://kilo-mcp.test/authorize/org?id=${encodeURIComponent(id)}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: cookie },
-          body: new URLSearchParams({ organization_id: 'personal' }),
-        }),
-        env,
-        context as unknown as ExecutionContext
-      );
-      expect(chosen.status).toBe(302);
-      const code = new URL(chosen.headers.get('Location') as string).searchParams.get('code');
-      if (!code) throw new Error('the consent flow returned no authorization code');
-      return code;
-    };
     return {
       db,
       env,
@@ -569,7 +410,6 @@ describe('production token routing (real provider + DO SQLite)', () => {
       initial,
       refresh,
       exchange,
-      signIn,
       postForm,
       fetchToken: (request: Request) =>
         worker.fetch(request, env, context as unknown as ExecutionContext),
@@ -679,7 +519,7 @@ describe('production token routing (real provider + DO SQLite)', () => {
     const atDay = (day: number) => SESSION_START_MS + day * 24 * 60 * 60 * 1000;
 
     beforeEach(() => {
-      vi.useFakeTimers();
+      vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(SESSION_START_MS);
     });
 
@@ -758,7 +598,7 @@ describe('production token routing (real provider + DO SQLite)', () => {
     const atSecond = (second: number) => SESSION_START_MS + second * 1000;
 
     beforeEach(() => {
-      vi.useFakeTimers();
+      vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(SESSION_START_MS);
     });
 
@@ -952,6 +792,165 @@ describe('production token routing (real provider + DO SQLite)', () => {
         h.db.close();
       }
     });
+  });
+});
+
+describe('alarm housekeeping batching', () => {
+  let db: DatabaseSync;
+  let recorder: FakeDoStateRecorder;
+  let state: ReturnType<typeof createFakeDoState>;
+  let store: InstanceType<typeof KiloMcpOAuthStore>;
+
+  const PAST = '2026-09-09T11:00:00.000Z';
+  const FUTURE = LATER;
+
+  beforeEach(async () => {
+    db = new DatabaseSync(':memory:');
+    recorder = { statements: [], alarms: [] };
+    state = createFakeDoState(db, recorder);
+    store = new KiloMcpOAuthStore(state as never, {} as never);
+    await state.whenReady();
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(NOW));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    db.close();
+  });
+
+  const count = (table: string, where = '', ...params: string[]) =>
+    (
+      db
+        .prepare(`SELECT count(*) AS n FROM ${table}${where ? ` WHERE ${where}` : ''}`)
+        .get(...params) as { n: number }
+    ).n;
+
+  const seedHistory = (prefix: string, rows: number, expiresAt: string) => {
+    const insert = db.prepare(
+      'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, expires_at) VALUES (?, ?, ?, 1, 0, ?)'
+    );
+    db.exec('BEGIN');
+    try {
+      for (let index = 0; index < rows; index++) {
+        insert.run(`${prefix}-${index}`, 'u', `${prefix}-grant`, expiresAt);
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  };
+
+  const seedRequests = (prefix: string, rows: number, expiresAt: string) => {
+    const insert = db.prepare(
+      "INSERT INTO mcp_protected_requests (id, session_id, kilo_user_id, client_id, path, kind, input_json, status, attempts, created_at, expires_at) VALUES (?, 's', 'admin', 'c', 'p', 'admin', NULL, 'pending', 0, ?, ?)"
+    );
+    db.exec('BEGIN');
+    try {
+      for (let index = 0; index < rows; index++) {
+        insert.run(`${prefix}-${index}`, PAST, expiresAt);
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  };
+
+  const seedAuthenticator = () => {
+    db.prepare(
+      "INSERT INTO mcp_admin_authenticators (kilo_user_id, secret, verified_at, created_at, updated_at) VALUES ('admin', 'secret', ?, ?, ?)"
+    ).run(NOW, NOW, NOW);
+  };
+
+  it('deletes expired rows in bounded primary-key batches and arms a continuation alarm', async () => {
+    seedHistory('old', 130, PAST);
+    seedRequests('old', 70, PAST);
+    seedHistory('future', 3, FUTURE);
+    seedRequests('future', 2, FUTURE);
+    seedAuthenticator();
+    recorder.statements.length = 0;
+    recorder.alarms.length = 0;
+
+    await store.alarm();
+
+    expect(count('oauth_refresh_token_history', 'expires_at < ?', NOW)).toBe(66);
+    expect(count('mcp_protected_requests', 'expires_at < ?', NOW)).toBe(6);
+    expect(count('oauth_refresh_token_history', 'expires_at > ?', NOW)).toBe(3);
+    expect(count('mcp_protected_requests', 'expires_at > ?', NOW)).toBe(2);
+    expect(count('mcp_admin_authenticators')).toBe(1);
+
+    const deletes = recorder.statements.filter(statement => /^\s*delete\b/i.test(statement.query));
+    expect(deletes).toHaveLength(2);
+    expect(recorder.statements.every(statement => statement.params.length <= 100)).toBe(true);
+    expect(deletes.every(statement => statement.params.length <= 64)).toBe(true);
+    expect(recorder.alarms.at(-1)).toBe(Date.parse(NOW) + 1000);
+  });
+
+  it('drains a multi-batch backlog across continuation alarms and arms the next future expiry', async () => {
+    seedHistory('old', 130, PAST);
+    seedHistory('future', 1, FUTURE);
+    recorder.alarms.length = 0;
+
+    await store.alarm();
+    expect(count('oauth_refresh_token_history', 'expires_at < ?', NOW)).toBe(66);
+    expect(recorder.alarms.at(-1)).toBe(Date.parse(NOW) + 1000);
+
+    await store.alarm();
+    expect(count('oauth_refresh_token_history', 'expires_at < ?', NOW)).toBe(2);
+    expect(recorder.alarms.at(-1)).toBe(Date.parse(NOW) + 1000);
+
+    await store.alarm();
+    expect(count('oauth_refresh_token_history', 'expires_at < ?', NOW)).toBe(0);
+    expect(count('oauth_refresh_token_history', 'expires_at > ?', NOW)).toBe(1);
+    expect(recorder.alarms.at(-1)).toBe(Date.parse(FUTURE));
+  });
+
+  it('clears the alarm once every expired row is gone and both tables are empty', async () => {
+    seedHistory('old', 10, PAST);
+    seedRequests('old', 10, PAST);
+
+    await store.alarm();
+
+    expect(count('oauth_refresh_token_history')).toBe(0);
+    expect(count('mcp_protected_requests')).toBe(0);
+    expect(await state.storage.getAlarm()).toBeNull();
+  });
+
+  it('reopening replaces a later or stale stored alarm with the earliest expiry', async () => {
+    seedHistory('future', 1, FUTURE);
+
+    await state.storage.setAlarm(Date.parse(FUTURE) + 60 * 60 * 1000);
+    new KiloMcpOAuthStore(state as never, {} as never);
+    await state.whenReady();
+    expect(await state.storage.getAlarm()).toBe(Date.parse(FUTURE));
+
+    await state.storage.setAlarm(Date.parse(NOW) - 6 * 60 * 1000);
+    new KiloMcpOAuthStore(state as never, {} as never);
+    await state.whenReady();
+    expect(await state.storage.getAlarm()).toBe(Date.parse(FUTURE));
+  });
+
+  it('reopening preserves a fresh earlier stored alarm instead of delaying it', async () => {
+    seedHistory('future', 1, FUTURE);
+    const freshEarlier = Date.parse(NOW) - 2_000;
+    await state.storage.setAlarm(freshEarlier);
+
+    new KiloMcpOAuthStore(state as never, {} as never);
+    await state.whenReady();
+
+    expect(await state.storage.getAlarm()).toBe(freshEarlier);
+  });
+
+  it('arming a new expiry replaces a stale past alarm', async () => {
+    const stale = Date.parse(NOW) - 6 * 60 * 1000;
+    await state.storage.setAlarm(stale);
+    const hash = await hashRefreshToken('u:g:stale-alarm');
+
+    await store.rememberRefreshToken(hash, { userId: 'u', grantId: 'g' }, FUTURE, null);
+
+    expect(await state.storage.getAlarm()).toBe(Date.parse(FUTURE));
   });
 });
 

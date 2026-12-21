@@ -34,11 +34,7 @@ import {
 export type EffectiveOrganizationModelPolicy = {
   requireModelInCurrentSnapshot: boolean;
   organizationModelDenyList: string[];
-  /**
-   * The enterprise organization's `model_allow_list` (`getEnforcedModelAllowList`). When set, it
-   * alone decides which models the organization baseline admits, and `organizationModelDenyList`,
-   * which is derived from it, is not consulted; absent, the deny list decides.
-   */
+  /** The initialized baseline wins over denial history. Without it, the deny list decides. */
   organizationModelAllowList?: ReadonlySet<string>;
   organizationProviderCeiling?: string[];
   memberGrant:
@@ -152,8 +148,8 @@ export async function getEffectiveModelDecision(
   });
   /**
    * The organization model list, checked before any provider is resolved and again in the
-   * baseline. A model new to the catalog stays off the allow list until a writer adds it, so a
-   * missed or failed provider sync leaves it denied.
+   * baseline. Only organizations with a stored allow list have to wait for a writer to add a new
+   * model. Otherwise the baseline admits it unless explicitly denied.
    */
   const isOrganizationModelDenied = () =>
     policy.organizationModelAllowList

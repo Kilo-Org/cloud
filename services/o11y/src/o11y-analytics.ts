@@ -43,27 +43,25 @@ export function writeApiMetricsDataPoint(
     doubles: [params.ttfbMs, params.completeRequestMs, params.statusCode],
   });
 
+  // Changing this schema? Stream schemas are immutable — run:
+  //   ./pipelines/recreate-stream.sh o11y_api_metrics_stream pipelines/api-metrics-schema.json \
+  //     o11y_api_metrics_pipeline o11y_api_metrics_sink
   scheduleStreamSend(
+    env.API_METRICS_STREAM,
     'api_metrics',
-    () =>
-      // Changing this schema? Stream schemas are immutable — run:
-      //   ./pipelines/recreate-stream.sh o11y_api_metrics_stream pipelines/api-metrics-schema.json \
-      //     o11y_api_metrics_pipeline o11y_api_metrics_sink
-      env.API_METRICS_STREAM.send([
-        {
-          provider: params.provider,
-          resolved_model: params.resolvedModel,
-          client_name: clientName,
-          is_error: isError,
-          inference_provider: params.inferenceProvider,
-          user_byok: params.userByok,
-          kilo_user_id: params.kiloUserId,
-          ttfb_ms: params.ttfbMs,
-          complete_request_ms: params.completeRequestMs,
-          status_code: params.statusCode,
-          created_at: Date.now(),
-        },
-      ]),
+    {
+      provider: params.provider,
+      resolved_model: params.resolvedModel,
+      client_name: clientName,
+      is_error: isError,
+      inference_provider: params.inferenceProvider,
+      user_byok: params.userByok,
+      kilo_user_id: params.kiloUserId,
+      ttfb_ms: params.ttfbMs,
+      complete_request_ms: params.completeRequestMs,
+      status_code: params.statusCode,
+      created_at: Date.now(),
+    },
     waitUntil
   );
 }

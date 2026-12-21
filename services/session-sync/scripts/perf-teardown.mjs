@@ -10,6 +10,7 @@ import {
   currentDeployment,
   inventory,
   listWorkerScripts,
+  memoizeCredentials,
   operatorAPI,
   resolveOperatorToken,
   retryTransient,
@@ -282,9 +283,11 @@ async function main() {
   const proof = { startedAt: Date.now(), deadline, operations: [], errors: [] };
   const save = () =>
     writeFileSync(manifest.teardownProofFile, JSON.stringify(proof, null, 2), { mode: 0o600 });
-  const rawAPI = operatorAPI(() => resolveOperatorToken(manifest.wrangler, deadline), { deadline });
+  const resolveToken = memoizeCredentials(() => resolveOperatorToken(manifest.wrangler, deadline));
+  const rawAPI = operatorAPI(resolveToken, { deadline });
   const api = (method, path) => retryTransient(() => rawAPI(method, path), deadline);
-  const cli = (args, options) => runOperatorCLI(manifest, args, deadline, options);
+  const cli = (args, options) =>
+    runOperatorCLI(manifest, args, deadline, { ...options, resolveToken });
   if (mode === 'arm') {
     assert(
       !(await currentDeployment(manifest, api)).absent,

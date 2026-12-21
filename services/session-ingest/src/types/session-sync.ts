@@ -51,6 +51,31 @@ const messageStorageKeySegmentSchema = messageIdSchema
     message: 'storage key segments must not repeat an item-type root',
   });
 
+// Each message id is at most MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES, so the list
+// keeps a close's RPC projection far below MAX_PROJECTED_ITEM_BYTES.
+export const MAX_SESSION_CLOSE_CONTINUATION_MESSAGE_IDS = 64;
+
+const modelSelectionValue = z
+  .string()
+  .min(1)
+  .max(256)
+  // The control set `sessionDisplayLine` applies: C0, delete and C1. A lone
+  // surrogate is rejected too, because PostgreSQL cannot store it in jsonb.
+  .refine(
+    value =>
+      ![...value].some(char => {
+        const code = char.codePointAt(0) ?? 0;
+        return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || (code >= 0xd800 && code <= 0xdfff);
+      }),
+    { message: 'model selection must not contain control characters or lone surrogates' }
+  );
+
+const sessionCloseRequestedModelSchema = z.object({
+  providerID: modelSelectionValue,
+  modelID: modelSelectionValue,
+  variant: modelSelectionValue.optional(),
+});
+
 export const SessionItemSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('kilo_meta'),
@@ -106,6 +131,15 @@ export const SessionItemSchema = z.discriminatedUnion('type', [
       // from `interrupted` so clients do not show a premature-stop warning. The
       // CLI already reports it, and it ends a turn like a completion.
       reason: z.enum(['completed', 'error', 'interrupted', 'superseded']),
+      // Clients send these flat fields. Invalid attribution must not discard the close.
+      turnId: messageStorageKeySegmentSchema.optional().catch(undefined),
+      requestedModel: sessionCloseRequestedModelSchema.optional().catch(undefined),
+      isAuto: z.boolean().optional().catch(undefined),
+      continuationIds: z
+        .array(messageStorageKeySegmentSchema)
+        .max(MAX_SESSION_CLOSE_CONTINUATION_MESSAGE_IDS)
+        .optional()
+        .catch(undefined),
     }),
   }),
   z.object({

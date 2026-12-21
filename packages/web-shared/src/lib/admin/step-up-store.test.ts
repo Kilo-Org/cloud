@@ -12,6 +12,7 @@ import {
   evaluateStepUp,
   hashStepUpBinding,
   hashWebSessionId,
+  revokeStepUpProofsForSession,
 } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { STEP_UP_CHALLENGE_TTL_MS } from '@kilocode/web-shared/lib/admin/step-up-policy';
 import type { StepUpOperation } from '@kilocode/web-shared/lib/admin/step-up-binding';
@@ -99,6 +100,45 @@ afterEach(async () => {
     await db.delete(passkey_credentials).where(eq(passkey_credentials.kilo_user_id, userId));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
   }
+});
+
+describe('revokeStepUpProofsForSession', () => {
+  it('revokes only the named session proofs while another session stays fresh', async () => {
+    const user = await createAdmin();
+    const credential = await insertCredential(user.id);
+    const now = new Date();
+    const otherSessionId = 'step-up-store-other-session';
+    await insertProof({
+      userId: user.id,
+      credentialId: credential.id,
+      purpose: 'session',
+      verifiedAt: now,
+      expiresAt: new Date(now.getTime() + 30 * 60 * 1000),
+    });
+    await insertProof({
+      userId: user.id,
+      credentialId: credential.id,
+      purpose: 'session',
+      sessionId: otherSessionId,
+      verifiedAt: now,
+      expiresAt: new Date(now.getTime() + 30 * 60 * 1000),
+    });
+
+    await expect(
+      revokeStepUpProofsForSession(user.id, webSessionId, 'session_revoked', db, now)
+    ).resolves.toBe(1);
+
+    const revoked = await evaluateStepUp(
+      { userId: user.id, webSessionId, actionClass: 'platform_read', now },
+      db
+    );
+    expect(revoked.state.status).toBe('revoked');
+    const fresh = await evaluateStepUp(
+      { userId: user.id, webSessionId: otherSessionId, actionClass: 'platform_read', now },
+      db
+    );
+    expect(fresh.state.status).toBe('fresh');
+  });
 });
 
 describe('evaluateStepUp', () => {

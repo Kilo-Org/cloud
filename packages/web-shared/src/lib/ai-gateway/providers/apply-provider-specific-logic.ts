@@ -33,7 +33,6 @@ import { readCachedWithSource } from '@kilocode/web-shared/lib/cached-fetch';
 import { resolvePreferredProviderOrder } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
 import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
 import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
-import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type {
   ByokOnlyProvidersConfig,
   PreferredProviderOrderConfig,
@@ -46,7 +45,9 @@ import {
   type Provider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
-import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { resolveAdmissionModel } from '@kilocode/web-shared/lib/ai-gateway/model-admission';
+import { withOpenRouterTrainingPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
+import type { NextResponse } from 'next/server';
 import { applyTrackingIds } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import {
   repairChatCompletionsTools,
@@ -55,7 +56,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/tool-calling';
 import { fixOpenCodeDuplicateReasoning } from '@kilocode/web-shared/lib/ai-gateway/providers/fixOpenCodeDuplicateReasoning';
 import {
-  addCacheBreakpoints,
   enableReasoningSummaries,
   fixResponsesRequest,
   mapReasoningDetailsToReasoning,
@@ -63,7 +63,6 @@ import {
   scrubOpenCodeSpecificProperties,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import { replaceReasoningObjectWithReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
-import { isQwenExplicitCacheModel } from '@kilocode/web-shared/lib/ai-gateway/providers/qwen';
 import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import {
   applyGeminiReasoningRequestTransform,
@@ -71,6 +70,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/google-reasoning';
 import { sanitizeJsonRefToolResults } from '@kilocode/web-shared/lib/ai-gateway/providers/sanitize-json-ref-tool-results';
 import {
+  dropMuseReasoningDisable,
   dropMuseTools,
   isMuseModel,
   normalizeMuseToolChoice,
@@ -270,7 +270,7 @@ export async function applyProviderSpecificLogic({
   taskId,
   isNonTrialEnterprise,
   dataRegion,
-}: ApplyProviderSpecificLogicInput) {
+}: ApplyProviderSpecificLogicInput): Promise<NextResponse | void> {
   // A user's own gateway key bills their account, so Kilo's routing preferences
   // do not override what the request and their account ask for, and the
   // gateway's paid server features bill that account rather than Kilo's.
@@ -282,49 +282,49 @@ export async function applyProviderSpecificLogic({
   // the two raw inputs.
   const payer: RequestPayer =
     userByok === null ? 'kilo' : usesUserGatewayKey ? 'user_gateway' : 'user_byok';
-  // The model the gateway serves and bills is a `~` alias's target, so the free class and the
-  // request rewrite read that id.
-  const servedModel = await resolveOpenRouterModelAlias(requestedModel);
-
-  // The model-specific fixes below classify the served model, which a private provider model's own
-  // id does not name.
-  const modelFamilyId = provider.modelFamilyId ?? requestedModel;
-  // Set when a Muse request's client asked for no tool call. A provider transform can add tools
-  // from its own configuration, so the final body is checked again below.
-  let clientAskedForNoMuseTools = false;
+  // The alias cache can refresh between admission and an upstream attempt, including failover.
+  const {
+    resolvedModel: servedModel,
+    isFree,
+    rejection,
+  } = await resolveAdmissionModel(requestedModel);
+  if (rejection) return rejection;
 
   removeModelsFallback(requestedModel, requestToMutate);
   // Kilo's paid server features are removed for a free model, and for a user BYOK
   // key that is not a gateway key. A user gateway key keeps them: the gateway
   // runs them on that account's key.
-  if ((await isFreeModel(servedModel)) || payer === 'user_byok') {
-    removePaidServerFeatures(provider, servedModel, requestToMutate, userId);
+  if (isFree || payer === 'user_byok') {
+    removePaidServerFeatures(provider, requestedModel, requestToMutate, userId);
   }
   applyTrackingIds(requestToMutate, provider, userId, taskId);
 
   sanitizeBinaryToolResults(requestToMutate);
 
-  if (isGeminiModel(modelFamilyId)) {
+  if (isGeminiModel(requestedModel)) {
     sanitizeJsonRefToolResults(requestToMutate);
     // Gemini rejects tools with "schema specified other fields alongside any_of. When using any_of, it must be the only field set."
     repairGeminiToolSchemas(requestToMutate);
   }
 
-  if (isMuseModel(modelFamilyId)) {
+  const isMuse = isMuseModel(servedModel.toLowerCase());
+  let clientAskedForNoMuseTools = false;
+  if (isMuse) {
+    dropMuseReasoningDisable(requestToMutate);
     // Meta rejects tools with "Recursive JSON schemas are not currently supported"
     removeRecursiveToolSchemaRefs(requestToMutate);
     // Meta accepts only "auto" for tool_choice, and a client that sends "none" asks for no tool.
     clientAskedForNoMuseTools = normalizeMuseToolChoice(requestToMutate);
   }
 
-  if (isClaudeModel(modelFamilyId)) {
+  if (isClaudeModel(requestedModel)) {
     // Anthropic rejects tools with "input_schema does not support oneOf, allOf, or anyOf at the top level"
     removeTopLevelToolSchemaCombinators(requestToMutate);
     // Anthropic rejects tools with "input_schema.properties: Property keys should match pattern '^[a-zA-Z0-9_.-]{1,64}$'"
     moveInvalidToolPropertyKeys(requestToMutate);
   }
 
-  if (isKimiModel(modelFamilyId)) {
+  if (isKimiModel(requestedModel)) {
     // Moonshot rejects tools with "tools.function.parameters is not a valid moonshot flavored json schema, details: <At path '...': type is not defined>"
     addMissingToolSchemaEnumTypes(requestToMutate);
   }
@@ -339,11 +339,11 @@ export async function applyProviderSpecificLogic({
       stripOpenRouterGeminiSignatureSuffixes(requestToMutate.body, provider.type);
     }
 
-    if (isClaudeModel(modelFamilyId)) {
+    if (isClaudeModel(requestedModel)) {
       // Workaround for older clients corrupting Claude reasoning, resulting in:
       // `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified
       // It also drops reasoning other models produced, which Claude rejects as an invalid signature.
-      fixOpenCodeDuplicateReasoning(modelFamilyId, requestToMutate.body, taskId ?? undefined);
+      fixOpenCodeDuplicateReasoning(requestedModel, requestToMutate.body, taskId ?? undefined);
     }
   }
 
@@ -368,11 +368,11 @@ export async function applyProviderSpecificLogic({
     requestToMutate.body.model = servedModel;
   }
 
-  if (isClaudeModel(modelFamilyId)) {
+  if (isClaudeModel(requestedModel)) {
     applyAnthropicModelSettings(requestToMutate, extraHeaders);
   }
 
-  if (isOpenAiModel(modelFamilyId)) {
+  if (isOpenAiModel(requestedModel)) {
     applyOpenAiModelSettings(requestToMutate);
   }
 
@@ -397,20 +397,16 @@ export async function applyProviderSpecificLogic({
     );
   }
 
-  if (isKimiModel(modelFamilyId)) {
+  if (isKimiModel(requestedModel)) {
     applyMoonshotModelSettings(requestToMutate);
   }
 
-  if (isMistralModel(modelFamilyId)) {
+  if (isMistralModel(requestedModel)) {
     applyMistralModelSettings(requestToMutate);
   }
 
-  if (isQwenExplicitCacheModel(modelFamilyId)) {
-    addCacheBreakpoints(requestToMutate);
-  }
-
-  if (isReflectionModel(modelFamilyId)) {
-    addReflectionReasoningPlaceholders(modelFamilyId, requestToMutate);
+  if (isReflectionModel(requestedModel)) {
+    addReflectionReasoningPlaceholders(requestedModel, requestToMutate);
   }
 
   if (provider.type === 'vercel') {
@@ -418,7 +414,7 @@ export async function applyProviderSpecificLogic({
     // user's account pays and the provider routing settings still apply.
     // The inference region pins only a route Kilo pays for; a user's own key is exempt.
     await applyVercelSettings(
-      requestedModel,
+      isFree ? servedModel : requestedModel,
       requestToMutate,
       payer === 'user_gateway' ? null : userByok,
       payer === 'kilo' ? dataRegion : null
@@ -437,11 +433,21 @@ export async function applyProviderSpecificLogic({
     session_id: sessionId,
   });
 
-  if (clientAskedForNoMuseTools) {
-    // A provider's configured body can add tools after the Muse block, for example `extra_body` on
-    // a private provider. The client asked for no tool call, so the upstream body has none.
-    dropMuseTools(requestToMutate);
+  applyReasoningDetailsTransform(provider, requestToMutate);
+
+  const { body } = requestToMutate;
+  if (typeof body.model === 'string') {
+    const preferences = await withOpenRouterTrainingPolicy(
+      provider.type,
+      body.model,
+      body.provider
+    );
+    if (preferences !== body.provider) body.provider = preferences;
   }
 
-  applyReasoningDetailsTransform(provider, requestToMutate);
+  if (isMuse) {
+    // Provider transforms such as `extra_body` can reintroduce disabled reasoning or tools.
+    dropMuseReasoningDisable(requestToMutate);
+    if (clientAskedForNoMuseTools) dropMuseTools(requestToMutate);
+  }
 }

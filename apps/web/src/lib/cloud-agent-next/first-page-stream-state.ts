@@ -7,6 +7,7 @@ import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-c
 import {
   readNativeUtsFirstPageStreamState,
   readUtsFirstPageStreamState,
+  usesNativeUtsRuntimeRead,
 } from './personal-session-read';
 import type { ScopedBrowserContext } from './scoped-browser-client';
 
@@ -29,9 +30,10 @@ export async function readFirstPageStreamState(
     return { watermarkEventId: null, preparationAttempts: [] };
   }
 
-  // A verified native UTS request reads over its own forwarded bearer, never the legacy
-  // control-token mint.
-  if (ctx.userBearerFamily === 'uts') {
+  // A verified native UTS request reads a personal session over its own forwarded bearer. For an
+  // organization session the control-token path below forwards the same bearer, never a legacy
+  // mint, and rechecks the organization binding, membership and SSO policy.
+  if (usesNativeUtsRuntimeRead(ctx, organizationId)) {
     return readNativeUtsFirstPageStreamState(ctx, cloudAgentSessionId);
   }
 
@@ -46,14 +48,21 @@ export async function readFirstPageStreamState(
       organizationId: organizationId ?? undefined,
       tokenSource: 'cloud-agent',
     });
-    client = createCloudAgentNextClient(token);
+    // A forwarded UTS bearer goes only to the canonical Worker, with no internal key.
+    client =
+      ctx.userBearerFamily === 'uts'
+        ? createCloudAgentNextClient(token, { forwardedUtsBearer: true })
+        : createCloudAgentNextClient(token);
   } catch (error) {
     warn('control token', cloudAgentSessionId, error);
     return { watermarkEventId: null, preparationAttempts: [] };
   }
 
   const [watermarkEventId, preparationAttempts] = await Promise.all([
-    client.getSession(cloudAgentSessionId).then(
+    (organizationId === null
+      ? client.getSession(cloudAgentSessionId)
+      : client.getSession(cloudAgentSessionId, organizationId)
+    ).then(
       session => session.latestEventId ?? null,
       (error: unknown) => {
         warn('watermark', cloudAgentSessionId, error);
@@ -61,7 +70,10 @@ export async function readFirstPageStreamState(
       }
     ),
     // A worker without this read rejects it; the stream still sends the rows.
-    client.getPreparationAttempts(cloudAgentSessionId).catch((error: unknown) => {
+    (organizationId === null
+      ? client.getPreparationAttempts(cloudAgentSessionId)
+      : client.getPreparationAttempts(cloudAgentSessionId, organizationId)
+    ).catch((error: unknown) => {
       warn('preparation attempts', cloudAgentSessionId, error);
       return [];
     }),

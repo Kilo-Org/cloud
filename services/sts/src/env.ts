@@ -1,5 +1,14 @@
-import { StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
-import type { DbMigrationLeaseTarget } from '@kilocode/sts-contracts';
+import {
+  DbMigrationLeaseTargetSchema,
+  MANAGER_AUTH_PATH,
+  MANAGER_JWKS_PATH,
+  StsEnvironmentSchema,
+  buildManagerLoginClaims,
+  type DbMigrationLeaseTarget,
+  type ManagerConfig,
+  type ManagerLoginClaims,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import type { FeedReaderBinding } from '@kilocode/uts-contracts';
 import {
   DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
@@ -116,12 +125,10 @@ const DbMigrationTargetConfigSchema = z
     }
   );
 
-const DbMigrationTargetsMapSchema = z.strictObject({
-  app: DbMigrationTargetConfigSchema.optional(),
-  uts: DbMigrationTargetConfigSchema.optional(),
-  'app-readonly': DbMigrationTargetConfigSchema.optional(),
-  'app-dml': DbMigrationTargetConfigSchema.optional(),
-});
+const DbMigrationTargetsMapSchema = z.partialRecord(
+  DbMigrationLeaseTargetSchema,
+  DbMigrationTargetConfigSchema
+);
 
 /**
  * JSON map of configured DB migration lease targets (`{ "app": ..., "uts": ... }`), or empty when
@@ -252,20 +259,7 @@ export const EnvVarsSchema = z.object({
  */
 export type ManagerPrincipal = 'refresher' | 'minting' | 'crud' | 'dev-crud';
 
-/** The claims Infisical JWT Auth checks on the login JWT; every value is exact (design 4.2). */
-export type ManagerLoginClaims = {
-  issuer: string;
-  audience: string;
-  subject: string;
-};
-
-export type ManagerConfig = {
-  baseUrl: string;
-  projectId: string;
-  environmentSlug: string;
-  identityId: string;
-  login: ManagerLoginClaims;
-};
+export type { ManagerConfig, ManagerLoginClaims };
 
 export type StsConfig = {
   environment: StsEnvironment;
@@ -323,6 +317,19 @@ export type Env = z.input<typeof EnvVarsSchema> & {
   STS_BUILD_GIT_SHA?: string;
   /** Bootstrap the pinned Ed25519 signing key into private key-set DO storage. */
   JWKS_SNAPSHOT_SIGNING_KEY_PKCS8?: string;
+  /**
+   * STS's own Worker secret keying internal Durable Object RPC capability tokens
+   * (`dos/capability-auth.ts`). Absent until provisioned; the previous key verifies only,
+   * during a rotation. Never an Infisical bundle value: no workload may read it.
+   */
+  STS_DO_CAPABILITY_KEY?: string;
+  STS_DO_CAPABILITY_KEY_PREVIOUS?: string;
+  /**
+   * Per-workload `SecretsBroker` caller HMAC keys (`src/broker-auth.ts`) as JSON
+   * `{"<workload>": "<key>" | ["<current>", "<previous>"]}`. A Worker secret, never an
+   * Infisical bundle value. Required in every environment: without it every broker call refuses.
+   */
+  STS_BROKER_CALLER_HMAC_KEYS?: string;
   STS_BUNDLE_DO: DurableObjectNamespace<BundleDO>;
   STS_REFRESHER_DO: DurableObjectNamespace<RefresherDO>;
   STS_SIGNER_DO: DurableObjectNamespace<SignerDO>;
@@ -343,9 +350,7 @@ export type Env = z.input<typeof EnvVarsSchema> & {
   AUDIT_QUEUE: Queue;
 };
 
-/** Path under `STS_ISSUER` that publishes the manager login key set. */
-export const MANAGER_AUTH_PATH = '/manager-auth';
-export const MANAGER_JWKS_PATH = `${MANAGER_AUTH_PATH}/.well-known/jwks.json`;
+export { MANAGER_AUTH_PATH, MANAGER_JWKS_PATH };
 
 /** The manager config one identity logs in with; its subject names the principal that signs. */
 function managerConfig(
@@ -358,11 +363,12 @@ function managerConfig(
     projectId: vars.MANAGER_PROJECT_ID,
     environmentSlug: vars.MANAGER_ENVIRONMENT_SLUG,
     identityId,
-    login: {
-      issuer: `${vars.STS_ISSUER}${MANAGER_AUTH_PATH}`,
-      audience: `${vars.MANAGER_BASE_URL}/identities/${identityId}`,
+    login: buildManagerLoginClaims({
+      issuerOrigin: vars.STS_ISSUER,
       subject: `sts:${vars.STS_ENVIRONMENT}:${principal}`,
-    },
+      managerBaseUrl: vars.MANAGER_BASE_URL,
+      identityId,
+    }),
   };
 }
 

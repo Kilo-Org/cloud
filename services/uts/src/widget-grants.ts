@@ -2,11 +2,12 @@ import {
   WidgetGrantRevocationsSchema,
   WidgetGrantStatusOptionsSchema,
   WidgetGrantStatusSidsSchema,
+  type WidgetGrantReadsBinding,
 } from '@kilocode/uts-contracts';
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { callerOf } from './callers';
 import { withIdentityStore } from './db/client';
-import { FEED_DEPLOYMENTS, readConfig, type Env } from './env';
+import { readConfig, type Env } from './env';
+import { admitFeedRpcCaller } from './feed-rpc-auth';
 import { widgetGrantStates } from './widget-grant-status';
 
 /**
@@ -22,8 +23,16 @@ import { widgetGrantStates } from './widget-grant-status';
 const MAX_IN_FLIGHT_STATUS_READS = 4;
 let inFlightStatusReads = 0;
 
-export class WidgetGrantReads extends WorkerEntrypoint<Env> {
-  async status(sids: unknown, options?: unknown): Promise<unknown> {
+export class WidgetGrantReads extends WorkerEntrypoint<Env> implements WidgetGrantReadsBinding {
+  async status(sids: unknown, options?: unknown, auth?: unknown): Promise<unknown> {
+    const admission = await admitFeedRpcCaller(
+      this.env,
+      readConfig(this.env),
+      this.ctx.props,
+      { entrypoint: 'WidgetGrantReads', method: 'status' },
+      auth
+    );
+    if (admission.status !== 'admitted') return admission;
     if (inFlightStatusReads >= MAX_IN_FLIGHT_STATUS_READS) return { status: 'unavailable' };
     inFlightStatusReads++;
     try {
@@ -34,11 +43,6 @@ export class WidgetGrantReads extends WorkerEntrypoint<Env> {
   }
 
   async #status(sids: unknown, options?: unknown): Promise<unknown> {
-    const caller = callerOf(this.ctx.props);
-    if (caller !== FEED_DEPLOYMENTS[readConfig(this.env).environment]) {
-      console.warn(JSON.stringify({ event: 'uts.widget_grant_reads.refused' }));
-      return { status: 'refused' };
-    }
     const parsed = WidgetGrantStatusSidsSchema.safeParse(sids);
     if (!parsed.success) return { status: 'misconfigured' };
     const withHeld = WidgetGrantStatusOptionsSchema.safeParse(options).data?.held === true;

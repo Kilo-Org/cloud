@@ -6,12 +6,16 @@ import { parseArgs, parseEnv } from 'node:util';
 import { z } from 'zod';
 import { parseJsonc } from '../env-sync/parse';
 import { getWranglerRegistryPath } from '../wrangler-registry';
+import { localBrokerCallerKey, localDirectBrokerCallers } from './broker-keys';
 import { localWorkloads } from './local-workloads';
 import { identityDbPort, stsOrigin, utsOrigin } from './paths';
 import {
+  localFactoryIdentityVars,
   localGitAssertionJwks,
+  localGitEnvelopePrivateVars,
   localGitEnvelopeVars,
-  localIdentityFiles,
+  localGitHubAppIdentityVars,
+  localIdentityProofs,
   localSharedAppSecret,
   localWebJwk,
   privateFile,
@@ -46,32 +50,14 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   uts: { caller: 'uts', vars: { UTS_DEV_REAL_STS: 'true' } },
   'uts-feed': { profile: 'local' },
   'fake-llm': { feed: true, vars: { LOCAL_DEV_STS: 'true' } },
-  'auto-routing': {
-    caller: 'auto-routing',
-    feed: true,
-    vars: {
-      WEB_INTERNAL_AUTH: 'sts',
-      AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'legacy',
-    },
-  },
-  'auto-routing-benchmark': {
-    caller: 'auto-routing-benchmark',
-    vars: {
-      WEB_INTERNAL_AUTH: 'sts',
-      // Production sends the Gateway's paid case-inference credential from STS; the local
-      // STS grant carries only the Web scopes, so the dropped switch keeps the shared
-      // capability secret.
-      BENCHMARK_CASE_GATEWAY_AUTH: 'legacy',
-    },
-  },
+  'auto-routing': { caller: 'auto-routing', feed: true },
+  'auto-routing-benchmark': { caller: 'auto-routing-benchmark' },
   'code-review-infra': {
     caller: 'kilo-code-review-worker',
     vars: {
       // wrangler.jsonc declares production at the top level; the local profile must not pin the
       // caller credential to STS (`cloud-agent-next-caller-auth.ts` pins on this value).
       ENVIRONMENT: 'development',
-      CLOUD_AGENT_NEXT_CALLER_AUTH: 'legacy',
-      CODE_REVIEW_STATUS_CALLBACK_AUTH: 'legacy',
     },
   },
   'webhook-agent-ingest': {
@@ -80,37 +66,19 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     useDevVars: true,
   },
   'event-service': { caller: 'event-service', feed: true },
-  notifications: {
-    caller: 'notifications',
-    feed: true,
-    vars: {
-      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
-      GLANCEABLE_SNAPSHOT_SENDER_AUTH: 'sts',
-    },
-  },
-  'container-usage-meter': {
-    caller: 'container-usage-meter',
-    useDevVars: true,
-    vars: { WEB_INTERNAL_AUTH: 'sts' },
-  },
+  notifications: { caller: 'notifications', feed: true },
+  'container-usage-meter': { caller: 'container-usage-meter', useDevVars: true },
   'git-token-service': {
     caller: 'git-token-service-dev',
     feed: true,
     profile: 'dev',
-    vars: {
-      GIT_TOKEN_DEV_SECRET_BINDINGS: 'false',
-      // Every broker route admits the Web-signed legacy assertion beside the STS proof locally.
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-    },
+    vars: { GIT_TOKEN_DEV_SECRET_BINDINGS: 'false' },
   },
   'kilo-chat': {
     caller: 'kilo-chat-local',
     profile: 'local',
     feed: true,
-    vars: {
-      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only',
-      KILO_CHAT_LOCAL_SECRET_BINDINGS: 'false',
-    },
+    vars: { KILO_CHAT_LOCAL_SECRET_BINDINGS: 'false' },
   },
   'kilo-mcp': {
     caller: 'kilo-mcp',
@@ -119,30 +87,10 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     vars: { KILO_MCP_AUTHORIZATION_SERVER: 'uts' },
   },
   'kiloclaw-billing': { caller: 'kiloclaw-billing' },
-  'security-auto-analysis': {
-    caller: 'security-auto-analysis',
-    profile: 'dev',
-    vars: { WEB_INTERNAL_AUTH: 'sts' },
-  },
+  'security-auto-analysis': { caller: 'security-auto-analysis', profile: 'dev' },
   'model-eval-ingest': { profile: 'dev' },
-  'security-sync': {
-    caller: 'cloudflare-security-sync',
-    profile: 'dev',
-    vars: { WEB_INTERNAL_AUTH: 'sts' },
-  },
-  'session-ingest': {
-    caller: 'session-ingest',
-    feed: true,
-    vars: {
-      // The local Cloud Agent Next worker sends the same binding props as production; keep the
-      // shared-key arm for the remaining local Web callers.
-      SESSION_INGEST_CALLER_ACCEPT: 'legacy-and-binding',
-      // The shared receiver reads its STS settings as development here and is given no canonical
-      // resource origin, so the strict production value would answer every web-route request
-      // with 500 server_misconfigured. Local Web sends the legacy credential anyway.
-      SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-    },
-  },
+  'security-sync': { caller: 'cloudflare-security-sync', profile: 'dev' },
+  'session-ingest': { caller: 'session-ingest', feed: true },
   'session-sync': {
     caller: 'session-sync',
     feed: true,
@@ -154,11 +102,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     profile: 'local',
     useDevVars: true,
   },
-  'user-data-export': {
-    caller: 'user-data-export',
-    feed: true,
-    vars: { WEB_INTERNAL_AUTH: 'sts' },
-  },
+  'user-data-export': { caller: 'user-data-export', feed: true },
 };
 
 // Wrangler environments do not inherit these bindings from the deployed profile.
@@ -177,6 +121,7 @@ const nonInherited = [
   'workflows',
   'containers',
   'secrets_store_secrets',
+  'federated_credentials',
   'version_metadata',
   'ratelimits',
   'pipelines',
@@ -200,7 +145,11 @@ function localize(value: unknown): unknown {
 export function renderLocalWorker(
   directory: string,
   portOffset: number,
-  service = basename(directory)
+  service = basename(directory),
+  localAppEnv?: {
+    fileVars?: Record<string, string>;
+    env?: Record<string, string | undefined>;
+  }
 ) {
   const local = localWorkers[service];
   if (!local) throw new Error(`No strict local configuration for ${service}`);
@@ -282,6 +231,7 @@ export function renderLocalWorker(
   }
   if (service === 'git-token-service') {
     Object.assign(vars, localGitEnvelopeVars(false));
+    Object.assign(vars, localGitHubAppIdentityVars(localAppEnv?.fileVars, localAppEnv?.env));
     // The receiver verifies Web's legacy assertion with this deployment's JWKS; locally the key
     // pair is generated, so the checked-in production public key cannot be used.
     vars.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS = localGitAssertionJwks();
@@ -296,6 +246,19 @@ export function renderLocalWorker(
   if (service === 'kilo-mcp') {
     vars.UTS_TOKEN_ENDPOINT = `${utsOrigin}/token`;
     vars.KILO_MCP_PUBLIC_URL = origin;
+  }
+  if (service === 'sts') {
+    const callers = new Set([
+      ...Object.values(localDirectBrokerCallers),
+      ...Object.values(localWorkers).flatMap(worker =>
+        worker.caller === undefined ? [] : [worker.caller]
+      ),
+    ]);
+    vars.STS_BROKER_CALLER_HMAC_KEYS = JSON.stringify(
+      Object.fromEntries([...callers].map(caller => [caller, localBrokerCallerKey(caller)]))
+    );
+  } else if (local.caller !== undefined) {
+    vars.STS_BROKER_CALLER_HMAC_KEY = localBrokerCallerKey(local.caller);
   }
   const bindings = (config.services ?? []).filter(
     binding => binding.binding !== 'STS' && binding.binding !== 'UTS_FEED'
@@ -396,6 +359,19 @@ async function main() {
     ? [join(dir, '.dev.vars.dev'), join(dir, '.dev.vars')].find(existsSync)
     : undefined;
   const varsPath = devVars ?? privateFile(`${service}.dev.vars`, () => '');
+  const factory = service === 'git-token-service' ? localFactoryIdentityVars() : undefined;
+  if (factory) {
+    const gitDevVars = {
+      ...factory,
+      ...localGitEnvelopePrivateVars(),
+    };
+    writeFileSync(
+      varsPath,
+      Object.entries(gitDevVars)
+        .map(([key, value]) => `${key}=${JSON.stringify(value)}\n`)
+        .join('')
+    );
+  }
   // Event Service reads its legacy signer as a plain development binding (WORKER_ENV below), so
   // the env file carries the same value apps/web signs with; without it a local legacy bearer
   // never verifies. The other newly dual-accept Workers read theirs from the STS bundle.
@@ -422,13 +398,7 @@ async function main() {
     );
   }
   if (service === 'sts') {
-    const identities = Object.fromEntries(
-      Object.entries(localIdentityFiles()).map(([caller, file]) => [
-        caller,
-        readFileSync(file, 'utf8'),
-      ])
-    );
-    writeFileSync(varsPath, `LOCAL_STS_IDENTITIES='${JSON.stringify(identities)}'\n`);
+    writeFileSync(varsPath, `LOCAL_STS_IDENTITIES='${JSON.stringify(localIdentityProofs())}'\n`);
   } else if (service === 'uts') {
     const handoff = readFileSync(
       privateFile('uts.fixture-handoff', () => randomBytes(32).toString('base64url')),
@@ -477,7 +447,9 @@ async function main() {
       '--persist-to',
       isAuthWorker ? join(configDir, 'state') : join(dir, '.wrangler', 'state'),
       '--ip',
-      isAuthWorker || service === 'fake-llm' ? '127.0.0.1' : (args.ip ?? '127.0.0.1'),
+      isAuthWorker || service === 'fake-llm' || factory?.FACTORY_IDENTITY_DEV_SECRET
+        ? '127.0.0.1'
+        : (args.ip ?? '127.0.0.1'),
       ...(!isAuthWorker && args.port ? ['--port', args.port] : []),
       ...(args['inspector-port'] ? ['--inspector-port', args['inspector-port']] : []),
       ...(args['test-scheduled'] ? ['--test-scheduled'] : []),

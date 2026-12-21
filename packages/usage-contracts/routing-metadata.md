@@ -32,6 +32,8 @@ The existing core `model`, `requested_model`, cost and `auto_model` tier remain 
 
 ## Storage and wire values
 
+The gateway also archives the same bounded list under `kilo.routing_candidates` in the request's AI provider metadata object (`<usage_id>.json`, 360-day R2 lifecycle). This best-effort upload runs after the response, independently of the PostgreSQL write. `microdollar_usage_metadata` retains both the candidate list and the pre-cap `routing_candidate_count`; the count is not copied to R2.
+
 All fields below remain additive metadata keys in `UsageRecordRequestSchema`. Storage uses nullable columns on `microdollar_usage_metadata`, with five string keys resolved to integer dictionary IDs by the Frankfurt writer. Missing keys from legacy senders parse as null. No backfill, metadata-column default, metadata index or usage-view change is required. Three dictionaries each have a serial primary key and a unique text-key index.
 
 Closed lists use explicit positive PostgreSQL smallint codes on both the wire and in storage. The exported constants and validators in `@kilocode/usage-contracts` are the writer/reader contract. Never derive codes from array order, renumber them, or reuse retired codes. Reserve null for unknown/not applicable, including historical rows; 0 is not a code. Readers turn unrecognized or malformed values in every optional reporting field into null independently, preserving the billing record and valid sibling fields. The inferred writer types still permit only known codes or null. Deploy readers for an appended code before writers emit it to preserve that new label rather than recording unknown.

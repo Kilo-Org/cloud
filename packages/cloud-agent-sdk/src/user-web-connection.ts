@@ -1,3 +1,4 @@
+import { VIEWER_KEEPALIVE_NONCE, VIEWER_PING_FRAME } from '@kilocode/session-ingest-contracts';
 import {
   createBaseConnection,
   MAX_RECONNECT_ATTEMPTS,
@@ -16,14 +17,6 @@ import {
 
 const COMMAND_TIMEOUT_MS = 30_000;
 const GENERIC_COMMAND_ERROR_MESSAGE = 'Command failed';
-// How long a lifecycle resume joins a pre-socket token request instead of
-// starting its own. One resume can arrive from several triggers at once (a wake
-// reports both `online` and a visibility change), and superseding on each would
-// abandon every attempt before it resolves. Mirrors `REFRESH_JOIN_DEADLINE_MS`,
-// which the base connection applies to a post-open ticket refresh.
-const PRE_SOCKET_JOIN_WINDOW_MS = 15_000;
-const INITIAL_AUTH_RETRY_BASE_MS = 1_000;
-const INITIAL_AUTH_RETRY_CAP_MS = 30_000;
 export const VIEWER_PING_INTERVAL_MS = 20_000;
 export const VIEWER_PONG_TIMEOUT_MS = 10_000;
 
@@ -83,10 +76,6 @@ type SendCommandToConnectionInput = {
 
 type UserWebConnection = {
   retain: () => () => void;
-  /** @deprecated Retain the connection explicitly with retain() instead. */
-  connect: () => void;
-  /** @deprecated Release the function returned by retain() instead. */
-  disconnect: () => void;
   destroy: () => void;
   /**
    * Returns the current high-level transport readiness. `true` once the base
@@ -199,42 +188,24 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
   let baseConnection: Connection | null = null;
   let currentWs: WebSocket | null = null;
   let destroyed = false;
-  let started = false;
-  let generation = 0;
-  let connectPromise: Promise<void> | null = null;
   let retainCount = 0;
   let commandRetainCount = 0;
-  // The deprecated connect()/disconnect() pair owns one legacy lifetime. Its
-  // phase is explicit because a `disconnect()` can run synchronously inside
-  // `retainConnection()` (an `onError` or connection-signal listener), before
-  // the release closure that call returns exists.
-  type LegacyLifetime =
-    | { status: 'idle' }
-    | { status: 'retaining' }
-    | { status: 'held'; release: () => void };
-  let legacyLifetime: LegacyLifetime = { status: 'idle' };
   // True once the current base connection's socket has opened (i.e. the one-use
-  // ingest ticket was consumed at the upgrade). Drives the pre-connect auth
-  // refresh so only reconnects mint a fresh ticket, not the initial connect.
+  // ingest ticket was consumed at the upgrade). Only post-open refreshes skip
+  // the initial-auth failure reporting.
   let hasEverOpened = false;
-  let pingInterval: ReturnType<typeof setInterval> | null = null;
+  // True after a failed initial token acquisition while no auth request is
+  // pending, so commands queued in the backoff window reject immediately with
+  // the same reason instead of waiting for a socket.
+  let initialAuthFailed = false;
+  // Identity of the latest token request. Late-resolving tokens from a
+  // superseded, released, or destroyed attempt must not update the ticket.
+  let authAttemptGeneration = 0;
+  const authDeadlines = new Set<ReturnType<typeof setTimeout>>();
+  let pingTimer: ReturnType<typeof setTimeout> | null = null;
   let pongTimeout: ReturnType<typeof setTimeout> | null = null;
-  let initialAuthRetryTimeout: ReturnType<typeof setTimeout> | null = null;
-  // Deadline on the in-flight pre-socket token request this generation owns.
-  let initialAuthTimeout: ReturnType<typeof setTimeout> | null = null;
-  // When that request was started, so a resume can tell a fresh one from a
-  // stuck one.
-  let initialAuthStartedAt = 0;
-  // Consecutive pre-socket token fetches allowed before the wrapper publishes
-  // exhaustion. Shares the socket reconnect cap so both transport retry series
-  // stop at the same point and exhaustion means one thing to recovery UI.
-  const maxInitialAuthAttempts = config.maxReconnectAttempts ?? MAX_RECONNECT_ATTEMPTS;
-  // Retries scheduled since the last successful token; `+ 1` is the failure
-  // that just happened, so this equals the current consecutive failure count - 1.
-  let initialAuthRetryAttempt = 0;
   let outstandingPingNonce: string | null = null;
-  const preSocketLifecycleCleanupFns: Array<() => void> = [];
-  let preSocketLifecycleRegistered = false;
+  let lastInboundAt = 0;
   const subscriptionCounts = new Map<string, number>();
   const cliListeners = new Map<string, Set<(event: CliEvent) => void>>();
   const systemListeners = new Set<(event: SystemEvent) => void>();
@@ -290,158 +261,118 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
   }
 
   function clearLiveness(): void {
-    if (pingInterval !== null) {
-      clearInterval(pingInterval);
-      pingInterval = null;
+    if (pingTimer !== null) {
+      clearTimeout(pingTimer);
+      pingTimer = null;
     }
     clearPongTimeout();
   }
 
-  function clearInitialAuthRetry(): void {
-    if (initialAuthRetryTimeout !== null) {
-      clearTimeout(initialAuthRetryTimeout);
-      initialAuthRetryTimeout = null;
-    }
-    initialAuthRetryAttempt = 0;
-  }
-
-  function clearInitialAuthTimeout(): void {
-    if (initialAuthTimeout !== null) {
-      clearTimeout(initialAuthTimeout);
-      initialAuthTimeout = null;
-    }
+  function clearAuthDeadlines(): void {
+    for (const deadline of authDeadlines) clearTimeout(deadline);
+    authDeadlines.clear();
   }
 
   /**
-   * Give up the in-flight pre-socket token request, if this generation owns one,
-   * so the caller can start a fresh attempt. The generation bump makes a ticket
-   * that arrives later a no-op, which is what keeps a superseded `getAuthToken`
-   * from opening a socket over the attempt that replaced it. `getAuthToken`
-   * takes no abort signal, so the abandoned call still runs to completion and
-   * its result is dropped.
+   * Report a failed initial token acquisition without reporting post-open
+   * refresh failures. Rejects commands waiting behind the failed auth and
+   * forwards the same message to `config.onError`; a throwing `onError`
+   * propagates out of retain so startup can roll back.
    */
-  function supersedePendingTokenAttempt(): void {
-    if (!started && connectPromise === null) return;
-    clearInitialAuthTimeout();
-    connectPromise = null;
-    started = false;
-    generation += 1;
-  }
-
-  /**
-   * Publish one failed pre-socket token attempt: reject what waited on the open,
-   * report it, and either schedule the next bounded retry or publish the
-   * exhaustion edge. `retryGeneration` is the generation that retry belongs to.
-   * Callers have already cleared the single-flight latch.
-   */
-  function failAuthAttempt(retryGeneration: number): void {
+  function reportInitialAuthFailure(): void {
+    if (destroyed || hasEverOpened || initialAuthFailed) return;
+    initialAuthFailed = true;
     rejectPending('Failed to get auth token');
     config.onError?.('Failed to get auth token');
-    // Bound the series the same way the base connection bounds socket
-    // reconnects: once the cap is reached, publish the exhaustion edge so the
-    // recovery surface renders instead of retrying silently forever. The
-    // counter stays spent here; only `retryConnection()` or a lifecycle
-    // resume restarts the series, and both go through
-    // `restartPreSocketAttemptSeries`.
-    if (initialAuthRetryAttempt + 1 >= maxInitialAuthAttempts) {
-      exhaustionSignal.set(true);
-      return;
-    }
-    scheduleInitialAuthRetry(retryGeneration);
   }
 
   /**
-   * Restart the pre-socket attempt series: drop the pending retry timer and its
-   * spent budget, drop any token request still in flight, clear exhaustion, and
-   * ask for a token again. A user retry or a lifecycle resume must never be
-   * parked behind a request that has not answered yet.
+   * Mint the ingest ticket for one base-connection auth refresh. A synchronous
+   * `getAuthToken` result completes synchronously so the first socket still
+   * opens during retain; an async result is bounded by the same 30s wait a
+   * queued command tolerates, after which the rejection enters the base
+   * connection's retry/exhaustion path.
    */
-  function restartPreSocketAttemptSeries(): void {
-    clearInitialAuthRetry();
-    exhaustionSignal.set(false);
-    supersedePendingTokenAttempt();
-    startConnection(false);
-  }
-
-  function scheduleInitialAuthRetry(expectedGeneration: number): void {
-    if (destroyed || !hasLifetime() || expectedGeneration !== generation) return;
-
-    const exponentialDelay = Math.min(
-      INITIAL_AUTH_RETRY_CAP_MS,
-      INITIAL_AUTH_RETRY_BASE_MS * Math.pow(2, initialAuthRetryAttempt)
-    );
-    const delay = Math.floor(exponentialDelay * (0.5 + Math.random()));
-    initialAuthRetryAttempt += 1;
-    initialAuthRetryTimeout = setTimeout(() => {
-      initialAuthRetryTimeout = null;
-      if (destroyed || !hasLifetime() || expectedGeneration !== generation) return;
-      startConnection(false);
-    }, delay);
-  }
-
-  function requestPreSocketRecovery(): void {
-    if (destroyed || !hasLifetime() || baseConnection) return;
-    // One resume reports several triggers at once (a wake fires `online` and a
-    // visibility change). Joining a token request that is still young keeps one
-    // resume at one ticket; superseding on every trigger would abandon each
-    // attempt before any could resolve.
-    const joiningPendingToken =
-      connectPromise !== null && Date.now() - initialAuthStartedAt < PRE_SOCKET_JOIN_WINDOW_MS;
-    if (joiningPendingToken) return;
-    // Mirrors the base connection's resume paths: a fresh network or visibility
-    // signal restarts the attempt series and clears exhaustion before the probe,
-    // so the surface reads "reconnecting" rather than terminal while it tries.
-    // Past the join window the request counts as stuck and is superseded.
-    restartPreSocketAttemptSeries();
-  }
-
-  function addPreSocketLifecycleListeners(): void {
-    if (!config.lifecycleHooks || preSocketLifecycleRegistered || baseConnection) return;
-    preSocketLifecycleRegistered = true;
-    if (config.lifecycleHooks.onVisibilityChange) {
-      preSocketLifecycleCleanupFns.push(
-        config.lifecycleHooks.onVisibilityChange(requestPreSocketRecovery, () => {})
+  function acquireAuthToken(): Promise<void> | void {
+    const attemptGeneration = ++authAttemptGeneration;
+    initialAuthFailed = false;
+    const tokenResult = config.getAuthToken();
+    if (typeof tokenResult === 'string') {
+      if (attemptGeneration === authAttemptGeneration) token = tokenResult;
+      return;
+    }
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const deadline = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        authDeadlines.delete(deadline);
+        // Reject before reporting so a throwing `onError` cannot leave the
+        // base connection's refresh promise unsettled and its gate held. The
+        // reporter still runs synchronously so commands queued behind the
+        // current attempt reject before their own open timeout fires.
+        reject(new Error('Failed to get auth token'));
+        if (attemptGeneration === authAttemptGeneration) reportInitialAuthFailure();
+      }, COMMAND_TIMEOUT_MS);
+      authDeadlines.add(deadline);
+      void tokenResult.then(
+        value => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(deadline);
+          authDeadlines.delete(deadline);
+          if (attemptGeneration === authAttemptGeneration) token = value;
+          resolve();
+        },
+        error => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(deadline);
+          authDeadlines.delete(deadline);
+          reject(error);
+        }
       );
-    }
-    if (config.lifecycleHooks.onPageshow) {
-      preSocketLifecycleCleanupFns.push(
-        config.lifecycleHooks.onPageshow(event => {
-          if (event.persisted) requestPreSocketRecovery();
-        })
-      );
-    }
-    if (config.lifecycleHooks.onOnline) {
-      preSocketLifecycleCleanupFns.push(config.lifecycleHooks.onOnline(requestPreSocketRecovery));
-    }
-  }
-
-  function removePreSocketLifecycleListeners(): void {
-    for (const cleanup of preSocketLifecycleCleanupFns) cleanup();
-    preSocketLifecycleCleanupFns.length = 0;
-    preSocketLifecycleRegistered = false;
+    });
   }
 
   function replaceUnresponsiveSocket(): void {
     if (destroyed || !hasLifetime()) return;
-    clearPongTimeout();
+    clearLiveness();
     currentWs = null;
     baseConnection?.reconnectWithRefreshedAuth?.();
+  }
+
+  function scheduleNextPing(delayMs: number): void {
+    if (pingTimer !== null) clearTimeout(pingTimer);
+    pingTimer = setTimeout(onPingTimer, Math.max(0, delayMs));
+  }
+
+  function onPingTimer(): void {
+    pingTimer = null;
+    if (destroyed || !hasLifetime()) return;
+    const elapsed = Date.now() - lastInboundAt;
+    if (elapsed < VIEWER_PING_INTERVAL_MS) {
+      scheduleNextPing(VIEWER_PING_INTERVAL_MS - elapsed);
+      return;
+    }
+    sendPing();
+    scheduleNextPing(VIEWER_PING_INTERVAL_MS);
   }
 
   function sendPing(): void {
     if (destroyed || !hasLifetime() || outstandingPingNonce !== null) return;
     if (!currentWs || currentWs.readyState !== WebSocket.OPEN) return;
 
-    const nonce = cloudAgentSdkRuntime.randomUUID();
-    outstandingPingNonce = nonce;
-    sendWire({ type: 'ping', nonce });
+    outstandingPingNonce = VIEWER_KEEPALIVE_NONCE;
+    currentWs.send(VIEWER_PING_FRAME);
     pongTimeout = setTimeout(replaceUnresponsiveSocket, VIEWER_PONG_TIMEOUT_MS);
   }
 
   function startLiveness(): void {
     clearLiveness();
     if (!hasLifetime()) return;
-    pingInterval = setInterval(sendPing, VIEWER_PING_INTERVAL_MS);
+    lastInboundAt = Date.now();
+    scheduleNextPing(VIEWER_PING_INTERVAL_MS);
   }
 
   function rejectPending(message: string): void {
@@ -470,12 +401,13 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
     retainCount += 1;
     if (retainCount === 1) {
       try {
-        addPreSocketLifecycleListeners();
         startConnection();
       } catch (error) {
         // A caller-supplied hook or auth callback threw during the start; roll
-        // the count back so a failed start does not hold a lifetime forever.
+        // the count back and tear down the partial connection so a failed
+        // start does not hold a lifetime forever.
         retainCount -= 1;
+        stopConnection('Connection disconnected');
         throw error;
       }
     }
@@ -492,7 +424,7 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
   function waitForOpen(): Promise<WebSocket> {
     if (destroyed) return Promise.reject(new Error('Connection destroyed'));
     if (currentWs && currentWs.readyState === WebSocket.OPEN) return Promise.resolve(currentWs);
-    if (!started && !connectPromise) return Promise.reject(new Error('Failed to get auth token'));
+    if (initialAuthFailed) return Promise.reject(new Error('Failed to get auth token'));
     return new Promise((resolve, reject) => {
       const waiter = {
         resolve,
@@ -511,6 +443,8 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
       if (msg.nonce === outstandingPingNonce) clearPongTimeout();
       return;
     }
+
+    lastInboundAt = Date.now();
 
     if (msg.type === 'event') {
       for (const key of [msg.sessionId, msg.parentSessionId]) {
@@ -571,11 +505,12 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
 
   function ensureBaseConnection(): void {
     if (baseConnection) return;
-    removePreSocketLifecycleListeners();
     hasEverOpened = false;
+    initialAuthFailed = false;
     baseConnection = createBaseConnection({
       lifecycleHooks: createLifecycleHooks(),
       maxReconnectAttempts: config.maxReconnectAttempts,
+      maxInitialAuthAttempts: config.maxReconnectAttempts ?? MAX_RECONNECT_ATTEMPTS,
       onReconnectExhaustionChange: exhaustionSignal.set,
       buildUrl,
       parseMessage: (data: unknown) => {
@@ -592,6 +527,7 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
       onEvent: handleInboundMessage,
       onOpen: ws => {
         hasEverOpened = true;
+        initialAuthFailed = false;
         if (!hasLifetime()) return;
         currentWs = ws;
         resolveOpenWaiters(ws);
@@ -619,100 +555,31 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
         connectionSignal.set(false);
       },
       onError: config.onError,
+      onAuthRefreshError: reportInitialAuthFailure,
       isAuthFailure: event => event.code === 4001 || event.code === 1008,
       // The ingest ticket is one-use (consumed at the `/api/user/web` upgrade).
-      // Refresh it before a reconnect so a non-auth-failure close (e.g. 1006)
-      // does not retry with an already-consumed ticket and loop forever. The
-      // initial connect already mints a fresh ticket in `startConnection`, so
-      // `hasEverOpened` (set on first `onOpen`) scopes the refresh to reconnects.
-      shouldRefreshAuthBeforeConnect: () => hasEverOpened,
-      refreshAuth: async () => {
-        token = await config.getAuthToken();
-      },
+      // Always refresh before connecting so both the first connect and every
+      // reconnect mint a fresh ticket through the base connection's one auth
+      // retry/recovery path.
+      shouldRefreshAuthBeforeConnect: () => true,
+      refreshAuth: acquireAuthToken,
     });
   }
 
-  function startConnection(newLifetime = true): void {
-    if (destroyed || started || connectPromise) return;
-
-    started = true;
-    if (newLifetime) {
-      generation += 1;
-      clearInitialAuthRetry();
-    }
-    const expectedGeneration = generation;
-
-    const openWithToken = (value: string): void => {
-      if (!started || destroyed || !hasLifetime() || expectedGeneration !== generation) return;
-      clearInitialAuthRetry();
-      // Before the first base connection exists, exhaustion is wrapper-owned and
-      // only a token that finally resolves (manual retry, or lifecycle recovery
-      // after signing in again) can clear it. Afterwards the base connection
-      // emits its own edges, so the flag is left alone.
-      if (!baseConnection) exhaustionSignal.set(false);
-      token = value;
-      ensureBaseConnection();
-      baseConnection?.connect();
-    };
-    const rejectAuthFailure = (): void => {
-      if (expectedGeneration !== generation) return;
-      started = false;
-      connectPromise = null;
-      failAuthAttempt(expectedGeneration);
-    };
-
-    try {
-      const tokenResult = config.getAuthToken();
-      if (typeof tokenResult === 'string') {
-        openWithToken(tokenResult);
-        return;
-      }
-
-      // Each attempt owns its latch and its deadline. A consumer may start a
-      // new attempt synchronously from `onError` or a signal listener, and the
-      // attempt that just settled must then leave the newer attempt's latch and
-      // shared deadline slot alone. Its own timer handle is never shared, so it
-      // is always cancelled.
-      const attemptDeadline: { timer?: ReturnType<typeof setTimeout> } = {};
-      const attempt = tokenResult.then(openWithToken, rejectAuthFailure).finally(() => {
-        clearTimeout(attemptDeadline.timer);
-        if (initialAuthTimeout === attemptDeadline.timer) initialAuthTimeout = null;
-        if (connectPromise === attempt) connectPromise = null;
-      });
-      connectPromise = attempt;
-      initialAuthStartedAt = Date.now();
-      // One bound for "the connection did not open": the same wait a queued
-      // command tolerates. A token call that outlives it is abandoned so the
-      // bounded retry series owns the failure, instead of a promise that never
-      // settles parking every later retry and resume behind its latch.
-      attemptDeadline.timer = setTimeout(() => {
-        if (destroyed || connectPromise !== attempt || expectedGeneration !== generation) return;
-        initialAuthTimeout = null;
-        // The token call never answered. Abandon this attempt the way a
-        // superseded one is abandoned — the generation bump makes a ticket that
-        // arrives later a no-op — then route into the same bounded backoff or
-        // exhaustion path a rejected token takes, so the series keeps moving
-        // instead of parking every later retry and resume.
-        generation += 1;
-        started = false;
-        connectPromise = null;
-        failAuthAttempt(generation);
-      }, COMMAND_TIMEOUT_MS);
-      initialAuthTimeout = attemptDeadline.timer;
-    } catch {
-      rejectAuthFailure();
-    }
+  function startConnection(): void {
+    if (destroyed) return;
+    ensureBaseConnection();
+    baseConnection?.connect();
   }
 
   function stopConnection(message: string): void {
-    generation += 1;
-    connectPromise = null;
-    started = false;
+    authAttemptGeneration += 1;
+    hasEverOpened = false;
+    initialAuthFailed = false;
+    token = '';
     currentWs = null;
     clearLiveness();
-    clearInitialAuthRetry();
-    clearInitialAuthTimeout();
-    removePreSocketLifecycleListeners();
+    clearAuthDeadlines();
     rejectPending(message);
     baseConnection?.destroy();
     baseConnection = null;
@@ -721,26 +588,6 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
     // before the next `startConnection()` reopens from a false baseline.
     connectionSignal.set(false);
     exhaustionSignal.set(false);
-  }
-
-  function connect(): void {
-    if (destroyed || legacyLifetime.status !== 'idle') return;
-    legacyLifetime = { status: 'retaining' };
-    let release: () => void;
-    try {
-      release = retainConnection();
-    } catch (error) {
-      legacyLifetime = { status: 'idle' };
-      throw error;
-    }
-    // A `disconnect()` that ran synchronously inside `retainConnection()` has
-    // already cleared the intent, so release this retain now instead of
-    // holding a lifetime nobody owns.
-    if (legacyLifetime.status !== 'retaining') {
-      release();
-      return;
-    }
-    legacyLifetime = { status: 'held', release };
   }
 
   type RawCommandWire = {
@@ -821,21 +668,9 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
 
   return {
     retain: retainConnection,
-    connect,
-    disconnect() {
-      if (legacyLifetime.status === 'idle') return;
-      if (legacyLifetime.status === 'retaining') {
-        legacyLifetime = { status: 'idle' };
-        return;
-      }
-      const { release } = legacyLifetime;
-      legacyLifetime = { status: 'idle' };
-      release();
-    },
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      legacyLifetime = { status: 'idle' };
       retainCount = 0;
       commandRetainCount = 0;
       stopConnection('Connection destroyed');
@@ -859,17 +694,15 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
       return exhaustionSignal.subscribe(listener);
     },
     retryConnection() {
-      if (baseConnection) {
+      if (!baseConnection || destroyed) return;
+      if (hasEverOpened || baseConnection.socketPhase() !== 'absent') {
         baseConnection.reconnectWithRefreshedAuth?.();
         return;
       }
-      if (destroyed || !hasLifetime()) return;
-      // No base connection yet means the failure was token acquisition, which
-      // the wrapper owns: clear that state, restart the attempt budget, and ask
-      // for a token again so the user can recover after signing in again. An
-      // explicit retry supersedes a token request that is still in flight,
-      // because the user is asking for a fresh attempt now.
-      restartPreSocketAttemptSeries();
+      if (!hasLifetime()) return;
+      // Before any socket exists, an explicit retry starts a fresh token
+      // attempt and abandons a request still in flight.
+      baseConnection.retryReconnect();
     },
     subscribeToCliSession(sessionId) {
       if (destroyed) return () => {};

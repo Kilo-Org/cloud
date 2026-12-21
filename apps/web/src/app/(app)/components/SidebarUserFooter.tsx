@@ -10,7 +10,16 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Avatar, AvatarImage, AvatarFallback } from '@radix-ui/react-avatar';
-import { ChevronsUpDown, Factory, FileDown, LogOut, Monitor, Trash2, UserCog } from 'lucide-react';
+import {
+  ChevronsUpDown,
+  Factory,
+  FileDown,
+  KeyRound,
+  LogOut,
+  Monitor,
+  Trash2,
+  UserCog,
+} from 'lucide-react';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
@@ -26,6 +35,7 @@ type User = {
 type SidebarUserFooterProps = {
   user: User | null | undefined;
   isLoading: boolean;
+  factoryAvailable?: boolean;
 };
 
 // Get user initials for avatar fallback
@@ -37,7 +47,11 @@ function getUserInitials(name: string) {
   return name.slice(0, 2).toUpperCase();
 }
 
-export default function SidebarUserFooter({ user, isLoading }: SidebarUserFooterProps) {
+export default function SidebarUserFooter({
+  user,
+  isLoading,
+  factoryAvailable = false,
+}: SidebarUserFooterProps) {
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
   const { data: exportUIAccess, isSuccess } = useQuery(
@@ -57,13 +71,14 @@ export default function SidebarUserFooter({ user, isLoading }: SidebarUserFooter
     queryKey: ['factory', 'uiAccess', user?.id],
     queryFn: ({ signal }) =>
       trpcClient.factory.uiAccess.query(undefined, { signal, context: { skipBatch: true } }),
-    enabled: !isLoading && !!user,
+    enabled: factoryAvailable && !isLoading && !!user,
     staleTime: 0,
     gcTime: 0,
     refetchOnMount: 'always',
     retry: false,
   });
   const showFactory =
+    factoryAvailable &&
     !isLoading &&
     factoryAccess.isSuccess &&
     !factoryAccess.isPlaceholderData &&
@@ -135,6 +150,10 @@ export function SidebarUserFooterView({
             side="top"
             sideOffset={4}
           >
+            <DropdownMenuItem onClick={() => router.push('/profile')}>
+              <KeyRound className="h-4 w-4" />
+              Profile &amp; API Keys
+            </DropdownMenuItem>
             <DropdownMenuItem onClick={() => router.push('/connected-accounts')}>
               <UserCog className="h-4 w-4" />
               Connected Accounts

@@ -1,7 +1,7 @@
 import { parseArgs } from 'node:util';
 import pg from 'pg';
 import { z } from 'zod';
-import { applyMigrations, loadLegacyMigrations, loadMigrations } from './migrator';
+import { applyMigrations, loadLegacyMigrations, loadMigrations } from './migrator.ts';
 
 const { values } = parseArgs({
   options: { apply: { type: 'boolean' }, 'legacy-only': { type: 'boolean' } },
@@ -18,11 +18,16 @@ const client = new pg.Client({
   user: 'uts_admin',
   password: 'uts-local-admin',
   ssl: false,
-  options: '-c search_path=public',
+  options: '-c search_path=public -c lock_timeout=5s',
   connectionTimeoutMillis: 10_000,
 });
 try {
   await client.connect();
+  await client.query(`SET lock_timeout = '5s'`);
+  const { rows } = await client.query<{ lock_timeout: string }>('SHOW lock_timeout');
+  if (rows[0]?.lock_timeout !== '5s') {
+    throw new Error('The session lock_timeout is not pinned to 5s');
+  }
   const run = await applyMigrations(client, migrations, pending => {
     for (const name of pending) console.log(`pending ${name}`);
     return values.apply === true;

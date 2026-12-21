@@ -35,7 +35,7 @@
  * when it ends, also on SIGINT (exit 130) or SIGTERM (exit 143).
  */
 import { type ChildProcess, spawn } from 'node:child_process';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createWriteStream, mkdirSync, mkdtempSync } from 'node:fs';
 import { type IncomingMessage, type Server, createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -43,14 +43,8 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
-import {
-  SignJWT,
-  calculateJwkThumbprint,
-  exportJWK,
-  exportPKCS8,
-  generateKeyPair,
-  jwtVerify,
-} from 'jose';
+import { exportPKCS8, generateKeyPair, jwtVerify } from 'jose';
+import { type DpopKey, dpopKey } from './dpop';
 import type pg from 'pg';
 import { z } from 'zod';
 import {
@@ -280,26 +274,6 @@ function startGoogle(publicKey: CryptoKey, clientEmail: string) {
   return { verdicts, decodes };
 }
 
-/** A device's DPoP key: its RFC 7638 thumbprint and fresh proofs for the token endpoint. */
-type DpopKey = { jkt: string; proof: () => Promise<string> };
-
-async function dpopKey(): Promise<DpopKey> {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  return {
-    jkt: await calculateJwkThumbprint(jwk, 'sha256'),
-    proof: () =>
-      new SignJWT({
-        jti: randomUUID(),
-        htm: 'POST',
-        htu: `${issuer}/token`,
-        iat: Math.floor(Date.now() / 1000),
-      })
-        .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-        .sign(privateKey),
-  };
-}
-
 type Authorization = {
   code: string;
   verifier: string;
@@ -307,7 +281,7 @@ type Authorization = {
 };
 
 async function authorize(base: string): Promise<Authorization | { status: number; error: string }> {
-  const key = await dpopKey();
+  const key = await dpopKey({ issuer });
   const verifier = randomBytes(32).toString('base64url');
   const url = new URL('/authorize', base);
   for (const [name, value] of Object.entries({

@@ -6,28 +6,39 @@ import { APPLE_APP_ATTEST_ROOT, type AppAttestSettings } from './app-attest';
 import {
   GOOGLE_PLAY_INTEGRITY_ENDPOINTS,
   type PlayExpectation,
+  type PlayIntegrityAuth,
   type PlayIntegrityEndpoints,
-  type ServiceAccountKey,
+  type PlayIntegrityFederatedBinding,
   ServiceAccountKeySchema,
   parseCertificateDigest,
 } from './play-integrity';
 
 /**
- * Attestation configuration from the Worker's vars and one runtime secret (names only here; README
- * "Mobile attestation" gives where each value comes from). `kilo-mobile` is served only where every
- * value is set and valid. Anything less refuses the client: in production whatever is
+ * Attestation configuration from the Worker's vars plus Play Integrity auth (names only here;
+ * README "Mobile attestation" gives where each value comes from). `kilo-mobile` is served only
+ * where every value is set and valid. Anything less refuses the client: in production whatever is
  * set, and in development as soon as one var is set. The vars are the switch: development with
  * none of them set serves the client without attestation, for the local tests (decision Q67),
- * whatever the secret holds. With a var set and no usable STS bundle the config is `unavailable`:
- * the client is still sent to sign in, and its code exchange answers 503 until the bundle comes
- * back.
+ * whatever the secret holds. Production authenticates only through the `PLAY_INTEGRITY_GCP`
+ * Cloudflare `federated_credentials` binding and needs no STS bundle; without that binding it is
+ * misconfigured and never reads a static key. Development without that binding reads the local
+ * stand-in key, and a var set with no usable bundle makes the config `unavailable` (the client is
+ * sent to sign in, and its code exchange answers 503 until the bundle comes back).
  *
  * Vars (plain): `ATTEST_APPLE_TEAM_ID`, `ATTEST_APPLE_BUNDLE_ID`,
  * `ATTEST_PLAY_INTEGRITY_PACKAGE_NAME`, `ATTEST_PLAY_INTEGRITY_CERT_DIGESTS` (comma-separated
  * SHA-256 digests of the accepted app signing certificates).
- * Secret: `ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY` (the service account's JSON key file), from
- * the UTS STS bundle (src/secrets.ts).
- * Development only: `ATTEST_DEV_ENDPOINTS`, a stand-in App Attest root and Play Integrity origin.
+ * Optional synthetic E2E verifier: `ATTEST_E2E_ED25519_PUBLIC_KEY` (SPKI-encoded Ed25519 public
+ * key, base64) and `ATTEST_E2E_ALLOWED_ACCOUNT_IDS` (comma-separated UUIDs). Both must be set and
+ * valid together, or neither; either var alone enables attestation and is reported as
+ * misconfigured until its partner is set.
+ * Binding (production, required): `PLAY_INTEGRITY_GCP` Cloudflare GCP Workload Identity Federation
+ * binding.
+ * Development-only secret: `ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY` (a stand-in service
+ * account's JSON key file), from the local bundle `UTS_LOCAL_SECRETS` (src/secrets.ts); no STS
+ * policy grants it and production never reads it.
+ * Development only: `ATTEST_DEV_ENDPOINTS`, a stand-in App Attest root and Play Integrity origin
+ * (refused whenever `PLAY_INTEGRITY_GCP` is bound).
  */
 
 const REQUIRED_VAR_NAMES = [
@@ -37,26 +48,47 @@ const REQUIRED_VAR_NAMES = [
   'ATTEST_PLAY_INTEGRITY_PACKAGE_NAME',
 ] as const;
 const DEV_ENDPOINTS_VAR = 'ATTEST_DEV_ENDPOINTS';
+const E2E_PUBLIC_KEY_VAR = 'ATTEST_E2E_ED25519_PUBLIC_KEY';
+const E2E_ALLOWED_ACCOUNTS_VAR = 'ATTEST_E2E_ALLOWED_ACCOUNT_IDS';
 const KEY_SECRET = 'ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY';
+const FEDERATED_BINDING = 'PLAY_INTEGRITY_GCP';
 
-export type AttestVarName = (typeof REQUIRED_VAR_NAMES)[number] | typeof DEV_ENDPOINTS_VAR;
-export type AttestEnv = Partial<Record<AttestVarName, string>>;
-/** A value a misconfigured attestation names: a var or the secret. */
-export type AttestProblem = AttestVarName | typeof KEY_SECRET;
+export type AttestVarName =
+  | (typeof REQUIRED_VAR_NAMES)[number]
+  | typeof DEV_ENDPOINTS_VAR
+  | typeof E2E_PUBLIC_KEY_VAR
+  | typeof E2E_ALLOWED_ACCOUNTS_VAR;
+export type AttestEnv = Partial<Record<AttestVarName, string>> & {
+  /** Production Cloudflare GCP Workload Identity Federation binding for Play Integrity. */
+  PLAY_INTEGRITY_GCP?: PlayIntegrityFederatedBinding;
+};
+/** A value a misconfigured attestation names: a var, the development secret or the binding. */
+export type AttestProblem = AttestVarName | typeof KEY_SECRET | typeof FEDERATED_BINDING;
 
-/** Every attestation var, the development stand-in included. */
+/** Every attestation var, the development stand-in and E2E verifier included. */
 export const ATTEST_VAR_NAMES: readonly AttestVarName[] = [
   ...REQUIRED_VAR_NAMES,
   DEV_ENDPOINTS_VAR,
+  E2E_PUBLIC_KEY_VAR,
+  E2E_ALLOWED_ACCOUNTS_VAR,
 ];
+
+export type E2eAttestationSettings = {
+  /** SPKI-encoded Ed25519 public key (44-byte DER). */
+  publicKeySpki: Uint8Array;
+  /** Canonical lowercase UUIDs of synthetic E2E accounts allowed to use `e2e_ed25519`. */
+  allowedAccountIds: ReadonlySet<string>;
+};
 
 export type AttestationSettings = {
   appAttest: AppAttestSettings;
   play: {
-    key: ServiceAccountKey;
+    auth: PlayIntegrityAuth;
     endpoints: PlayIntegrityEndpoints;
     expectation: PlayExpectation;
   };
+  /** Optional synthetic mobile E2E Ed25519 attestation; null keeps `e2e_ed25519` refused. */
+  e2e: E2eAttestationSettings | null;
 };
 
 /**
@@ -126,6 +158,32 @@ const LoopbackOriginSchema = z.url().refine(value => {
   );
 }, 'a loopback origin');
 
+const ED25519_SPKI_PREFIX = Uint8Array.from([
+  0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+]);
+const ED25519_SPKI_BYTES = 44;
+
+const E2eEd25519PublicKeySchema = z
+  .base64()
+  .transform(value => new Uint8Array(Buffer.from(value, 'base64')))
+  .refine(
+    bytes =>
+      bytes.length === ED25519_SPKI_BYTES &&
+      ED25519_SPKI_PREFIX.every((byte, idx) => bytes[idx] === byte),
+    'an SPKI-encoded Ed25519 public key'
+  );
+
+const E2eAllowedAccountsSchema = z
+  .string()
+  .transform(value =>
+    value
+      .split(',')
+      .map(item => item.trim().toLowerCase())
+      .filter(item => item.length > 0)
+  )
+  .pipe(z.array(z.uuid()).min(1).max(16))
+  .transform(values => new Set(values));
+
 const DevEndpointsSchema = z.strictObject({
   /** A stand-in App Attest root certificate, DER in standard base64. */
   appleRootCertificate: z.base64().transform(value => new Uint8Array(Buffer.from(value, 'base64'))),
@@ -157,13 +215,19 @@ export function readAttestationConfig(
   environment: UtsEnvironment
 ): AttestationConfig {
   const present = (name: AttestVarName) => (env[name] ?? '').trim() !== '';
-  const varSet = REQUIRED_VAR_NAMES.some(present) || present(DEV_ENDPOINTS_VAR);
-  // The key as the read holds it; null when STS gave no usable bundle.
-  const rawKey = secrets.status === 'read' ? (secrets.values[KEY_SECRET] ?? '').trim() : null;
+  const varSet =
+    REQUIRED_VAR_NAMES.some(present) ||
+    present(DEV_ENDPOINTS_VAR) ||
+    present(E2E_PUBLIC_KEY_VAR) ||
+    present(E2E_ALLOWED_ACCOUNTS_VAR);
+  const federatedBinding =
+    typeof env.PLAY_INTEGRITY_GCP?.fetch === 'function' ? env.PLAY_INTEGRITY_GCP : null;
   // The vars are the switch: with none of them set attestation is off, whatever the secret holds,
   // so a bundle that delivers the key cannot make an environment without attestation refuse.
   if (!varSet) return { status: 'off' };
-  if (rawKey === null) return { status: 'unavailable' };
+  // Only development without the binding reads the stand-in key; production never does.
+  const readsKey = federatedBinding === null && environment === 'development';
+  if (readsKey && secrets.status !== 'read') return { status: 'unavailable' };
 
   const problems: AttestProblem[] = [];
   const check = <Output>(name: AttestVarName, schema: z.ZodType<Output, string>) => {
@@ -173,25 +237,48 @@ export function readAttestationConfig(
   };
   const teamId = check('ATTEST_APPLE_TEAM_ID', TeamIdSchema);
   const bundleId = check('ATTEST_APPLE_BUNDLE_ID', AppIdSchema);
-  const parsedKey = ServiceAccountKeyJsonSchema.safeParse(rawKey);
-  if (!parsedKey.success) problems.push(KEY_SECRET);
-  const key = parsedKey.data;
+  let playAuth: PlayIntegrityAuth | undefined;
+  if (federatedBinding !== null) {
+    playAuth = { kind: 'federated', binding: federatedBinding };
+  } else if (!readsKey || secrets.status !== 'read') {
+    problems.push(FEDERATED_BINDING);
+  } else {
+    const parsedKey = ServiceAccountKeyJsonSchema.safeParse(
+      (secrets.values[KEY_SECRET] ?? '').trim()
+    );
+    if (!parsedKey.success) problems.push(KEY_SECRET);
+    else playAuth = { kind: 'service_account_key', key: parsedKey.data };
+  }
   const digests = check('ATTEST_PLAY_INTEGRITY_CERT_DIGESTS', DigestsSchema);
   const packageName = check('ATTEST_PLAY_INTEGRITY_PACKAGE_NAME', AppIdSchema);
 
-  // Stand-ins only in development: anywhere else the var alone refuses the client.
+  // Stand-ins only in development without a federated GCP binding: anywhere else the var alone
+  // refuses the client so federated GCP tokens are never sent to a stand-in origin.
   let endpoints: DevEndpoints | null = null;
   const devRaw = env[DEV_ENDPOINTS_VAR];
   if (devRaw !== undefined && devRaw.trim() !== '') {
-    endpoints = environment === 'development' ? devEndpoints(devRaw) : null;
+    endpoints =
+      environment === 'development' && federatedBinding === null ? devEndpoints(devRaw) : null;
     if (endpoints === null) problems.push(DEV_ENDPOINTS_VAR);
+  }
+
+  // Optional synthetic E2E Ed25519 verifier: both vars must be set and valid together, or neither.
+  let e2e: E2eAttestationSettings | null = null;
+  const hasE2eKey = present(E2E_PUBLIC_KEY_VAR);
+  const hasE2eAccounts = present(E2E_ALLOWED_ACCOUNTS_VAR);
+  if (hasE2eKey || hasE2eAccounts) {
+    const e2eKey = check(E2E_PUBLIC_KEY_VAR, E2eEd25519PublicKeySchema);
+    const e2eAccounts = check(E2E_ALLOWED_ACCOUNTS_VAR, E2eAllowedAccountsSchema);
+    if (e2eKey !== undefined && e2eAccounts !== undefined) {
+      e2e = { publicKeySpki: e2eKey, allowedAccountIds: e2eAccounts };
+    }
   }
 
   if (
     problems.length > 0 ||
     teamId === undefined ||
     bundleId === undefined ||
-    key === undefined ||
+    playAuth === undefined ||
     digests === undefined ||
     packageName === undefined
   ) {
@@ -207,10 +294,11 @@ export function readAttestationConfig(
           environment === 'development' ? ['production', 'development'] : ['production'],
       },
       play: {
-        key,
+        auth: playAuth,
         endpoints: endpoints?.play ?? GOOGLE_PLAY_INTEGRITY_ENDPOINTS,
         expectation: { packageName, certificateDigests: digests },
       },
+      e2e,
     },
   };
 }

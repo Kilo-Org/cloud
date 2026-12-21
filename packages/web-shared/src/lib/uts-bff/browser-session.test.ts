@@ -17,6 +17,7 @@ import type { BrowserSession } from './kilo-web-client';
 import {
   BROWSER_SESSION_READ_STALE_MAX_AGE_MS,
   BROWSER_SESSION_READ_REUSE_MS,
+  browserResetResponse,
   browserSessionResponse,
   browserSessionSetup,
   completeBrowserSignIn,
@@ -1206,6 +1207,49 @@ describe('readBrowserSessionForRequest', () => {
     });
   });
 
+  test.each([
+    ['fresh', 0],
+    ['fresh', 1],
+    ['reuse', 0],
+    ['reuse', 1],
+  ] as const)(
+    'a delayed %s read cannot overwrite step-up completed %i seconds after sign-in',
+    async (olderPolicy, seconds) => {
+      const { sessionCookie } = await signIn();
+      const session = [...uts.sessions.values()].find(value => value.subject === SUBJECT);
+      if (session === undefined) throw new Error('Expected the issuer session');
+      const originalAuthTime = session.auth_time;
+      const delayed = gatedSetup();
+      const [olderRead, newerRead] =
+        olderPolicy === 'fresh'
+          ? [readBrowserSession, readBrowserSessionForRequest]
+          : [readBrowserSessionForRequest, readBrowserSession];
+      const pending = olderRead(delayed.setup, sessionCookie);
+      await delayed.reached;
+
+      clock += seconds * 1000;
+      session.auth_time += seconds;
+      session.amr = ['email', 'passkey'];
+      const steppedUp = {
+        status: 'active',
+        session: { auth_time: session.auth_time, amr: ['email', 'passkey'] },
+      };
+      try {
+        expect(await newerRead(setup, sessionCookie)).toMatchObject(steppedUp);
+      } finally {
+        delayed.release();
+      }
+
+      expect(await pending).toMatchObject({
+        status: 'active',
+        session: { auth_time: originalAuthTime, amr: ['email'] },
+      });
+      const calls = readCalls();
+      expect(await readBrowserSessionForRequest(setup, sessionCookie)).toMatchObject(steppedUp);
+      expect(readCalls()).toBe(calls);
+    }
+  );
+
   test('a fresh read that finds the session ended drops the cached answer', async () => {
     const { sessionCookie } = await signIn();
     expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
@@ -1962,5 +2006,23 @@ describe('browserSessionResponse', () => {
     expect(response.headers.get('Location')).toBe('http://localhost:3000/');
     expect(response.headers.get('Retry-After')).toBe('3');
     expect(response.headers.getSetCookie()).toEqual(['a=1', 'b=2']);
+  });
+
+  test('the reset page posts to the reset route with an Origin the route admits', async () => {
+    const response = browserResetResponse(setup.appOrigin);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('Retry-After')).toBeNull();
+    // `no-referrer` would make Chromium send `Origin: null`, which the reset route refuses.
+    expect(response.headers.get('Referrer-Policy')).toBe('same-origin');
+    expect(response.headers.get('Content-Security-Policy')).toContain(
+      `form-action 'self' ${setup.appOrigin};`
+    );
+    expect(response.headers.getSetCookie()).toEqual([]);
+    const html = await response.text();
+    expect(html).toContain(
+      `<form method="post" action="${setup.appOrigin}/api/auth/uts/reset-browser"><button type="submit">Reset this browser session</button></form>`
+    );
+    expect(html).not.toContain('Try again');
   });
 });

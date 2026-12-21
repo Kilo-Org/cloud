@@ -115,8 +115,8 @@ async function loadColdGatewayModelsCache() {
   return coldCache;
 }
 
-function clearStoredMetadata() {
-  return db.delete(ai_gateway_metadata_cache).where(sql`true`);
+async function clearStoredMetadata(): Promise<void> {
+  await db.delete(ai_gateway_metadata_cache).where(sql`true`);
 }
 
 function noMetadataWarningCount() {
@@ -141,8 +141,9 @@ beforeEach(async () => {
   mockWarnExceptInTest.mockClear();
 });
 
-afterEach(() => {
+afterEach(async () => {
   jest.restoreAllMocks();
+  await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
 });
 
 describe('getVercelLanguageModelIds', () => {
@@ -181,6 +182,10 @@ describe('getOpenRouterChatModelIds', () => {
         }),
         'vendor/decide': gatewayModel({ id: 'vendor/decide', ...outputs(['decisions']) }),
         'vendor/embed': gatewayModel({ id: 'vendor/embed', ...outputs(['embeddings']) }),
+        'vendor/transcribe': gatewayModel({
+          id: 'vendor/transcribe',
+          ...outputs(['transcription']),
+        }),
         'vendor/image': gatewayModel({ id: 'vendor/image', ...outputs(['image']) }),
       })
     ).toEqual(['vendor/text', 'vendor/image-text', 'vendor/image']);
@@ -353,7 +358,6 @@ describe('gateway model metadata readers', () => {
         'openai/gpt-4o': textModel('openai/gpt-4o'),
         '~openai/gpt-latest': gatewayModel({
           id: '~openai/gpt-latest',
-          alias_target: { slug: 'openai/gpt-4o' },
           endpoints: [],
         }),
       })
@@ -409,10 +413,13 @@ describe('gateway model metadata readers', () => {
     );
   });
 
-  it('keeps an alias on its previous target until the new target has stored endpoints', async () => {
+  it('keeps a pinned alias available until its new target has stored endpoints', async () => {
     const alias = '~vendor/model-latest';
     const previousTarget = textModel('vendor/model-a');
     const newTarget = textModel('vendor/model-b');
+    await db.insert(ai_gateway_config).values({
+      latest_alias_targets: { aliases: [{ alias, target: previousTarget.id }] },
+    });
     await storeOpenRouterModels([
       { ...textModel(alias), alias_target: { slug: previousTarget.id } },
       previousTarget,
@@ -434,6 +441,12 @@ describe('gateway model metadata readers', () => {
     await expect(isValidOpenRouterModelId(newTarget.id)).resolves.toBe(false);
 
     await storeRows(endpointsRows(OPENROUTER, [newTarget]));
+    await db
+      .update(ai_gateway_config)
+      .set({
+        latest_alias_targets: { aliases: [{ alias, target: newTarget.id }] },
+      })
+      .where(eq(ai_gateway_config.id, 1));
     startNextCacheWindow();
 
     await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe(newTarget.id);
@@ -459,7 +472,7 @@ describe('gateway model metadata readers', () => {
     );
   });
 
-  it('leaves out an alias whose target has no stored endpoints on a cold start', async () => {
+  it('keeps a listed alias but does not expose a target without stored endpoints on a cold start', async () => {
     const coldCache = await loadColdGatewayModelsCache();
     await storeRows([
       listRow(openRouterGatewayModelsSource.url, [
@@ -472,17 +485,26 @@ describe('gateway model metadata readers', () => {
 
     const models = await coldCache.getOpenRouterModelsMetadataFromDatabase();
 
-    expect(models).not.toHaveProperty('~vendor/cold-latest');
+    expect(models['~vendor/cold-latest']).toEqual(textModel('~vendor/cold-latest'));
     expect(models).not.toHaveProperty('vendor/cold-new');
-    expect(Object.keys(models)).toHaveLength(fillerModels.length);
+    expect(Object.keys(models)).toHaveLength(fillerModels.length + 1);
   });
 
-  it('returns an empty map when the list is not stored', async () => {
+  it('keeps the last good map when the stored list row disappears', async () => {
+    const good = withFillerModels({ 'openai/gpt-4o': textModel('openai/gpt-4o') });
+    await storeOpenRouterModels([textModel('openai/gpt-4o')]);
+    await expect(getOpenRouterModelsMetadataFromDatabase()).resolves.toEqual(good);
+
+    await clearStoredMetadata();
     await storeRows([
       [gatewayModelEndpointsUrl(OPENROUTER, 'openai/gpt-4o'), { data: { endpoints: [] } }],
     ]);
+    startNextCacheWindow();
 
-    await expect(getOpenRouterModelsMetadataFromDatabase()).resolves.toEqual({});
+    await expect(getOpenRouterModelsMetadataFromDatabase()).resolves.toEqual(good);
+    expect(mockWarnExceptInTest).toHaveBeenCalledWith(
+      expect.stringContaining('[cached-fetch] gatewayModels[openrouter] refresh failed:')
+    );
   });
 
   it('never fetches upstream when the list or endpoints rows are missing', async () => {
@@ -498,7 +520,8 @@ describe('gateway model metadata readers', () => {
     ]);
 
     await expect(getVercelModelsMetadataFromDatabase()).resolves.toEqual(withFillerModels({}));
-    await expect(getOpenRouterModelsMetadataFromDatabase()).resolves.toEqual({});
+    const coldCache = await loadColdGatewayModelsCache();
+    await expect(coldCache.getOpenRouterModelsMetadataFromDatabase()).resolves.toEqual({});
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -546,6 +569,7 @@ describe('gateway model metadata readers', () => {
           ...endpointsRows(OPENROUTER, fillerModels.slice(1)),
         ]),
     ],
+    ['a missing list row', () => clearStoredMetadata()],
   ];
 
   it.each(unusableCatalogs)(
@@ -682,35 +706,45 @@ describe('isValidOpenRouterModelId', () => {
     await expect(isValidOpenRouterModelId('typesafe/jev-1.13')).resolves.toBe(false);
   });
 
-  it('fails open when the database has no model ids', async () => {
-    await expect(isValidOpenRouterModelId('not-a-real-model')).resolves.toBe(true);
+  it('fails open when a cold database has no model ids', async () => {
+    const coldCache = await loadColdGatewayModelsCache();
+    await expect(coldCache.isValidOpenRouterModelId('not-a-real-model')).resolves.toBe(true);
   });
 
-  it('warns once per empty-metadata window', async () => {
-    await expect(isValidOpenRouterModelId('vendor/one')).resolves.toBe(true);
-    await expect(isValidOpenRouterModelId('vendor/two')).resolves.toBe(true);
-    expect(noMetadataWarningCount()).toBe(1);
-
-    startNextCacheWindow();
-
-    await expect(isValidOpenRouterModelId('vendor/three')).resolves.toBe(true);
-    expect(noMetadataWarningCount()).toBe(2);
-  });
-
-  it('warns again only after metadata recovers and empties again', async () => {
-    await isValidOpenRouterModelId('vendor/missing');
-    expect(noMetadataWarningCount()).toBe(1);
-
+  it('keeps the last good ids when the metadata row disappears', async () => {
     await storeOpenRouterModels([textModel('openai/gpt-4o')]);
-    startNextCacheWindow();
-
     await expect(isValidOpenRouterModelId('openai/gpt-4o')).resolves.toBe(true);
-    expect(noMetadataWarningCount()).toBe(1);
 
     await clearStoredMetadata();
     startNextCacheWindow();
 
-    await expect(isValidOpenRouterModelId('vendor/missing')).resolves.toBe(true);
+    await expect(isValidOpenRouterModelId('openai/gpt-4o')).resolves.toBe(true);
+    await expect(isValidOpenRouterModelId('not-a-real-model')).resolves.toBe(false);
+    expect(noMetadataWarningCount()).toBe(0);
+  });
+
+  it('warns once while metadata is empty on a cold database', async () => {
+    const coldCache = await loadColdGatewayModelsCache();
+    await expect(coldCache.isValidOpenRouterModelId('vendor/one')).resolves.toBe(true);
+    await expect(coldCache.isValidOpenRouterModelId('vendor/two')).resolves.toBe(true);
+    expect(noMetadataWarningCount()).toBe(1);
+  });
+
+  it('warns again after metadata recovers and a fresh cache starts empty', async () => {
+    const coldCache = await loadColdGatewayModelsCache();
+    await expect(coldCache.isValidOpenRouterModelId('vendor/missing')).resolves.toBe(true);
+    expect(noMetadataWarningCount()).toBe(1);
+
+    await storeOpenRouterModels([textModel('openai/gpt-4o')]);
+    clockOffsetMs += FAILURE_BACKOFF_MS + 1;
+
+    await expect(coldCache.isValidOpenRouterModelId('openai/gpt-4o')).resolves.toBe(true);
+    expect(noMetadataWarningCount()).toBe(1);
+
+    await clearStoredMetadata();
+    const emptiedCache = await loadColdGatewayModelsCache();
+
+    await expect(emptiedCache.isValidOpenRouterModelId('vendor/missing')).resolves.toBe(true);
     expect(noMetadataWarningCount()).toBe(2);
   });
 
@@ -878,21 +912,64 @@ describe('isValidOpenRouterModelId', () => {
     expect(execute).toHaveBeenCalledTimes(2);
   });
 
-  it('resolves an OpenRouter alias from the database catalog', async () => {
+  it('recovers pins after a cold config failure without waiting for a catalog refresh', async () => {
+    const alias = '~vendor/recover-latest';
+    const target = 'vendor/recovered';
+    const cold = await loadColdGatewayModelsCache();
     await storeOpenRouterModels([
-      gatewayModel({
-        id: '~deepseek/deepseek-pro-latest',
-        alias_target: { slug: 'deepseek/deepseek-v4-pro-0813' },
-      }),
-      gatewayModel({ id: 'deepseek/deepseek-v4-pro-0813' }),
+      { ...textModel(alias), alias_target: { slug: target } },
+      textModel(target),
     ]);
-
-    await expect(resolveOpenRouterModelAlias('~deepseek/deepseek-pro-latest')).resolves.toBe(
-      'deepseek/deepseek-v4-pro-0813'
-    );
+    await db
+      .insert(ai_gateway_config)
+      .values({ latest_alias_targets: { aliases: [{ alias, target }] } });
+    jest.spyOn(readDb, 'select').mockImplementationOnce(() => {
+      throw new Error('temporary read failure');
+    });
+    await expect(cold.resolveOpenRouterModelAlias(alias)).resolves.toBe(alias);
+    await expect(cold.isValidOpenRouterModelId(alias)).resolves.toBe(true);
+    clockOffsetMs += FAILURE_BACKOFF_MS + 1;
+    await expect(cold.resolveOpenRouterModelAlias(alias)).resolves.toBe(target);
   });
 
-  it('resolves an OpenRouter alias to its stored target, falling back to the live target', async () => {
+  it.each(['', ':free', ':tee'])(
+    'uses only the stored pin for ~vendor/latest%s when the advertised target is absent',
+    async suffix => {
+      const alias = `~vendor/latest${suffix}`;
+      const target = `vendor/pinned${suffix}`;
+      const entry = { ...textModel(alias), alias_target: { slug: 'vendor/unlisted' } };
+      await storeOpenRouterModels([entry, textModel(target)]);
+      await db
+        .insert(ai_gateway_config)
+        .values({ latest_alias_targets: { aliases: [{ alias, target }] } });
+
+      await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe(target);
+      await storeOpenRouterModels([entry]);
+      startNextCacheWindow();
+      await expect(isValidOpenRouterModelId(alias)).resolves.toBe(true);
+      await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe(alias);
+      expect(
+        (await getOpenRouterModelsMetadataFromDatabase())[alias]?.alias_target
+      ).toBeUndefined();
+    }
+  );
+
+  it.each(['', ':free', ':tee', ':future'])(
+    'leaves ~vendor/model-latest%s unchanged until sync stores a pin',
+    async suffix => {
+      const alias = `~vendor/model-latest${suffix}`;
+      const target = 'vendor/model';
+      await storeOpenRouterModels([
+        { ...textModel(alias), alias_target: { slug: target } },
+        textModel(target),
+        ...(suffix ? [textModel(`${target}${suffix}`)] : []),
+      ]);
+      await expect(isValidOpenRouterModelId(alias)).resolves.toBe(true);
+      await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe(alias);
+    }
+  );
+
+  it('uses only the stored target and stops resolving the alias when the pin is removed', async () => {
     const alias = '~vendor/pinned-latest';
     await storeOpenRouterModels([
       gatewayModel({ id: alias, alias_target: { slug: 'vendor/pinned-new' } }),
@@ -902,19 +979,15 @@ describe('isValidOpenRouterModelId', () => {
     await db.insert(ai_gateway_config).values({
       latest_alias_targets: { aliases: [{ alias, target: 'vendor/pinned-old' }] },
     });
-    try {
-      await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe('vendor/pinned-old');
+    await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe('vendor/pinned-old');
 
-      await db
-        .update(ai_gateway_config)
-        .set({ latest_alias_targets: null })
-        .where(eq(ai_gateway_config.id, 1));
-      startNextCacheWindow();
+    await db
+      .update(ai_gateway_config)
+      .set({ latest_alias_targets: null })
+      .where(eq(ai_gateway_config.id, 1));
+    startNextCacheWindow();
 
-      await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe('vendor/pinned-new');
-    } finally {
-      await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
-    }
+    await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe(alias);
   });
 
   it('returns an unresolved OpenRouter alias unchanged', async () => {
@@ -933,8 +1006,7 @@ describe('isValidOpenRouterModelId', () => {
 
 describe('getVercelLanguageModelIdsFromDatabase cold-failure recovery', () => {
   it('recovers after the 30s failure backoff instead of caching an empty set for 5 minutes', async () => {
-    // Store an unusable catalog so the cold metadata fetch fails cleanly inside the isolated module.
-    await storeRows([listRow(vercelGatewayModelsSource.url, [])]);
+    // Leave the metadata row missing so the cold fetch fails inside the isolated module.
     let coldCache: typeof GatewayModelsCache | undefined;
     let coldCachedFetch: typeof CachedFetchModule | undefined;
     await jest.isolateModulesAsync(async () => {

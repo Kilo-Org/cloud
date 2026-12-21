@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Covers the wire contract, error classification, and lastSelected fallbacks in one suite. */
 import { describe, expect, it } from 'vitest';
 import type { FetchLike } from './kilo-api-url';
 import {
@@ -133,6 +134,51 @@ describe('model preferences client', () => {
     );
     // The lastSelected value passes through so the new-session form can reuse
     // This request instead of issuing its own.
+    await expect(fetchModelPreferences(clientOpts(fetch))).resolves.toStrictEqual({
+      favorites: ['model-a'],
+      lastSelected: { model: 'model-a', variant: 'high' },
+    });
+  });
+
+  it('degrades malformed lastSelected to null while keeping favorites', async () => {
+    const { fetch } = captureFetch(() =>
+      jsonResponse({
+        result: {
+          data: { favorites: ['model-a'], lastSelected: { model: 42 } },
+        },
+      })
+    );
+    await expect(fetchModelPreferences(clientOpts(fetch))).resolves.toStrictEqual({
+      favorites: ['model-a'],
+      lastSelected: null,
+    });
+  });
+
+  it('defaults a missing lastSelected to null', async () => {
+    const { fetch } = captureFetch(() =>
+      jsonResponse({
+        result: {
+          data: { favorites: ['model-a'] },
+        },
+      })
+    );
+    await expect(fetchModelPreferences(clientOpts(fetch))).resolves.toStrictEqual({
+      favorites: ['model-a'],
+      lastSelected: null,
+    });
+  });
+
+  it('strips unknown future lastSelected fields without dropping the selection', async () => {
+    const { fetch } = captureFetch(() =>
+      jsonResponse({
+        result: {
+          data: {
+            favorites: ['model-a'],
+            lastSelected: { futureField: true, model: 'model-a', variant: 'high' },
+          },
+        },
+      })
+    );
     await expect(fetchModelPreferences(clientOpts(fetch))).resolves.toStrictEqual({
       favorites: ['model-a'],
       lastSelected: { model: 'model-a', variant: 'high' },

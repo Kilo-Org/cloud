@@ -1,4 +1,4 @@
-import type { ManagerClient } from '../manager/client';
+import type { ManagerClient, ManagerFailure } from '../manager/client';
 import { rotationSecretName } from '../manager/client';
 import {
   type LoginName,
@@ -52,6 +52,8 @@ export type RotationStore = {
 };
 
 type Step = { state: RotationState; wait: boolean };
+type StepResult = Step & { stale?: true };
+type StepHooks = { commitWriteAhead?: (next: RotationState) => Promise<boolean> };
 
 type Failure = { status: 'unreachable' | 'refused'; detail: string };
 
@@ -76,6 +78,34 @@ function failureWait(
     detail: failure.detail,
   });
   return now + (refused ? timing.refusedRetryMs : timing.retryMs);
+}
+
+function isRateLimit(failure: ManagerFailure): boolean {
+  return (
+    failure.status === 'unreachable' &&
+    (failure.detail.includes('429') || failure.detail.toLowerCase().includes('rate limit'))
+  );
+}
+
+/** Whether a create failed before the manager could have opened a secret or approval request. */
+function isPreMutationCreateFailure(failure: ManagerFailure): boolean {
+  if (failure.status === 'refused' || isRateLimit(failure)) return true;
+  return failure.detail.toLowerCase().includes('login');
+}
+
+/** Rolls back to `storing` after a pre-mutation create failure, bounding a 429's Retry-After. */
+function preMutationWait(
+  failure: ManagerFailure,
+  timing: RotationTiming,
+  now: number,
+  fields: Record<string, unknown>
+): number {
+  if (failure.status === 'unreachable' && isRateLimit(failure)) {
+    log('warn', 'retry', { ...fields, detail: failure.detail });
+    const retryAfter = failure.retryAfterMs ?? timing.retryMs;
+    return now + Math.max(timing.retryMs, Math.min(retryAfter, timing.refusedRetryMs));
+  }
+  return failureWait(failure, timing, now, fields);
 }
 
 function withJob(state: RotationState, job: JobState): RotationState {
@@ -270,8 +300,9 @@ async function store(
   job: Extract<JobState, { phase: 'storing' }>,
   ports: RotationPorts,
   timing: RotationTiming,
-  now: number
-): Promise<Step> {
+  now: number,
+  hooks: StepHooks = {}
+): Promise<StepResult> {
   const fields = { step: 'store', pool: job.pool, login: job.login };
   const toSwitching = (): RotationState =>
     withJob(state, {
@@ -281,6 +312,17 @@ async function store(
       startedAt: job.startedAt,
       secretName: job.secretName,
       nextAttemptAt: now,
+    });
+  const awaitingApproval = (nextCheckAt: number): RotationState =>
+    withJob(state, {
+      phase: 'awaiting_approval',
+      pool: job.pool,
+      login: job.login,
+      startedAt: job.startedAt,
+      secretName: job.secretName,
+      requestedAt: now,
+      nextCheckAt,
+      lastAlertAt: null,
     });
   // A create whose answer was lost may have landed: describe first, so a retry never asks twice.
   const described = await ports.manager.describeIdentityStoreSecret(job.secretName);
@@ -293,35 +335,35 @@ async function store(
   }
   const sealed = state.logins[job.login];
   if (sealed === undefined) throw new Error('a storing login holds its new password');
-  const created = await ports.manager.createIdentityStoreSecret(
-    job.secretName,
-    await ports.open(job.login, sealed)
-  );
+  const password = await ports.open(job.login, sealed);
+  // Commit `awaiting_approval` before the create POST. A lost answer, timeout, 5xx, or crash
+  // after the manager opened a change request then resumes by polling `describe`, never by
+  // issuing the same create again (which would duplicate approvals or hit a 400/409 refusal).
+  const writeAhead = awaitingApproval(now + timing.retryMs);
+  if (hooks.commitWriteAhead !== undefined && !(await hooks.commitWriteAhead(writeAhead))) {
+    return { state: writeAhead, wait: true, stale: true };
+  }
+  const created = await ports.manager.createIdentityStoreSecret(job.secretName, password);
   switch (created.status) {
     case 'created':
       log('log', 'secret_created', fields);
       return { state: toSwitching(), wait: false };
     case 'approval_pending':
       log('log', 'approval_pending', fields);
-      return {
-        state: withJob(state, {
-          phase: 'awaiting_approval',
-          pool: job.pool,
-          login: job.login,
-          startedAt: job.startedAt,
-          secretName: job.secretName,
-          requestedAt: now,
-          nextCheckAt: now + timing.approvalCheckMs,
-          lastAlertAt: null,
-        }),
-        wait: true,
-      };
+      return { state: awaitingApproval(now + timing.approvalCheckMs), wait: true };
     case 'unreachable':
     case 'refused':
-      return {
-        state: withJob(state, { ...job, nextAttemptAt: failureWait(created, timing, now, fields) }),
-        wait: true,
-      };
+      if (isPreMutationCreateFailure(created)) {
+        return {
+          state: withJob(state, {
+            ...job,
+            nextAttemptAt: preMutationWait(created, timing, now, fields),
+          }),
+          wait: true,
+        };
+      }
+      log('warn', 'retry', { ...fields, detail: created.detail });
+      return { state: writeAhead, wait: true };
   }
 }
 
@@ -487,12 +529,13 @@ async function recover(
   };
 }
 
-/** One transition from `state`; `wait` is true when nothing more can happen before a later run. */
-export async function advance(
+/** One internal transition plus the write-ahead hook for a non-idempotent side effect. */
+async function nextStep(
   state: RotationState,
   ports: RotationPorts,
-  timing: RotationTiming
-): Promise<Step> {
+  timing: RotationTiming,
+  hooks: StepHooks = {}
+): Promise<StepResult> {
   const now = ports.now();
   const job = state.job;
   switch (job.phase) {
@@ -507,7 +550,7 @@ export async function advance(
     case 'storing':
       return job.nextAttemptAt > now
         ? { state, wait: true }
-        : await store(state, job, ports, timing, now);
+        : await store(state, job, ports, timing, now, hooks);
     case 'awaiting_approval':
       return job.nextCheckAt > now
         ? { state, wait: true }
@@ -521,6 +564,15 @@ export async function advance(
         ? { state, wait: true }
         : await recover(state, job, ports, timing, now);
   }
+}
+
+/** One transition from `state`; `wait` is true when nothing more can happen before a later run. */
+export async function advance(
+  state: RotationState,
+  ports: RotationPorts,
+  timing: RotationTiming
+): Promise<Step> {
+  return await nextStep(state, ports, timing);
 }
 
 /** A cycle has five transitions at most; the bound stops a run that would loop. */
@@ -539,13 +591,29 @@ export type RunResult =
 export async function runRotation(
   store: RotationStore,
   ports: RotationPorts,
-  timing: RotationTiming
+  timing: RotationTiming,
+  stored?: StoredRotation
 ): Promise<RunResult> {
-  let current = await store.load();
+  let current = stored ?? (await store.load());
   let steps = 0;
   while (steps < MAX_STEPS_PER_RUN) {
-    const step = await advance(current.state, ports, timing);
-    if (step.state === current.state) break;
+    const revision = current.revision;
+    const step = await nextStep(current.state, ports, timing, {
+      commitWriteAhead: async next => {
+        if (!(await store.commit(current.revision, next))) return false;
+        current = { revision: current.revision + 1, state: next };
+        return true;
+      },
+    });
+    if (step.stale === true) {
+      log('warn', 'stale_result', { phase: step.state.job.phase });
+      return { status: 'stale', phase: step.state.job.phase };
+    }
+    if (step.state === current.state) {
+      // A write-ahead commit can advance the revision without a final state change.
+      if (current.revision !== revision) steps += 1;
+      break;
+    }
     if (!(await store.commit(current.revision, step.state))) {
       log('warn', 'stale_result', { phase: step.state.job.phase });
       return { status: 'stale', phase: step.state.job.phase };

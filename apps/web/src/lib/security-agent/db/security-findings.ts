@@ -1,7 +1,18 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getSecurityAgentRepositorySyncState } from '@kilocode/db';
 import { security_findings, agent_configs } from '@kilocode/db/schema';
-import { eq, and, desc, count, sql, max, or, inArray, type SQL } from 'drizzle-orm';
+import {
+  eq,
+  and,
+  desc,
+  count,
+  sql,
+  max,
+  or,
+  inArray,
+  getTableColumns,
+  type SQL,
+} from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type { SecurityFinding } from '@kilocode/db/schema';
 import {
@@ -15,6 +26,7 @@ import {
   type SecurityFindingAuditOwner,
 } from '@kilocode/worker-utils/security-finding-audit';
 import type {
+  DependabotAlertRaw,
   SecurityReviewOwner,
   SecurityFindingStatus,
   SecuritySeverity,
@@ -41,6 +53,12 @@ function ownerFindingPredicate(owner: Owner): SQL {
     : eq(security_findings.owned_by_user_id, owner.id);
 }
 
+function findingStatusPredicate(status: SecurityFindingStatusFilter): SQL {
+  return status === 'closed'
+    ? sql`${security_findings.status} IN ('fixed', 'ignored')`
+    : eq(security_findings.status, status);
+}
+
 function ownerConflictTarget(owner: Owner): SQL {
   return owner.type === 'org'
     ? sql`(${sql.identifier(security_findings.owned_by_organization_id.name)}, ${sql.identifier(security_findings.repo_full_name.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(security_findings.owned_by_organization_id.name)} IS NOT NULL`
@@ -63,53 +81,6 @@ type CreateFindingParams = ParsedSecurityFinding & {
   repoFullName: string;
   slaDueAt?: Date;
 };
-
-export async function createSecurityFinding(params: CreateFindingParams): Promise<string> {
-  try {
-    const owner = toOwner(params.owner);
-
-    const [finding] = await db
-      .insert(security_findings)
-      .values({
-        owned_by_organization_id: owner.type === 'org' ? owner.id : null,
-        owned_by_user_id: owner.type === 'user' ? owner.id : null,
-        platform_integration_id: params.platformIntegrationId || null,
-        repo_full_name: params.repoFullName,
-        source: params.source,
-        source_id: params.source_id,
-        severity: params.severity,
-        ghsa_id: params.ghsa_id,
-        cve_id: params.cve_id,
-        package_name: params.package_name,
-        package_ecosystem: params.package_ecosystem,
-        vulnerable_version_range: params.vulnerable_version_range,
-        patched_version: params.patched_version,
-        manifest_path: params.manifest_path,
-        title: params.title,
-        description: params.description,
-        status: params.status,
-        ignored_reason: params.ignored_reason,
-        ignored_by: params.ignored_by,
-        fixed_at: params.fixed_at,
-        sla_due_at: params.slaDueAt?.toISOString() || null,
-        dependabot_html_url: params.dependabot_html_url,
-        raw_data: params.raw_data,
-        first_detected_at: params.first_detected_at,
-        cwe_ids: params.cwe_ids,
-        cvss_score: params.cvss_score?.toString() || null,
-        dependency_scope: params.dependency_scope,
-      })
-      .returning({ id: security_findings.id });
-
-    return finding.id;
-  } catch (error) {
-    captureException(error, {
-      tags: { operation: 'createSecurityFinding' },
-      extra: { params },
-    });
-    throw error;
-  }
-}
 
 export type UpsertSecurityFindingResult = {
   findingId: string;
@@ -418,9 +389,13 @@ type ListFindingsParams = {
   sortBy?: 'severity_desc' | 'severity_asc' | 'sla_due_at_asc';
 };
 
+export type SecurityFindingListRow = Omit<SecurityFinding, 'raw_data'> & {
+  raw_data: Pick<DependabotAlertRaw, 'updated_at'> | null;
+};
+
 export async function listSecurityFindings(
   params: ListFindingsParams
-): Promise<{ findings: SecurityFinding[]; totalCount: number }> {
+): Promise<{ findings: SecurityFindingListRow[]; totalCount: number }> {
   try {
     const {
       owner,
@@ -436,22 +411,10 @@ export async function listSecurityFindings(
     } = params;
     const ownerConverted = toOwner(owner);
 
-    const conditions: Array<SQL | undefined> = [];
-
-    if (ownerConverted.type === 'org') {
-      conditions.push(eq(security_findings.owned_by_organization_id, ownerConverted.id));
-    } else {
-      conditions.push(eq(security_findings.owned_by_user_id, ownerConverted.id));
-    }
+    const conditions: Array<SQL | undefined> = [ownerFindingPredicate(ownerConverted)];
 
     if (status) {
-      if (status === 'closed') {
-        conditions.push(
-          or(eq(security_findings.status, 'fixed'), eq(security_findings.status, 'ignored'))
-        );
-      } else {
-        conditions.push(eq(security_findings.status, status));
-      }
+      conditions.push(findingStatusPredicate(status));
     }
     if (severity) {
       conditions.push(eq(security_findings.severity, severity));
@@ -574,18 +537,97 @@ export async function listSecurityFindings(
       orderByClause = [severityOrder, desc(security_findings.created_at)];
     }
 
-    const [findings, countResult] = await Promise.all([
+    // The list response nulls `raw_data`, but remediation freshness checks read
+    // `raw_data.updated_at`. Project only that field instead of transferring and
+    // parsing the full raw Dependabot alert JSONB for every page row.
+    const { raw_data: _rawData, ...findingColumns } = getTableColumns(security_findings);
+    const findingsWithRawUpdatedAt = {
+      ...findingColumns,
+      raw_data: sql<SecurityFindingListRow['raw_data']>`CASE
+        WHEN ${security_findings.raw_data} IS NULL THEN NULL
+        ELSE jsonb_build_object('updated_at', ${security_findings.raw_data}->'updated_at')
+      END`,
+    };
+
+    // Evaluate the filter predicates (including JSONB analysis paths) once in a
+    // materialized CTE, then derive both the exact total and the requested page
+    // from it before joining back for the page rows' full columns.
+    const filtered = db.$with('filtered').as(
       db
-        .select()
+        .select({
+          id: security_findings.id,
+          severity: security_findings.severity,
+          sla_due_at: security_findings.sla_due_at,
+          created_at: security_findings.created_at,
+        })
         .from(security_findings)
         .where(whereClause)
-        .orderBy(...orderByClause)
-        .limit(limit)
-        .offset(offset),
-      db.select({ count: count() }).from(security_findings).where(whereClause),
-    ]);
+    );
 
-    return { findings, totalCount: countResult[0]?.count ?? 0 };
+    const filteredSeverityOrder = sql`CASE ${filtered.severity}
+      WHEN 'critical' THEN 1
+      WHEN 'high' THEN 2
+      WHEN 'medium' THEN 3
+      WHEN 'low' THEN 4
+      ELSE 5
+    END`;
+
+    const filteredSeverityOrderReversed = sql`CASE ${filtered.severity}
+      WHEN 'low' THEN 1
+      WHEN 'medium' THEN 2
+      WHEN 'high' THEN 3
+      WHEN 'critical' THEN 4
+      ELSE 0
+    END`;
+
+    let filteredOrderByClause: SQL[];
+    if (sortBy === 'sla_due_at_asc') {
+      filteredOrderByClause = [
+        sql`${filtered.sla_due_at} ASC NULLS LAST`,
+        filteredSeverityOrder,
+        desc(filtered.created_at),
+      ];
+    } else if (sortBy === 'severity_asc') {
+      filteredOrderByClause = [filteredSeverityOrderReversed, desc(filtered.created_at)];
+    } else {
+      filteredOrderByClause = [filteredSeverityOrder, desc(filtered.created_at)];
+    }
+
+    const paged = db.$with('paged').as(
+      db
+        .select({ id: filtered.id })
+        .from(filtered)
+        .orderBy(...filteredOrderByClause)
+        .limit(limit)
+        .offset(offset)
+    );
+
+    const total = db
+      .$with('total')
+      .as(db.select({ totalCount: count().as('totalCount') }).from(filtered));
+
+    const rows = await db
+      .with(filtered, paged, total)
+      .select({
+        ...findingsWithRawUpdatedAt,
+        totalCount: total.totalCount,
+      })
+      .from(total)
+      .leftJoin(paged, sql`true`)
+      .leftJoin(security_findings, eq(security_findings.id, paged.id))
+      .orderBy(...orderByClause);
+
+    const totalCount = Number(rows[0]?.totalCount ?? 0);
+    const findings: SecurityFindingListRow[] = [];
+    for (const row of rows) {
+      if (!row.id) continue;
+      const { totalCount: _totalCount, ...finding } = row;
+      // The LEFT JOIN sentinel row (empty page) has no id and was skipped above;
+      // for real page rows every security_findings column is present.
+      findings.push(finding as SecurityFindingListRow);
+    }
+
+    return { findings, totalCount };
   } catch (error) {
     captureException(error, {
       tags: { operation: 'listSecurityFindings' },
@@ -605,22 +647,10 @@ export async function countSecurityFindings(params: {
     const { owner, status, severity, repoFullName } = params;
     const ownerConverted = toOwner(owner);
 
-    const conditions: Array<SQL | undefined> = [];
-
-    if (ownerConverted.type === 'org') {
-      conditions.push(eq(security_findings.owned_by_organization_id, ownerConverted.id));
-    } else {
-      conditions.push(eq(security_findings.owned_by_user_id, ownerConverted.id));
-    }
+    const conditions: Array<SQL | undefined> = [ownerFindingPredicate(ownerConverted)];
 
     if (status) {
-      if (status === 'closed') {
-        conditions.push(
-          or(eq(security_findings.status, 'fixed'), eq(security_findings.status, 'ignored'))
-        );
-      } else {
-        conditions.push(eq(security_findings.status, status));
-      }
+      conditions.push(findingStatusPredicate(status));
     }
     if (severity) {
       conditions.push(eq(security_findings.severity, severity));
@@ -662,64 +692,60 @@ export async function getSecurityFindingsSummary(params: {
     const { owner, repoFullName, status } = params;
     const ownerConverted = toOwner(owner);
 
-    const baseConditions = [];
-
-    if (ownerConverted.type === 'org') {
-      baseConditions.push(eq(security_findings.owned_by_organization_id, ownerConverted.id));
-    } else {
-      baseConditions.push(eq(security_findings.owned_by_user_id, ownerConverted.id));
-    }
+    const baseConditions: SQL[] = [ownerFindingPredicate(ownerConverted)];
 
     if (repoFullName) {
       baseConditions.push(eq(security_findings.repo_full_name, repoFullName));
     }
 
     if (status) {
-      if (status === 'closed') {
-        baseConditions.push(
-          or(eq(security_findings.status, 'fixed'), eq(security_findings.status, 'ignored'))
-        );
-      } else {
-        baseConditions.push(eq(security_findings.status, status));
-      }
+      baseConditions.push(findingStatusPredicate(status));
     }
 
-    const severityCounts = await db
+    const [counts] = await db
       .select({
-        severity: security_findings.severity,
-        count: count(),
+        critical:
+          sql<number>`count(*) FILTER (WHERE ${security_findings.severity} = 'critical')`.mapWith(
+            Number
+          ),
+        high: sql<number>`count(*) FILTER (WHERE ${security_findings.severity} = 'high')`.mapWith(
+          Number
+        ),
+        medium:
+          sql<number>`count(*) FILTER (WHERE ${security_findings.severity} = 'medium')`.mapWith(
+            Number
+          ),
+        low: sql<number>`count(*) FILTER (WHERE ${security_findings.severity} = 'low')`.mapWith(
+          Number
+        ),
+        open: sql<number>`count(*) FILTER (WHERE ${security_findings.status} = 'open')`.mapWith(
+          Number
+        ),
+        fixed: sql<number>`count(*) FILTER (WHERE ${security_findings.status} = 'fixed')`.mapWith(
+          Number
+        ),
+        ignored:
+          sql<number>`count(*) FILTER (WHERE ${security_findings.status} = 'ignored')`.mapWith(
+            Number
+          ),
       })
       .from(security_findings)
-      .where(and(...baseConditions))
-      .groupBy(security_findings.severity);
+      .where(and(...baseConditions));
 
-    const statusCounts = await db
-      .select({
-        status: security_findings.status,
-        count: count(),
-      })
-      .from(security_findings)
-      .where(and(...baseConditions))
-      .groupBy(security_findings.status);
-
-    const severityMap = Object.fromEntries(severityCounts.map(s => [s.severity, s.count]));
-    const statusMap = Object.fromEntries(statusCounts.map(s => [s.status, s.count]));
-
-    const total =
-      (severityMap['critical'] || 0) +
-      (severityMap['high'] || 0) +
-      (severityMap['medium'] || 0) +
-      (severityMap['low'] || 0);
+    const critical = counts?.critical ?? 0;
+    const high = counts?.high ?? 0;
+    const medium = counts?.medium ?? 0;
+    const low = counts?.low ?? 0;
 
     return {
-      total,
-      critical: severityMap['critical'] || 0,
-      high: severityMap['high'] || 0,
-      medium: severityMap['medium'] || 0,
-      low: severityMap['low'] || 0,
-      open: statusMap['open'] || 0,
-      fixed: statusMap['fixed'] || 0,
-      ignored: statusMap['ignored'] || 0,
+      total: critical + high + medium + low,
+      critical,
+      high,
+      medium,
+      low,
+      open: counts?.open ?? 0,
+      fixed: counts?.fixed ?? 0,
+      ignored: counts?.ignored ?? 0,
     };
   } catch (error) {
     captureException(error, {
@@ -734,15 +760,10 @@ export async function getRepositoriesWithFindings(owner: SecurityReviewOwner): P
   try {
     const ownerConverted = toOwner(owner);
 
-    const condition =
-      ownerConverted.type === 'org'
-        ? eq(security_findings.owned_by_organization_id, ownerConverted.id)
-        : eq(security_findings.owned_by_user_id, ownerConverted.id);
-
     const repos = await db
       .selectDistinct({ repo_full_name: security_findings.repo_full_name })
       .from(security_findings)
-      .where(condition);
+      .where(ownerFindingPredicate(ownerConverted));
 
     return repos.map(r => r.repo_full_name);
   } catch (error) {
@@ -799,13 +820,10 @@ export async function getLastSyncTime(params: {
     const syncState = await getSecurityAgentRepositorySyncState(db, ownerConverted, repoFullName);
     if (syncState?.last_succeeded_at) return syncState.last_succeeded_at;
 
-    const findingConditions: SQL[] = [];
-    if (ownerConverted.type === 'org') {
-      findingConditions.push(eq(security_findings.owned_by_organization_id, ownerConverted.id));
-    } else {
-      findingConditions.push(eq(security_findings.owned_by_user_id, ownerConverted.id));
-    }
-    findingConditions.push(eq(security_findings.repo_full_name, repoFullName));
+    const findingConditions: SQL[] = [
+      ownerFindingPredicate(ownerConverted),
+      eq(security_findings.repo_full_name, repoFullName),
+    ];
 
     const result = await db
       .select({ lastSyncedAt: max(security_findings.last_synced_at) })
@@ -830,21 +848,13 @@ export async function getOrphanedRepositoriesWithFindingCounts(params: {
     const { owner, accessibleRepoFullNames } = params;
     const ownerConverted = toOwner(owner);
 
-    const conditions: SQL[] = [];
-
-    if (ownerConverted.type === 'org') {
-      conditions.push(eq(security_findings.owned_by_organization_id, ownerConverted.id));
-    } else {
-      conditions.push(eq(security_findings.owned_by_user_id, ownerConverted.id));
-    }
-
     const reposWithFindings = await db
       .select({
         repoFullName: security_findings.repo_full_name,
         findingCount: count(),
       })
       .from(security_findings)
-      .where(and(...conditions))
+      .where(ownerFindingPredicate(ownerConverted))
       .groupBy(security_findings.repo_full_name);
 
     const orphanedRepos = reposWithFindings.filter(
@@ -874,15 +884,13 @@ export async function deleteFindingsByRepository(params: {
     const { owner, repoFullName } = params;
     const ownerConverted = toOwner(owner);
 
-    const conditions: SQL[] = [];
-
-    if (ownerConverted.type === 'org') {
-      conditions.push(eq(security_findings.owned_by_organization_id, ownerConverted.id));
-    } else {
-      conditions.push(eq(security_findings.owned_by_user_id, ownerConverted.id));
+    const conditions = and(
+      ownerFindingPredicate(ownerConverted),
+      eq(security_findings.repo_full_name, repoFullName)
+    );
+    if (!conditions) {
+      throw new Error('Failed to build finding delete predicate');
     }
-
-    conditions.push(eq(security_findings.repo_full_name, repoFullName));
 
     const ownerForAudit = toSecurityFindingAuditOwner(ownerConverted);
     const ownerKeyPart = ownerAuditKeyPart(ownerConverted);
@@ -896,17 +904,28 @@ export async function deleteFindingsByRepository(params: {
       let deleted = 0;
 
       for (;;) {
-        const findings = await tx
-          .select()
-          .from(security_findings)
-          .where(and(...conditions))
-          .limit(DELETE_FINDINGS_CHUNK_SIZE);
+        const deletedRows = await tx
+          .delete(security_findings)
+          .where(
+            and(
+              conditions,
+              inArray(
+                security_findings.id,
+                tx
+                  .select({ id: security_findings.id })
+                  .from(security_findings)
+                  .where(conditions)
+                  .limit(DELETE_FINDINGS_CHUNK_SIZE)
+              )
+            )
+          )
+          .returning();
 
-        if (findings.length === 0) break;
+        if (deletedRows.length === 0) break;
 
         await insertSecurityFindingAuditEvents(
           tx,
-          findings.map(finding => ({
+          deletedRows.map(finding => ({
             owner: ownerForAudit,
             finding,
             actor: params.actor,
@@ -924,22 +943,9 @@ export async function deleteFindingsByRepository(params: {
           }))
         );
 
-        const deletedRows = await tx
-          .delete(security_findings)
-          .where(
-            and(
-              ...conditions,
-              inArray(
-                security_findings.id,
-                findings.map(finding => finding.id)
-              )
-            )
-          )
-          .returning({ id: security_findings.id });
-
         deleted += deletedRows.length;
 
-        if (findings.length < DELETE_FINDINGS_CHUNK_SIZE) break;
+        if (deletedRows.length < DELETE_FINDINGS_CHUNK_SIZE) break;
       }
 
       return deleted;

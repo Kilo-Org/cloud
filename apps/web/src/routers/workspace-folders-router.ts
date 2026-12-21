@@ -16,6 +16,7 @@ import { TRPCError } from '@trpc/server';
 import { and, asc, eq, inArray, isNull, max, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { isUniqueViolation } from '@/lib/db-errors';
+import { isTransientRuntimeError } from '@/lib/session-trpc-errors';
 import {
   SMART_FOLDER_WORKTREE_ORDER_LIMIT,
   smartFolderPresetSchema,
@@ -33,6 +34,7 @@ import {
   rethrowCloudAgentError,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import {
+  cloudAgentSidebarReadScopeProcedure,
   cloudAgentSidebarScopeProcedure,
   ownerScopeCondition,
   scopeInputSchema,
@@ -268,6 +270,16 @@ const createFolderInputSchema = z
  */
 const WORKSPACE_SIDEBAR_STATUS_TIMEOUT_MS = 2_500;
 
+const WORKSPACE_SIDEBAR_STATUS_UNAVAILABLE_MESSAGE =
+  'Workspace authority is temporarily unavailable';
+
+function isRetryableGrantStatusFailure(error: unknown): boolean {
+  if (isTransientRuntimeError(error)) return true;
+  return (
+    error instanceof TRPCError && (error.code === 'SERVICE_UNAVAILABLE' || error.code === 'TIMEOUT')
+  );
+}
+
 export const workspaceFoldersRouter = createTRPCRouter({
   /**
    * Whether the calling connection still holds a live workspace sidebar grant.
@@ -286,16 +298,27 @@ export const workspaceFoldersRouter = createTRPCRouter({
         tokenSource: 'cloud-agent',
       });
       const client = createCloudAgentNextClient(token);
-      return z.strictObject({ allowed: z.boolean() }).parse(
-        await client
-          .workspaceSidebarStatus({
-            signal: AbortSignal.timeout(WORKSPACE_SIDEBAR_STATUS_TIMEOUT_MS),
-          })
-          .catch(rethrowCloudAgentError)
-      );
+      try {
+        return z.strictObject({ allowed: z.boolean() }).parse(
+          await client
+            .workspaceSidebarStatus({
+              signal: AbortSignal.timeout(WORKSPACE_SIDEBAR_STATUS_TIMEOUT_MS),
+            })
+            .catch(rethrowCloudAgentError)
+        );
+      } catch (error) {
+        if (isRetryableGrantStatusFailure(error)) {
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: WORKSPACE_SIDEBAR_STATUS_UNAVAILABLE_MESSAGE,
+            cause: error,
+          });
+        }
+        throw error;
+      }
     }),
 
-  list: cloudAgentSidebarScopeProcedure
+  list: cloudAgentSidebarReadScopeProcedure
     .output(z.object({ folders: z.array(folderOutputSchema) }))
     .query(async ({ ctx }) => {
       if (ctx.cloudAgentAuthority !== undefined) {

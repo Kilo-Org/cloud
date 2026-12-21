@@ -77,6 +77,7 @@ describe('callStsSecretCrud staff token mint failures', () => {
     ['no session', undefined],
     ['an unscoped session', { ...session, generation: null }],
     ['a session holding a live reservation', { ...session, reservationLive: true }],
+    ['an expired session', { ...session, expiresAt: Math.floor(Date.now() / 1000) - 1 }],
   ])('refuses %s before calling UTS', async (_label, mintSession) => {
     await expect(approve(true, mintSession)).rejects.toBeInstanceOf(StsStaffStepUpRequiredError);
     expect(mockMintAccountToken).not.toHaveBeenCalled();

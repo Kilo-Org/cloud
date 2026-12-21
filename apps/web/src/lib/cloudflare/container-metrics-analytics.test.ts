@@ -4,7 +4,10 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   CLOUDFLARE_ACCOUNT_ID: '',
 }));
 
-import { queryContainerMetricsAnalytics } from './container-metrics-analytics';
+import {
+  ContainerMetricsAnalyticsError,
+  queryContainerMetricsAnalytics,
+} from './container-metrics-analytics';
 
 const REQUIRED_FIELDS = [
   'dimensions_datetimeMinute',
@@ -242,6 +245,7 @@ describe('queryContainerMetricsAnalytics', () => {
         apiToken: 'analytics-token',
       }).catch((e: unknown) => e);
 
+      expect(error).toBeInstanceOf(ContainerMetricsAnalyticsError);
       expect(error).toMatchObject({ code, message });
       expect(error).not.toHaveProperty('cause');
     }
@@ -260,6 +264,23 @@ describe('queryContainerMetricsAnalytics', () => {
       })
     ).rejects.toMatchObject({ code: 'fields_unavailable' });
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects responses above the metrics response size cap before JSON parsing', async () => {
+    const fetch = jest.fn(
+      async () => new Response('x'.repeat(2 * 1024 * 1024 + 1))
+    ) as typeof globalThis.fetch;
+
+    await expect(
+      queryContainerMetricsAnalytics(input, {
+        fetch,
+        accountId: 'account-id',
+        apiToken: 'analytics-token',
+      })
+    ).rejects.toMatchObject({
+      code: 'response_too_large',
+      message: 'Cloudflare Analytics response exceeded the safety limit.',
+    });
   });
 
   it('rejects malformed provider timestamps as an invalid response shape', async () => {

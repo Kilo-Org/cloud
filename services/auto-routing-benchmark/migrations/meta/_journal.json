@@ -323,6 +323,111 @@
       "when": 1797007035452,
       "tag": "0045_paid_model_requests_pool_payer",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "6",
+      "when": 1797100000000,
+      "tag": "0046_d1_paid_benchmark_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "6",
+      "when": 1797200000000,
+      "tag": "0047_benchmark_profiles_current_status_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "6",
+      "when": 1797300000000,
+      "tag": "0048_benchmark_case_runs_running_admission_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "6",
+      "when": 1797400000000,
+      "tag": "0049_benchmark_profiles_ready_lookup_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "6",
+      "when": 1797500000000,
+      "tag": "0050_d1_query_path_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "6",
+      "when": 1797600000000,
+      "tag": "0051_benchmark_runs_decider_settled_engine_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "6",
+      "when": 1797700000000,
+      "tag": "0052_benchmark_case_runs_settlement_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "6",
+      "when": 1797800000000,
+      "tag": "0053_scheduler_chunks_live_pair_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "6",
+      "when": 1797900000000,
+      "tag": "0054_routing_tables_router_published_at_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "6",
+      "when": 1798000000000,
+      "tag": "0055_scheduler_chunks_run_lane_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "6",
+      "when": 1798100000000,
+      "tag": "0056_paid_billing_outbox_request_pending_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "6",
+      "when": 1798200000000,
+      "tag": "0057_profile_failure_history_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "6",
+      "when": 1798300000000,
+      "tag": "0058_benchmark_profiles_ready_pairs_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "6",
+      "when": 1798400000000,
+      "tag": "0059_client_case_grading_claim_attempts",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "6",
+      "when": 1798500000000,
+      "tag": "0060_paid_benchmark_quotes_expiry_index",
+      "breakpoints": true
     }
   ]
 }

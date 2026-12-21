@@ -26,7 +26,7 @@ const COMPATIBILITY = {
   date: '2026-06-03',
   // `unhandled_rejection_after_microtask_checkpoint` is the default from
   // 2026-03-03 on, and workerd refuses the listing there.
-  flags: ['nodejs_compat'],
+  flags: ['nodejs_compat', 'webcrypto_modern_algorithms'],
 };
 
 type Effective = ReturnType<typeof unstable_readConfig>;
@@ -42,6 +42,7 @@ const BINDING_KINDS = [
   'd1_databases',
   'dispatch_namespaces',
   'durable_objects',
+  'federated_credentials',
   'hyperdrive',
   'images',
   'k2',
@@ -98,13 +99,11 @@ describe('notifications wrangler.jsonc', () => {
     expect(production.placement).toEqual({ mode: 'smart' });
     expect(production.observability).toEqual({ enabled: true, traces: { enabled: false } });
     expect(production.vars).not.toHaveProperty('SECRETS_SOURCE');
-    expect(production.vars).not.toHaveProperty('GLANCEABLE_SNAPSHOT_SENDER_AUTH');
     // Stage 3a removed the rollout flag; the routed binding alone selects SQLite.
     expect(production.vars).not.toHaveProperty('NOTIFICATION_CHANNEL_BACKEND');
     expect(production.vars).toMatchObject({
       WORKER_ENV: 'production',
       KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
-      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: 'https://notifications.kiloapps.io',
       APNS_TOPIC: 'com.kilocode.kiloapp',

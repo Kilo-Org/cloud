@@ -13,6 +13,7 @@ import {
 } from './support';
 
 const STS_ISSUER = 'https://sts.test';
+const FOREIGN_AUDIENCE = 'https://sts-other.test';
 const SLUG_ISSUER = 'https://oidc.vercel.com/acme';
 const TEAM_ID_ISSUER = 'https://oidc.vercel.com/team_Acme1';
 const DEFAULT_AUDIENCE = 'https://vercel.com/acme';
@@ -39,14 +40,17 @@ type Fixture = {
   teamId: TestProvider;
 };
 
-async function fixture(environment: StsEnvironment): Promise<Fixture> {
+async function fixture(
+  environment: StsEnvironment,
+  audience: string = STS_ISSUER
+): Promise<Fixture> {
   const slug = await createProvider(SLUG_ISSUER, STS_ISSUER);
   const teamId = await createProvider(TEAM_ID_ISSUER, STS_ISSUER);
   const local = providerFetch([slug, teamId]);
   const verifier = new IdentityVerifier({
     policies: policies.all(),
     environment,
-    audience: STS_ISSUER,
+    audience,
     fetch: local.fetch,
   });
   return { local, verify: token => verifier.verify(token), slug, teamId };
@@ -89,6 +93,19 @@ describe('Vercel function identity', () => {
       run: null,
     });
   });
+
+  it.each([
+    ['a foreign audience', FOREIGN_AUDIENCE],
+    ['an audience array naming both issuers', [STS_ISSUER, FOREIGN_AUDIENCE]],
+    ['a singleton foreign audience array', [FOREIGN_AUDIENCE]],
+  ] satisfies Array<[string, string | string[]]>)(
+    'refuses an exchanged token with %s',
+    async (_name, audience) => {
+      const { verify, slug } = await fixture('production');
+      const token = await signToken(slug, vercelClaims('production'), { audience });
+      expect(await verify(token)).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    }
+  );
 
   it('refuses the team id issuer form, which no policy can name', async () => {
     const { verify, teamId } = await fixture('production');

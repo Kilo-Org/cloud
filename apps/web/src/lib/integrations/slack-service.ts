@@ -1,4 +1,5 @@
 import 'server-only';
+import { randomUUID } from 'node:crypto';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { PlatformIntegration, SlackOAuthCredential } from '@kilocode/db/schema';
 import { platform_integrations } from '@kilocode/db/schema';
@@ -19,8 +20,11 @@ import { isOrganizationModelUpdateAllowed } from '@kilocode/web-shared/lib/organ
 import {
   decryptSlackBotToken,
   getSlackCredentialByIntegrationId,
-  writeSlackCredential,
+  sealSlackCredential,
+  writeSealedSlackCredential,
+  type SealedSlackCredential,
 } from '@/lib/integrations/platforms/slack/credential-store';
+import { retryStaleCredentialSeal, StaleCredentialSealError } from '@/lib/gcp/kms-envelope';
 import {
   SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE,
   SLACK_DISCONNECT_UNCONFIRMED_MESSAGE,
@@ -262,6 +266,7 @@ export async function revokeSlackToken(accessToken: string): Promise<SlackTokenR
     const result = await client.auth.revoke();
     // The SDK throws on `ok:false`, so a resolved non-ok body only comes from a stand-in.
     if (result.ok === true) {
+      invalidateSlackBotTokenCacheForToken(accessToken);
       return { status: 'revoked' };
     }
     return reportRevocationFailure('unknown');
@@ -273,6 +278,7 @@ export async function revokeSlackToken(accessToken: string): Promise<SlackTokenR
       slackError !== null &&
       SLACK_TOKEN_ALREADY_INVALID_ERRORS[slackError] === true
     ) {
+      invalidateSlackBotTokenCacheForToken(accessToken);
       return { status: 'already_invalid', slackError };
     }
 
@@ -415,7 +421,7 @@ function isSlackWorkspaceUniqueViolation(error: unknown): boolean {
 /**
  * Get the owner information from a Slack installation
  */
-export function getOwnerFromInstallation(integration: PlatformIntegration): Owner | null {
+function getOwnerFromInstallation(integration: PlatformIntegration): Owner | null {
   if (integration.owned_by_organization_id) {
     return { type: 'org', id: integration.owned_by_organization_id };
   }
@@ -434,6 +440,77 @@ export type SlackBotTokenRead =
   | { status: 'available'; token: string }
   | { status: 'absent' }
   | { status: 'unavailable'; reason: 'read_failed' | 'owner_missing' | 'decrypt_failed' };
+
+export const SLACK_BOT_TOKEN_CACHE_TTL_MS = 5 * 60 * 1000;
+export const SLACK_BOT_TOKEN_CACHE_MAX_ENTRIES = 256;
+
+type SlackBotTokenCacheEntry = {
+  token: string;
+  expiresAt: number;
+};
+
+// Map insertion order is the LRU order: a hit re-inserts the entry at the end,
+// and a write evicts from the front once capacity is exceeded.
+const slackBotTokenCache = new Map<string, SlackBotTokenCacheEntry>();
+// Bumped by every invalidation so a read that started before the invalidation
+// cannot repopulate the cache with a token that is no longer current.
+let slackBotTokenCacheEpoch = 0;
+
+function slackBotTokenCacheKey(integrationId: string, owner: Owner): string {
+  return `${integrationId}\u0000${owner.type}\u0000${owner.id}`;
+}
+
+function readSlackBotTokenCache(integrationId: string, owner: Owner): string | null {
+  const key = slackBotTokenCacheKey(integrationId, owner);
+  const entry = slackBotTokenCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    slackBotTokenCache.delete(key);
+    return null;
+  }
+  slackBotTokenCache.delete(key);
+  slackBotTokenCache.set(key, entry);
+  return entry.token;
+}
+
+function writeSlackBotTokenCache(
+  integrationId: string,
+  owner: Owner,
+  token: string,
+  expectedEpoch: number
+): void {
+  if (slackBotTokenCacheEpoch !== expectedEpoch) return;
+  const key = slackBotTokenCacheKey(integrationId, owner);
+  slackBotTokenCache.delete(key);
+  slackBotTokenCache.set(key, { token, expiresAt: Date.now() + SLACK_BOT_TOKEN_CACHE_TTL_MS });
+  while (slackBotTokenCache.size > SLACK_BOT_TOKEN_CACHE_MAX_ENTRIES) {
+    const oldest = slackBotTokenCache.keys().next().value;
+    if (oldest === undefined) break;
+    slackBotTokenCache.delete(oldest);
+  }
+}
+
+/** Drop cached tokens for one integration after its credential changes. */
+export function invalidateSlackBotTokenCache(integrationId: string): void {
+  slackBotTokenCacheEpoch += 1;
+  const prefix = `${integrationId}\u0000`;
+  for (const key of slackBotTokenCache.keys()) {
+    if (key.startsWith(prefix)) slackBotTokenCache.delete(key);
+  }
+}
+
+function invalidateSlackBotTokenCacheForToken(token: string): void {
+  slackBotTokenCacheEpoch += 1;
+  for (const [key, entry] of slackBotTokenCache) {
+    if (entry.token === token) slackBotTokenCache.delete(key);
+  }
+}
+
+/** Drop every cached token. Exported for logout/revocation paths and tests. */
+export function clearSlackBotTokenCache(): void {
+  slackBotTokenCacheEpoch += 1;
+  slackBotTokenCache.clear();
+}
 
 /**
  * Load the bot token for an integration from the encrypted credential store,
@@ -461,6 +538,12 @@ export async function readSlackBotToken(
     return { status: 'unavailable', reason: 'owner_missing' };
   }
 
+  const cacheEpoch = slackBotTokenCacheEpoch;
+  const cachedToken = readSlackBotTokenCache(integration.id, owner);
+  if (cachedToken !== null) {
+    return { status: 'available', token: cachedToken };
+  }
+
   let credential: SlackOAuthCredential | null;
   try {
     credential = await getSlackCredentialByIntegrationId(integration.id);
@@ -479,6 +562,7 @@ export async function readSlackBotToken(
     // is live and the row is safe to remove.
     const token = await decryptSlackBotToken(credential, owner);
     if (!token) return { status: 'absent' };
+    writeSlackBotTokenCache(integration.id, owner, token, cacheEpoch);
     return { status: 'available', token };
   } catch (error) {
     if (error instanceof SlackCredentialKeysetReadError) throw error;
@@ -508,31 +592,95 @@ export async function getSlackBotToken(integration: PlatformIntegration): Promis
 }
 
 /**
+ * The bot credential of one install, sealed before any lock: the integration row it
+ * names (the owner's existing row, or a new id the install inserts) and its tokens.
+ */
+export type PreparedSlackInstallation = {
+  integrationId: string;
+  integrationExisted: boolean;
+  credential: SealedSlackCredential;
+};
+
+type SlackInstallationInput = {
+  owner: Owner;
+  teamId: string;
+  installation: SlackInstallation;
+  allowWorkspaceRebind?: boolean;
+  /**
+   * Model resolved by the caller before the install transaction. `null` means
+   * the owner's policy allows no candidate model; `undefined` resolves it here.
+   */
+  defaultModel?: string | null;
+  /**
+   * Credential sealed by `prepareSlackInstallation` before the caller took its locks.
+   * A stale seal throws `StaleCredentialSealError`; the caller retries outside
+   * its locks. Without it, the install seals before its own transaction.
+   */
+  prepared?: PreparedSlackInstallation;
+};
+
+type SlackInstallationTarget = Pick<SlackInstallationInput, 'owner' | 'teamId' | 'installation'>;
+
+async function sealSlackInstallation(
+  { owner, teamId, installation }: SlackInstallationTarget,
+  existing: PlatformIntegration | null,
+  database: typeof db | DrizzleTransaction
+): Promise<PreparedSlackInstallation> {
+  const integrationId = existing?.id ?? randomUUID();
+  const credential = await sealSlackCredential(
+    {
+      integrationId,
+      slackTeamId: teamId,
+      owner,
+      botToken: installation.botToken,
+      botUserId: installation.botUserId ?? null,
+    },
+    database
+  );
+  return { integrationId, integrationExisted: existing !== null, credential };
+}
+
+/**
+ * Seals an install's bot credential outside any lock, so the Cloud KMS round trip never
+ * holds the workspace installation lock or a row lock. Pass the result to
+ * `upsertSlackInstallation` inside the locked transaction.
+ */
+export async function prepareSlackInstallation(
+  input: SlackInstallationTarget,
+  database: typeof db | DrizzleTransaction = db
+): Promise<PreparedSlackInstallation> {
+  return sealSlackInstallation(input, await getInstallation(input.owner, database), database);
+}
+
+/**
  * Create or update Slack installation from the Chat SDK OAuth callback result.
  *
  * An organization connection holds a shared bot token and model policy, so moving
  * it to another Slack workspace is refused unless the caller passes
  * `allowWorkspaceRebind` after verifying organization-management authority.
+ *
+ * When passed a caller-owned transaction, the cached bot token is not invalidated
+ * until the caller commits, so the caller must invalidate it after commit.
  */
 export async function upsertSlackInstallation(
+  input: SlackInstallationInput,
+  database: typeof db | DrizzleTransaction = db
+): Promise<PlatformIntegration> {
+  return input.prepared
+    ? writeSlackInstallation(input, database)
+    : retryStaleCredentialSeal(() => writeSlackInstallation(input, database));
+}
+
+async function writeSlackInstallation(
   {
     owner,
     teamId,
     installation,
     allowWorkspaceRebind = false,
     defaultModel: suppliedDefaultModel,
-  }: {
-    owner: Owner;
-    teamId: string;
-    installation: SlackInstallation;
-    allowWorkspaceRebind?: boolean;
-    /**
-     * Model resolved by the caller before the install transaction. `null` means
-     * the owner's policy allows no candidate model; `undefined` resolves it here.
-     */
-    defaultModel?: string | null;
-  },
-  database: typeof db | DrizzleTransaction = db
+    prepared: suppliedPrepared,
+  }: SlackInstallationInput,
+  database: typeof db | DrizzleTransaction
 ): Promise<PlatformIntegration> {
   const existing = await getInstallation(owner, database);
   const teamName = installation.teamName || 'Unknown Team';
@@ -589,9 +737,21 @@ export async function upsertSlackInstallation(
   delete metadata.duplicate_slack_platform_installation_id;
   delete metadata.duplicate_slack_platform_installation_detached_at;
 
+  // Seal before the transaction, so no Cloud KMS call runs under its row locks.
+  const prepared =
+    suppliedPrepared ??
+    (await sealSlackInstallation({ owner, teamId, installation }, existing, database));
+  if (
+    (existing?.id ?? null) !== (prepared.integrationExisted ? prepared.integrationId : null) ||
+    prepared.credential.input.slackTeamId !== teamId
+  ) {
+    // The installation row changed since the credential was sealed.
+    throw new StaleCredentialSealError();
+  }
+
   if (existing) {
     try {
-      return await database.transaction(async tx => {
+      const updated = await database.transaction(async tx => {
         const [updated] = await tx
           .update(platform_integrations)
           .set({
@@ -610,19 +770,14 @@ export async function upsertSlackInstallation(
 
         // Both writes commit together: the integration row and its credential row
         // form one unit, and each is incomplete without the other.
-        await writeSlackCredential(
-          {
-            integrationId: updated.id,
-            slackTeamId: teamId,
-            owner,
-            botToken: installation.botToken,
-            botUserId: installation.botUserId ?? null,
-          },
-          tx
-        );
+        await writeSealedSlackCredential(prepared.credential, tx);
 
         return updated;
       });
+      // A caller-owned transaction has not committed yet: its caller invalidates
+      // after commit, so a concurrent read cannot cache the pre-write token.
+      if (database === db) invalidateSlackBotTokenCache(existing.id);
+      return updated;
     } catch (error) {
       if (isSlackWorkspaceUniqueViolation(error)) {
         throw new SlackWorkspaceAlreadyConnectedError(teamName);
@@ -632,10 +787,11 @@ export async function upsertSlackInstallation(
   }
 
   try {
-    return await database.transaction(async tx => {
+    const created = await database.transaction(async tx => {
       const [created] = await tx
         .insert(platform_integrations)
         .values({
+          id: prepared.integrationId,
           owned_by_user_id: owner.type === 'user' ? owner.id : null,
           owned_by_organization_id: owner.type === 'org' ? owner.id : null,
           platform: PLATFORM.SLACK,
@@ -650,19 +806,12 @@ export async function upsertSlackInstallation(
         })
         .returning();
 
-      await writeSlackCredential(
-        {
-          integrationId: created.id,
-          slackTeamId: teamId,
-          owner,
-          botToken: installation.botToken,
-          botUserId: installation.botUserId ?? null,
-        },
-        tx
-      );
+      await writeSealedSlackCredential(prepared.credential, tx);
 
       return created;
     });
+    if (database === db) invalidateSlackBotTokenCache(created.id);
+    return created;
   } catch (error) {
     if (isSlackWorkspaceUniqueViolation(error)) {
       throw new SlackWorkspaceAlreadyConnectedError(teamName);
@@ -740,6 +889,7 @@ export async function uninstallApp(owner: Owner, options: SlackUninstallOptions 
   }
 
   await db.delete(platform_integrations).where(eq(platform_integrations.id, integration.id));
+  invalidateSlackBotTokenCache(integration.id);
 
   return { success: true };
 }
@@ -760,6 +910,8 @@ export async function deleteInstallationByTeamId(teamId: string) {
     )
     .returning({ id: platform_integrations.id });
 
+  for (const row of deleted) invalidateSlackBotTokenCache(row.id);
+
   return { success: true, deleted: deleted.length > 0 };
 }
 
@@ -779,6 +931,7 @@ export async function removeDbRowOnly(owner: Owner) {
   }
 
   await db.delete(platform_integrations).where(eq(platform_integrations.id, integration.id));
+  invalidateSlackBotTokenCache(integration.id);
 
   return { success: true };
 }
@@ -804,24 +957,24 @@ export async function testConnection(owner: Owner): Promise<{ success: boolean; 
     const result = await client.auth.test();
 
     if (!result.ok) {
+      const alreadyInvalid =
+        result.error !== undefined && SLACK_TOKEN_ALREADY_INVALID_ERRORS[result.error] === true;
+      if (alreadyInvalid) invalidateSlackBotTokenCache(integration.id);
       return {
         success: false,
-        error:
-          result.error && SLACK_TOKEN_ALREADY_INVALID_ERRORS[result.error] === true
-            ? result.error
-            : 'Slack connection check failed',
+        error: alreadyInvalid ? result.error : 'Slack connection check failed',
       };
     }
 
     return { success: true };
   } catch (error) {
     const { slackError } = readSlackApiError(error);
+    const alreadyInvalid =
+      slackError !== null && SLACK_TOKEN_ALREADY_INVALID_ERRORS[slackError] === true;
+    if (alreadyInvalid) invalidateSlackBotTokenCache(integration.id);
     return {
       success: false,
-      error:
-        slackError && SLACK_TOKEN_ALREADY_INVALID_ERRORS[slackError] === true
-          ? slackError
-          : 'Slack connection check failed',
+      error: alreadyInvalid ? slackError : 'Slack connection check failed',
     };
   }
 }

@@ -1,6 +1,12 @@
 import { timingSafeEqual } from '@kilocode/encryption';
 import { LOCAL_STS_ISSUER, STS_USAGE_PUBLISH } from '@kilocode/sts-contracts';
 import {
+  USAGE_INGEST_ENKRYPT_USAGE_PATH,
+  USAGE_INGEST_EXA_USAGE_PATH,
+  USAGE_INGEST_USAGE_PATH,
+  type UsageIngestPublishPath,
+} from '@kilocode/usage-contracts';
+import {
   INTERNAL_CALLER_HEADER,
   callerLabel,
   internalAuthAnalyticsSink,
@@ -42,7 +48,7 @@ function publishAuthMode(env: PublishAuthEnv): PublishAuthMode | null {
   return value === 'dual' || value === 'sts' ? value : null;
 }
 
-export type PublishPath = '/usage' | '/enkrypt-usage' | '/exa-usage';
+export type PublishPath = UsageIngestPublishPath;
 
 /**
  * The one STS workload each publish path accepts, from the publishers in this repository: the AI
@@ -50,16 +56,16 @@ export type PublishPath = '/usage' | '/enkrypt-usage' | '/exa-usage';
  * publishes Exa usage. A valid token of any other workload is refused before the body is read.
  */
 export const PUBLISH_WORKLOADS: Readonly<Record<PublishPath, string>> = {
-  '/usage': 'ai-gateway',
-  '/enkrypt-usage': 'ai-gateway',
-  '/exa-usage': 'web',
+  [USAGE_INGEST_USAGE_PATH]: 'ai-gateway',
+  [USAGE_INGEST_ENKRYPT_USAGE_PATH]: 'ai-gateway',
+  [USAGE_INGEST_EXA_USAGE_PATH]: 'web',
 };
 
 /** The observation label of each publish path (design section 9.4, item 9). */
 const PUBLISH_ROUTE_LABELS: Readonly<Record<PublishPath, string>> = {
-  '/usage': 'usage_publish',
-  '/enkrypt-usage': 'enkrypt_usage_publish',
-  '/exa-usage': 'exa_usage_publish',
+  [USAGE_INGEST_USAGE_PATH]: 'usage_publish',
+  [USAGE_INGEST_ENKRYPT_USAGE_PATH]: 'enkrypt_usage_publish',
+  [USAGE_INGEST_EXA_USAGE_PATH]: 'exa_usage_publish',
 };
 
 function publishRoute(path: PublishPath): InternalRouteContract {
@@ -71,9 +77,9 @@ function publishRoute(path: PublishPath): InternalRouteContract {
 }
 
 const RECEIVER_ROUTES: Readonly<Record<PublishPath, InternalRouteContract>> = {
-  '/usage': publishRoute('/usage'),
-  '/enkrypt-usage': publishRoute('/enkrypt-usage'),
-  '/exa-usage': publishRoute('/exa-usage'),
+  [USAGE_INGEST_USAGE_PATH]: publishRoute(USAGE_INGEST_USAGE_PATH),
+  [USAGE_INGEST_ENKRYPT_USAGE_PATH]: publishRoute(USAGE_INGEST_ENKRYPT_USAGE_PATH),
+  [USAGE_INGEST_EXA_USAGE_PATH]: publishRoute(USAGE_INGEST_EXA_USAGE_PATH),
 };
 
 /** The local run's own origin, named by the receiver for the loopback issuer. */
@@ -94,7 +100,10 @@ const publishReceiver = createInternalServiceReceiver({
 
 /** The receiver reads the loopback issuer under `STS_ISSUER`; this Worker's var is `STS_URL`. */
 function receiverEnv(env: PublishAuthEnv): InternalReceiverEnv {
-  return { STS_ENVIRONMENT: env.STS_ENVIRONMENT, STS_ISSUER: env.STS_URL };
+  return {
+    STS_ENVIRONMENT: env.STS_ENVIRONMENT,
+    STS_ISSUER: env.STS_URL,
+  };
 }
 
 /**

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +15,8 @@ import {
   SandboxPrepareError,
   type PreparationManager,
 } from './prepare.js';
+import { SandboxExec } from './sandbox-exec.js';
+import { SandboxTerminals } from './sandbox-terminals.js';
 import { directoryHome } from './workspace-home.js';
 import { readWorkspaceStamp } from './workspace-stamp.js';
 import { createSandboxRuntime } from './sandbox-runtime.js';
@@ -69,6 +71,8 @@ describe('sandbox runtime readiness', () => {
       },
     } as unknown as PreparationManager;
     const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
       preparation: { current: preparation },
       workload: {
         uid: process.getuid?.() ?? 0,
@@ -99,6 +103,69 @@ describe('sandbox runtime readiness', () => {
   });
 });
 
+describe('sandbox runtime manager disposal', () => {
+  it('disposes the previous managers when the workspace directory changes', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const order: string[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({
+        outcome: 'blank' as const,
+        setupExecuted: false,
+        commandFailures: 0,
+      }),
+    } as unknown as PreparationManager;
+    const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: path.join(root, 'workload-home'),
+      },
+      allowUnseparatedIdentityForTest: true,
+      send: frame => {
+        frames.push(frame);
+        if (frame.type === 'sandbox.result' && frame.requestId === 'switch') order.push('result');
+      },
+    });
+    const execAbort = spyOn(SandboxExec.prototype, 'abortAll').mockImplementation(async () => {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      order.push('exec');
+    });
+    const terminalAbort = spyOn(SandboxTerminals.prototype, 'abortAll').mockImplementation(
+      async () => {
+        await new Promise(resolve => setTimeout(resolve, 5));
+        order.push('terminal');
+      }
+    );
+    try {
+      runtime.handle({ type: 'sandbox.prepare', requestId: 'first', spec: spec() });
+      await waitFor(() =>
+        frames.some(frame => frame.type === 'sandbox.result' && frame.requestId === 'first')
+      );
+      const other = path.join(root, 'ws-2');
+      await fs.mkdir(other, { recursive: true });
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'switch',
+        spec: { ...spec(), directory: other },
+      });
+      await waitFor(() =>
+        frames.some(frame => frame.type === 'sandbox.result' && frame.requestId === 'switch')
+      );
+      expect(execAbort).toHaveBeenCalledTimes(1);
+      expect(terminalAbort).toHaveBeenCalledTimes(1);
+      expect(order).toEqual(['exec', 'terminal', 'result']);
+    } finally {
+      execAbort.mockRestore();
+      terminalAbort.mockRestore();
+      await runtime.shutdown();
+    }
+  });
+});
+
 describe('sandbox runtime process inventory', () => {
   it('aborts interrupted uploads and replays terminal results across reconnect', async () => {
     const frames: ControlPlaneWrapperFrame[] = [];
@@ -110,6 +177,8 @@ describe('sandbox runtime process inventory', () => {
       }),
     } as unknown as PreparationManager;
     const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
       preparation: { current: preparation },
       workload: {
         uid: process.getuid?.() ?? 0,
@@ -194,6 +263,8 @@ describe('sandbox runtime error redaction', () => {
       },
     } as unknown as PreparationManager;
     const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
       preparation: { current: preparation },
       workload: {
         uid: process.getuid?.() ?? 0,
@@ -235,6 +306,8 @@ describe('sandbox runtime file and change redaction', () => {
       }),
     } as unknown as PreparationManager;
     const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
       preparation: { current: preparation },
       workload: {
         uid: process.getuid?.() ?? 0,
@@ -314,6 +387,8 @@ describe('sandbox changes', () => {
     } as unknown as PreparationManager;
     const maxDiffBytes = 240;
     const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
       preparation: { current: preparation },
       workload: {
         uid: process.getuid?.() ?? 0,
@@ -406,6 +481,8 @@ describe('sandbox Linux preparation isolation', () => {
         });
       const preparation = { current: makeManager('initial') };
       const runtime = createSandboxRuntime({
+        controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+        credential: 'launch-credential',
         preparation,
         workload,
         send: frame => frames.push(frame),

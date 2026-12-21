@@ -139,9 +139,7 @@ describe('sql-sanitize catalog backing-function denylist', () => {
 
   it('makes audit previews shape-only: identifiers and literals never survive', () => {
     expect(
-      redactSqlPreview(
-        'SELECT kilo_pat_secret_col, "weird name" FROM users WHERE email = $1 AND id = 42'
-      )
+      redactSqlPreview('SELECT secret_col, "weird name" FROM users WHERE email = $1 AND id = 42')
     ).toBe('SELECT ?, ? FROM ? WHERE ? = $1 AND ? = ?');
     const longPreview = redactSqlPreview(
       `SELECT ${'some_column, '.repeat(200)}x FROM secret_table_name WHERE note = 'hidden'`
@@ -157,6 +155,26 @@ describe('sql-sanitize catalog backing-function denylist', () => {
     const preview = redactSqlPreview(nested.repeat(4));
     expect(preview).toContain('[tables:');
     expect(preview).not.toContain('t_last');
+  });
+
+  it('rejects every canonical credential prefix and suppresses its preview', () => {
+    for (const prefix of [
+      ['kilo', 'irp', 'x'].join('_'),
+      ['kilo', 'pat', 'x'].join('_'),
+      ['kilo', 'bot', 'x'].join('_'),
+      ['xaat', 'fixture'].join('-'),
+      ['xapt', 'fixture'].join('-'),
+      ['sntrys', 'fixture'].join('_'),
+      ['sntryu', 'fixture'].join('_'),
+      ['phx', 'fixture'].join('_'),
+      ['postgres:', '//example.test'].join(''),
+      ['postgresql:', '//example.test'].join(''),
+    ]) {
+      const sql = `SELECT 'prefix=${prefix}' FROM items`;
+      expect(normalizeSingleStatementSql(sql).ok, prefix).toBe(false);
+      expect(redactSqlPreview(sql), prefix).toBe('[redacted credential in sql]');
+      expect(normalizeSingleStatementSql(sql.toUpperCase()).ok, prefix).toBe(false);
+    }
   });
 
   it('rejects vertical-tab escape continuation smuggling, block comments in continuations, and pgsodium', () => {

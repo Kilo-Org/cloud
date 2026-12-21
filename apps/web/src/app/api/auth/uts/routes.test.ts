@@ -82,7 +82,10 @@ import {
   reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
-import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import {
+  getBrowserSessionState,
+  getUserFromSessionForCredentialIssuance,
+} from '@kilocode/web-shared/lib/user/server';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 import {
   createFakeUts,
@@ -399,11 +402,19 @@ describe('UTS browser session routes', () => {
     expect(cookies.some(pair => pair.startsWith('kilo-web-tx-'))).toBe(true);
   });
 
-  test('start replaces competing unused bindings and the replacement reaches the approval page', async () => {
+  test('start replaces overlapping starts in the same browser and reaches the approval page', async () => {
     const user = await insertTestUser();
-    const first = firstPair(await createBrowserBinding(false));
-    const second = firstPair(await createBrowserBinding(false));
-    const browser = cookieJar(first, second);
+    const url = `${APP}/api/auth/uts/start`;
+    const starts = await Promise.all([start(navigation(url)), start(navigation(url))]);
+    const browser = cookieJar();
+    for (const response of starts) {
+      expect(response.status).toBe(303);
+      applySetCookies(browser, response.headers.getSetCookie());
+    }
+    const [first, second] = [...browser.values()]
+      .map(cookie => cookie.pair)
+      .filter(pair => pair.startsWith('kilo-web-binding-'));
+    if (!first || !second) throw new Error('Expected two independently issued bindings');
     const destination = '/device-auth?code=ABCD-EFGH';
     const response = await start(
       navigation(`${APP}/api/auth/uts/start?callbackPath=${encodeURIComponent(destination)}`, {
@@ -424,9 +435,11 @@ describe('UTS browser session routes', () => {
     expect(bindingName).not.toBe(first.slice(0, first.indexOf('=')));
     expect(bindingName).not.toBe(second.slice(0, second.indexOf('=')));
     expect(binding?.pair).toBeDefined();
-    const transactionName = [...browser.keys()].find(name => name.startsWith('kilo-web-tx-')) ?? '';
-    expect(transactionName).toMatch(/^kilo-web-tx-/);
-    const transaction = browser.get(transactionName)?.pair ?? '';
+    const issuedTransaction = setCookies
+      .map(firstPair)
+      .find(pair => pair.startsWith('kilo-web-tx-'));
+    if (!issuedTransaction) throw new Error('Expected the replacement transaction');
+    const transaction = browser.get(pairName(issuedTransaction))?.pair ?? '';
 
     const { verifier } = JSON.parse(
       Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
@@ -530,22 +543,29 @@ describe('UTS browser session routes', () => {
     expect(firstPair(response.headers.getSetCookie()[1] ?? '')).toMatch(/^kilo-web-binding-/);
   });
 
-  test('a loopback navigation through the Next dev bind starts at the registered Web origin', async () => {
-    const path = '/api/auth/uts/start?callbackPath=/profile';
-    const url = `http://0.0.0.0:3000${path}`;
-    const headers = {
-      host: 'localhost:3000',
-      'x-forwarded-host': 'localhost:3000',
-      'x-forwarded-proto': 'http',
-    };
-    const started = await start(navigation(url, headers));
-    expect(started.status).toBe(303);
-    const location = new URL(started.headers.get('Location') ?? '');
-    expect(`${location.origin}${location.pathname}`).toBe('http://localhost:8800/authorize');
-    expect(location.searchParams.get('redirect_uri')).toBe(REDIRECT_URI);
-    const cookies = started.headers.getSetCookie().map(firstPair);
-    expect(cookies.some(pair => pair.startsWith('kilo-web-binding-'))).toBe(true);
-  });
+  test.each(['0.0.0.0', '127.0.0.1'])(
+    'a navigation through the %s Next dev bind starts at the registered Web origin',
+    async bind => {
+      jest.replaceProperty(process, 'env', { ...process.env, NEXT_DEV_HOSTNAME: bind });
+      const path = '/api/auth/uts/start?callbackPath=/profile';
+      const url = `http://${bind}:3000${path}`;
+      const headers = {
+        host: 'localhost:3000',
+        'x-forwarded-host': 'localhost:3000',
+        'x-forwarded-proto': 'http',
+      };
+      const started = await start(navigation(url, headers));
+      expect(started.status).toBe(303);
+      const location = new URL(started.headers.get('Location') ?? '');
+      expect(`${location.origin}${location.pathname}`).toBe('http://localhost:8800/authorize');
+      expect(location.searchParams.get('redirect_uri')).toBe(REDIRECT_URI);
+      const cookies = started.headers.getSetCookie().map(firstPair);
+      expect(cookies.some(pair => pair.startsWith('kilo-web-binding-'))).toBe(true);
+      expect((await start(navigation(url, { ...headers, host: '127.0.0.1:3000' }))).status).toBe(
+        403
+      );
+    }
+  );
 
   test('start refuses another origin and a conflicting forwarded host', async () => {
     expect((await start(navigation('http://localhost:4000/api/auth/uts/start'))).status).toBe(403);
@@ -1276,24 +1296,83 @@ describe('UTS browser session routes', () => {
     expect(uts.calls).toEqual([]);
   });
 
-  test('a session UTS could not check answers 503 and keeps every cookie', async () => {
+  test('session and start retry an issuer outage without replacing the browser session', async () => {
     const user = await insertTestUser();
     const { cookie } = await signIn(user.id);
-    mockHeaders.mockResolvedValue(
-      new Headers({ cookie: `${cookie}; next-auth.session-token=other-account` })
-    );
-    uts.failNext(
-      '/account/browser-sessions/read',
-      503,
-      { error: 'temporarily_unavailable' },
-      { 'Retry-After': '7' }
-    );
+    const fullCookie = `${cookie}; next-auth.session-token=other-account`;
+    browserSends(fullCookie);
+    const startUrl = `${APP}/api/auth/uts/start?callbackPath=/profile`;
+    const failRead = () =>
+      uts.failNext(
+        '/account/browser-sessions/read',
+        503,
+        { error: 'temporarily_unavailable' },
+        { 'Retry-After': '7' }
+      );
 
+    failRead();
     const response = await session();
     expect(response.status).toBe(503);
     expect(response.headers.get('Retry-After')).toBe('7');
     expect(await response.json()).toEqual({ status: 'unavailable' });
     expect(response.headers.getSetCookie()).toEqual([]);
+
+    failRead();
+    const unavailableStart = await start(navigation(startUrl, { cookie: fullCookie }));
+    expect(unavailableStart.status).toBe(503);
+    expect(unavailableStart.headers.get('Retry-After')).toBe('7');
+    expect(unavailableStart.headers.getSetCookie()).toEqual([]);
+    expect(unavailableStart.headers.get('Location')).toBeNull();
+
+    const retry = await start(navigation(startUrl, { cookie: fullCookie }));
+    expect(retry.status).toBe(303);
+    expect(retry.headers.get('Location')).toBe(`${APP}/profile`);
+    expect(retry.headers.getSetCookie()).toEqual([]);
+    expect([...uts.sessions.values()].some(value => value.ended)).toBe(false);
+  });
+
+  test('step-up keeps the established browser session and its original generation', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    browserSends(cookie);
+    const live = await readBrowserAuthority(cookie, false);
+    if (live.kind !== 'current') throw new Error('Expected the current browser authority');
+
+    const before = await getUserFromSessionForCredentialIssuance();
+    const issuerSession = [...uts.sessions.values()].find(value => value.subject === user.id);
+    if (!issuerSession) throw new Error('Expected a live issuer session');
+    expect(before.webSessionId).toBe(issuerSession.session_id);
+    expect(before.authTimeFromStepUp).toBe(false);
+    issuerSession.amr = ['email', 'passkey'];
+    issuerSession.issued_at = issuerSession.auth_time - 60;
+
+    const after = await getUserFromSessionForCredentialIssuance();
+    expect(after).toMatchObject({
+      webSessionId: before.webSessionId,
+      authTimeFromStepUp: true,
+      authenticatedAt: issuerSession.auth_time,
+      utsPasskeyVerifiedAt: new Date(issuerSession.auth_time * 1000),
+      utsBrowserSession: { generation: live.authority.generation },
+    });
+    const retry = await start(navigation(`${APP}/api/auth/uts/start`, { cookie }));
+    expect(retry.headers.get('Location')).toBe(`${APP}/`);
+    expect(retry.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('a refused account is not signed out and the session route never clears its cookies', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: 'fixture-block' })
+      .where(eq(kilocode_users.id, user.id));
+    browserSends(cookie);
+
+    const response = await session();
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ status: 'refused' });
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect([...uts.sessions.values()].some(value => value.ended)).toBe(false);
   });
 
   test('end refuses another origin, then prepares and commits with its original receipt', async () => {
@@ -2254,23 +2333,18 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
   const JA4 = '  T13D1516H2_8DAAF6CAFE  ';
   const CANONICAL_JA4 = 't13d1516h2_8daaf6cafe';
   let originalFetch: typeof fetch;
-  let priorForwarding: string | undefined;
 
   beforeEach(() => {
     originalFetch = globalThis.fetch;
-    priorForwarding = process.env.UTS_SIGNUP_JA4_FORWARDING;
     jest.mocked(stsServiceTokenWithin).mockReset();
     jest.mocked(stsServiceTokenWithin).mockResolvedValue('sts-ja4-token');
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
-    if (priorForwarding === undefined) delete process.env.UTS_SIGNUP_JA4_FORWARDING;
-    else process.env.UTS_SIGNUP_JA4_FORWARDING = priorForwarding;
   });
 
   test('forwards canonical JA4 with the exact transaction tuple on the final admitted redirect', async () => {
-    process.env.UTS_SIGNUP_JA4_FORWARDING = 'on';
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     globalThis.fetch = jest.fn(async (input, init) => {
       const url =
@@ -2299,7 +2373,7 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
     });
   });
 
-  test('skips forwarding when selector is off or request is speculative, and fails open on 503', async () => {
+  test('skips forwarding without a JA4 digest or on a speculative request, and fails open on 503', async () => {
     const calls: string[] = [];
     globalThis.fetch = jest.fn(async (input, init) => {
       const url =
@@ -2312,18 +2386,16 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
     }) as typeof fetch;
 
     const url = `${APP}/api/auth/uts/start?callbackPath=/profile`;
-    delete process.env.UTS_SIGNUP_JA4_FORWARDING;
-    const offResponse = await start(navigation(url, { 'x-vercel-ja4-digest': JA4 }));
-    expect(offResponse.status).toBe(303);
+    const noDigest = await start(navigation(url));
+    expect(noDigest.status).toBe(303);
     expect(calls).toHaveLength(0);
     const binding =
-      offResponse.headers
+      noDigest.headers
         .getSetCookie()
         .map(firstPair)
         .find(pair => pair.startsWith('kilo-web-binding-')) ?? '';
     expect(binding).not.toBe('');
 
-    process.env.UTS_SIGNUP_JA4_FORWARDING = 'on';
     const speculative = await start(
       navigation(url, { cookie: binding, 'x-vercel-ja4-digest': JA4, purpose: 'prefetch' })
     );

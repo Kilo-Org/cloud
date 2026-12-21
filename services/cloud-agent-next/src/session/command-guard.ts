@@ -1,16 +1,14 @@
 import { relative } from 'node:path';
 
+import {
+  bitbucketReviewInputPath,
+  bitbucketReviewScratchDirectory,
+} from '../shared/bitbucket-review-target.js';
 import { matchesKiloPermissionPattern } from '../shared/profile-permission-policy.js';
 
 const DEFAULT_DENIED_COMMAND_PATTERNS = ['rm -rf', 'sudo rm', 'mkfs', 'dd if='];
 
-export function bitbucketReviewScratchDirectory(reviewId: string): string {
-  return `/tmp/bb-${reviewId}`;
-}
-
-export function bitbucketReviewInputPath(reviewId: string): string {
-  return `${bitbucketReviewScratchDirectory(reviewId)}/input.json`;
-}
+export { bitbucketReviewInputPath, bitbucketReviewScratchDirectory };
 
 // Keep in sync with: cloudflare-code-review-infra/src/code-review-orchestrator.ts
 // mkdir and touch are intentionally allowed for agent scratch space during analysis

@@ -98,7 +98,8 @@ vi.mock('@/lib/auth/uts-api', () => ({
 }));
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
-import { getActiveToken, setActiveToken, setSignOutTeardownActive } from '@/lib/auth/token-owner';
+import { getActiveToken, setActiveToken } from '@/lib/auth/token-owner';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
 import {
   getTerminalBlankEpoch,
@@ -213,7 +214,7 @@ describe('delivery registerTokens', () => {
     logoutMock.awaitLogoutReconciliationSettled.mockResolvedValue(undefined);
     logoutMock.hasPendingActivityUnregister.mockResolvedValue(false);
     _resetLiveActivitySwitchForTests();
-    setSignOutTeardownActive(false);
+    setSignOutActive(false);
     setActiveToken('access-1', null);
     setNotificationPermissionGrantedValue(true);
   });
@@ -466,7 +467,7 @@ describe('delivery registerTokens', () => {
     });
 
     // Sign-in teardown: the epoch moved and no token can authorize a delete.
-    setSignOutTeardownActive(true);
+    setSignOutActive(true);
     bumpAuthEpoch();
     writeSignedOutSnapshotAndEnd();
     expect(await getGlanceableDelivery().unregisterTokens()).toEqual({
@@ -477,7 +478,7 @@ describe('delivery registerTokens', () => {
     expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
 
     // The next session publishes its token: the kept token unregisters once.
-    setSignOutTeardownActive(false);
+    setSignOutActive(false);
     setActiveToken('access-2', null);
     expect(await getGlanceableDelivery().unregisterTokens()).toEqual({ ok: true, tokens: [] });
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
@@ -1250,7 +1251,7 @@ describe('delivery session card tokens', () => {
     logoutMock.attemptLogoutReconciliation.mockResolvedValue({ kind: 'no-tombstone' });
     logoutMock.awaitLogoutReconciliationSettled.mockResolvedValue(undefined);
     logoutMock.hasPendingActivityUnregister.mockResolvedValue(false);
-    setSignOutTeardownActive(false);
+    setSignOutActive(false);
     setActiveToken('access-1', null);
   });
 

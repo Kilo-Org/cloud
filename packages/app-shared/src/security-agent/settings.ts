@@ -1,3 +1,4 @@
+import * as z from 'zod';
 import { canManageOrganizationBilling, type OrganizationRole } from '../organizations/roles';
 
 export const PERSONAL_SECURITY_SCOPE = 'personal';
@@ -26,8 +27,18 @@ export function isSecurityConfigPatchDirty<T extends Record<string, unknown>>(
 ): boolean {
   return Object.entries(patch).some(([key, next]) => {
     const current = config[key as keyof T];
+    if (Object.is(next, current)) {
+      return false;
+    }
     if (Array.isArray(next) && Array.isArray(current)) {
-      return next.length !== current.length || next.some(value => !current.includes(value));
+      if (next.length !== current.length) {
+        return true;
+      }
+      if (next.length === 0) {
+        return false;
+      }
+      const currentSet = new Set(current);
+      return next.some(value => !currentSet.has(value));
     }
     return !Object.is(next, current);
   });
@@ -59,8 +70,11 @@ export function getSecurityRepositoriesInScope<T extends SecurityRepository>(
  */
 export type SettingsDirtyState = 'clean' | 'dirty-valid' | 'dirty-invalid';
 
-const MIN_SLA_DAYS = 1;
-const MAX_SLA_DAYS = 365;
+export const MIN_SLA_DAYS = 1;
+export const MAX_SLA_DAYS = 365;
+
+/** Canonical whole-day SLA bound shared by API, stored config, and UI layers. */
+export const SlaDayCountSchema = z.number().int().min(MIN_SLA_DAYS).max(MAX_SLA_DAYS);
 
 /**
  * Parses a raw numeric input string into a whole-day count, or `NaN` if it
@@ -89,7 +103,7 @@ export function parseDayCount(raw: string): number {
 }
 
 export function isValidDayCount(value: number): boolean {
-  return Number.isInteger(value) && value >= MIN_SLA_DAYS && value <= MAX_SLA_DAYS;
+  return SlaDayCountSchema.safeParse(value).success;
 }
 
 export function getSettingsDirtyState<T extends Record<string, unknown>>(

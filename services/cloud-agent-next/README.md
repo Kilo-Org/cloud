@@ -49,10 +49,14 @@ the only native base image. Each new allocation downloads its verified CLI and
 wrapper release before startup. It uses Debian's current Git packages; no
 third-party APT source is required.
 
-The retired SDK class names remain exported as no-op tombstones so their
-historical migrations and stored instances stay valid. They have no binding or
-container, so drain every session on a retired class (stop or delete it) before
-deploying; a removed binding cannot stop, inspect or reclaim a running instance.
+Migration `v15` in `wrangler.jsonc` deleted the retired SDK classes `Sandbox`,
+`SandboxSmall`, `SandboxDIND`, `SandboxCodeReview`, and
+`SandboxCodeReviewContainment`; they are no longer exported. The remaining
+tombstones exported from `src/legacy-runtime-tombstones.ts` are no-op classes.
+`SandboxContainment` and `SandboxSmallContainment` have no binding or container, so
+drain every session on one (stop or delete it) before deploying; a removed binding
+cannot stop, inspect or reclaim a running instance. `VercelSnapshotBuild` keeps its
+`VERCEL_SNAPSHOT_BUILD` binding until a future `deleted_classes` migration.
 
 ### Managed GitLab requests
 
@@ -75,9 +79,6 @@ does not read the internal API secret. The binding declares the logical caller
 `cloud-agent-next` in every environment, and Session Ingest authorizes the call
 on that caller.
 
-Session Ingest's HTTP receiver must accept binding callers; its separate RPC
-setting does not change how HTTP is authenticated.
-
 ## API Documentation
 
 ### Overview
@@ -93,7 +94,7 @@ The preferred flow is the unified `start` / `send` API. The split prepare/initia
 - `start` - Create a session and admit its initial turn
 - `send` - Queue a follow-up message
 - `prepareSession` - Create a fully prepared session with workspace, git clone, and configuration
-- `updateSession` - Update a prepared (not yet initiated) session
+- `updateSession` - Update a session's callback target
 - `getSession` - Query session metadata (no secrets)
 - `getSessionHealth` - Get sandbox health for a session
 - `getMessageResult` - Poll lifecycle state and terminal assistant text for one submitted turn
@@ -224,15 +225,15 @@ const prepared = await client.prepareSession.mutate({
   // Setup commands - run during init and on cold starts (after reclone)
   setupCommands: ['npm install', 'npm install -g some-tool'],
 
-  // MCP servers - supports stdio (local), sse, and streamable-http transports
+  // MCP servers - supports local (command) and remote (URL) transports
   mcpServers: {
     github: {
-      type: 'streamable-http',
+      type: 'remote',
       url: 'https://api.githubcopilot.com/mcp/',
       headers: {
         Authorization: 'Bearer ${env:GITHUB_PAT}',
       },
-      timeout: 120,
+      timeout: 120000,
     },
   },
 });
@@ -252,33 +253,34 @@ await client.initiateFromKilocodeSessionV2.mutate({
   - Use cases: Working on `main`, `develop`, or existing feature branches
   - Note: Cold starts trigger the initial fetch + checkout from a clean state
 - **envVars**: Injected into session environment, persist across sandbox restarts
-  - Limits: Max 50 variables, keys/values max 256 chars
+  - Limits: Max 50 variables, keys max 128 chars, values max 4096 chars
 - **encryptedSecrets**: Encrypted environment variables for sensitive values (backend-to-backend only)
-  - Format: RSA+AES envelope encryption per secret (see below)
-  - Behavior: Decrypted just-in-time when injecting into CLI environment
-  - Security: Never stored unencrypted; requires `AGENT_ENV_VARS_PRIVATE_KEY` worker secret
+  - Format: GCP KMS envelopes in production; RSA+AES envelopes in local development
+  - Behavior: Stored encrypted and decrypted just-in-time when injecting into CLI environment
 - **setupCommands**: Run in workspace directory with access to env vars
   - Behavior: Fail-fast on `initiate` (returns 422 with `sessionId`), lenient on `resume`
   - Execution: Only re-run on cold starts (when repo is recloned)
-  - Limits: Max 20 commands (500 chars each), 2-minute timeout per command
-- **mcpServers**: Written to `.kilocode/cli/global/settings/mcp_settings.json`
-  - Types: `stdio` (local process), `sse` (Server-Sent Events), `streamable-http`
-  - Limits: Max 20 servers
+  - Limits: Max 20 commands (16,000 chars each), 5-minute inactivity timeout and 8-minute hard timeout per command
+- **mcpServers**: Materialized into `KILO_CONFIG_CONTENT.mcp` for the sandbox session
+  - Types: `local` (`command` array plus optional `environment`) and `remote` (`url` plus optional `headers`), matching `MCPServerConfigSchema`
+  - Values: `environment`/`headers` accept plain strings or encrypted envelopes; envelopes are decrypted when materializing the config
+  - Timeout: `timeout` is in milliseconds (`1`–`3600000`)
+  - Limits: Max 20 servers; max 50 environment variables or headers per server
 
 **Lifecycle:**
 
 1. Session initiation → Config stored in Durable Object
 2. Session resume (warm) → Workspace intact, execution session reattached
-3. Session resume (cold start) → Sandbox was recycled: restore Kilo CLI session snapshot, reclone repo, checkout branch, re-run setup commands, re-write MCP settings
+3. Session resume (cold start) → Sandbox was recycled: restore Kilo CLI session snapshot, reclone repo, checkout branch, re-run setup commands, re-materialize MCP settings into `KILO_CONFIG_CONTENT.mcp`
 4. Environment variables → Always injected into every execution
 
 ### Encrypted Secrets (Backend-to-Backend)
 
 For sensitive environment variables like API keys and tokens, the `encryptedSecrets` field provides end-to-end encryption. Secrets are encrypted by the backend before being sent to the cloud-agent worker, stored encrypted in the Durable Object, and only decrypted at the moment they're injected into the CLI process environment.
 
-**Envelope Format:**
-
-Each secret uses RSA+AES envelope encryption:
+Production accepts only GCP KMS envelopes. The Worker opens them with `KMS_GCP` and
+rejects legacy RSA envelopes without accessing an RSA key. Local development without
+`KMS_GCP` uses the legacy RSA+AES envelope:
 
 ```typescript
 {
@@ -289,7 +291,7 @@ Each secret uses RSA+AES envelope encryption:
 }
 ```
 
-**Encryption Flow:**
+**Local RSA encryption flow:**
 
 1. **Backend encrypts** each secret value:
    - Generate random 256-bit DEK (data encryption key)
@@ -304,17 +306,16 @@ Each secret uses RSA+AES envelope encryption:
    - Decrypt secret using DEK with AES-256-GCM
    - Merge decrypted secrets with `envVars` into CLI environment
 
-**Worker Configuration:**
+**Local Worker configuration:**
 
-The worker requires the `AGENT_ENV_VARS_PRIVATE_KEY` secret to decrypt secrets:
+Set `AGENT_ENV_VARS_PRIVATE_KEY` in the local Worker environment:
 
 ```bash
 # Generate RSA key pair (if not already done)
 openssl genrsa -out private.pem 2048
 openssl rsa -in private.pem -pubout -out public.pem
 
-# Set the private key as a worker secret
-wrangler secret put AGENT_ENV_VARS_PRIVATE_KEY < private.pem
+# Add the private PEM as AGENT_ENV_VARS_PRIVATE_KEY in .dev.vars
 ```
 
 **Security Properties:**
@@ -334,7 +335,7 @@ The preparation endpoints enable pre-creating sessions before execution starts. 
 
 **Authentication:** These endpoints require dual authentication:
 
-- An STS service token in `x-kilo-service-authorization` carrying this procedure's scope. Production admits only STS (`INTERNAL_CREDENTIAL_ACCEPT=sts-only`); non-production still accepts `x-internal-api-key` matching `INTERNAL_API_SECRET`.
+- An STS service token in `x-kilo-service-authorization` carrying this procedure's scope. Production admits only STS; non-production still accepts `x-internal-api-key` matching `INTERNAL_API_SECRET`.
 - Standard customer token via `Authorization: Bearer <token>` (user identity)
 
 #### `prepareSession`
@@ -375,9 +376,9 @@ console.log('Session prepared:', result.cloudAgentSessionId);
 - `githubRepo` or `gitUrl` (required): Repository to work on
 - `githubToken` or `gitToken` (optional, deprecated): Pre-generated authentication token for private repos
 - `kilocodeOrganizationId` (optional): Organization ID
-- `envVars` (optional): Environment variables (max 50, keys/values max 256 chars)
+- `envVars` (optional): Environment variables (max 50, keys max 128 chars, values max 4096 chars)
 - `encryptedSecrets` (optional): Encrypted environment variables for sensitive values (see below)
-- `setupCommands` (optional): Setup commands (max 20, each max 500 chars)
+- `setupCommands` (optional): Setup commands (max 20, each max 16,000 chars, 5-minute inactivity timeout and 8-minute hard timeout per command)
 - `mcpServers` (optional): MCP server configurations (max 20)
 - `upstreamBranch` (optional): Existing branch to checkout before execution
 - `autoCommit` (optional): Auto-commit and push changes after execution
@@ -390,44 +391,50 @@ console.log('Session prepared:', result.cloudAgentSessionId);
 
 #### `updateSession`
 
-Updates a prepared (but not yet initiated) session.
+Updates a session's callback target.
 
 **Example:**
 
 ```typescript
 await client.updateSession.mutate({
   cloudAgentSessionId: 'workspace_123e4567-e89b-12d3-a456-426614174000',
-  mode: 'architect', // Update mode
-  envVars: { NEW_VAR: 'value' }, // Add/update env vars
-  // Or clear fields:
-  githubToken: null, // Clear token
-  setupCommands: [], // Clear all setup commands
+  callbackTarget: {
+    url: 'https://example.com/callbacks/cloud-agent',
+  }, // Set or update
+});
+
+// Or clear the callback target:
+await client.updateSession.mutate({
+  cloudAgentSessionId: 'workspace_123e4567-e89b-12d3-a456-426614174000',
+  callbackTarget: null,
 });
 ```
 
 **Input:**
 
-- `cloudAgentSessionId` (required): Session ID from `prepareSession`
-- `mode` (optional): Update mode (`null` to clear, `undefined` to skip)
-- `model` (optional): Update model (`null` to clear, `undefined` to skip)
-- `githubToken` (optional): Update GitHub token (`null` to clear)
-- `gitToken` (optional): Update git token (`null` to clear)
-- `autoCommit` (optional): Update auto-commit setting (`null` to clear)
-- `envVars` (optional): Update environment variables (`{}` to clear all)
-- `setupCommands` (optional): Update setup commands (`[]` to clear all)
-- `mcpServers` (optional): Update MCP servers (`{}` to clear all)
+- `cloudAgentSessionId` (required): Session ID to update
+- `callbackTarget` (optional, nullable): Callback target (`null` to clear, value to set, `undefined` to skip)
 
 **Update semantics:**
 
-- `undefined`: Field is not changed
-- `null`: Scalar field is cleared
-- `{}` or `[]`: Collection is cleared
-- Non-empty value: Field is updated
+- `undefined`: `callbackTarget` is not changed
+- `null`: Clears the stored callback target
+- Non-null value: Sets or replaces the callback target
 
-**State machine:**
+**Output:**
 
-- Only works on prepared sessions (after `prepareSession`, before initiation)
-- Returns error if session hasn't been prepared or has already been initiated
+- `success`: Whether the update was successful
+
+**Callback target restrictions:**
+
+- Targets whose URL starts with `session:` are rejected with `BAD_REQUEST` ("Unsupported callback target")
+- Targets whose URL starts with `workspace:` are rejected with `BAD_REQUEST`; a workspace callback can only be set when a Cloud Agent parent launches a session
+
+**Lifecycle:**
+
+- Works on any session with stored metadata, including session continuations
+- The underlying `tryUpdate` writes the callback target onto the session's persisted metadata
+- Returns `BAD_REQUEST` when the session has no stored metadata to update
 
 ### V2 Endpoints
 
@@ -467,29 +474,55 @@ WebSocket for live updates and replay.
 
 ### Stream Event Types
 
-All streaming events use the `streamEventType` discriminator field for type-safe event handling. The API emits:
-
-**1. `streamEventType: 'kilocode'` - Kilocode CLI Events**
-
-Wraps JSON events from the Kilocode CLI, preserving all original fields:
+All streaming events use the `StreamEvent` envelope. The `streamEventType` discriminator selects the payload shape inside `data`:
 
 ```typescript
-{
-  streamEventType: 'kilocode',
-  payload: {
-    type: 'tool_use',           // CLI event type
-    tool: 'read_file',           // Tool name
-    input: { path: 'test.ts' }   // Tool arguments
-  },
-  sessionId?: 'workspace_123e4567-e89b-12d3-a456-426614174000'  // Optional session binding
+interface StreamEvent {
+  eventId: number; // Auto-incrementing event ID
+  cursor?: number; // Optional replay/mutation cursor
+  executionId?: string; // Optional execution binding (absent for message-based events)
+  sessionId: string; // Session this event belongs to
+  streamEventType: StreamEventType; // Discriminator
+  timestamp: string; // ISO 8601 timestamp
+  data: unknown; // Payload; structure depends on streamEventType
 }
 ```
 
-Common `payload.type` values:
+The API emits:
 
-- `'tool_use'` - Tool execution (read_file, write_to_file, execute_command, etc.)
-- `'progress'` - Step-by-step progress updates
-- `'status'` - Status messages from Kilocode
+**1. `streamEventType: 'kilocode'` - Kilocode CLI Events**
+
+Wraps events from the Kilo CLI / control plane as `{ type, event, properties }`, where `event` repeats `type` and `properties` holds the event payload:
+
+```typescript
+{
+  eventId: 42,
+  executionId: 'exc_01J...', // Optional: absent for message-based events
+  sessionId: 'workspace_123e4567-e89b-12d3-a456-426614174000',
+  streamEventType: 'kilocode',
+  timestamp: '2025-11-03T22:00:00.000Z',
+  data: {
+    type: 'session.created',
+    event: 'session.created',
+    properties: {
+      info: {
+        id: 'kilo-session-uuid',
+        // Other session fields...
+      }
+    }
+  }
+}
+```
+
+There is no top-level `sessionId` field inside `data`. The Kilo session ID lives in `properties` (for example `properties.info.id` on session events or `properties.sessionID` on conversation events).
+
+Common `data.event` values:
+
+- `'session.created'`, `'session.updated'` - Kilo CLI session created or updated
+- `'message.part.updated'` - Message part update (streaming text, reasoning, tool state)
+- `'session.idle'`, `'session.status'`, `'session.error'` - Session lifecycle and status updates
+- `'conversation.message.updated'` - Projected conversation message update
+- `'autocommit_started'`, `'autocommit_completed'` - Auto-commit lifecycle
 - See [Kilocode CLI documentation](https://github.com/kilocode/kilocode) for complete event types
 
 **2. `streamEventType: 'status'` - System Status**
@@ -498,10 +531,14 @@ Infrastructure status messages (initialization, branch operations, configuration
 
 ```typescript
 {
+  eventId: 43,
+  executionId: 'exc_01J...',
+  sessionId: 'workspace_123e4567-e89b-12d3-a456-426614174000',
   streamEventType: 'status',
-  message: 'Cloning repository facebook/react...',
   timestamp: '2025-11-03T22:00:00.000Z',
-  sessionId?: 'workspace_123e4567-e89b-12d3-a456-426614174000'
+  data: {
+    message: 'Cloning repository facebook/react...'
+  }
 }
 ```
 
@@ -511,11 +548,15 @@ Non-JSON stdout/stderr from CLI execution (ANSI escape sequences automatically s
 
 ```typescript
 {
+  eventId: 44,
+  executionId: 'exc_01J...',
+  sessionId: 'workspace_123e4567-e89b-12d3-a456-426614174000',
   streamEventType: 'output',
-  content: 'Installing dependencies...',
-  source: 'stdout' | 'stderr',
   timestamp: '2025-11-03T22:00:00.000Z',
-  sessionId?: 'workspace_123e4567-e89b-12d3-a456-426614174000'
+  data: {
+    content: 'Installing dependencies...',
+    source: 'stdout' | 'stderr'
+  }
 }
 ```
 
@@ -525,11 +566,18 @@ System-level error events (exit codes, stream failures):
 
 ```typescript
 {
+  eventId: 45,
+  executionId: 'exc_01J...',
+  sessionId: 'workspace_123e4567-e89b-12d3-a456-426614174000',
   streamEventType: 'error',
-  error: 'CLI exited with code 1',
-  details?: any,                         // Optional error context
   timestamp: '2025-11-03T22:00:00.000Z',
-  sessionId?: 'workspace_123e4567-e89b-12d3-a456-426614174000'
+  data: {
+    error: 'CLI exited with code 1',
+    fatal: false,
+    errorSource: 'assistant', // Optional
+    failureCode: 'payment_required' | 'model_missing', // Optional
+    modelNotFoundRuntimeDiagnostics: undefined // Optional
+  }
 }
 ```
 
@@ -539,16 +587,16 @@ Final event with execution results (no task history included in streaming):
 
 ```typescript
 {
+  eventId: 46,
+  executionId: 'exc_01J...',
+  sessionId: 'workspace_123e4567-e89b-12d3-a456-426614174000',
   streamEventType: 'complete',
-  taskId: 'task_abc123',
-  sessionId: 'workspace_123e4567-e89b-12d3-a456-426614174000',  // Always present
-  exitCode: 0,
-  metadata: {
-    executionTimeMs: 45230,
-    workspace: '/workspace/org-id/user-id/sessions/workspace_123e4567-e89b-12d3-a456-426614174000',
-    userId: 'user-id',
-    startedAt: '2025-11-03T22:00:00.000Z',
-    completedAt: '2025-11-03T22:00:45.230Z'
+  timestamp: '2025-11-03T22:00:45.230Z',
+  data: {
+    exitCode: 0,
+    currentBranch: 'session/workspace_123e4567-e89b-12d3-a456-426614174000', // Optional: omitted on detached HEAD
+    gateResult: 'pass',
+    messageIds: ['msg_abc123']
   }
 }
 ```
@@ -606,11 +654,6 @@ if (session.initiatedAt) {
   autoCommit?: boolean;           // Auto-commit setting
   upstreamBranch?: string;        // Branch being worked on
 
-  // Configuration metadata (counts only, no values)
-  envVarCount?: number;           // Number of configured env vars
-  setupCommandCount?: number;     // Number of setup commands
-  mcpServerCount?: number;        // Number of MCP servers
-
   // Lifecycle timestamps (critical for idempotency)
   preparedAt?: number;            // Unix timestamp when prepared
   initiatedAt?: number;           // Unix timestamp when initiated
@@ -628,7 +671,7 @@ if (session.initiatedAt) {
 **Security Notes:**
 
 - Returns metadata only — no secrets (tokens, env var values, etc.)
-- Configuration counts (envVarCount, setupCommandCount, mcpServerCount) instead of actual values
+- Excludes configuration values (env vars, setup commands, MCP server configs)
 - Enforces user ownership — cannot query other users' sessions
 
 **Use Cases:**
@@ -639,7 +682,7 @@ if (session.initiatedAt) {
 
 #### `interruptSession`
 
-Kills all running Kilocode processes associated with a session. The session remains active and can be used for subsequent tasks.
+Requests interruption of the session's current accepted work and pending queued messages through the owning Session Durable Object. The session remains active and can be used for subsequent tasks.
 
 **Example:**
 
@@ -652,9 +695,8 @@ const result = await client.interruptSession.mutate({
 console.log('Interrupt result:', result);
 // {
 //   success: true,
-//   killedProcessIds: ['proc_123', 'proc_456'],
-//   failedProcessIds: [],
-//   message: 'Interrupted execution: killed 2 process(es)'
+//   message: 'Session interruption accepted',
+//   processesFound: false
 // }
 ```
 
@@ -663,19 +705,20 @@ console.log('Interrupt result:', result);
 ```typescript
 interface InterruptResult {
   success: boolean;
-  killedProcessIds: string[]; // IDs of successfully killed processes
-  failedProcessIds: string[]; // IDs of processes that failed to kill
   message: string; // Human-readable summary
+  processesFound: boolean; // Whether matching processes were found
 }
 ```
 
 **Notes:**
 
-- Idempotent: Safe to call multiple times; returns success even if no processes are running
+- Coordinates interruption through the owning Session Durable Object's `stop()` path; the DO handles signal coordination and physical cleanup, and this route does not tear down provider resources directly
+- Returns `{ success: false, message: 'Session not found', processesFound: false }` when the session is missing
+- Returns `{ success: false, message: 'No session work to interrupt', processesFound: false }` when there are no accepted current messages or pending queued messages
+- Returns `{ success: true, message: 'Session interruption accepted', processesFound: false }` when the DO accepts the interrupt
 - Non-destructive: Session remains active and can continue to be used
-- Process identification: Only kills processes with `kilocode` in their command and matching workspace path
 - Use case: Cancel stuck operations, stop unintended long-running tasks, or reset session state
-- Streaming behavior: Interrupts emit `streamEventType: 'interrupted'` and short-circuit post-exec steps (auto-commit, task discovery). A `complete` event with `taskId` is not sent when an execution is interrupted.
+- Streaming behavior: Interrupts emit `streamEventType: 'interrupted'` and short-circuit post-exec steps (auto-commit, task discovery). A `complete` event is not sent when an execution is interrupted.
 
 ## Development
 
@@ -727,45 +770,18 @@ Copy and configure `.dev.vars`:
 cp .dev.vars.example .dev.vars
 ```
 
-The Hono `/internal/*` routes (billing, BYOC including AWS setup, `streams/close`,
-`widgets/approval-key`) take only STS where `ENVIRONMENT=production`, whatever
-`INTERNAL_ROUTES_CREDENTIAL_ACCEPT` says; other environments read that selector. The Web sender's
-own credential is not part of that selector: confirmed Vercel production is pinned to STS and
-every other deployment keeps the shared key.
-`prepareSession`, `updateSession`, `cleanupSession` and both
-`x-skip-balance-check` bypasses read `INTERNAL_CREDENTIAL_ACCEPT`; production sets it to
-`sts-only`. Unset or `legacy-only` keeps
-`x-internal-api-key`. `legacy-and-sts` and `sts-only` also need `STS_ENVIRONMENT` and take an STS
-service token of audience `cloud-agent-next` with the action's one scope in
-`x-kilo-service-authorization: Bearer <jwt>` (`src/internal-service-auth.ts`); the user stays in
-`Authorization`. A balance bypass then needs a separate `cloud-agent-next:balance.bypass` token in
-`x-kilo-balance-bypass-authorization`: with an admitted action it must name the same workload;
-without one, the request must carry an authenticated user that is not a delegated Cloud Agent
-authority. Both credentials together are refused, an STS refusal never falls back to the shared
-secret, and a refused bypass runs the normal balance check. STS challenges name
-`/.well-known/oauth-protected-resource/internal` (resource `<origin>/internal`), which answers
-only while a guard admits STS and lists exactly those guards' scopes; otherwise it is a 404.
+Production internal HTTP and tRPC routes require route-scoped STS tokens in `x-kilo-service-authorization`. Local requests can still use `x-internal-api-key`. The user token stays in `Authorization`. Balance bypass requires a separate scoped service token in `x-kilo-balance-bypass-authorization`; when paired with an action token, both must name the same workload. Mixed credentials are refused. The resource metadata lives at `/.well-known/oauth-protected-resource/internal`.
 
-#### Web sender credential switches
+#### Web sender credentials
 
-The `kilocode-app` switches below are independent. Unset, empty or `legacy` keeps the shared
-key. `sts` requires the production Web workload and `CLOUD_AGENT_NEXT_API_URL` set to exactly
-`https://cloud-agent-next.kilosessions.ai`. The sender does not follow redirects or fall back to
-the shared key on STS failure. The confirmed Vercel production deployment (`VERCEL_ENV` and
-`VERCEL_TARGET_ENV` both `production`) is pinned to `sts` whatever a switch says; previews and
-local development read them.
+Confirmed Vercel production Web sends only scoped STS to
+`https://cloud-agent-next.kilosessions.ai`. It does not follow redirects or fall back to the shared key.
+The tRPC sender covers session preparation, cleanup, and eligible balance bypasses. The user or
+delegated bearer stays in `Authorization`. Internal HTTP uses route-scoped tokens for billing,
+BYOC, stream close, widget approval keys, and AWS setup.
 
-- `CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH` covers `prepareSession`, `cleanupSession`, and eligible
-  balance bypasses. The user or delegated bearer stays in `Authorization`. Enable this switch
-  only after the receiver admits STS (`INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts` or `sts-only`).
-- `CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH` sends the route-scoped service token on the billing,
-  BYOC, stream close, and widget approval-key routes. Production routes accept nothing else, so
-  the production Web sender must stay on `sts`. The AWS setup route is pinned to its
-  `cloud-agent-next:byoc.aws-setup` scope on confirmed production instead of reading either
-  switch, and keeps the shared secret elsewhere.
-
-A non-production deployment can roll the tRPC sender back to `legacy` (or unset) while its
-receiver still accepts legacy; confirmed production has no such arm.
+Local tRPC uses development STS with the registered local issuer and canonical loopback Worker.
+Internal HTTP and other non-production requests keep the legacy credential.
 
 #### Running
 
@@ -780,25 +796,28 @@ cd services/cloud-agent-next && scripts/dev.sh --env dev
 
 ### GitHub Actions Deployment
 
-This project also ships with an on-demand GitHub Action (`Deploy Cloud Agent`) located at
-`.github/workflows/deploy-cloud-agent.yml`. To trigger it:
+Cloud Agent Next deploys through `.github/workflows/deploy-cloud-agent-next.yml`. It
+runs on `main` for the `production` environment and is invoked by
+`.github/workflows/deploy-workers.yml` (automatic detection, ordered deployment, or manual
+selection) or directly by `.github/workflows/worker-version-deploy.yml` for a pinned
+version.
 
-1. In GitHub, open the **Actions** tab and select **Deploy Cloud Agent**.
-2. Click **Run workflow**, choose the target environment (`dev` or `prod`), and confirm.
-3. The workflow checks out the repo, installs dependencies with pnpm, and runs
-   `wrangler deploy --env <environment>` inside `services/cloud-agent-next/`.
+The workflow checks out the repo, installs dependencies with pnpm, builds the runtime
+handoff, and deploys inside `services/cloud-agent-next/`. Instead of a static secret, it
+mints short-lived STS deploy and runtime tokens from GitHub OIDC under
+`services/sts/policy/ci-deploy-cloud-agent-next.yaml`; each token is scoped to the
+`cloud-agent-next` script and revoked before the job ends. No `CLOUDFLARE_API_TOKEN`
+repository secret is required.
 
-Required secrets:
-
-- `CLOUDFLARE_API_TOKEN` — must have permission to deploy the worker for the selected environment.
-
-**Deployment drain prerequisite:** this release removes the SDK sandbox
-bindings and containers. Before deploying it, stop or delete every session
-still running on a retired SDK sandbox class and confirm none remain. The new
-Worker has no binding to reach them, so an instance left running cannot be
-stopped, inspected or reclaimed through the Worker afterwards. The historical
-migrations stay unchanged; do not add a destructive `deleted_classes`
-migration to force the deploy.
+**Deployment drain prerequisite:** migration `v15` in `wrangler.jsonc` already deleted
+the retired SDK classes `Sandbox`, `SandboxSmall`, `SandboxDIND`, `SandboxCodeReview`,
+and `SandboxCodeReviewContainment`. The remaining tombstones exported by
+`src/legacy-runtime-tombstones.ts` are no-op classes. `SandboxContainment` and
+`SandboxSmallContainment` have no binding or container, so before deploying stop or delete
+every session still running on one and confirm none remain; the new Worker cannot reach
+them, so an instance left running cannot be stopped, inspected or reclaimed through the
+Worker afterwards. `VercelSnapshotBuild` keeps its `VERCEL_SNAPSHOT_BUILD` binding until a
+future `deleted_classes` migration.
 
 Cloud Agent Next owns its operational reporting projection. Deploy the reporting database migration before this worker release and provision `cloud-agent-next-report-queue` plus `cloud-agent-next-report-queue-dlq` with four-day message retention. A deployed `dev` environment requires isolated `cloud-agent-next-report-queue-dev` and `cloud-agent-next-report-queue-dlq-dev` resources with the same retention. New sessions synchronously create their reporting anchor before setup; queued run reports do not synthesize parents when an anchor is absent.
 
@@ -811,7 +830,7 @@ This project uses a dual testing approach with separate configurations for unit 
 Fast tests that run in Node.js with full mocking support. Use these for testing pure business logic, utilities, and functionality that doesn't require the Cloudflare Workers runtime.
 
 ```bash
-# Run unit tests (src/**/*.test.ts)
+# Run unit tests (src/**/*.test.ts, scripts/**/*.test.ts, test/unit/**/*.test.ts)
 pnpm --filter cloud-agent-next test
 
 # Watch mode
@@ -825,13 +844,13 @@ pnpm --filter cloud-agent-next test:watch
 Tests that run in the actual Cloudflare Workers runtime via Miniflare using `@cloudflare/vitest-plugin`. These tests have access to real Durable Objects, queues, and other Workers APIs through the `cloudflare:test` module.
 
 ```bash
-# Run integration tests (test/**/*.test.ts)
+# Run integration tests (test/integration/**/*.test.ts)
 pnpm --filter cloud-agent-next test:integration
 
 # Watch mode
 pnpm --filter cloud-agent-next test:integration:watch
 
-# Run both unit and integration tests
+# Run unit, integration, and wrapper tests
 pnpm --filter cloud-agent-next test:all
 ```
 
@@ -849,7 +868,10 @@ pnpm --filter cloud-agent-next typecheck:wrapper
 
 # Linting
 pnpm --filter cloud-agent-next lint
-pnpm --filter cloud-agent-next lint:fix
+
+# Formatting
+pnpm --filter cloud-agent-next format
+pnpm --filter cloud-agent-next format:check
 ```
 
 ## Architecture
@@ -889,12 +911,12 @@ Cloud-agent sessions are linked to Kilocode CLI sessions:
 - **Worktree ID**: `worktree_${uuid}`
 - **Message ID**: durable `msg_*` identity, also passed to Kilo as the user message ID
 - **Sandbox ID**: neutral `sbx-*` placement key with its kind stored in session metadata; older prefixed keys remain readable for compatibility
-- **Workspace Path**: `/workspace/<org>/<user>/sessions/<sessionId>` for isolated sessions, or `/workspace/<org>/<user>/worktrees/<worktreeId>` for worktree sessions
+- **Workspace Path**: `/workspace/app` for isolated single-session sandboxes; a V2 multi-repository environment checks out under `/workspace/<leaf>` (or `/workspace` for multiple repositories). Worktree sessions use `/workspace/<org>/<user>/worktrees/<worktreeId>`, or `/workspace/<user>/worktrees/<worktreeId>` for personal accounts
 - **Branch**: `session/${sessionId}` (default) or the specified upstream branch
 
 ### GitHub Integration
 
-- Repository preparation/cloning occurs during wrapper preparation using `src/workspace.ts` helpers. Devcontainer support and its sandbox namespace are retired. Stored devcontainer sessions cannot access that runtime.
+- Repository preparation/cloning occurs during wrapper preparation using `wrapper/src/control-plane/repository-preparation.ts` (called from `wrapper/src/control-plane/prepare.ts`); `src/workspace.ts` only computes workspace paths. Devcontainer support and its sandbox namespace are retired. Stored devcontainer sessions cannot access that runtime.
 - Branch handling:
   - **Default**: Creates isolated `session/<sessionId>` branches for each session
   - **Upstream branches**: Use `upstreamBranch` to work on existing branches (e.g., `main`, `develop`)
@@ -902,7 +924,7 @@ Cloud-agent sessions are linked to Kilocode CLI sessions:
   - Rationale: Fetch-only approach for upstream branches provides consistent, predictable state
   - Session branches support lenient pulls and can be created fresh if not found
 - Works with both public and private repositories
-- After cloning, git user/email defaults to `Kilo Code Cloud <cloud@kilocode.com>`
+- After cloning, git user/email defaults to `Kilo Code Cloud <agent@kilocode.ai>` per `configureWorkspaceGitAuthor` in `wrapper/src/session-bootstrap.ts`
 
 #### GitHub App Token Generation
 

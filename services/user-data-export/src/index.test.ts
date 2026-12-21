@@ -7,13 +7,14 @@ import {
 } from '@kilocode/sts-contracts';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import type { BundleBinding } from '@kilocode/secrets-client';
+import { RESOURCE_METADATA_PATH } from '@kilocode/worker-uts-auth';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { USER_DATA_EXPORT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { ExportEnv } from './worker';
 import worker, { __test__ } from './index';
 import { dispatchExport } from './dispatch';
-import { USER_DATA_EXPORT_UTS_ROUTES } from './uts-route';
+import { USER_DATA_EXPORT_UTS_ROUTES, userDataExportGate } from './uts-route';
 import {
   EXPORT_DISPATCH_TARGET_HEADER,
   mintExportDispatchTarget,
@@ -45,6 +46,7 @@ function unexpectedBindingCall(): never {
 
 function exportEnv(overrides: Partial<ExportEnv> = {}): ExportEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
     PRIMARY_STATE_DB: { connectionString: 'postgres://state.invalid/export_fixture' },
     EXPORT_WAREHOUSE_DB: { connectionString: 'postgres://warehouse.invalid/export_fixture' },
     EXPORT_BUCKET: {
@@ -177,6 +179,86 @@ describe('internal request parsing', () => {
     } as RequestInit & { duplex: 'half' });
 
     await expect(__test__.readJson(request)).rejects.toThrow('Request body is too large');
+  });
+});
+
+describe('export HTTP status semantics', () => {
+  const exportId = 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c';
+  const userId = 'fixture-export-owner';
+  const nextAuth = 'fixture-nextauth-secret-that-is-long-enough';
+
+  async function authenticatedRequest(body: string) {
+    const env = exportEnv({
+      STS: testSts({
+        NEXTAUTH_SECRET: nextAuth,
+        R2_ACCESS_KEY_ID: 'fixture-serving-id',
+        R2_SECRET_ACCESS_KEY: 'fixture-serving-key',
+      }),
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: 'https://worker.test',
+    });
+    const service = await serviceToken();
+    const { token } = await signKiloToken({
+      userId,
+      pepper: null,
+      secret: nextAuth,
+      expiresInSeconds: 300,
+      audience: USER_DATA_EXPORT_AUDIENCE,
+    });
+    const request = new Request('https://worker.test/internal/exports/download', {
+      method: 'POST',
+      headers: {
+        [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${service}`,
+        authorization: `Bearer ${token}`,
+      },
+      body,
+    });
+    return { request, env };
+  }
+
+  afterEach(() => {
+    readyObject.mockReset();
+    vi.restoreAllMocks();
+  });
+
+  it('returns 413 for an oversized body', async () => {
+    const { request, env } = await authenticatedRequest('x'.repeat(16_385));
+    const response = await worker.fetch(request, env, invocationContext());
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: 'Request body is too large' });
+  });
+
+  it('keeps 400 for malformed JSON', async () => {
+    const { request, env } = await authenticatedRequest('{');
+    const response = await worker.fetch(request, env, invocationContext());
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Invalid request' });
+  });
+
+  it('returns 503 with Retry-After when the state database lookup fails', async () => {
+    const { request, env } = await authenticatedRequest(JSON.stringify({ version: 1, exportId }));
+    readyObject.mockRejectedValueOnce(new Error('state database connection refused'));
+    const response = await worker.fetch(request, env, invocationContext());
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('30');
+    const body = await response.text();
+    expect(JSON.parse(body)).toEqual({ error: 'Export unavailable' });
+    expect(body).not.toContain('connection refused');
+  });
+
+  it('returns 500 with a redacted envelope for unexpected server errors', async () => {
+    const { request, env } = await authenticatedRequest(JSON.stringify({ version: 1, exportId }));
+    readyObject.mockResolvedValueOnce({
+      get r2_object_key(): string {
+        throw new Error('secret signing detail');
+      },
+      expires_at: new Date(Date.now() + 300_000).toISOString(),
+    });
+    const response = await worker.fetch(request, env, invocationContext());
+    expect(response.status).toBe(500);
+    const body = await response.text();
+    expect(JSON.parse(body)).toEqual({ error: 'Internal server error' });
+    expect(body).not.toContain('secret signing detail');
   });
 });
 
@@ -324,6 +406,13 @@ describe('export service and user credentials', () => {
     vi.restoreAllMocks();
   });
 
+  /** The `resource_metadata` challenge parameter derived from the served UTS metadata. */
+  async function servedResourceMetadataChallenge(): Promise<string> {
+    const metadata = userDataExportGate.metadata({ environment: uts.environment, feed: uts.feed });
+    const { resource } = (await metadata.json()) as { resource: string };
+    return `resource_metadata="${resource}${RESOURCE_METADATA_PATH}"`;
+  }
+
   async function fixture(environment: 'development' | 'production' = 'development') {
     const origin = `https://${crypto.randomUUID()}.export-verifier.test`;
     const issuer = STS_ISSUERS[environment];
@@ -462,6 +551,69 @@ describe('export service and user credentials', () => {
     expect(mixed.headers.get('www-authenticate')).toContain('error="invalid_request"');
     expect(await mixed.json()).toEqual({ error: 'invalid_request' });
     expect(legacyRead).not.toHaveBeenCalled();
+  });
+
+  it('challenges user-proof 401s without UTS metadata using a bare Bearer challenge', async () => {
+    const { send, webDispatch } = await fixture();
+    const expectUnauthorized = async (response: Response, challenge: string) => {
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe(challenge);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({ error: 'Unauthorized' });
+    };
+
+    await expectUnauthorized(await send('dispatch', webDispatch, undefined), 'Bearer');
+    await expectUnauthorized(
+      await send('dispatch', webDispatch, undefined, {
+        headers: { authorization: 'Basic not-a-bearer' },
+      }),
+      'Bearer'
+    );
+    await expectUnauthorized(
+      await send('dispatch', webDispatch, 'not-a-valid-legacy-assertion'),
+      'Bearer error="invalid_token"'
+    );
+  });
+
+  it('advertises served UTS metadata in user-proof 401 challenges', async () => {
+    const { send, webDispatch } = await fixture();
+    const env = { WORKER_ENV: uts.environment, UTS_FEED: uts.feed };
+    const resourceMetadata = await servedResourceMetadataChallenge();
+    const expectUnauthorized = async (response: Response, challenge: string) => {
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe(challenge);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({ error: 'Unauthorized' });
+    };
+    const now = Math.floor(Date.now() / 1000);
+    const outOfBoundsUts = await uts.mint({
+      aud: USER_DATA_EXPORT_AUDIENCE,
+      scope: USER_DATA_EXPORT_UTS_ROUTES.dispatch.scope,
+      sub: 'uts-owner',
+      client_id: 'kilo-web',
+      iat: now + 45,
+      exp: now + 100,
+    });
+
+    await expectUnauthorized(
+      await send('dispatch', webDispatch, undefined, { env }),
+      `Bearer ${resourceMetadata}`
+    );
+    await expectUnauthorized(
+      await send('dispatch', webDispatch, undefined, {
+        env,
+        headers: { authorization: 'Basic not-a-bearer' },
+      }),
+      `Bearer ${resourceMetadata}`
+    );
+    await expectUnauthorized(
+      await send('dispatch', webDispatch, 'not-a-valid-legacy-assertion', { env }),
+      `Bearer error="invalid_token", ${resourceMetadata}`
+    );
+    await expectUnauthorized(
+      await send('dispatch', webDispatch, outOfBoundsUts, { env }),
+      `Bearer error="invalid_token", ${resourceMetadata}`
+    );
   });
 
   it('requires the STS token in production and never admits the retired shared key', async () => {
@@ -632,6 +784,7 @@ describe('export service and user credentials', () => {
       WORKER_ENV: uts.environment,
       UTS_FEED: uts.feed,
     };
+    const resourceMetadata = await servedResourceMetadataChallenge();
     for (const [proof, body] of [
       [bearer, { ...requestBody, generation: 5 }],
       [bearer, { ...requestBody, exportId: '3f5f42d0-92e2-4c1e-a9a3-6b7e2adf1b77' }],
@@ -643,7 +796,11 @@ describe('export service and user credentials', () => {
         headers: { [EXPORT_DISPATCH_TARGET_HEADER]: fixed },
       });
       expect(response.status).toBe(401);
-      expect(response.headers.get('www-authenticate')).toBeNull();
+      expect(response.headers.get('www-authenticate')).toBe(
+        `Bearer error="invalid_token", ${resourceMetadata}`
+      );
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({ error: 'Unauthorized' });
     }
     expect(claimOutboxGeneration).not.toHaveBeenCalled();
 

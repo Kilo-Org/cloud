@@ -123,17 +123,25 @@ vi.mock('./probe/eligibility', async importOriginal => ({
 
 vi.mock('./db', async importOriginal => {
   const actual = await importOriginal<typeof DbModule>();
+  const getLatestRoutingTable = vi.fn<typeof actual.getLatestRoutingTable>();
   return {
     ...actual,
     getConfigRows: vi.fn(),
     replaceConfig: vi.fn(),
+    listAdminRunsPage: vi.fn(),
     listRuns: vi.fn(),
     listRunningRunIds: vi.fn(),
     listRunProgressCounts: vi.fn(),
     listRunTotals: vi.fn(),
     listRunModelIds: vi.fn(),
     listRunModelTotals: vi.fn(),
-    getLatestRoutingTable: vi.fn(),
+    getLatestRoutingTable,
+    getLatestRoutingTablePublication: vi.fn<typeof actual.getLatestRoutingTablePublication>(
+      async (...args) => {
+        const latest = await getLatestRoutingTable(...args);
+        return latest ? { version: latest.table.version, publishedAt: latest.publishedAt } : null;
+      }
+    ),
     getClassifierWinner: vi.fn(),
     getLatestSummariesByModel: vi.fn(),
     insertRun: vi.fn(),
@@ -198,6 +206,7 @@ import {
   listCurrentPlatformProfileStatuses,
   countCurrentProfilesByStatus,
   requeueRetryableCurrentProfiles,
+  listAdminRunsPage,
   listRuns,
   listRunningRunIds,
   listRunProgressCounts,
@@ -216,40 +225,6 @@ const queueSendBatch = vi.fn();
 const queueSend = vi.fn();
 
 let sqlite: DatabaseSync;
-
-function schedulerDatabase(db: DatabaseSync): D1Database {
-  return {
-    prepare(sql: string) {
-      const bound = (params: unknown[]) => ({
-        bind(...values: unknown[]) {
-          return bound(values);
-        },
-        async first() {
-          return db.prepare(sql).get(...(params as never[])) ?? null;
-        },
-        async all() {
-          return { results: db.prepare(sql).all(...(params as never[])) };
-        },
-        async run() {
-          return { meta: { changes: Number(db.prepare(sql).run(...(params as never[])).changes) } };
-        },
-      });
-      return bound([]);
-    },
-    async batch(statements: D1PreparedStatement[]) {
-      db.exec('BEGIN');
-      try {
-        const results = [];
-        for (const statement of statements) results.push(await statement.run());
-        db.exec('COMMIT');
-        return results;
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  } as unknown as D1Database;
-}
 
 const env = {
   ...STS_ENV,
@@ -336,7 +311,7 @@ beforeEach(async () => {
         .run(router, model.id);
     }
   }
-  env.BENCH_DB = schedulerDatabase(sqlite);
+  env.BENCH_DB = sqliteD1(sqlite);
   vi.mocked(fetchExecutableBenchmarkModelCatalog)
     .mockReset()
     .mockResolvedValue(
@@ -368,6 +343,13 @@ beforeEach(async () => {
     deciderModels: [],
   });
   vi.mocked(replaceConfig).mockResolvedValue(undefined);
+  vi.mocked(listAdminRunsPage).mockResolvedValue({
+    runs: [],
+    runningRunIds: [],
+    progressCounts: [],
+    totals: [],
+    models: new Map(),
+  });
   vi.mocked(listRuns).mockResolvedValue([]);
   vi.mocked(listRunningRunIds).mockResolvedValue([]);
   vi.mocked(listRunProgressCounts).mockResolvedValue([]);
@@ -1256,20 +1238,25 @@ describe('GET /admin/runs', () => {
       status: 'completed',
       completedAt: '2026-06-14T01:00:00.000Z',
     };
-    vi.mocked(listRuns).mockResolvedValue([running, completed]);
-    vi.mocked(listRunProgressCounts).mockResolvedValue([
-      {
-        runId: running.id,
-        kind: 'decider',
-        router: 'efficient',
-        repetitions: 2,
-        engineIdentity: computeEngineIdentity('decider', 'efficient'),
-        measurementRevision: MEASUREMENT_REVISION,
-        enqueuedModels: 3,
-        completedCases: 40,
-        failedCases: 3,
-      },
-    ]);
+    vi.mocked(listAdminRunsPage).mockResolvedValue({
+      runs: [running, completed],
+      runningRunIds: [],
+      progressCounts: [
+        {
+          runId: running.id,
+          kind: 'decider',
+          router: 'efficient',
+          repetitions: 2,
+          engineIdentity: computeEngineIdentity('decider', 'efficient'),
+          measurementRevision: MEASUREMENT_REVISION,
+          enqueuedModels: 3,
+          completedCases: 40,
+          failedCases: 3,
+        },
+      ],
+      totals: [],
+      models: new Map(),
+    });
 
     const res = await authedGet('/admin/runs');
 
@@ -1281,8 +1268,14 @@ describe('GET /admin/runs', () => {
       totalCases: 3 * deciderCasesForRouter('efficient', MEASUREMENT_REVISION).length * 2,
     });
     expect(body.runs[1].progress).toBeUndefined();
-    // Only runs that can still change are tallied.
-    expect(listRunProgressCounts).toHaveBeenCalledWith(env.BENCH_DB, [running.id]);
+    // Only runs that can still change are tallied, in the single batched page read.
+    expect(listAdminRunsPage).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      20,
+      { kind: undefined, purpose: undefined, router: 'efficient' },
+      'efficient'
+    );
+    expect(listRunProgressCounts).not.toHaveBeenCalled();
   });
 
   it('attaches cost and case totals plus enqueued models to every listed run', async () => {
@@ -1306,27 +1299,24 @@ describe('GET /admin/runs', () => {
       id: 'decider-2026-06-12T00-00-00-000Z',
       startedAt: '2026-06-12T00:00:00.000Z',
     };
-    vi.mocked(listRuns).mockResolvedValue([completed, noCost, unmeasured]);
-    vi.mocked(listRunTotals).mockResolvedValue([
-      { runId: completed.id, totalCostUsd: 0.42, measuredCases: 60, erroredCases: 2 },
-      // A run whose cases reported no cost keeps a null total, not a fake zero.
-      { runId: noCost.id, totalCostUsd: null, measuredCases: 12, erroredCases: 0 },
-    ]);
-    vi.mocked(listRunModelIds).mockResolvedValue(
-      new Map([[completed.id, ['vendor/alpha', 'vendor/beta']]])
-    );
+    vi.mocked(listAdminRunsPage).mockResolvedValue({
+      runs: [completed, noCost, unmeasured],
+      runningRunIds: [],
+      progressCounts: [],
+      totals: [
+        { runId: completed.id, totalCostUsd: 0.42, measuredCases: 60, erroredCases: 2 },
+        // A run whose cases reported no cost keeps a null total, not a fake zero.
+        { runId: noCost.id, totalCostUsd: null, measuredCases: 12, erroredCases: 0 },
+      ],
+      models: new Map([[completed.id, ['vendor/alpha', 'vendor/beta']]]),
+    });
 
     const res = await authedGet('/admin/runs');
 
     expect(res.status).toBe(200);
     const body = (await res.json()) as { runs: BenchmarkRun[] };
-    // One aggregate for the whole page, never a request per run.
-    expect(listRunTotals).toHaveBeenCalledOnce();
-    expect(listRunTotals).toHaveBeenCalledWith(env.BENCH_DB, [
-      completed.id,
-      noCost.id,
-      unmeasured.id,
-    ]);
+    // One aggregate batch for the whole page, never a request per run.
+    expect(listAdminRunsPage).toHaveBeenCalledOnce();
     expect(body.runs[0].totals).toEqual({
       totalCostUsd: 0.42,
       measuredCases: 60,
@@ -1354,16 +1344,18 @@ describe('GET /admin/runs', () => {
       completedAt: '2026-06-15T01:00:00.000Z',
       error: null,
     };
+    vi.mocked(listAdminRunsPage).mockRejectedValue(new Error('D1 overloaded'));
     vi.mocked(listRuns).mockResolvedValue([run]);
-    vi.mocked(listRunTotals).mockRejectedValue(new Error('D1 overloaded'));
-    vi.mocked(listRunModelIds).mockRejectedValue(new Error('D1 overloaded'));
+    vi.mocked(listRunningRunIds).mockResolvedValue([]);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const res = await authedGet('/admin/runs');
 
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { runs: BenchmarkRun[] };
+    const body = (await res.json()) as { runs: BenchmarkRun[]; runningRunIds: string[] };
     expect(body.runs.map(row => row.id)).toEqual([run.id]);
+    expect(body.runningRunIds).toEqual([]);
+    expect(body.runs[0].progress).toBeUndefined();
     expect(body.runs[0].totals).toBeUndefined();
     expect(body.runs[0].models).toBeUndefined();
   });
@@ -1379,15 +1371,17 @@ describe('GET /admin/runs', () => {
       completedAt: null,
       error: null,
     };
+    vi.mocked(listAdminRunsPage).mockRejectedValue(new Error('D1 overloaded'));
     vi.mocked(listRuns).mockResolvedValue([running]);
-    vi.mocked(listRunProgressCounts).mockRejectedValue(new Error('D1 overloaded'));
+    vi.mocked(listRunningRunIds).mockResolvedValue([running.id]);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const res = await authedGet('/admin/runs');
 
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { runs: BenchmarkRun[] };
+    const body = (await res.json()) as { runs: BenchmarkRun[]; runningRunIds: string[] };
     expect(body.runs.map(run => run.id)).toEqual([running.id]);
+    expect(body.runningRunIds).toEqual([running.id]);
     expect(body.runs[0].progress).toBeUndefined();
   });
 
@@ -1406,23 +1400,25 @@ describe('GET /admin/runs', () => {
       completedAt: null,
       error: null,
     };
-    vi.mocked(listRuns).mockResolvedValue([
-      running,
-      { ...running, id: 'classifier-1', kind: 'classifier', status: 'completed' },
-    ]);
-    vi.mocked(listRunProgressCounts).mockResolvedValue([
-      {
-        runId: running.id,
-        kind: 'decider',
-        router: 'efficient',
-        repetitions: 1,
-        engineIdentity: computeEngineIdentity('decider', 'efficient'),
-        measurementRevision: MEASUREMENT_REVISION,
-        enqueuedModels: 1,
-        completedCases: 4,
-        failedCases: 0,
-      },
-    ]);
+    vi.mocked(listAdminRunsPage).mockResolvedValue({
+      runs: [running, { ...running, id: 'classifier-1', kind: 'classifier', status: 'completed' }],
+      runningRunIds: [],
+      progressCounts: [
+        {
+          runId: running.id,
+          kind: 'decider',
+          router: 'efficient',
+          repetitions: 1,
+          engineIdentity: computeEngineIdentity('decider', 'efficient'),
+          measurementRevision: MEASUREMENT_REVISION,
+          enqueuedModels: 1,
+          completedCases: 4,
+          failedCases: 0,
+        },
+      ],
+      totals: [],
+      models: new Map(),
+    });
 
     const res = await authedGet('/admin/runs');
 
@@ -1464,8 +1460,12 @@ describe('run list and per-run summaries against D1', () => {
 
   beforeEach(async () => {
     const actual = await vi.importActual<typeof DbModule>('./db');
+    vi.mocked(listAdminRunsPage).mockImplementation(actual.listAdminRunsPage);
     vi.mocked(listRuns).mockImplementation(actual.listRuns);
     vi.mocked(listRunningRunIds).mockImplementation(actual.listRunningRunIds);
+    vi.mocked(listRunProgressCounts).mockImplementation(actual.listRunProgressCounts);
+    vi.mocked(listRunTotals).mockImplementation(actual.listRunTotals);
+    vi.mocked(listRunModelIds).mockImplementation(actual.listRunModelIds);
     sqlite.close();
     sqlite = new DatabaseSync(':memory:');
     applyBenchmarkMigrations(sqlite);
@@ -1525,6 +1525,54 @@ describe('run list and per-run summaries against D1', () => {
     const body = (await res.json()) as { runs: { id: string }[]; runningRunIds: string[] };
     expect(body.runs.map(run => run.id)).toEqual(['classifier-shared']);
     expect(body.runningRunIds).toEqual(['decider-frontier', 'decider-frontier-user']);
+  });
+
+  it('loads the run list, progress, totals, and models in one D1 round trip', async () => {
+    const roundTrips: number[] = [];
+    env.BENCH_DB = sqliteD1(sqlite, () => {
+      roundTrips.push(1);
+    });
+    seedRun({
+      id: 'decider-running',
+      router: 'efficient',
+      kind: 'decider',
+      status: 'running',
+      startedAt: '2026-06-05T00:00:00.000Z',
+    });
+    const insertModel = sqlite.prepare(
+      `INSERT INTO run_models (run_id, model, variant, enqueued) VALUES (?, ?, ?, 1)`
+    );
+    insertModel.run('decider-running', 'vendor/alpha', '');
+    insertModel.run('decider-running', 'vendor/alpha', 'high');
+    insertModel.run('decider-running', 'vendor/beta', '');
+    const insertCase = sqlite.prepare(
+      `INSERT INTO case_results (
+        run_id, model, variant, case_id, route_key, score, latency_ms, cost_usd,
+        error, route_hit, rep, timed_out, exit_code, prompt_revision
+      ) VALUES (?, ?, ?, ?, 'debugging/bug_fixing', ?, 10, ?, ?, ?, 0, ?, 0, 2)`
+    );
+    insertCase.run('decider-running', 'vendor/alpha', '', 'case-1', 1, 0.05, null, 1, 0);
+    insertCase.run('decider-running', 'vendor/beta', '', 'case-2', 0, null, 'provider 503', 0, 1);
+
+    const res = await authedGet('/admin/runs');
+
+    expect(res.status).toBe(200);
+    expect(roundTrips).toHaveLength(1);
+    expect(listAdminRunsPage).toHaveBeenCalledOnce();
+    const body = (await res.json()) as {
+      runs: Array<{
+        id: string;
+        progress?: { completedCases: number; failedCases: number };
+        totals?: { totalCostUsd: number | null; measuredCases: number; erroredCases: number };
+        models?: string[];
+      }>;
+    };
+    expect(body.runs[0]).toMatchObject({
+      id: 'decider-running',
+      progress: { completedCases: 2, failedCases: 1 },
+      totals: { totalCostUsd: 0.05, measuredCases: 2, erroredCases: 1 },
+      models: ['vendor/alpha', 'vendor/beta'],
+    });
   });
 
   it('returns one run’s summaries', async () => {
@@ -1968,43 +2016,70 @@ describe('POST /admin/debug-cli', () => {
       KILO_API_AUDIENCE,
       KILO_API_BENCHMARK_CATALOG_SCOPE
     );
+    const answers = new Map([
+      [`${KILO_GATEWAY_AUDIENCE}\0${KILO_GATEWAY_INFERENCE_SCOPE}`, gateway],
+      [`${KILO_API_AUDIENCE}\0${KILO_API_AUTO_ROUTING_READ_SCOPE}`, api],
+      [`${KILO_GATEWAY_AUDIENCE}\0${KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE}`, catalog],
+      [`${KILO_API_AUDIENCE}\0${KILO_API_BENCHMARK_CATALOG_SCOPE}`, organizationCatalog],
+    ]);
+    const observedBodies: unknown[] = [];
+    const pendingResponses: Array<() => void> = [];
+    let failedBarrier: ReturnType<typeof setTimeout> | undefined;
     vi.stubGlobal(
       'fetch',
-      vi
-        .fn<typeof fetch>()
-        .mockResolvedValueOnce(Response.json(gateway))
-        .mockResolvedValueOnce(Response.json(api))
-        .mockResolvedValueOnce(Response.json(catalog))
-        .mockResolvedValueOnce(Response.json(organizationCatalog))
+      vi.fn<typeof fetch>(
+        (_request, init) =>
+          new Promise<Response>((resolve, reject) => {
+            const body = JSON.parse(init?.body as string) as {
+              account?: string;
+              audience: string;
+              scope: string;
+            };
+            observedBodies.push(body);
+            pendingResponses.push(() =>
+              resolve(Response.json(answers.get(`${body.audience}\0${body.scope}`)))
+            );
+            if (pendingResponses.length === 4) {
+              clearTimeout(failedBarrier);
+              for (const respond of pendingResponses.splice(0)) respond();
+            } else if (observedBodies.length === 1) {
+              failedBarrier = setTimeout(
+                () => reject(new Error('debug CLI mint requests were not concurrent')),
+                1000
+              );
+            }
+          })
+      )
     );
     try {
       const res = await authedPost('/admin/debug-cli', { model: 'a/b', prompt: 'hello' });
 
       expect(res.status).toBe(200);
-      expect(
-        vi.mocked(fetch).mock.calls.map(([, init]) => JSON.parse(init?.body as string))
-      ).toEqual([
-        {
-          account: DEFAULT_BENCHMARK_USER_ID,
-          audience: KILO_GATEWAY_AUDIENCE,
-          scope: KILO_GATEWAY_INFERENCE_SCOPE,
-        },
-        {
-          account: DEFAULT_BENCHMARK_USER_ID,
-          audience: KILO_API_AUDIENCE,
-          scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
-        },
-        {
-          account: DEFAULT_BENCHMARK_USER_ID,
-          audience: KILO_GATEWAY_AUDIENCE,
-          scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
-        },
-        {
-          account: DEFAULT_BENCHMARK_USER_ID,
-          audience: KILO_API_AUDIENCE,
-          scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
-        },
-      ]);
+      expect(observedBodies).toEqual(
+        expect.arrayContaining([
+          {
+            account: DEFAULT_BENCHMARK_USER_ID,
+            audience: KILO_GATEWAY_AUDIENCE,
+            scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          },
+          {
+            account: DEFAULT_BENCHMARK_USER_ID,
+            audience: KILO_API_AUDIENCE,
+            scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
+          },
+          {
+            account: DEFAULT_BENCHMARK_USER_ID,
+            audience: KILO_GATEWAY_AUDIENCE,
+            scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+          },
+          {
+            account: DEFAULT_BENCHMARK_USER_ID,
+            audience: KILO_API_AUDIENCE,
+            scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
+          },
+        ])
+      );
+      expect(observedBodies).toHaveLength(4);
       const runBody = JSON.parse(await runnerFetch.mock.calls[0]![0].text()) as {
         kiloToken: string;
         kiloApiToken?: string;
@@ -2016,6 +2091,7 @@ describe('POST /admin/debug-cli', () => {
       expect(runBody.debugCatalogToken).toBe(catalog.access_token);
       expect(runBody.debugOrganizationCatalogToken).toBe(organizationCatalog.access_token);
     } finally {
+      clearTimeout(failedBarrier);
       delete runnerEnv.BENCH_RUNNER;
       delete runnerEnv.KILO_CLI_API_URL;
     }
@@ -2323,7 +2399,8 @@ function stubCatalog(aliasTarget = 'a/b'): void {
 
 function persistSnapshot(
   snapshot: SubscriptionSnapshot,
-  owner: SubscriptionOwner = { ownerType: 'platform', ownerId: '' }
+  owner: SubscriptionOwner = { ownerType: 'platform', ownerId: '' },
+  previousEntries: SubscriptionSnapshot = []
 ): void {
   if (owner.ownerType === 'platform') {
     sqlite.prepare("DELETE FROM config_decider_models WHERE router = 'efficient'").run();
@@ -2345,7 +2422,7 @@ function persistSnapshot(
       owner.ownerType,
       owner.ownerId,
       crypto.randomUUID(),
-      JSON.stringify({ entries: snapshot, previousEntries: [] }),
+      JSON.stringify({ entries: snapshot, previousEntries }),
       '2026-06-01T00:00:00.000Z'
     );
 }
@@ -2396,12 +2473,14 @@ describe('owner model aliases', () => {
         ),
       });
       expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual(
-        entries.map(({ model }) => ({
-          model,
-          pairs,
-          servingPairs: action === 'status' ? pairs : [],
-          resolutionError: null,
-        }))
+        action === 'status'
+          ? entries.map(({ model }) => ({
+              model,
+              pairs,
+              servingPairs: pairs,
+              resolutionError: null,
+            }))
+          : []
       );
       if (action === 'register') {
         expect(registerProfiles).toHaveBeenCalledWith(env.BENCH_DB, expect.anything(), {
@@ -2433,6 +2512,10 @@ describe('owner model aliases', () => {
       failureReason: null,
     }));
     vi.mocked(registerProfiles).mockResolvedValue({ statuses });
+    persistSnapshot(
+      [{ model: '~a/latest', pairs, servingPairs: [], resolutionError: null }],
+      owner
+    );
     const first = await authedPost('/admin/profiles/register', { ...owner, entries });
     expect(first.status).toBe(200);
     const saved = await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner);
@@ -2493,9 +2576,7 @@ describe('owner model aliases', () => {
         pairs,
         retryPairs: explicitRetry ? pairs : [],
       });
-      expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([
-        { model: '~a/latest', pairs, servingPairs: [], resolutionError: null },
-      ]);
+      expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([]);
     }
   );
 
@@ -2518,7 +2599,7 @@ describe('owner model aliases', () => {
     });
   });
 
-  it('restores a removed serving snapshot only when compensation is explicit', async () => {
+  it('previews a compensation-only snapshot restore without mutating the legacy row', async () => {
     vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
     stubCatalog();
     const owner = { ownerType: 'user' as const, ownerId: 'restore-owner' };
@@ -2527,27 +2608,57 @@ describe('owner model aliases', () => {
       { model: 'a/b', variant: 'low' },
       { model: 'a/b', variant: 'high' },
     ];
-    persistSnapshot(
-      [{ model: '~a/latest', pairs, servingPairs: pairs, resolutionError: null }],
-      owner
-    );
-    expect(
-      (await authedPost('/admin/profiles/subscriptions', { ...owner, entries: null })).status
-    ).toBe(200);
-    stubCatalog('c/d');
-    vi.mocked(lookupProfileStatuses).mockResolvedValue({
+    persistSnapshot([], owner, [
+      { model: '~a/latest', pairs, servingPairs: pairs, resolutionError: null },
+    ]);
+    const savedRow = () =>
+      sqlite
+        .prepare(
+          'SELECT revision, snapshot, updated_at FROM benchmark_subscriptions WHERE owner_type = ? AND owner_id = ?'
+        )
+        .get(owner.ownerType, owner.ownerId);
+    const before = savedRow();
+    vi.mocked(lookupProfileStatuses).mockImplementation(async (_db, _config, { pairs }) => ({
       statuses: pairs.map(entry => ({ entry, status: 'ready' as const, failureReason: null })),
+    }));
+
+    const removal = await authedPost('/admin/profiles/subscriptions', { ...owner, entries: null });
+    expect(removal.status).toBe(200);
+    await expect(removal.json()).resolves.toEqual({ statuses: [] });
+    expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
+    expect(lookupProfileStatuses).not.toHaveBeenCalled();
+
+    stubCatalog('c/d');
+    const ordinary = await authedPost('/admin/profiles/subscriptions', { ...owner, entries });
+    expect(ordinary.status).toBe(200);
+    await expect(ordinary.json()).resolves.toEqual({
+      statuses: [
+        {
+          entry: { model: '~a/latest', variant: null },
+          status: 'ready',
+          failureReason: null,
+        },
+      ],
     });
-    const response = await authedPost('/admin/profiles/subscriptions', {
+    expect(fetchExecutableBenchmarkModelCatalog).toHaveBeenCalledTimes(1);
+
+    vi.mocked(fetchExecutableBenchmarkModelCatalog).mockClear();
+    const explicit = await authedPost('/admin/profiles/subscriptions', {
       ...owner,
       entries,
       restorePrevious: true,
     });
-    expect(response.status).toBe(200);
-    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([
-      { model: '~a/latest', pairs, servingPairs: pairs, resolutionError: null },
-    ]);
+    expect(explicit.status).toBe(200);
+    await expect(explicit.json()).resolves.toEqual({
+      statuses: pairs.map(pair => ({
+        entry: { model: '~a/latest', variant: pair.variant },
+        status: 'ready',
+        failureReason: null,
+      })),
+    });
     expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
+    expect(savedRow()).toEqual(before);
+    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([]);
   });
 
   it('assembles custom tables from saved serving pairs without resolving the live alias', async () => {
@@ -2697,14 +2808,7 @@ describe('POST /admin/profiles/register', () => {
         ownerType: 'user',
         ownerId: 'u1',
       })
-    ).toEqual([
-      {
-        model: 'a/b',
-        pairs: [{ model: 'a/b', variant: null }],
-        servingPairs: [],
-        resolutionError: null,
-      },
-    ]);
+    ).toEqual([]);
   });
 
   it.each([DEFAULT_BENCHMARK_ORG_ID, null])(
@@ -2787,14 +2891,7 @@ describe('POST /admin/profiles/register', () => {
             ownerType: 'org',
             ownerId: 'requesting-org',
           })
-        ).toEqual([
-          {
-            model: 'a/b',
-            pairs: [{ model: 'a/b', variant: null }],
-            servingPairs: [],
-            resolutionError: null,
-          },
-        ]);
+        ).toEqual([]);
       } finally {
         env.KILO_CLI_API_URL = originalCliUrl;
       }
@@ -2872,15 +2969,7 @@ describe('POST /admin/profiles/register', () => {
         ownerType: 'user',
         ownerId: 'u1',
       })
-    ).toEqual([
-      { model: 'a/b', pairs, servingPairs: [], resolutionError: null },
-      {
-        model: 'gone/model',
-        pairs: [],
-        servingPairs: [],
-        resolutionError: 'Model is unavailable in the executable benchmark catalog.',
-      },
-    ]);
+    ).toEqual([]);
   });
 
   it('returns 429 with retryAt when quota is exceeded', async () => {
@@ -2974,44 +3063,30 @@ describe('POST /admin/profiles/subscriptions', () => {
         expect.objectContaining({ router: 'efficient' }),
         { pairs }
       );
-      expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual(
-        entries.map(({ model }) => ({ model, pairs, servingPairs: [], resolutionError: null }))
-      );
-      // An owner pool row is registered with neither request flag: legacy user-queue
-      // admission is retired, so only the paid request path may claim owner work. A row
-      // that flipped user_requested here would re-admit it behind the owner's back.
-      expect(
-        sqlite
-          .prepare(`
-        SELECT model, variant, status, platform_requested, user_requested
-        FROM benchmark_profiles ORDER BY variant
-      `)
-          .all()
-      ).toEqual([
-        {
-          model: 'a/b',
-          variant: 'high',
-          status: 'pending',
-          platform_requested: 0,
-          user_requested: 0,
-        },
-        {
-          model: 'a/b',
-          variant: 'low',
-          status: 'pending',
-          platform_requested: 0,
-          user_requested: 0,
-        },
-      ]);
+      expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([]);
+      // Subscription previews never mutate owner snapshots or admit registry rows.
+      expect(sqlite.prepare('SELECT model, variant FROM benchmark_profiles').all()).toEqual([]);
       expect(registerProfiles).not.toHaveBeenCalled();
     }
   );
 
-  it('fully replaces and removes only the selected owner pool without retargeting saved aliases', async () => {
+  it('previews subscription replacements and removals without writing owner or platform snapshots', async () => {
     vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
     stubCatalog();
     const owner = { ownerType: 'user' as const, ownerId: 'owner' };
     const otherOwner = { ownerType: 'org' as const, ownerId: 'owner' };
+    const savedPairs = [
+      { model: 'a/b', variant: 'low' },
+      { model: 'a/b', variant: 'high' },
+    ];
+    const ownerSnapshot = [
+      {
+        model: '~a/latest',
+        pairs: savedPairs,
+        servingPairs: savedPairs,
+        resolutionError: null,
+      },
+    ];
     const otherSnapshot = [
       {
         model: 'c/d',
@@ -3020,51 +3095,65 @@ describe('POST /admin/profiles/subscriptions', () => {
         resolutionError: null,
       },
     ];
+    persistSnapshot(ownerSnapshot, owner);
     persistSnapshot(otherSnapshot, otherOwner);
-    const pairs = [
-      { model: 'a/b', variant: 'low' },
-      { model: 'a/b', variant: 'high' },
-    ];
+    const snapshotRows = () =>
+      sqlite
+        .prepare(
+          'SELECT router, owner_type, owner_id, revision, snapshot, updated_at FROM benchmark_subscriptions ORDER BY owner_type'
+        )
+        .all();
+    const rowsBefore = snapshotRows();
     vi.mocked(lookupProfileStatuses).mockImplementation(async (_db, _config, { pairs }) => ({
       statuses: pairs.map(entry => ({ entry, status: 'pending' as const, failureReason: null })),
     }));
+
     const initial = await authedPost('/admin/profiles/subscriptions', {
       ...owner,
       entries: [{ model: '~a/latest' }, { model: 'c/d' }],
     });
     expect(initial.status).toBe(200);
+    await expect(initial.json()).resolves.toEqual({
+      statuses: [
+        { entry: { model: '~a/latest', variant: 'low' }, status: 'pending', failureReason: null },
+        { entry: { model: '~a/latest', variant: 'high' }, status: 'pending', failureReason: null },
+        { entry: { model: 'c/d', variant: null }, status: 'pending', failureReason: null },
+      ],
+    });
+    expect(lookupProfileStatuses).toHaveBeenLastCalledWith(env.BENCH_DB, expect.anything(), {
+      pairs: [...savedPairs, { model: 'c/d', variant: null }],
+    });
+
+    // Existing saved alias targets are reused instead of being retargeted by a preview.
+    vi.mocked(lookupProfileStatuses).mockClear();
     vi.mocked(fetchExecutableBenchmarkModelCatalog).mockClear();
     stubCatalog('c/d');
-
     const replacement = await authedPost('/admin/profiles/subscriptions', {
       ...owner,
       entries: [{ model: '~a/latest' }],
     });
     expect(replacement.status).toBe(200);
     await expect(replacement.json()).resolves.toEqual({
-      statuses: pairs.map(pair => ({
-        entry: { model: '~a/latest', variant: pair.variant },
-        status: 'pending',
-        failureReason: null,
-      })),
+      statuses: [
+        { entry: { model: '~a/latest', variant: 'low' }, status: 'pending', failureReason: null },
+        { entry: { model: '~a/latest', variant: 'high' }, status: 'pending', failureReason: null },
+      ],
     });
-    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([
-      { model: '~a/latest', pairs, servingPairs: [], resolutionError: null },
-    ]);
+    expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
     expect(lookupProfileStatuses).toHaveBeenLastCalledWith(env.BENCH_DB, expect.anything(), {
-      pairs,
+      pairs: savedPairs,
     });
+
     vi.mocked(lookupProfileStatuses).mockClear();
+    vi.mocked(fetchExecutableBenchmarkModelCatalog).mockClear();
     const removal = await authedPost('/admin/profiles/subscriptions', { ...owner, entries: null });
     expect(removal.status).toBe(200);
     await expect(removal.json()).resolves.toEqual({ statuses: [] });
-    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([]);
-    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', otherOwner)).toEqual(
-      otherSnapshot
-    );
     expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
     expect(lookupProfileStatuses).not.toHaveBeenCalled();
     expect(registerProfiles).not.toHaveBeenCalled();
+    expect(sqlite.prepare('SELECT model, variant FROM benchmark_profiles').all()).toEqual([]);
+    expect(snapshotRows()).toEqual(rowsBefore);
   });
 
   it('keeps unavailable subscriptions failed without blocking an executable subscription', async () => {
@@ -3090,9 +3179,7 @@ describe('POST /admin/profiles/subscriptions', () => {
         { entry: { model: 'a/b', variant: null }, status: 'pending', failureReason: null },
       ],
     });
-    expect(sqlite.prepare('SELECT model, variant FROM benchmark_profiles').all()).toEqual([
-      { model: 'a/b', variant: '' },
-    ]);
+    expect(sqlite.prepare('SELECT model, variant FROM benchmark_profiles').all()).toEqual([]);
     expect(registerProfiles).not.toHaveBeenCalled();
   });
 });
@@ -3418,10 +3505,11 @@ describe('router selection', () => {
     await authedGet('/admin/runs?router=frontier');
     await authedGet('/admin/routing-table?router=frontier');
     expect(getConfigRows).toHaveBeenCalledWith(env.BENCH_DB, 'frontier');
-    expect(listRuns).toHaveBeenCalledWith(
+    expect(listAdminRunsPage).toHaveBeenCalledWith(
       env.BENCH_DB,
       20,
-      expect.objectContaining({ router: 'frontier' })
+      expect.objectContaining({ router: 'frontier' }),
+      'frontier'
     );
     expect(getLatestRoutingTable).toHaveBeenCalledWith(env.BENCH_DB, 'frontier');
   });

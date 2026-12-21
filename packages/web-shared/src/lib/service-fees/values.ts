@@ -13,6 +13,13 @@ export function isServiceFeeFailureCode(value: string): boolean {
   return SERVICE_FEE_FAILURE_CODE_PATTERN.test(value);
 }
 
+export function failureCodeFromUnknown(error: unknown, fallback: string): string {
+  if (error instanceof Error && isServiceFeeFailureCode(error.message)) {
+    return error.message;
+  }
+  return fallback;
+}
+
 export function assertNonNegativeSafeInteger(value: number, label: string): void {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
     throw new Error(`${label} must be a non-negative safe integer`);

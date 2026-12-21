@@ -39,6 +39,20 @@ function prefixRange(prefix: string): PartItemIdentityRange {
   return { start: `${prefix}/`, end: `${prefix}0` };
 }
 
+/** Range covering every current-layout part row (`part/<messageId>/<partId>`). */
+export function getPartItemIdentityPrefixRange(): PartItemIdentityRange {
+  return prefixRange(PART_ITEM_ID_ROOT);
+}
+
+/**
+ * Whether the previous layout range of `messageId` overlaps the current part prefix. A message id
+ * equal to or nested under `part/` can have legacy rows that look like current-layout parts, so its
+ * previous-layout query must stay enabled.
+ */
+export function previousPartLayoutOverlapsPartPrefix(messageId: string): boolean {
+  return messageId === PART_ITEM_ID_ROOT || messageId.startsWith(`${PART_ITEM_ID_ROOT}/`);
+}
+
 /** Both layout ranges of a message's parts, current layout first. */
 export function getPartItemIdentityRanges(messageId: string): PartItemIdentityRange[] {
   return [getPartItemIdentityRange(messageId), getPreviousPartItemIdentityRange(messageId)];
@@ -60,12 +74,17 @@ export function* streamMessagePartRows<T extends PartItemRowPosition>(options: {
   messageId: string;
   order: 'row-id' | 'ingest';
   batchSize: number;
+  includePreviousLayout?: boolean;
   fetchPage: (range: PartItemIdentityRange, after: T | undefined, limit: number) => T[];
 }): Generator<T> {
-  const { messageId, order, batchSize, fetchPage } = options;
+  const { messageId, order, batchSize, includePreviousLayout = true, fetchPage } = options;
   const compare =
     order === 'ingest' ? comparePartIngestOrder : (left: T, right: T) => left.id - right.id;
-  const sources = getPartItemIdentityRanges(messageId).map((range, index) => ({
+  const ranges =
+    includePreviousLayout || previousPartLayoutOverlapsPartPrefix(messageId)
+      ? getPartItemIdentityRanges(messageId)
+      : [getPartItemIdentityRange(messageId)];
+  const sources = ranges.map((range, index) => ({
     layout: index === 0 ? ('current' as const) : ('previous' as const),
     range,
     buffer: [] as T[],

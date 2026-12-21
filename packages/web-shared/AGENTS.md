@@ -23,6 +23,19 @@ The usage wire contract lives in `@kilocode/usage-contracts`. Import it directly
   `next` and `@sentry/nextjs` instances as `apps/web`. Two instances of `next`
   break request-scoped APIs such as `headers()`.
 
+## AI gateway request compatibility
+
+Accept unknown request fields by default for forward compatibility: SDKs and
+providers can add options before the gateway knows about them. Validate the
+fields the gateway relies on. On proxy paths, preserve other fields, including
+nested ones, when forwarding. For example, `src/lib/ai-gateway/provider-privacy.ts`
+validates selected `provider` options but forwards the original object with
+policy overrides so parsing does not silently strip new options.
+
+Keep stricter checks local to the contract that needs them, such as isolated
+inference or bounded spending. An upstream provider may still reject a field
+the gateway accepts.
+
 ## AI gateway database and Redis access
 
 AI gateway handlers (`src/lib/ai-gateway/**` and everything they call) also run
@@ -77,14 +90,14 @@ work, work after the upstream request starts, and exceptional paths may use it.
   also remains for non-production deployments.
 - Selected queue usage falls back to a direct write only in the pre-publication
   cases where nothing was sent: missing or unparseable publisher configuration
-  (including an invalid `USAGE_PUBLISHER_AUTH` or STS destination), failed
-  lifetime registration, and, under `USAGE_PUBLISHER_AUTH=sts`, `not_sent` (STS
+  (including an invalid STS destination), failed
+  lifetime registration, and, in confirmed production, `not_sent` (STS
   denied the token or gave none in time: within 1 second for a single attempt or
   2 seconds with retries, always leaving the first request at least 1 second,
   before any request). It does not fall back after any publication attempt,
   including a timeout or an ambiguous failure, because the event may already be
   queued. In STS mode the publisher never sends `USAGE_INGEST_PUBLISH_SECRET`
-  and never falls back to it; see `USAGE_PUBLISHER_AUTH` in `ENVIRONMENT.md`.
+  and never falls back to it.
 - For other writes, defer with `after()` or forward them to `fra1` like
   `recordUsageInPrimaryRegion` does.
 - Redis (`lib/redis`) has its primary in `fra1` and a read replica in `sfo1`:
@@ -116,9 +129,9 @@ truth for which function regions actually run those deployments.
 ## Advanced gateway policies
 
 `disable_openrouter` and `data_region` (`providers/organization-gateway-settings.ts`)
-apply only to enterprise organizations in the `gateway_settings` feature, and only to
-Kilo-paid routes. A region pins Kilo's Vercel route, refuses other routes, and implies
-OpenRouter off. BYOK, ChatGPT and Claude billing routes and FIM are exempt.
+apply only to Kilo-paid routes for enterprise organizations. A region pins Kilo's
+Vercel route, refuses other routes, and implies
+OpenRouter off. BYOK, ChatGPT and Claude billing routes are exempt.
 OpenRouter off also lifts the Vercel opt-out list.
 
 With OpenRouter off, directly or through a region, the classifier tiers and custom routers
@@ -154,8 +167,23 @@ the cached `getByokOnlyProviders` / `getByokOnlyProvidersConfig`.
 
 Consumers: `getProvider` and `applyPreferredProvider` (`provider.ignore`),
 `routeRejection`, `gateway-settings-candidates.ts`,
-`kiloRoutesExhaustedFor` (auto routing and organization model lists), and the
-Providers & Models page via `organizations.settings.getKiloByokOnlyProviderRules`.
+`kiloRoutesExhaustedFor` and `catalog-visibility.ts` (model lists, validation and Auto), and
+the Providers & Models page via `organizations.settings.getKiloByokOnlyProviderRules`.
+
+Built-in Auto checks matching candidates against the provider snapshot in `byok-only-candidates.ts`.
+Missing or virtual-only provider metadata is not evidence that a route is blocked. A usable key
+or billing connection can keep a candidate available; Auto Free never uses caller credentials.
+
+Deliberate limitations:
+
+- Custom routers validate new pool entries on save. A later BYOK-only rule change or lost key
+  can leave a saved entry unusable. We do not revalidate the saved pool against the catalog on
+  every decision. The owner can remove or replace the entry. Existing policy, unavailable-model
+  and inference checks still apply.
+- Model lists, validation and built-in Auto count only providers in the catalog or policy. If
+  every listed provider is BYOK-only, an unlisted partner alone does not keep a model visible,
+  even if a direct request could use that partner. Keep a listed provider eligible for Kilo
+  credits when configuring such models.
 
 ## Client-facing error statuses
 
@@ -167,12 +195,6 @@ refusal (organization model or provider policy, gateway settings, inference regi
 400. `makeErrorReadable` never forwards an upstream provider's 401 or 403 as is, nor its error
 codes: a rejected credential the caller can fix (BYOK key, ChatGPT or Claude connection) answers
 422, one the caller cannot fix (Kilo's, a partner's, a custom LLM's) 502, and a 403 422.
-
-## Autocomplete routes
-
-The FIM (autocomplete) handler intentionally skips the account rate
-limit and Enkrypt guardrails: its small models are not attack targets in
-practice, and the added latency makes no sense for autocomplete.
 
 ## Data collection versus ZDR
 
@@ -188,16 +210,16 @@ Data Collection Policy maps to `data_collection`, never `zdr`. Provider
 
 ## R2 request logs and provider metadata
 
-The API request log bucket (`R2_API_REQUEST_LOG_BUCKET_NAME`, the bodies of
-`api_request_log_2` rows) and the AI provider metadata bucket
-(`R2_AI_PROVIDER_METADATA_BUCKET_NAME`) each have an R2 object lifecycle rule
-that deletes objects 30 days after upload. The rules are bucket configuration in
-Cloudflare, not repository code, so a deploy does not change them.
+The AI provider metadata bucket (`R2_AI_PROVIDER_METADATA_BUCKET_NAME`, including
+Auto routing candidates) deletes objects **360 days** after upload. The separate
+API request log bucket (`R2_API_REQUEST_LOG_BUCKET_NAME`, the bodies of
+`api_request_log_2` rows) deletes objects **30 days** after upload. These R2
+lifecycle rules are Cloudflare configuration, not repository code.
 
 - Code never deletes these objects. The `cleanup-api-request-log` cron deletes
   only `api_request_log_2` rows, and an object whose row insert failed is left
   to the rule.
-- The cron's 30-day row retention matches the rule; change both together.
+- The cron's 30-day row retention matches the API request log bucket; change both together.
 - Readers must handle a missing object (`NoSuchKey`), since it may have expired.
 
 ## Runtime files

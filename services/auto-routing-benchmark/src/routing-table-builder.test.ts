@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type {
   BenchmarkDeciderModel,
   BenchmarkModelSummary,
@@ -105,6 +105,70 @@ describe('buildEffortByComplexity', () => {
     expect(buildEffortByComplexity(routes, pairs(), labels, 0.9)).toEqual({
       [route]: { 'model/shared': { low: 'low', medium: 'low', high: 'high' } },
     });
+  });
+
+  it('isolates effort mappings across routes and complexity buckets', () => {
+    const otherRoute: TaxonomyRouteKey = TAXONOMY_ROUTE_KEYS.find(key => key !== route)!;
+    const multiRoutes: RoutingTable['routes'] = {
+      [route]: routes[route]!,
+      [otherRoute]: routes[route]!,
+    };
+    const multiLabels: ComplexityLabels = Object.fromEntries(
+      ['low', 'high'].flatMap(bucket =>
+        Array.from({ length: MIN_COMPLEXITY_CASES }, (_, i) => [`${bucket}-${i}`, bucket])
+      )
+    ) as ComplexityLabels;
+    // Per bucket, route favors (low, high) while otherRoute favors (high, low).
+    const scores: Record<string, Record<string, Record<string, [number, number]>>> = {
+      [route]: {
+        low: { low: [1, 0.01], high: [0.5, 1] },
+        high: { low: [0.5, 0.01], high: [1, 1] },
+      },
+      [otherRoute]: {
+        low: { low: [0.5, 0.01], high: [1, 1] },
+        high: { low: [1, 0.01], high: [0.5, 1] },
+      },
+    };
+    const multiPairs: OfflineSweep['pairs'] = ['low', 'high'].map(variant => ({
+      model: 'model/shared',
+      variant,
+      results: [route, otherRoute].flatMap(routeKey =>
+        ['low', 'high'].flatMap(bucket =>
+          Array.from({ length: MIN_COMPLEXITY_CASES }, (_, i) => {
+            const [score, costUsd] = scores[routeKey]![bucket]![variant]!;
+            return {
+              caseId: `${bucket}-${i}`,
+              rep: 0,
+              routeKey,
+              split: 'train' as const,
+              score,
+              costUsd,
+              graderCostUsd: 0,
+              latencyMs: 100,
+              error: null,
+            };
+          })
+        )
+      ),
+    }));
+    expect(buildEffortByComplexity(multiRoutes, multiPairs, multiLabels, 0.9)).toEqual({
+      [route]: { 'model/shared': { low: 'low', medium: 'low', high: 'high' } },
+      [otherRoute]: { 'model/shared': { low: 'high', medium: 'low', high: 'low' } },
+    });
+  });
+
+  it('indexes summaries without allocating JSON.stringify keys', () => {
+    const stringify = vi.spyOn(JSON, 'stringify');
+    let mapping: ReturnType<typeof buildEffortByComplexity> | undefined;
+    let stringifyCalls = 0;
+    try {
+      mapping = buildEffortByComplexity(routes, pairs(), labels, 0.9);
+      stringifyCalls = stringify.mock.calls.length;
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(mapping?.[route]?.['model/shared']?.high).toBe('high');
+    expect(stringifyCalls).toBe(0);
   });
 
   it.each([
@@ -595,6 +659,25 @@ describe('buildRoutingTable', () => {
     const b = table.routes[routeKey]?.find(c => c.model === 'model/b');
     expect(a?.variant).toBe('high');
     expect(b?.variant).toBe('medium');
+  });
+
+  it('resolves an explicit null variant with legacy reasoningEffort to the snapshot effort', () => {
+    const routeKey = 'implementation/code_generation' as const;
+    const table = buildRoutingTable({
+      version: 'test-run-null-variant-legacy-effort',
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      minAccuracy: 0.5,
+      switchCostFactor: 3,
+      bestAccuracySwitchThreshold: 0.05,
+      deciderModels: [{ id: 'model/a', variant: null, reasoningEffort: 'high' }],
+      summaries: TAXONOMY_ROUTE_KEYS.map(rk => ({
+        ...summary('model/a', rk, 0.9, 0.002),
+        variant: 'high',
+      })),
+    });
+    const cand = table.routes[routeKey]?.[0];
+    expect(cand?.variant).toBe('high');
+    expect(cand).not.toHaveProperty('reasoningEffort');
   });
 
   it('rejects a mismatched effort even when the snapshot has only one model row', () => {

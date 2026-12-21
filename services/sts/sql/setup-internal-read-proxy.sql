@@ -24,9 +24,14 @@
 -- - Grants `SELECT` on top-level base and partitioned tables (`relkind IN ('r', 'p') AND NOT
 --   relispartition`) in `public`, EXCEPT an explicit denylist of all auth, session, passkey, OAuth,
 --   BYOK/BYOC, share-token, IP/fingerprint, credential, webhook, payment-instrument, export,
---   the 5 column-excluded tables (`kilocode_users`, `organizations`, `auto_top_up_configs`,
---   `cli_sessions_v2`, `anthropic_user_profile_deletions`), which receive explicit column-level
---   `SELECT` grants excluding sensitive columns. Child partitions receive no
+--   the column-excluded tables (`kilocode_users`, `organizations`, `auto_top_up_configs`,
+--   `credit_transactions`, `security_analysis_queue`, `security_advisor_scans`,
+--   `security_remediation_attempts`, `agent_briefing_snapshots`, `cli_sessions_v2`,
+--   `anthropic_user_profile_deletions`, `stripe_early_fraud_warning_cases`,
+--   `stripe_dispute_cases`, `stripe_service_fee_assessments`, `impact_advocate_participants`,
+--   `impact_advocate_registration_attempts`, `impact_attribution_touches`, `user_affiliate_events`,
+--   `impact_advocate_reward_redemptions`, `impact_conversion_reports`), which receive explicit
+--   column-level `SELECT` grants excluding denylisted columns. Child partitions receive no
 --   direct grants (reads through granted parents inherit parent ACLs, and partitions of excluded
 --   parents such as `webhook_events_v2` stay unreadable even when queried directly).
 -- - Explicitly revokes both table-level AND column-level grants before re-granting so re-running
@@ -35,8 +40,8 @@
 --   any non-system schema outside `public`.
 -- - Fails closed and rolls back if any excluded table, partition of an excluded table, excluded
 --   column, write privilege, view/sequence privilege, non-public schema privilege (except Supabase
---   `pgsodium`'s default PUBLIC USAGE with zero relation/sequence privileges and an explicit 8-signature
---   allowlist of Supabase's `pgsodium` SECURITY DEFINER helpers pinned by full `regprocedure`),
+--   `pgsodium`'s default PUBLIC USAGE with zero relation/sequence privileges and an explicit 3-signature
+--   allowlist of Supabase's read-only `pgsodium` SECURITY DEFINER metadata readers pinned by full `regprocedure`),
 --   PUBLIC default ACL, direct database TEMP grant, or unpinned callable SECURITY DEFINER routine
 --   is reachable by `kilocode_internal_read_proxy` (directly or through `PUBLIC`).
 -- Never run with `psql -a` or `-e`. Re-running rotates the password and refreshes grants cleanly.
@@ -193,6 +198,7 @@ INSERT INTO kilo_irp_excluded_tables (relname) VALUES
   ('web_browser_authorities'),
   ('web_browser_continuations'),
   ('web_session_signout_attempts'),
+  ('web_session_revoked_sessions'),
   ('uts_guided_subject_reservations'),
   ('auth_audit_logs'),
   ('stytch_fingerprints'),
@@ -200,6 +206,7 @@ INSERT INTO kilo_irp_excluded_tables (relname) VALUES
   ('shared_cloud_agent_sessions'),
   ('shared_cli_sessions'),
   ('http_ip'),
+  ('anonymous_safety_identifiers'),
   ('ja4_digest'),
   -- Third-party OAuth, API keys, BYOK/BYOC, custom LLM credentials, env vars, coding plan keys
   ('byok_api_keys'),
@@ -253,12 +260,14 @@ INSERT INTO kilo_irp_excluded_tables (relname) VALUES
   ('transactional_email_log'),
   ('kiloclaw_email_log'),
   ('deleted_user_email_tombstones'),
-  -- Customer content: raw prompts/CLI output and bot messages/tool steps
+  ('blocked_openai_identities'),
+  -- Customer content: raw prompts/CLI output, bot messages/tool steps, and user-uploaded avatars
   ('kiloclaw_cli_runs'),
   ('cloud_agent_code_reviews'),
   ('slack_bot_requests'),
   ('bot_requests'),
   ('bot_request_cloud_agent_sessions'),
+  ('user_avatars'),
   -- Privacy deletion intake/operations and read-proxy revocation operations
   ('user_deletion_requests'),
   ('user_deletion_steps'),
@@ -289,6 +298,21 @@ INSERT INTO kilo_irp_excluded_columns (relname, attname) VALUES
   ('kilocode_users', 'signup_ip'),
   ('organizations', 'settings'),
   ('organizations', 'anthropic_user_profile_id'),
+  ('organizations', 'stripe_customer_id'),
+  ('stripe_early_fraud_warning_cases', 'stripe_customer_id'),
+  ('stripe_dispute_cases', 'stripe_customer_id'),
+  ('stripe_service_fee_assessments', 'stripe_customer_id'),
+  ('impact_advocate_participants', 'contact_email'),
+  ('impact_advocate_registration_attempts', 'opaque_cookie_value'),
+  ('impact_advocate_registration_attempts', 'request_payload'),
+  ('impact_advocate_registration_attempts', 'response_payload'),
+  ('impact_attribution_touches', 'opaque_tracking_value'),
+  ('user_affiliate_events', 'payload_json'),
+  ('impact_advocate_reward_redemptions', 'request_payload'),
+  ('impact_advocate_reward_redemptions', 'lookup_response_payload'),
+  ('impact_advocate_reward_redemptions', 'redeem_response_payload'),
+  ('impact_conversion_reports', 'request_payload'),
+  ('impact_conversion_reports', 'response_payload'),
   ('auto_top_up_configs', 'stripe_payment_method_id'),
   ('credit_transactions', 'stripe_payment_id'),
   ('security_analysis_queue', 'claim_token'),
@@ -717,10 +741,11 @@ BEGIN
   END LOOP;
 
   -- Zero callable EXECUTE on SECURITY DEFINER routines across all non-system schemas (requiring
-  -- both schema USAGE and routine EXECUTE). Supabase's `pgsodium` ships exactly 8 PUBLIC-callable
-  -- SECURITY DEFINER helpers (metadata readers over `valid_key` without `raw_key`, plus write
-  -- helpers blocked by read-only sessions and the replica). Pin those 8 exact full `regprocedure`
-  -- signatures so any other routine or same-name overload fails closed, and refuse any direct grant.
+  -- both schema USAGE and routine EXECUTE). Only Supabase's 3 read-only `pgsodium` metadata
+  -- readers over `valid_key` without `raw_key` are pinned by exact full `regprocedure`
+  -- signature; write-capable helpers are not exempt because `default_transaction_read_only`
+  -- is USERSET and read-only logins can override it on the primary database. Any other
+  -- routine or same-name overload fails closed, and any direct grant is refused.
   FOR fn IN
     SELECT p.oid, p.oid::regprocedure AS sig, n.nspname, p.proacl, p.proowner
     FROM pg_catalog.pg_proc p
@@ -741,14 +766,9 @@ BEGIN
       IF pg_catalog.has_schema_privilege(proxy_role, fn.nspname, 'USAGE')
         AND pg_catalog.has_function_privilege(proxy_role, fn.oid, 'EXECUTE')
         AND fn.sig::text NOT IN (
-          'pgsodium.create_key(pgsodium.key_type,text,bytea,bytea,uuid,bytea,timestamp with time zone,text)',
-          'pgsodium.disable_security_label_trigger()',
-          'pgsodium.enable_security_label_trigger()',
           'pgsodium.get_key_by_id(uuid)',
           'pgsodium.get_key_by_name(text)',
-          'pgsodium.get_named_keys(text)',
-          'pgsodium.mask_role(regrole,text,text)',
-          'pgsodium.update_mask(oid,boolean)'
+          'pgsodium.get_named_keys(text)'
         ) THEN
         RAISE EXCEPTION '% can execute unpinned pgsodium SECURITY DEFINER routine %',
           proxy_role, fn.sig;

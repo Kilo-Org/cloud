@@ -138,6 +138,40 @@ describe('Factory storage with real PostgreSQL', () => {
       'revised'
     );
   });
+
+  it('pins an attempt idempotently and rejects a conflicting version without overwriting', async () => {
+    const store: FactoryBlobStore = {
+      put: async () => {},
+      get: async () => null,
+      delete: async () => {},
+    };
+    const first = await storeFactoryInstructions(db, store, 'first');
+    const second = await storeFactoryInstructions(db, store, 'second');
+    const attemptId = `attempt-${randomUUID()}`;
+    const statements: string[] = [];
+    const loggedDb = drizzle(client!, {
+      logger: { logQuery: query => statements.push(query) },
+    });
+    const pinStatements = () =>
+      statements.filter(statement => statement.includes('attempt_instructions'));
+
+    await loggedDb.transaction(tx => pinFactoryInstructions(tx, attemptId, first));
+    expect(pinStatements()).toHaveLength(1);
+    await expect(
+      loggedDb.transaction(tx => pinFactoryInstructions(tx, attemptId, first))
+    ).resolves.toBeUndefined();
+    expect(pinStatements()).toHaveLength(2);
+    await expect(
+      loggedDb.transaction(tx => pinFactoryInstructions(tx, attemptId, second))
+    ).rejects.toThrow('another version');
+    expect(pinStatements()).toHaveLength(3);
+    expect(
+      await db
+        .select()
+        .from(attemptInstructions)
+        .where(eq(attemptInstructions.attemptId, attemptId))
+    ).toEqual([{ attemptId, versionId: first }]);
+  });
 });
 
 it('uses verified TLS remotely without trusting parameters that can redirect the Factory connection', () => {
@@ -148,7 +182,7 @@ it('uses verified TLS remotely without trusting parameters that can redirect the
   expect(factoryPgConfig(url.toString())).toMatchObject({
     host: 'neon.example',
     database: 'factory',
-    ssl: { rejectUnauthorized: true },
+    ssl: { minVersion: 'TLSv1.3', rejectUnauthorized: true },
   });
   expect(() => factoryPgConfig(undefined)).toThrow('dedicated factory database');
 });

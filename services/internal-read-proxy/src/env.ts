@@ -1,3 +1,4 @@
+import { workerBrokerProofFromEnv } from '@kilocode/secrets-client';
 import type { InternalReadProxyKnownService } from '@kilocode/sts-contracts';
 import type { FeedReaderBinding } from '@kilocode/uts-contracts';
 import type { StsBinding } from '@kilocode/worker-utils/sts-sender';
@@ -5,13 +6,28 @@ import { z } from 'zod';
 import type { AuditDO } from './audit-do';
 import type { TokenLedgerDO } from './token-ledger';
 
+export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
+
+export function stsBrokerProof(env: StsBrokerEnv) {
+  return workerBrokerProofFromEnv(env, 'internal-read-proxy', env.ENVIRONMENT);
+}
+
 export interface Env {
   ENVIRONMENT: string;
   DO_JURISDICTION?: string;
   STS_ISSUER: string;
   WEB_ORIGIN: string;
+  /**
+   * Direct Cloudflare Worker secrets for the DO RPC HMAC key (production source synced via
+   * Infisical Secret Sync, and local/test override). When `IRP_DO_RPC_HMAC_KEY` is valid,
+   * `readDoRpcHmacSecrets` short-circuits the STS bundle completely, so key rotation must
+   * provision `IRP_DO_RPC_HMAC_KEY_PREVIOUS` via the same direct/Infisical sync path.
+   */
+  IRP_DO_RPC_HMAC_KEY?: string;
+  IRP_DO_RPC_HMAC_KEY_PREVIOUS?: string;
   DB_REPLICA?: Hyperdrive;
   /** One `SecretsBroker` binding: STS token minting and the workload's secret bundle. */
+  STS_BROKER_CALLER_HMAC_KEY?: string;
   STS?: StsBinding;
   UTS_FEED?: FeedReaderBinding;
   AUDIT_QUEUE: Queue;
@@ -76,7 +92,12 @@ export function readConfig(env: Env): ProxyConfig {
   ) {
     throw new Error('production origins must use https');
   }
-  const config: ProxyConfig = { environment, doJurisdiction, stsIssuer, webOrigin };
+  const config: ProxyConfig = {
+    environment,
+    doJurisdiction,
+    stsIssuer,
+    webOrigin,
+  };
   cachedConfig = {
     environment: env.ENVIRONMENT,
     doJurisdiction: env.DO_JURISDICTION,

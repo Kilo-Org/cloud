@@ -1,14 +1,21 @@
 import type { UtsAttestationType, UtsEnvironment } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
+import {
+  type IdentityStore,
+  type IdentityStoreRun,
+  type IdentityStoreSession,
+  type WaitUntil,
+  withIdentityStore,
+} from '../db/client';
 import { countEmailStartPlayDecode } from '../signin/rate-store';
 
 import {
+  PlayDecodeBudgetExhausted,
   advanceAppAttestKey,
   claimCodeAttestation,
+  claimPlayCodeAttestation,
   readAppAttestKey,
   registerAppAttestKey,
-  reservePlayDecode,
   settleCodeAttestation,
 } from './statements';
 
@@ -41,6 +48,8 @@ export type ClaimResult =
         | 'invalid_grant';
     };
 
+export type ClaimPlayResult = ClaimResult | { outcome: 'budget_exhausted' };
+
 export type SettleInput = {
   environment: UtsEnvironment;
   codeHash: Uint8Array;
@@ -58,13 +67,14 @@ export type AppAttestKey = { publicKey: Uint8Array; signCount: number };
 
 export type AttestationStore = {
   claim(input: ClaimInput): Promise<ClaimResult>;
-  settle(input: SettleInput): Promise<SettleOutcome>;
   /**
-   * Reserves one Play Integrity decode of a claimed code exchange against its account's and the
-   * exchange's daily budgets (migration `wave2_audit_schema`), both or neither; false once either
-   * is spent. Its transaction commits before Google is asked.
+   * Claims one Play Integrity code exchange and reserves its decode against the account's, its
+   * client network's and the whole exchange's daily budgets in one bounded transaction. The
+   * claim and reservation commit together; a spent budget rolls the claim back and answers
+   * `budget_exhausted`.
    */
-  reservePlayDecode(accountId: string, clientIp?: string | null): Promise<boolean>;
+  claimPlayAttestation(input: ClaimInput, clientIp?: string | null): Promise<ClaimPlayResult>;
+  settle(input: SettleInput): Promise<SettleOutcome>;
   /**
    * Development without attestation config only: marks the code exempt, so the exchange
    * statement's backstop lets it through. The statement refuses every other environment.
@@ -88,21 +98,32 @@ export type AttestationStore = {
 };
 
 /** Runs `work` with the attestation store of one identity-store connection. */
-export type AttestationAccess = <Result>(
-  work: (store: AttestationStore) => Promise<Result>
-) => Promise<Result>;
+export type AttestationAccess = {
+  <Result>(work: (store: AttestationStore) => Promise<Result>): Promise<Result>;
+  /** Ends a request session's held connection before an external Play Integrity HTTP call. */
+  release?: () => void;
+};
 
 const ExemptRowSchema = z.object({ outcome: z.literal('exempt') });
 
 export function identityStoreAttestations(store: IdentityStore): AttestationStore {
   return {
     claim: input => store.transaction(tx => claimCodeAttestation(tx, input)),
-    settle: input => store.transaction(tx => settleCodeAttestation(tx, input)),
-    reservePlayDecode: (accountId, clientIp) =>
-      store.transaction(tx => reservePlayDecode(tx, accountId, clientIp)),
+    claimPlayAttestation: async (input, clientIp) => {
+      try {
+        return await store.transaction(tx => claimPlayCodeAttestation(tx, input, clientIp));
+      } catch (error) {
+        if (error instanceof PlayDecodeBudgetExhausted) return { outcome: 'budget_exhausted' };
+        throw error;
+      }
+    },
+    settle: input =>
+      input.result.kind === 'released'
+        ? store.drizzle(db => settleCodeAttestation(db, input))
+        : store.transaction(tx => settleCodeAttestation(tx, input)),
     appAttestKey: keyId => store.drizzle(db => readAppAttestKey(db, keyId)),
-    registerAppAttestKey: input => store.transaction(tx => registerAppAttestKey(tx, input)),
-    advanceAppAttestKey: input => store.transaction(tx => advanceAppAttestKey(tx, input)),
+    registerAppAttestKey: input => store.drizzle(db => registerAppAttestKey(db, input)),
+    advanceAppAttestKey: input => store.drizzle(db => advanceAppAttestKey(db, input)),
     countEmailStartPlayDecode: () => store.drizzle(db => countEmailStartPlayDecode(db)),
 
     async exempt(input) {
@@ -118,8 +139,20 @@ export function identityStoreAttestations(store: IdentityStore): AttestationStor
   };
 }
 
-/** Each call opens one identity-store connection for its work and closes it in the background. */
-export function attestationAccess(connectionString: string, context: WaitUntil): AttestationAccess {
-  return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreAttestations(store)));
+/**
+ * Each call opens one identity-store connection for its work and closes it in the background,
+ * unless the request session is in a reuse scope, where sequential operations share its client.
+ */
+export function attestationAccess(
+  connectionString: string,
+  context: WaitUntil,
+  session?: IdentityStoreSession
+): AttestationAccess {
+  const run: IdentityStoreRun =
+    session === undefined
+      ? work => withIdentityStore(connectionString, context, work)
+      : session.access;
+  const access: AttestationAccess = work => run(store => work(identityStoreAttestations(store)));
+  if (session !== undefined) access.release = () => session.release();
+  return access;
 }

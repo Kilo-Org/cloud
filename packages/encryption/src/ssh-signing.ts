@@ -1,17 +1,19 @@
 /**
- * OpenSSH ed25519 commit signing: a strict private-key parser, a Git commit
- * header policy, and SSHSIG signing over untouched commit bytes.
- *
- * One implementation only: WebCrypto Ed25519, which the pinned `workerd`
- * runtime and Node 24 both provide. Nothing here reads `node:crypto`, spawns a
- * process, or depends on a third-party parser, so the same code runs in the Web
- * app, in `git-token-service`, and in a Durable Object.
+ * OpenSSH commit signing over untouched Git commit bytes. WebCrypto verifies
+ * both Ed25519 and ECDSA P-384 in Node and workerd. Only legacy Ed25519 keys
+ * use the OpenSSH private-key parser.
  */
 
 const OPENSSH_PRIVATE_KEY_BEGIN = ['-----BEGIN OPENSSH', 'PRIVATE', 'KEY-----'].join(' ');
 const OPENSSH_PRIVATE_KEY_END = ['-----END OPENSSH', 'PRIVATE', 'KEY-----'].join(' ');
 const OPENSSH_AUTH_MAGIC = 'openssh-key-v1\0';
 const SSH_ED25519_KEY_TYPE = 'ssh-ed25519';
+export const SSH_P384_KEY_TYPE = 'ecdsa-sha2-nistp384';
+const P384_KEY_ALGORITHM = { name: 'ECDSA', namedCurve: 'P-384' };
+const P384_SIGNATURE_ALGORITHM = { name: 'ECDSA', hash: 'SHA-384' };
+const P384_SCALAR_BYTES = 48;
+const P384_POINT_BYTES = 1 + 2 * P384_SCALAR_BYTES;
+type SshKeyType = typeof SSH_ED25519_KEY_TYPE | typeof SSH_P384_KEY_TYPE;
 const SSHSIG_MAGIC = 'SSHSIG';
 const SSHSIG_NAMESPACE = 'git';
 const SSHSIG_HASH_ALGORITHM = 'sha512';
@@ -23,13 +25,16 @@ const COMMIT_CLOCK_SKEW_MS = 600_000;
 const ED25519_SEED_BYTES = 32;
 const ED25519_PUBLIC_KEY_BYTES = 32;
 const ED25519_PRIVATE_KEY_BYTES = 64;
+const ED25519_SIGNATURE_BYTES = 64;
 const ED25519_PKCS8_PREFIX = Uint8Array.from([
   0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
 ]);
 
 export type SshSigningFailureReason =
   | 'invalid_private_key'
+  | 'invalid_public_key'
   | 'key_generation_failed'
+  | 'key_mismatch'
   | 'signing_failed';
 
 /** Carries a fixed reason only; never key bytes or the submitted text. */
@@ -39,6 +44,15 @@ export class SshSigningError extends Error {
     this.name = 'SshSigningError';
   }
 }
+
+export type ParsedOpenSshEd25519PublicKey = {
+  /** `ssh-ed25519 <base64>` with no comment. */
+  publicKey: string;
+  /** The complete `ssh-ed25519` wire blob, as SSHSIG embeds it. */
+  publicKeyBlob: Uint8Array;
+  /** The 32-byte Ed25519 public key. */
+  pub32: Uint8Array;
+};
 
 export type ParsedOpenSshEd25519PrivateKey = {
   /** `ssh-ed25519 <base64>` with no comment. */
@@ -50,6 +64,10 @@ export type ParsedOpenSshEd25519PrivateKey = {
   /** The 32-byte Ed25519 private seed. */
   seed32: Uint8Array;
 };
+
+/** Signs raw messages with pure Ed25519 (no external prehash), as AWS KMS does with
+ * `ED25519_SHA_512` and `MessageType: RAW`. */
+export type RawEd25519Signer = (message: Uint8Array) => Promise<Uint8Array>;
 
 export type GitCommitValidationFailureReason =
   | 'payload_too_large'
@@ -76,6 +94,15 @@ export type GitCommitValidationOptions = {
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
+const ED25519_BLOB_PREFIX = concatBytes(
+  sshString(SSH_ED25519_KEY_TYPE),
+  u32(ED25519_PUBLIC_KEY_BYTES)
+);
+const P384_BLOB_PREFIX = concatBytes(
+  sshString(SSH_P384_KEY_TYPE),
+  sshString('nistp384'),
+  u32(P384_POINT_BYTES)
+);
 
 type CryptoBytes = Parameters<typeof crypto.subtle.digest>[1];
 
@@ -94,6 +121,10 @@ async function exportJwk(key: CryptoKeyLike): Promise<Ed25519Jwk> {
 
 function failKey(): SshSigningError {
   return new SshSigningError('invalid_private_key');
+}
+
+function failPublicKey(): SshSigningError {
+  return new SshSigningError('invalid_public_key');
 }
 
 function concatBytes(...parts: Uint8Array[]): Uint8Array {
@@ -273,6 +304,112 @@ async function deriveEd25519PublicKey(seed32: Uint8Array): Promise<Uint8Array> {
   return base64UrlDecode(jwk.x);
 }
 
+/** Only canonical public lines: no comments, alternate base64, or trailing bytes. */
+function publicKeyBytes(publicKey: string, type: SshKeyType, prefix: Uint8Array, size: number) {
+  if (
+    typeof publicKey !== 'string' ||
+    publicKey.length > 1024 ||
+    !publicKey.startsWith(`${type} `)
+  ) {
+    throw failPublicKey();
+  }
+  const encoded = publicKey.slice(type.length + 1);
+  let blob: Uint8Array;
+  try {
+    blob = base64Decode(encoded);
+  } catch {
+    throw failPublicKey();
+  }
+  if (
+    blob.length !== prefix.length + size ||
+    !bytesEqual(blob.subarray(0, prefix.length), prefix) ||
+    base64Encode(blob) !== encoded
+  ) {
+    throw failPublicKey();
+  }
+  return { blob, raw: blob.subarray(prefix.length) };
+}
+
+export function parseOpenSshEd25519PublicKey(publicKey: string): ParsedOpenSshEd25519PublicKey {
+  const { blob, raw } = publicKeyBytes(
+    publicKey,
+    SSH_ED25519_KEY_TYPE,
+    ED25519_BLOB_PREFIX,
+    ED25519_PUBLIC_KEY_BYTES
+  );
+  return { publicKey, publicKeyBlob: blob, pub32: raw };
+}
+
+/** RFC 5656 §3.1. Import the uncompressed SEC1 point before calling a remote signer. */
+export async function parseOpenSshP384PublicKey(publicKey: string) {
+  const { blob, raw } = publicKeyBytes(
+    publicKey,
+    SSH_P384_KEY_TYPE,
+    P384_BLOB_PREFIX,
+    P384_POINT_BYTES
+  );
+  if (raw[0] !== 0x04) throw failPublicKey();
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      copyForCrypto(raw),
+      P384_KEY_ALGORITHM,
+      false,
+      ['verify']
+    );
+    return { publicKey, publicKeyBlob: blob, point: raw, key };
+  } catch {
+    throw failPublicKey();
+  }
+}
+
+export async function sshP384PublicKeyFromSpkiDer(der: Uint8Array): Promise<string> {
+  if (!(der instanceof Uint8Array) || der.length === 0 || der.length > 128) throw failPublicKey();
+  try {
+    const key = await crypto.subtle.importKey(
+      'spki',
+      copyForCrypto(der),
+      P384_KEY_ALGORITHM,
+      true,
+      ['verify']
+    );
+    const raw = await crypto.subtle.exportKey('raw', key);
+    if (!('byteLength' in raw)) throw failPublicKey();
+    const point = new Uint8Array(raw);
+    if (point.length !== P384_POINT_BYTES || point[0] !== 0x04) throw failPublicKey();
+    return `${SSH_P384_KEY_TYPE} ${base64Encode(concatBytes(P384_BLOB_PREFIX, point))}`;
+  } catch {
+    throw failPublicKey();
+  }
+}
+
+/**
+ * Converts an Ed25519 DER SubjectPublicKeyInfo from AWS KMS GetPublicKey into
+ * the `ssh-ed25519 <base64>` public key form.
+ */
+export async function sshEd25519PublicKeyFromSpkiDer(der: Uint8Array): Promise<string> {
+  if (!(der instanceof Uint8Array) || der.length === 0 || der.length > 128) throw failPublicKey();
+  try {
+    const key = await crypto.subtle.importKey(
+      'spki',
+      copyForCrypto(der),
+      { name: 'Ed25519' },
+      true,
+      ['verify']
+    );
+    const jwk = await exportJwk(key);
+    if (jwk.kty !== 'OKP' || jwk.crv !== 'Ed25519' || typeof jwk.x !== 'string') {
+      throw failPublicKey();
+    }
+    const pub32 = base64UrlDecode(jwk.x);
+    if (pub32.length !== ED25519_PUBLIC_KEY_BYTES) throw failPublicKey();
+    return `${SSH_ED25519_KEY_TYPE} ${base64Encode(concatBytes(ED25519_BLOB_PREFIX, pub32))}`;
+  } catch (error) {
+    if (error instanceof SshSigningError) throw error;
+    throw failPublicKey();
+  }
+}
+
 async function importEd25519Seed(seed32: Uint8Array) {
   if (seed32.length !== ED25519_SEED_BYTES) throw failKey();
   const pkcs8 = concatBytes(ED25519_PKCS8_PREFIX, seed32);
@@ -307,7 +444,7 @@ function buildPrivateKeySection(
 }
 
 function encodeOpenSshPrivateKeyPem(seed32: Uint8Array, pub32: Uint8Array): string {
-  const publicKeyBlob = concatBytes(sshString(SSH_ED25519_KEY_TYPE), sshString(pub32));
+  const publicKeyBlob = concatBytes(ED25519_BLOB_PREFIX, pub32);
   const checkInteger = crypto.getRandomValues(new Uint32Array(1))[0];
   const blob = concatBytes(
     textEncoder.encode(OPENSSH_AUTH_MAGIC),
@@ -514,40 +651,138 @@ export function validateGitCommitForSigning(
 }
 
 /**
- * Signs untouched raw commit bytes as an OpenSSH SSHSIG in the `git` namespace
- * with SHA-512, the format `gpg.ssh` and `ssh-keygen -Y sign` produce.
+ * Builds the signed-data blob for an SSHSIG over raw Git commit bytes: the
+ * constant `SSHSIG` header, `git` namespace, empty reserved field, SHA-512 hash
+ * name, and the SHA-512 digest of the commit. KMS receives this entire 95-byte
+ * preimage as RAW, not a digest. ECDSA hashes the preimage with SHA-384.
  */
-export async function signGitCommitSshSig(
-  privateKey: ParsedOpenSshEd25519PrivateKey,
-  commitBytes: Uint8Array
-): Promise<string> {
-  let signature: ArrayBuffer;
+export async function buildGitCommitSshSigPreimage(commitBytes: Uint8Array): Promise<Uint8Array> {
   try {
-    const key = await importEd25519Seed(privateKey.seed32);
     const digest = new Uint8Array(
       await crypto.subtle.digest('SHA-512', copyForCrypto(commitBytes))
     );
-    const preimage = concatBytes(
+    return concatBytes(
       textEncoder.encode(SSHSIG_MAGIC),
       sshString(SSHSIG_NAMESPACE),
       sshString(''),
       sshString(SSHSIG_HASH_ALGORITHM),
       sshString(digest)
     );
-    signature = await crypto.subtle.sign('Ed25519', key, copyForCrypto(preimage));
-  } catch (error) {
-    if (error instanceof SshSigningError) throw error;
+  } catch {
     throw new SshSigningError('signing_failed');
   }
+}
 
-  const signatureBlob = concatBytes(
-    sshString(SSH_ED25519_KEY_TYPE),
-    sshString(new Uint8Array(signature))
+type SigningPublicKey = {
+  type: SshKeyType;
+  publicKeyBlob: Uint8Array;
+  key: CryptoKeyLike;
+};
+
+async function importSigningPublicKey(publicKey: string): Promise<SigningPublicKey> {
+  if (typeof publicKey === 'string' && publicKey.startsWith(`${SSH_P384_KEY_TYPE} `)) {
+    const { publicKeyBlob, key } = await parseOpenSshP384PublicKey(publicKey);
+    return { type: SSH_P384_KEY_TYPE, publicKeyBlob, key };
+  }
+  const { publicKeyBlob, pub32 } = parseOpenSshEd25519PublicKey(publicKey);
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      copyForCrypto(pub32),
+      { name: 'Ed25519' },
+      false,
+      ['verify']
+    );
+    return { type: SSH_ED25519_KEY_TYPE, publicKeyBlob, key };
+  } catch {
+    throw failPublicKey();
+  }
+}
+
+function verifyRaw(parsed: SigningPublicKey, message: Uint8Array, signature: Uint8Array) {
+  const p384 = parsed.type === SSH_P384_KEY_TYPE;
+  if (signature.length !== (p384 ? 2 * P384_SCALAR_BYTES : ED25519_SIGNATURE_BYTES)) return false;
+  return crypto.subtle.verify(
+    p384 ? P384_SIGNATURE_ALGORITHM : 'Ed25519',
+    parsed.key,
+    copyForCrypto(signature),
+    copyForCrypto(message)
   );
+}
+
+/** WebCrypto signatures: 64 bytes for Ed25519, fixed-width r || s for P-384. */
+export async function verifyGitCommitSshSigRawSignature(
+  publicKey: string,
+  message: Uint8Array,
+  signature: Uint8Array
+): Promise<boolean> {
+  try {
+    return await verifyRaw(await importSigningPublicKey(publicKey), message, signature);
+  } catch {
+    return false;
+  }
+}
+
+// Positive DER INTEGERs and SSH mpints have identical, minimal two's-complement
+// payloads. One leading zero is required exactly when the magnitude has its high bit set.
+function p384Magnitude(integer: Uint8Array): Uint8Array {
+  if (
+    integer.length === 0 ||
+    integer[0] >= 0x80 ||
+    (integer[0] === 0 && (integer.length === 1 || integer[1] < 0x80))
+  ) {
+    throw new SshSigningError('signing_failed');
+  }
+  const magnitude = integer[0] === 0 ? integer.subarray(1) : integer;
+  if (magnitude.length > P384_SCALAR_BYTES) throw new SshSigningError('signing_failed');
+  return magnitude;
+}
+
+/** KMS ECDSA-Sig-Value to RFC 5656 §3.1.2. All P-384 DER lengths fit in one octet. */
+export function p384SshSignatureFromDer(der: Uint8Array): Uint8Array {
+  if (der.length > 104 || der[0] !== 0x30 || der[1] !== der.length - 2) {
+    throw new SshSigningError('signing_failed');
+  }
+  let offset = 2;
+  function integer() {
+    if (der[offset++] !== 0x02) throw new SshSigningError('signing_failed');
+    const size = der[offset++];
+    const value = der.subarray(offset, offset + size);
+    if (value.length !== size) throw new SshSigningError('signing_failed');
+    offset += size;
+    p384Magnitude(value);
+    return sshString(value);
+  }
+  const r = integer();
+  const s = integer();
+  if (offset !== der.length) throw new SshSigningError('signing_failed');
+  return concatBytes(r, s);
+}
+
+function p384Mpint(scalar: Uint8Array): Uint8Array {
+  const start = scalar.findIndex(byte => byte !== 0);
+  if (start < 0) throw new SshSigningError('signing_failed');
+  const magnitude = scalar.subarray(start);
+  return sshString(magnitude[0] >= 0x80 ? concatBytes(new Uint8Array(1), magnitude) : magnitude);
+}
+
+function p384RawSignature(wire: Uint8Array): Uint8Array {
+  const reader = new SshReader(wire);
+  const r = p384Magnitude(reader.string());
+  const s = p384Magnitude(reader.string());
+  if (!reader.done) throw new SshSigningError('signing_failed');
+  const raw = new Uint8Array(2 * P384_SCALAR_BYTES);
+  raw.set(r, P384_SCALAR_BYTES - r.length);
+  raw.set(s, raw.length - s.length);
+  return raw;
+}
+
+function armorSshSig({ type, publicKeyBlob }: SigningPublicKey, signature: Uint8Array): string {
+  const signatureBlob = concatBytes(sshString(type), sshString(signature));
   const blob = concatBytes(
     textEncoder.encode(SSHSIG_MAGIC),
     u32(1),
-    sshString(privateKey.publicKeyBlob),
+    sshString(publicKeyBlob),
     sshString(SSHSIG_NAMESPACE),
     sshString(''),
     sshString(SSHSIG_HASH_ALGORITHM),
@@ -559,4 +794,131 @@ export async function signGitCommitSshSig(
     lines.push(encoded.slice(index, index + 70));
   }
   return `${SSHSIG_ARMOR_BEGIN}\n${lines.join('\n')}\n${SSHSIG_ARMOR_END}\n`;
+}
+
+async function verifyArmor(parsed: SigningPublicKey, preimage: Uint8Array, armor: string) {
+  const begin = `${SSHSIG_ARMOR_BEGIN}\n`;
+  const end = `\n${SSHSIG_ARMOR_END}\n`;
+  if (armor.length > 2048 || !armor.startsWith(begin) || !armor.endsWith(end)) return false;
+  try {
+    const encoded = armor.slice(begin.length, -end.length).replaceAll('\n', '');
+    const blob = base64Decode(encoded);
+    if (base64Encode(blob) !== encoded) return false;
+    const reader = new SshReader(blob);
+    if (
+      !bytesEqual(reader.take(SSHSIG_MAGIC.length), textEncoder.encode(SSHSIG_MAGIC)) ||
+      reader.uint32() !== 1 ||
+      !bytesEqual(reader.string(), parsed.publicKeyBlob) ||
+      !bytesEqual(reader.string(), textEncoder.encode(SSHSIG_NAMESPACE)) ||
+      reader.string().length !== 0 ||
+      !bytesEqual(reader.string(), textEncoder.encode(SSHSIG_HASH_ALGORITHM))
+    ) {
+      return false;
+    }
+    const signature = new SshReader(reader.string());
+    if (!reader.done || !bytesEqual(signature.string(), textEncoder.encode(parsed.type))) {
+      return false;
+    }
+    const wire = signature.string();
+    if (!signature.done) return false;
+    const raw = parsed.type === SSH_P384_KEY_TYPE ? p384RawSignature(wire) : wire;
+    return await verifyRaw(parsed, preimage, raw);
+  } catch {
+    return false;
+  }
+}
+
+/** Verify Git SSHSIG armor against a trusted public line and the exact commit bytes. */
+export async function verifyGitCommitSshSig(
+  publicKey: string,
+  commitBytes: Uint8Array,
+  armor: string
+): Promise<boolean> {
+  try {
+    const parsed = await importSigningPublicKey(publicKey);
+    return await verifyArmor(parsed, await buildGitCommitSshSigPreimage(commitBytes), armor);
+  } catch {
+    return false;
+  }
+}
+
+async function verifiedArmor(parsed: SigningPublicKey, preimage: Uint8Array, wire: Uint8Array) {
+  const armor = armorSshSig(parsed, wire);
+  if (!(await verifyArmor(parsed, preimage, armor))) throw new SshSigningError('key_mismatch');
+  return armor;
+}
+
+/** Sign the RAW SSHSIG preimage. KMS returns Ed25519 bytes or DER ECDSA-Sig-Value. */
+export async function signGitCommitSshSigWithRawSigner(
+  publicKey: string,
+  commitBytes: Uint8Array,
+  signRaw: (message: Uint8Array, type: SshKeyType) => Promise<Uint8Array>
+): Promise<string> {
+  const parsed = await importSigningPublicKey(publicKey);
+  const preimage = await buildGitCommitSshSigPreimage(commitBytes);
+  const signature = await signRaw(preimage, parsed.type);
+  if (!(signature instanceof Uint8Array)) throw new SshSigningError('signing_failed');
+  if (parsed.type === SSH_P384_KEY_TYPE) {
+    return verifiedArmor(parsed, preimage, p384SshSignatureFromDer(signature));
+  }
+  if (signature.length !== ED25519_SIGNATURE_BYTES) throw new SshSigningError('signing_failed');
+  return verifiedArmor(parsed, preimage, signature);
+}
+
+/** WebCrypto returns unsigned, fixed-width r || s instead of KMS's DER. */
+export async function signGitCommitSshSigWithP384Key(
+  publicKey: string,
+  commitBytes: Uint8Array,
+  privateKey: CryptoKeyLike
+): Promise<string> {
+  const { publicKeyBlob, key } = await parseOpenSshP384PublicKey(publicKey);
+  const preimage = await buildGitCommitSshSigPreimage(commitBytes);
+  let raw: Uint8Array;
+  try {
+    raw = new Uint8Array(
+      await crypto.subtle.sign(P384_SIGNATURE_ALGORITHM, privateKey, copyForCrypto(preimage))
+    );
+  } catch {
+    throw new SshSigningError('signing_failed');
+  }
+  if (raw.length !== 2 * P384_SCALAR_BYTES) throw new SshSigningError('signing_failed');
+  const wire = concatBytes(
+    p384Mpint(raw.subarray(0, P384_SCALAR_BYTES)),
+    p384Mpint(raw.subarray(P384_SCALAR_BYTES))
+  );
+  return verifiedArmor({ type: SSH_P384_KEY_TYPE, publicKeyBlob, key }, preimage, wire);
+}
+
+/**
+ * Signs untouched raw commit bytes as an OpenSSH SSHSIG in the `git` namespace
+ * with SHA-512, the format `gpg.ssh` and `ssh-keygen -Y sign` produce. This is
+ * the legacy path for an uploaded OpenSSH private key; Kilo-managed KMS keys
+ * use `signGitCommitSshSigWithRawSigner` with a KMS signer.
+ */
+export async function signGitCommitSshSig(
+  privateKey: ParsedOpenSshEd25519PrivateKey,
+  commitBytes: Uint8Array
+): Promise<string> {
+  try {
+    return await signGitCommitSshSigWithRawSigner(
+      privateKey.publicKey,
+      commitBytes,
+      async preimage => {
+        try {
+          const key = await importEd25519Seed(privateKey.seed32);
+          const signature = await crypto.subtle.sign('Ed25519', key, copyForCrypto(preimage));
+          return new Uint8Array(signature);
+        } catch (error) {
+          if (error instanceof SshSigningError) throw error;
+          throw new SshSigningError('signing_failed');
+        }
+      }
+    );
+  } catch (error) {
+    if (error instanceof SshSigningError) {
+      if (error.reason === 'key_mismatch') throw new SshSigningError('signing_failed');
+      throw error;
+    }
+    throw new SshSigningError('signing_failed');
+  }
 }

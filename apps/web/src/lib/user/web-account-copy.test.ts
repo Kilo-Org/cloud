@@ -41,10 +41,30 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceToken: jest.fn(async () => 'fixture-workload-token'),
 }));
 
+jest.mock('@vercel/functions', () => {
+  const waitUntilPromises: Promise<unknown>[] = [];
+  return {
+    ...jest.requireActual<object>('@vercel/functions'),
+    waitUntil: (promise: Promise<unknown>) => {
+      waitUntilPromises.push(promise);
+    },
+    waitUntilPromises,
+  };
+});
+
+const waitUntilPromises = (
+  jest.requireMock('@vercel/functions') as { waitUntilPromises: Promise<unknown>[] }
+).waitUntilPromises;
+
+/** Lets every background delivery scheduled so far settle before the test reads its effects. */
+async function settleBackgroundDeliveries() {
+  while (waitUntilPromises.length > 0) await Promise.all(waitUntilPromises.splice(0));
+}
+
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    UTS_WEB_ACCOUNT_COPY: 'on',
+    UTS_BROWSER_SESSIONS: 'on',
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
   });
@@ -59,6 +79,7 @@ async function insertTestUser() {
 }
 
 afterEach(async () => {
+  await settleBackgroundDeliveries();
   jest.restoreAllMocks();
   await clearUtsCopyFixtures([...fixtures]);
   fixtures.clear();
@@ -105,12 +126,13 @@ it.each([
   ['production', 'access_block'],
   ['production', 'account_deleted'],
 ] as const)(
-  'sends %s %s after commit and retries the same operation',
+  'sends %s %s during a browser rollback and retries the same operation',
   async (environment, reason) => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: environment,
+      UTS_BROWSER_SESSIONS: 'off',
     });
     jest.mocked(stsServiceToken).mockClear();
     const user = await insertTestUser();
@@ -157,6 +179,7 @@ it.each([
         })
       );
     }
+    await settleBackgroundDeliveries();
     expect(calls).toEqual([
       {
         path: '/internal/subjects/revoke',
@@ -201,6 +224,7 @@ it('keeps the invalidation floor when a later positive mutation reopens the copy
       body: { actor: `user:${id}`, reason: 'sign_out' },
     })
   );
+  await settleBackgroundDeliveries();
   const [old] = await db
     .update(copyOutbox)
     .set({ status: 'completed' })
@@ -283,6 +307,7 @@ it('leaves bulk unblock behind an unsettled block and keeps the invalidation flo
     .mockResolvedValue(new Response(null, { status: 503 }));
   const reason = `fixture:${id}`;
   await expect(blockUser({ kiloUserId: id, reason })).resolves.toBe(true);
+  await settleBackgroundDeliveries();
   const [blocked] = await db
     .select({ day: sql<string>`DATE(${kilocode_users.blocked_at})::text` })
     .from(kilocode_users)
@@ -291,16 +316,24 @@ it('leaves bulk unblock behind an unsettled block and keeps the invalidation flo
   await expect(unblockBulkBlockedUsers(reason, blocked.day, null)).resolves.toMatchObject({
     unblockedUserIds: [id],
   });
+  await settleBackgroundDeliveries();
   expect(send).toHaveBeenCalledTimes(1);
   const unblocked = await db.transaction(tx => readUserAuthorityVersion(tx, id));
   expect(unblocked?.version).toBeGreaterThan(floor?.version ?? 0);
   expect(unblocked?.lastInvalidatingVersion).toBe(floor?.lastInvalidatingVersion);
   const effects = await db
-    .select({ kind: authorityOutbox.kind })
+    .select({ kind: authorityOutbox.kind, source_version: authorityOutbox.source_version })
     .from(authorityOutbox)
     .where(eq(authorityOutbox.subject, id))
     .orderBy(authorityOutbox.source_version);
   expect(effects.map(row => row.kind)).toEqual(['revoke', 'unblock']);
+  // The explicit `unblock` subject operation lands strictly before the blocked-to-active
+  // mirror snapshot the unblock queued: the snapshot carries the copy marker's version.
+  const marker = await db.query.uts_account_import_outbox.findFirst({
+    where: eq(copyOutbox.user_id, id),
+  });
+  expect(marker?.source_version).toBe(unblocked?.version);
+  expect(effects[1]?.source_version).toBeLessThan(marker?.source_version ?? 0);
 });
 
 it('holds a claimed copy until its pending session end settles', async () => {
@@ -320,6 +353,7 @@ it('holds a claimed copy until its pending session end settles', async () => {
         body: { actor: `user:${id}`, reason: 'sign_out' },
       })
     );
+    await settleBackgroundDeliveries();
     // The already-held claim cannot publish a snapshot the delayed effect would invalidate.
     await expect(loadWebAccountMirrors([id])).resolves.toEqual([
       { outcome: 'unsupported_snapshot', reason: 'authority_effect_pending' },
@@ -350,6 +384,56 @@ it('holds a claimed copy until its pending session end settles', async () => {
   ).resolves.toMatchObject({ completed_count: 1 });
   expect(send).toHaveBeenCalledTimes(1);
   await db.delete(drainState).where(eq(drainState.singleton, true));
+});
+
+test('settleUtsImport readmits a refused signaled claim and returns null for a stale claim', async () => {
+  const id = `single-settle-${randomUUID().slice(0, 8)}`;
+  await seedTestUser({ id, google_user_email: `${id}@gmail.com` });
+  await db.insert(copyOutbox).values({
+    subject_key: id,
+    user_id: id,
+    status: 'pending',
+    source_version: 10,
+  });
+
+  const lease = await acquireUtsImportDrain();
+  if (!lease) throw new Error('Expected to own the import lease');
+  try {
+    const [claim] = await claimUtsImportBatch(lease, { mode: 'canary', userId: id }, 1);
+    if (!claim) throw new Error('Expected to claim the copy');
+    await db
+      .update(copyOutbox)
+      .set({ signaled_during_claim: true })
+      .where(eq(copyOutbox.subject_key, id));
+
+    await expect(
+      settleUtsImport(lease, claim, { status: 'refused', reason: 'unsupported_provider' }, 0)
+    ).resolves.toBe('pending');
+    const admitted = await db.query.uts_account_import_outbox.findFirst({
+      where: eq(copyOutbox.subject_key, id),
+    });
+    expect(admitted).toMatchObject({
+      status: 'pending',
+      attempts: 0,
+      signaled_during_claim: false,
+      claim_id: null,
+      source_version: 10,
+    });
+
+    await expect(
+      settleUtsImport(
+        lease,
+        { ...claim, claimId: randomUUID() },
+        { status: 'completed', reason: 'imported', version: 15 },
+        0
+      )
+    ).resolves.toBeNull();
+  } finally {
+    await releaseUtsImportDrain(lease);
+    await db.delete(copyOutbox).where(eq(copyOutbox.subject_key, id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, id));
+    await db.delete(drainState).where(eq(drainState.singleton, true));
+  }
 });
 
 test('settleUtsImportBatch settles completed, deleted, pending, refused-readmit, stale-version, and claim-fenced rows in one statement', async () => {

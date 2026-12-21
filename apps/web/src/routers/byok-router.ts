@@ -115,7 +115,7 @@ import {
   offersCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { isByokPrivateProvidersEnabled } from '@/lib/byok/private-provider-feature';
-import { ADD_BYOK_PROVIDERS, getByokProviderDisplayName } from '@/lib/byok/provider-names';
+import { BYOK_PROVIDERS, getByokProviderDisplayName } from '@/lib/byok/provider-names';
 import { sortByokKeysInRouteOrder } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
 import {
@@ -136,10 +136,11 @@ import {
 } from '@/lib/byok/private-provider-upstream';
 import { testByokPrivateProvider } from '@/lib/byok/private-provider-test';
 import {
-  listModelsDevProvidersForPrivateProvider,
+  loadModelsDevCatalogForPrivateProvider,
+  loadModelsDevProvidersForPrivateProvider,
   proposeByokPrivateProviderFromModelsDev,
 } from '@/lib/byok/private-provider-models-dev';
-import { loadModelsDevCatalog } from '@/lib/providers/direct-byok/models-dev';
+import { loadModelsDevPricingCatalog } from '@/lib/providers/direct-byok/models-dev';
 import {
   findPrivateProviderCredentialsChange,
   findPrivateProviderModelsUrlChange,
@@ -198,12 +199,6 @@ function testResultWithLegacyCopy(
         ...result,
         success: false,
         message: 'API key test failed: the stored key could not be read. Try again later.',
-      };
-    case 'deprecated-provider':
-      return {
-        ...result,
-        success: false,
-        message: 'Codestral is deprecated and its API key can no longer be tested.',
       };
     case 'rejected':
       return {
@@ -545,8 +540,6 @@ async function fetchSupportedModels(): Promise<Record<string, string[]>> {
 
   const result: Record<string, string[]> = {};
 
-  result['codestral'] = ['Codestral (mistralai/codestral-2508)'];
-
   const addSupportedModel = (providerId: string, model: { id: string; name: string }) => {
     if (!result[providerId]) result[providerId] = [];
     result[providerId].push(model.name + ' (' + model.id + ')');
@@ -709,7 +702,7 @@ export const byokRouter = createTRPCRouter({
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
-      return [...ADD_BYOK_PROVIDERS];
+      return [...BYOK_PROVIDERS];
     }),
 
   /**
@@ -1322,13 +1315,6 @@ export const byokRouter = createTRPCRouter({
         }
       }
 
-      // Codestral is deprecated and its key only authenticates against codestral.mistral.ai,
-      // which the gateway test path below cannot reach (it routes codestral to api.mistral.ai).
-      // Decline to test it rather than returning a misleading failure for a still-valid key.
-      if (decryptedKey.providerId === 'codestral') {
-        return testResultWithLegacyCopy({ outcome: 'deprecated-provider' });
-      }
-
       const platformCredentialUnavailable = new Error('Gateway platform credential is unavailable');
 
       async function setup() {
@@ -1478,7 +1464,7 @@ export const byokRouter = createTRPCRouter({
       await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
       await rejectUnavailablePrivateProviders(organizationId);
 
-      return listModelsDevProvidersForPrivateProvider(await loadModelsDevCatalog());
+      return loadModelsDevProvidersForPrivateProvider();
     }),
 
   /**
@@ -1494,11 +1480,14 @@ export const byokRouter = createTRPCRouter({
       await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
       await rejectUnavailablePrivateProviders(organizationId);
 
-      const proposal = await proposeByokPrivateProviderFromModelsDev(
-        await loadModelsDevCatalog(),
-        modelsDevProviderId,
-        { isServableCatalogModelId: isByokServableCatalogModelId }
-      );
+      const [catalog, pricingCatalog] = await Promise.all([
+        loadModelsDevCatalogForPrivateProvider(),
+        loadModelsDevPricingCatalog(),
+      ]);
+      const proposal = await proposeByokPrivateProviderFromModelsDev(catalog, modelsDevProviderId, {
+        isServableCatalogModelId: isByokServableCatalogModelId,
+        pricingCatalog,
+      });
       if (!proposal) {
         throw new TRPCError({
           code: 'NOT_FOUND',

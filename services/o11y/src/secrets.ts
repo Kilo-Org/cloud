@@ -1,4 +1,5 @@
 import {
+  brokerProofFromEnv,
   workerSecretsFor,
   type BundleBinding,
   type SecretsExecutionContext,
@@ -24,6 +25,12 @@ export type O11ySecretName =
 export type O11ySecretsEnv = {
   STS: BundleBinding;
   O11Y_ENVIRONMENT?: 'local';
+  /**
+   * This Worker's per-workload `SecretsBroker` caller HMAC key (caller `o11y`), held as its
+   * own Worker secret. Absent until provisioned: the dormant canary then sends no proof and
+   * STS runs its legacy path.
+   */
+  STS_BROKER_CALLER_HMAC_KEY?: string;
 };
 
 /** The source holds no value, or an empty one, for a secret o11y reads. */
@@ -40,7 +47,13 @@ export async function readO11ySecret(
   name: O11ySecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  const value = await workerSecretsFor(env.STS).get(name, ctx);
+  const value = await workerSecretsFor(env.STS, {
+    brokerProof: brokerProofFromEnv(
+      env,
+      'o11y',
+      env.O11Y_ENVIRONMENT === 'local' ? 'development' : 'production'
+    ),
+  }).get(name, ctx);
   if (!value) throw new SecretNotConfiguredError(name);
   return value;
 }

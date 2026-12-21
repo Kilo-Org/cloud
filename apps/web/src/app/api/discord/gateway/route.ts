@@ -1,14 +1,13 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
-import { Client, Events, GatewayIntentBits } from 'discord.js';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { Client, Events, GatewayIntentBits, Options } from 'discord.js';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { discord_gateway_listener } from '@kilocode/db';
 import { readDiscordBotToken } from '@/lib/discord-bot/credentials';
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import {
   parseForwardedGatewayMessageEvent,
   type ForwardedGatewayEvent,
@@ -52,17 +51,8 @@ const FORWARD_TIMEOUT_MS = 10_000;
  * - Forwarding has a fixed in-flight limit and a per-request deadline
  */
 export async function GET(request: NextRequest) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  // Verify cron secret to prevent unauthorized invocations
-  const authHeader = request.headers.get('authorization');
-
-  if (!cronSecret) {
-    return new NextResponse('CRON_SECRET not configured', { status: 500 });
-  }
-
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    return new NextResponse('Unauthorized', { status: 401 });
-  }
+  const unauthorized = await cronAuthorizationRefusal(request);
+  if (unauthorized) return unauthorized;
 
   const botToken = await readDiscordBotToken()
     .then(token => providerApiKeyHeaderValue(token, 'raw'))
@@ -205,13 +195,36 @@ async function runGatewayListener(
   const abortSignal = abortController.signal;
 
   const client = new Client({
-    intents: [
-      GatewayIntentBits.Guilds,
-      GatewayIntentBits.GuildMessages,
-      GatewayIntentBits.MessageContent,
-      GatewayIntentBits.DirectMessages,
-      GatewayIntentBits.GuildMessageReactions,
-    ],
+    intents: [GatewayIntentBits.GuildMessages],
+    // Without the Guilds intent no GUILD_CREATE packets arrive; skip the
+    // guild wait so ClientReady is emitted immediately after READY.
+    waitGuildTimeout: 0,
+    makeCache: Options.cacheWithLimits({
+      ApplicationCommandManager: 0,
+      ApplicationEmojiManager: 0,
+      AutoModerationRuleManager: 0,
+      BaseGuildEmojiManager: 0,
+      DMMessageManager: 0,
+      EntitlementManager: 0,
+      GuildBanManager: 0,
+      GuildEmojiManager: 0,
+      GuildForumThreadManager: 0,
+      GuildInviteManager: 0,
+      GuildMemberManager: 0,
+      GuildMessageManager: 0,
+      GuildScheduledEventManager: 0,
+      GuildStickerManager: 0,
+      GuildTextThreadManager: 0,
+      MessageManager: 0,
+      PresenceManager: 0,
+      ReactionManager: 0,
+      ReactionUserManager: 0,
+      StageInstanceManager: 0,
+      ThreadManager: 0,
+      ThreadMemberManager: 0,
+      UserManager: 0,
+      VoiceStateManager: 0,
+    }),
   });
 
   let isShuttingDown = false;

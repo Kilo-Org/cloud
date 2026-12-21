@@ -17,9 +17,18 @@ import { resError, resSuccess } from '@kilocode/worker-utils';
 import { internalApiMiddleware } from '../util/auth';
 import { clampRequestLimit } from '../util/constants';
 import { decodeUserIdFromPath, encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
-import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
+import {
+  getSandboxAllocationProvider,
+  sandboxAllocationSchema,
+} from '@kilocode/worker-utils/sandbox-allocation';
 import { validateCronExpression, enforcesMinimumInterval, isValidTimezone } from '../util/cron';
 import { readTriggerConfig } from '../util/trigger-config';
+
+/** A trigger may still read a saved Vercel allocation, but it cannot newly choose one. */
+const writableSandboxAllocationSchema = sandboxAllocationSchema.refine(
+  allocation => getSandboxAllocationProvider(allocation) !== 'vercel',
+  'Vercel compute is retired'
+);
 
 const api = new Hono<HonoContext>();
 
@@ -140,7 +149,7 @@ export const TriggerConfigInput = z
     mode: z.string().trim().min(1, 'mode is required').optional(),
     model: z.string().trim().min(1, 'model is required').optional(),
     variant: z.string().min(1).max(50).optional(),
-    sandboxAllocation: sandboxAllocationSchema.optional(),
+    sandboxAllocation: writableSandboxAllocationSchema.optional(),
     environmentId: z.string().uuid().nullable().optional(),
     promptTemplate: z.string().trim().min(1, 'promptTemplate is required'),
     profileId: z.string().uuid().nullable().optional(),
@@ -295,7 +304,7 @@ export const TriggerConfigUpdateInput = z
     mode: z.string().trim().min(1).optional(),
     model: z.string().trim().min(1).optional(),
     variant: z.string().min(1).max(50).nullable().optional(),
-    sandboxAllocation: sandboxAllocationSchema.nullable().optional(),
+    sandboxAllocation: writableSandboxAllocationSchema.nullable().optional(),
     environmentId: z.string().uuid().nullable().optional(),
     promptTemplate: z.string().trim().min(1).optional(),
     isActive: z.boolean().optional(),

@@ -19,7 +19,6 @@ const REFRESH_INTERVAL_MS = 60_000;
 const CHART_STYLE = { width: '100%', height: '100%' };
 
 const RANGE_OPTIONS = [
-  { value: '60', label: '1 hour' },
   { value: '360', label: '6 hours' },
   { value: '1440', label: '24 hours' },
 ] as const;
@@ -120,7 +119,7 @@ function CallsChart({ counts, minutes }: { counts: EnkryptCallCounts; minutes: n
 
 export function EnkryptCallsContent() {
   const trpc = useTRPC();
-  const [range, setRange] = useState<Range>('1440');
+  const [range, setRange] = useState<Range>('360');
   const { data, error, dataUpdatedAt } = useQuery({
     ...trpc.admin.enkryptCalls.perMinute.queryOptions(),
     refetchInterval: REFRESH_INTERVAL_MS,
@@ -132,8 +131,7 @@ export function EnkryptCallsContent() {
         <div className="flex flex-col gap-1.5">
           <CardTitle>Enkrypt calls</CardTitle>
           <CardDescription>
-            Requests the input and output guardrails sent to Enkrypt, per minute. Kept in Redis for
-            24 hours. Refreshes every minute
+            View Enkrypt calls per minute for the last 6 or 24 hours. Refreshes every minute
             {dataUpdatedAt > 0 && ` (last updated ${format(dataUpdatedAt, 'HH:mm:ss')})`}.
           </CardDescription>
         </div>

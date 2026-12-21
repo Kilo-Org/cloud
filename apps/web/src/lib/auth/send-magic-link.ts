@@ -21,6 +21,8 @@ export async function sendMagicLink(
       body: JSON.stringify({ email, callbackUrl }),
     });
 
+    if (response.status === 401) return { success: false, error: 'TURNSTILE_REQUIRED' };
+
     const result = await response.json();
     if (response.ok && result.success) {
       return { success: true };

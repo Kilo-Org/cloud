@@ -2,7 +2,6 @@ jest.mock('@sentry/nextjs', () => ({ captureMessage: jest.fn(), captureException
 
 import { NextRequest } from 'next/server';
 import type { NextFetchEvent } from 'next/server';
-import type { NextRequestWithAuth } from 'next-auth/middleware';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { withAdminEdgePathGuard } from './withAdminEdgePathGuard';
 
@@ -23,7 +22,7 @@ async function guard(
 ): Promise<{ status: number; reachedNext: boolean }> {
   const nextMiddleware = jest.fn(async () => new Response(NEXT_MIDDLEWARE_BODY, { status: 200 }));
   const result = await withAdminEdgePathGuard(nextMiddleware)(
-    new NextRequest(`http://localhost${path}`, { headers }) as NextRequestWithAuth,
+    new NextRequest(`http://localhost${path}`, { headers }),
     nextFetchEvent()
   );
   if (!(result instanceof Response)) throw new Error(`No response for ${path}`);
@@ -128,13 +127,30 @@ describe('withAdminEdgePathGuard', () => {
     // sees the resolved admin path whatever the request line said.
     const request = new NextRequest('http://localhost/x/../admin/api/users', {
       headers: fromAddress('198.51.100.9'),
-    }) as NextRequestWithAuth;
+    });
     expect(request.nextUrl.pathname).toBe('/admin/api/users');
     const nextMiddleware = jest.fn(async () => new Response(NEXT_MIDDLEWARE_BODY, { status: 200 }));
     const result = await withAdminEdgePathGuard(nextMiddleware)(request, nextFetchEvent());
     if (!(result instanceof Response)) throw new Error('Expected a refusal');
     expect(result.status).toBe(403);
     expect(nextMiddleware).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    '/admin/users/oauth%2Fgoogle%3A123?tab=kiloclaw',
+    '/admin/users/oauth%2Fgithub%3A456/usage',
+    '/admin/api/users/oauth%2Fgitlab%3Aabc123/referrals',
+  ])('enforces the network allowlist for legacy OAuth user URL %s', async path => {
+    enforceAllowlist();
+
+    await expect(guard(path, fromAddress('203.0.113.7'))).resolves.toEqual({
+      status: 200,
+      reachedNext: true,
+    });
+    await expect(guard(path, fromAddress('198.51.100.9'))).resolves.toEqual({
+      status: 403,
+      reachedNext: false,
+    });
   });
 
   test('refuses an encoded admin path even from an allowlisted address', async () => {

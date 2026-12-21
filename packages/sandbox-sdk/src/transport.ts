@@ -5,6 +5,7 @@ import {
   type ClientOptions,
   type RequestOptions,
   type SandboxV1Scope,
+  type WebSocketLike,
 } from './types.js';
 
 const kinds: Readonly<Record<number, string>> = {
@@ -21,6 +22,7 @@ const kinds: Readonly<Record<number, string>> = {
   503: 'Unavailable',
   504: 'Unavailable',
 };
+const retryableStatuses = new Set([429, 502, 503, 504]);
 
 export class SandboxError extends Error {
   constructor(
@@ -85,6 +87,17 @@ export type Operation = {
   dispose(): void;
 };
 
+function delay(signal: AbortSignal, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return abortable(
+    signal,
+    () =>
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, Math.min(ms, 2_147_483_647));
+      })
+  ).finally(() => clearTimeout(timer));
+}
+
 export function operation(options: RequestOptions = {}, defaultTimeoutMs = 120_000): Operation {
   const timeout = options.timeoutMs ?? defaultTimeoutMs;
   if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2_147_483_647) {
@@ -107,19 +120,28 @@ export function operation(options: RequestOptions = {}, defaultTimeoutMs = 120_0
   return {
     signal: active,
     run: action => abortable(active, action),
-    sleep(ms) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      return abortable(
-        active,
-        () =>
-          new Promise<void>(resolve => {
-            timer = setTimeout(resolve, Math.min(ms, 2_147_483_647));
-          })
-      ).finally(() => clearTimeout(timer));
-    },
+    sleep: ms => delay(active, ms),
     dispose() {
       clearTimeout(deadline);
       caller?.removeEventListener('abort', cancel);
+    },
+  };
+}
+
+/** Creates a branch that is aborted with the parent or independently through `dispose()`. */
+export function childOperation(parent: Operation): Operation {
+  const controller = new AbortController();
+  const cancel = () => controller.abort(parent.signal.reason);
+  if (parent.signal.aborted) cancel();
+  else parent.signal.addEventListener('abort', cancel, { once: true });
+  const active = controller.signal;
+  return {
+    signal: active,
+    run: action => abortable(active, action),
+    sleep: ms => delay(active, ms),
+    dispose() {
+      parent.signal.removeEventListener('abort', cancel);
+      controller.abort();
     },
   };
 }
@@ -139,31 +161,101 @@ export async function within<T>(
 
 export const maxJsonBytes = 16 * 1024 * 1024;
 
+function bodyTooLarge(): never {
+  throw new SandboxError(
+    'The body exceeds the size limit.',
+    'PayloadTooLarge',
+    'payload_too_large'
+  );
+}
+
+export async function readBytes(
+  op: Operation,
+  body: ReadableStream<Uint8Array> | null,
+  limit: number
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (!body) return new Uint8Array(0);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  let completed = false;
+  try {
+    return await op.run(async () => {
+      for (;;) {
+        const part = await reader.read();
+        op.signal.throwIfAborted();
+        if (part.done) {
+          completed = true;
+          break;
+        }
+        bytes += part.value.byteLength;
+        if (bytes > limit) bodyTooLarge();
+        chunks.push(part.value);
+      }
+      if (chunks.length === 0) return new Uint8Array(0);
+      if (chunks.length === 1) {
+        const only = chunks[0];
+        const buffer = only.buffer;
+        if (
+          buffer instanceof ArrayBuffer &&
+          only.byteOffset === 0 &&
+          only.byteLength === buffer.byteLength
+        ) {
+          return new Uint8Array(buffer);
+        }
+      }
+      const result = new Uint8Array(bytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        result.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return result;
+    });
+  } finally {
+    if (!completed) void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
 export async function bufferBody(
   op: Operation,
   body: ReadableStream<Uint8Array> | null,
   limit: number
 ): Promise<Blob> {
   if (!body) return new Blob();
+  return new Blob([await readBytes(op, body, limit)]);
+}
+
+export async function readText(
+  op: Operation,
+  body: ReadableStream<Uint8Array> | null,
+  limit: number
+): Promise<string> {
+  if (!body) return '';
   const reader = body.getReader();
-  const parts: ArrayBuffer[] = [];
+  const decoder = new TextDecoder();
+  const parts: string[] = [];
   let bytes = 0;
+  let completed = false;
   try {
-    for (;;) {
-      const part = await op.run(() => reader.read());
-      if (part.done) return new Blob(parts);
-      bytes += part.value.byteLength;
-      if (bytes > limit) {
-        throw new SandboxError(
-          'The body exceeds the size limit.',
-          'PayloadTooLarge',
-          'payload_too_large'
-        );
+    return await op.run(async () => {
+      for (;;) {
+        const part = await reader.read();
+        op.signal.throwIfAborted();
+        if (part.done) {
+          completed = true;
+          break;
+        }
+        bytes += part.value.byteLength;
+        if (bytes > limit) bodyTooLarge();
+        parts.push(decoder.decode(part.value, { stream: true }));
       }
-      parts.push(Uint8Array.from(part.value).buffer);
-    }
+      parts.push(decoder.decode());
+      return parts.join('');
+    });
   } finally {
-    void reader.cancel().catch(() => undefined);
+    if (!completed) void reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 }
@@ -194,13 +286,13 @@ function apiOrigin(value: string): string {
   return url.origin;
 }
 
-const defaultUrl = 'https://api.kilo.ai';
+const defaultUrl = 'https://cloud-agent.kiloapps.ai';
 
 type WireRequest = {
   params?: Record<string, string>;
   query?: Query;
   json?: unknown;
-  raw?: Blob;
+  raw?: string | Blob | ArrayBuffer | Uint8Array<ArrayBuffer>;
   idempotencyKey?: string;
   scope?: SandboxV1Scope;
   accept?: string;
@@ -217,8 +309,7 @@ function retryDelay(header: string | null): number | undefined {
 async function httpError(response: Response, op: Operation): Promise<SandboxError> {
   let value: unknown;
   try {
-    const body = await bufferBody(op, response.body, maxJsonBytes);
-    value = JSON.parse(await op.run(() => body.text()));
+    value = JSON.parse(await readText(op, response.body, maxJsonBytes));
   } catch {
     op.signal.throwIfAborted();
   }
@@ -236,14 +327,12 @@ async function httpError(response: Response, op: Operation): Promise<SandboxErro
       retryAfterMs
     );
   }
-  const status = response.status;
-  const retryable = status === 429 || status === 502 || status === 503 || status === 504;
   return new SandboxError(
-    `Sandbox API returned HTTP ${status}.`,
-    kinds[status] ?? 'HttpError',
+    `Sandbox API returned HTTP ${response.status}.`,
+    kinds[response.status] ?? 'HttpError',
     'http_error',
-    status,
-    retryable,
+    response.status,
+    retryableStatuses.has(response.status),
     null,
     retryAfterMs
   );
@@ -274,6 +363,34 @@ export function createTransport(options: ClientOptions) {
   const http = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
   const credential = options.token;
   const organizationId = options.organizationId;
+  const openSocket =
+    options.webSocket ??
+    ((url: string, headers: Record<string, string>): WebSocketLike => {
+      // Node 22+, Bun and Deno accept headers in the second argument; a browser does not.
+      const Socket = globalThis.WebSocket as unknown as new (
+        url: string,
+        init: { headers: Record<string, string> }
+      ) => WebSocketLike;
+      return new Socket(url, { headers });
+    });
+
+  async function credentialHeaders(
+    op: Operation,
+    route: Endpoint,
+    scopePreference: SandboxV1Scope | undefined
+  ): Promise<Record<string, string>> {
+    const preferred = scopePreference ?? options.scope;
+    const scope =
+      preferred !== undefined && route.scopes.includes(preferred) ? preferred : route.scopes[0];
+    const token =
+      typeof credential === 'string' ? credential : await op.run(() => credential(scope));
+    if (!token.trim())
+      throw new SandboxError('A sandbox credential is required.', 'Unauthorized', 'missing_token');
+    return {
+      authorization: `Bearer ${token}`,
+      ...(organizationId ? { 'x-kilocode-organizationid': organizationId } : {}),
+    };
+  }
 
   async function send<T>(
     op: Operation,
@@ -282,16 +399,10 @@ export function createTransport(options: ClientOptions) {
     read: (response: Response) => T | Promise<T>
   ): Promise<T> {
     const url = endpointUrl(origin, route, args.params, args.query);
-    const headers = new Headers({ accept: args.accept ?? 'application/json' });
-    const preferred = args.scope ?? options.scope;
-    const scope =
-      preferred !== undefined && route.scopes.includes(preferred) ? preferred : route.scopes[0];
-    const token =
-      typeof credential === 'string' ? credential : await op.run(() => credential(scope));
-    if (!token.trim())
-      throw new SandboxError('A sandbox credential is required.', 'Unauthorized', 'missing_token');
-    headers.set('authorization', `Bearer ${token}`);
-    if (organizationId) headers.set('x-kilocode-organizationid', organizationId);
+    const headers = new Headers({
+      accept: args.accept ?? 'application/json',
+      ...(await credentialHeaders(op, route, args.scope)),
+    });
     if (args.idempotencyKey !== undefined) {
       if (
         !route.idempotency ||
@@ -306,7 +417,10 @@ export function createTransport(options: ClientOptions) {
     }
     const body = args.raw ?? (args.json === undefined ? undefined : JSON.stringify(args.json));
     if (body !== undefined) {
-      headers.set('content-type', args.raw ? 'application/octet-stream' : 'application/json');
+      headers.set(
+        'content-type',
+        args.raw !== undefined ? 'application/octet-stream' : 'application/json'
+      );
     }
 
     const safe = args.idempotencyKey !== undefined || route.method === 'GET';
@@ -346,7 +460,7 @@ export function createTransport(options: ClientOptions) {
           !isWakeRefusal(error) &&
           (error.code === 'network_error' ||
             error.code === 'idempotency_in_progress' ||
-            [429, 502, 503, 504].includes(error.status ?? 0));
+            retryableStatuses.has(error.status ?? 0));
         if (!safe || !retry || attempt >= 3) throw error;
         await op.sleep(error.retryAfterMs ?? 250 * (attempt + 1));
       }
@@ -366,7 +480,26 @@ export function createTransport(options: ClientOptions) {
     return send(op, route, args, response => readJson(op, response, schema));
   }
 
-  return { request, json };
+  /** Opens a WebSocket to one route with the same credential headers as a request. */
+  async function socket(
+    op: Operation,
+    route: Endpoint,
+    args: Pick<WireRequest, 'params' | 'scope'> = {}
+  ): Promise<WebSocketLike> {
+    const url = endpointUrl(origin, route, args.params).toString().replace(/^http/, 'ws');
+    const headers = await credentialHeaders(op, route, args.scope);
+    try {
+      return openSocket(url, headers);
+    } catch {
+      throw new SandboxError(
+        'This runtime cannot open an authenticated WebSocket. Pass the webSocket client option.',
+        'InvalidRequest',
+        'websocket_unsupported'
+      );
+    }
+  }
+
+  return { request, json, socket };
 }
 
 async function readJson<Schema extends z.ZodType>(
@@ -377,8 +510,7 @@ async function readJson<Schema extends z.ZodType>(
   if (response.status === 204) return parseResponse(schema, undefined);
   let text: string;
   try {
-    const body = await bufferBody(op, response.body, maxJsonBytes);
-    text = await op.run(() => body.text());
+    text = await readText(op, response.body, maxJsonBytes);
   } catch (error) {
     op.signal.throwIfAborted();
     if (error instanceof SandboxError && error.code === 'payload_too_large') throw error;

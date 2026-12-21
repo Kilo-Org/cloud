@@ -15,7 +15,7 @@ describe('structured credentials', () => {
     expect(getStructuredCredentialKind(providerId)).toBe(kind);
   });
 
-  it.each(['anthropic', 'cohere', 'openai', 'codestral', ''])(
+  it.each(['anthropic', 'cohere', 'openai', 'mistral', ''])(
     'uses a single API key for %j',
     providerId => {
       expect(getStructuredCredentialKind(providerId)).toBeNull();

@@ -340,6 +340,11 @@ export async function createRuntimeAuthorization(
       claims.tokenPurpose !== 'human-api' &&
       claims.tokenPurpose !== 'device-access') ||
     (admission.source === 'automation' && claims.tokenPurpose !== 'internal-service') ||
+    (admission.factoryGrantId !== undefined &&
+      (admission.source !== 'automation' ||
+        !claims.organizationId ||
+        claims.deviceSessionId !== undefined ||
+        admission.authorizationUserId !== claims.kiloUserId)) ||
     claims.tokenPurpose === 'delegated-workload' ||
     claims.kiloUserId.length === 0 ||
     input.organizationId !== claims.organizationId
@@ -366,6 +371,7 @@ export async function createRuntimeAuthorization(
     authorizationUser === null ||
     isBlocked(user) ||
     isBlocked(authorizationUser) ||
+    (admission.factoryGrantId !== undefined && user.isBot) ||
     user.apiTokenPepper !== claims.apiTokenPepper ||
     authorizationUser.apiTokenPepper !== admission.authorizationPepper ||
     (user.id !== authorizationUser.id && (admission.source !== 'automation' || !user.isBot))
@@ -386,6 +392,7 @@ export async function createRuntimeAuthorization(
     user,
     authorizationUser,
     admissionSource: admission.source,
+    factoryGrantId: admission.factoryGrantId,
     deviceSessionId: claims.deviceSessionId,
     tokenSource: claims.tokenSource,
     botId: claims.botId,
@@ -487,6 +494,7 @@ type AssembleRuntimeAuthorizationInput = CommonInput &
     user: RuntimeAuthorizationPrincipal;
     authorizationUser: RuntimeAuthorizationPrincipal;
     admissionSource: RuntimeAdmissionSource;
+    factoryGrantId?: string;
     organizationId?: string;
     deviceSessionId?: string;
     tokenSource?: string;
@@ -541,6 +549,7 @@ async function assembleRuntimeAuthorization(
       userMembershipId,
       authorizationUserMembershipId,
       ...(input.deviceSessionId === undefined ? {} : { deviceSessionId: input.deviceSessionId }),
+      ...(input.factoryGrantId === undefined ? {} : { factoryGrantId: input.factoryGrantId }),
     },
     source: {
       tokenSource: input.tokenSource,

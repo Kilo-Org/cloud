@@ -112,11 +112,14 @@ def authorization_summary(authorization):
     return {key: value for key, value in authorization.items() if key not in {"historical_rows", "approval", "amendments"}}
 
 
-def prospective_grant(db, grant_id=None):
-    authorization = effective_authorization(db, grant_id)
+def _grant_view(authorization):
     if authorization is None:
         return None
     return {**authorization["approval"], "approval_sha256": authorization["approval_sha256"], "additional_cap_usd": authorization["additional_cap_usd"], "effective_approval_sha256": authorization["effective_approval_sha256"], "origin_snapshot_sha256": authorization["origin_snapshot_sha256"], "effective_ceiling_usd": authorization["effective_ceiling_usd"], "historical_rows": authorization["historical_rows"]}
+
+
+def prospective_grant(db, grant_id=None):
+    return _grant_view(effective_authorization(db, grant_id))
 
 
 def historical_commitment(db, row):
@@ -423,7 +426,11 @@ def candidate_state(db):
 
 
 def admission_block(db):
-    grant = prospective_grant(db)
+    return _admission_block(db, effective_authorization(db))
+
+
+def _admission_block(db, authorization):
+    grant = _grant_view(authorization)
     if grant is not None:
         candidates = list(db.execute("SELECT router,fingerprint FROM campaign_prospective_candidates WHERE grant_id=?", (grant["grant_id"],)))
         return "prospective_candidate_cap" if len(candidates) > 2 else None
@@ -494,7 +501,10 @@ def check_financing_fits(db, pending=None):
     Forecast size never decides fit. A request must fit the incurred
     allowance independently of the complete plan's cost forecast.
     """
-    authorization = effective_authorization(db)
+    return _check_financing_fits(db, pending, effective_authorization(db))
+
+
+def _check_financing_fits(db, pending, authorization):
     if authorization is None:
         raise ValueError("Paid dispatch requires a prospective authorization")
     liability = plan_liability(db, pending)
@@ -612,13 +622,14 @@ def register_financing(db, financing):
     return {"financing_sha256": plan_sha, **fits, "forecast_total_usd": str(forecast_total), "forecast_exceeds_allowance": forecast_total > allowance, "forecast_pilot_usd": financing["pilot_envelope_usd"], "funding_guarantee": "none; capped exploration may stop inconclusive"}
 
 
-def _revalidate_financing(db, financing_sha, financing, manifest_sha, authorization_sha):
+def _revalidate_financing(db, financing_sha, financing, manifest_sha, authorization_sha, authorization):
     """Reject stale financing under the caller's transaction.
 
     The stored financing must still bind its hash, its registered manifest,
     its registered rows and the CURRENT effective authorization. Any grant
     amendment after registration makes earlier financing stale here, even
     though the immutable financing record itself is preserved for audit.
+    `authorization` must come from `db` inside the caller's read transaction.
     """
     if financing.get("schema") != FINANCING_SCHEMA or financing.get("forecast_only") is not True:
         raise ValueError("Stored financing evidence is audit-only; register a version6 cost forecast before dispatch")
@@ -632,20 +643,12 @@ def _revalidate_financing(db, financing_sha, financing, manifest_sha, authorizat
     supplied_rows = {row.get("run"): (row.get("phase"), money(row.get("envelope_usd"))) for row in financing.get("rows") or [] if isinstance(row, dict)}
     if stored_rows != supplied_rows or len(stored_rows) != len(financing.get("rows") or []):
         raise ValueError("Registered financing rows no longer match the financing manifest")
-    grant_id = financing.get("authorization", {}).get("grant_id") if isinstance(financing.get("authorization"), dict) else None
-    current = effective_authorization(db, grant_id)
-    if current is None or financing.get("authorization") != authorization_summary(current) or authorization_sha != current["effective_approval_sha256"]:
+    if authorization is None or financing.get("authorization") != authorization_summary(authorization) or authorization_sha != authorization["effective_approval_sha256"]:
         raise ValueError("Registered cost forecast authorization is stale; register a new forecast under the current effective authorization")
     return financing
 
 
-def financing_for(db, financing_sha):
-    """Registered financing by hash, or None if absent. Raises if stale.
-
-    Safe to call inside any claim/reserve/admission transaction: it reads
-    the current effective authorization from the same DB handle and rejects
-    financing bound to any earlier authorization.
-    """
+def _load_financing(db, financing_sha):
     if not _table(db, "campaign_financing_plans"):
         return None
     record = db.execute("SELECT manifest_sha256,authorization_sha256,financing_json FROM campaign_financing_plans WHERE sha256=?", (financing_sha,)).fetchone()
@@ -655,7 +658,30 @@ def financing_for(db, financing_sha):
     financing = json.loads(financing_json)
     if digest(financing) != financing_sha:
         raise ValueError("Registered financing no longer matches its hash")
-    return _revalidate_financing(db, financing_sha, financing, manifest_sha, authorization_sha)
+    return financing, manifest_sha, authorization_sha
+
+
+def _financing_for(db, financing_sha, authorization):
+    loaded = _load_financing(db, financing_sha)
+    if loaded is None:
+        return None
+    financing, manifest_sha, authorization_sha = loaded
+    return _revalidate_financing(db, financing_sha, financing, manifest_sha, authorization_sha, authorization)
+
+
+def financing_for(db, financing_sha):
+    """Registered financing by hash, or None if absent. Raises if stale.
+
+    Safe to call inside any claim/reserve/admission transaction: it reads
+    the current effective authorization from the same DB handle and rejects
+    financing bound to any earlier authorization.
+    """
+    loaded = _load_financing(db, financing_sha)
+    if loaded is None:
+        return None
+    financing, manifest_sha, authorization_sha = loaded
+    grant_id = financing.get("authorization", {}).get("grant_id") if isinstance(financing.get("authorization"), dict) else None
+    return _revalidate_financing(db, financing_sha, financing, manifest_sha, authorization_sha, effective_authorization(db, grant_id))
 
 
 def require_current_financing(db, financing_sha):
@@ -668,19 +694,20 @@ def require_current_financing(db, financing_sha):
 
 def audit(path):
     with readonly(path) as db:
+        db.execute("BEGIN")
         values = metadata(db)
         requests = rows(db)
         candidates = candidate_state(db)
-        block = admission_block(db)
-        grant = prospective_grant(db)
         authorization = effective_authorization(db)
-        liability = None if authorization is None else check_financing_fits(db)
+        block = _admission_block(db, authorization)
+        grant = _grant_view(authorization)
+        liability = None if authorization is None else _check_financing_fits(db, None, authorization)
         forecasts = []
         if _table(db, "campaign_financing_plans"):
             for sha, financing_json in db.execute("SELECT sha256,financing_json FROM campaign_financing_plans ORDER BY created,sha256"):
                 stored = json.loads(financing_json)
                 try:
-                    executable = financing_for(db, sha) is not None
+                    executable = _financing_for(db, sha, authorization) is not None
                 except ValueError:
                     executable = False
                 forecasts.append({"sha256": sha, "schema": stored.get("schema"), "hash_matches": digest(stored) == sha, "total_envelope_usd": stored.get("total_envelope_usd"), "executable_for_current_version": executable})

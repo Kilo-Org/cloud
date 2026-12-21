@@ -3,6 +3,7 @@
 import { usePathname } from 'next/navigation';
 import Link from 'next/link';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Sheet,
@@ -12,18 +13,20 @@ import {
   SheetTitle,
   SheetTrigger,
 } from '@/components/ui/sheet';
-import { SidebarTrigger } from '@/components/ui/sidebar';
-import { HideAppTopbar } from '@/components/HideAppTopbar';
 import {
+  AlertCircle,
   AlertTriangle,
   BookOpenText,
+  CheckCircle2,
   CircleHelp,
   ExternalLink,
   FileClock,
   LayoutDashboard,
   ListChecks,
+  Loader2,
   RefreshCw,
   Settings2,
+  ShieldAlert,
   type LucideIcon,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -33,6 +36,23 @@ import { toast } from 'sonner';
 import { useSecurityAgent } from './SecurityAgentContext';
 
 const SECURITY_AGENT_DOCS_URL = 'https://kilo.ai/docs/deploy-secure/security-reviews';
+
+const SECURITY_AGENT_CONTENT_CONTAINER_CLASS = 'm-auto w-full max-w-[1140px] px-4 md:px-6';
+
+const SECURITY_AGENT_STATUS_BADGE_CLASS = {
+  neutral: 'border-status-neutral-border bg-status-neutral-surface text-status-neutral',
+  warning: 'border-status-warning-border bg-status-warning-surface text-status-warning',
+  success: 'border-status-success-border bg-status-success-surface text-status-success',
+  destructive:
+    'border-status-destructive-border bg-status-destructive-surface text-status-destructive',
+} as const;
+
+const SECURITY_AGENT_STATUS_ICON_CLASS = {
+  neutral: 'text-status-neutral-icon',
+  warning: 'text-status-warning-icon',
+  success: 'text-status-success-icon',
+  destructive: 'text-status-destructive-icon',
+} as const;
 
 const SECURITY_AGENT_HELP_CONTENT = {
   dashboard: {
@@ -194,21 +214,97 @@ type SecurityAgentNavItem = {
   label: string;
   href: string;
   icon: LucideIcon;
+  annotation?: string;
 };
+
+type SecurityAgentGitHubConnectionStatus = {
+  key: 'loading' | 'unconnected' | 'permissions-required' | 'connected' | 'unavailable';
+  label: string;
+  icon: LucideIcon;
+  badgeClassName: string;
+  iconClassName: string;
+  spinning?: boolean;
+};
+
+function getSecurityAgentGitHubConnectionStatus({
+  isLoadingPermission,
+  permissionError,
+  hasIntegration,
+  hasPermission,
+}: {
+  isLoadingPermission: boolean;
+  permissionError: unknown;
+  hasIntegration: boolean;
+  hasPermission: boolean;
+}): SecurityAgentGitHubConnectionStatus {
+  if (isLoadingPermission) {
+    return {
+      key: 'loading',
+      label: 'Checking GitHub',
+      icon: Loader2,
+      badgeClassName: SECURITY_AGENT_STATUS_BADGE_CLASS.neutral,
+      iconClassName: SECURITY_AGENT_STATUS_ICON_CLASS.neutral,
+      spinning: true,
+    };
+  }
+
+  if (permissionError) {
+    return {
+      key: 'unavailable',
+      label: 'GitHub status unavailable',
+      icon: AlertTriangle,
+      badgeClassName: SECURITY_AGENT_STATUS_BADGE_CLASS.destructive,
+      iconClassName: SECURITY_AGENT_STATUS_ICON_CLASS.destructive,
+    };
+  }
+
+  if (!hasIntegration) {
+    return {
+      key: 'unconnected',
+      label: 'GitHub not connected',
+      icon: AlertCircle,
+      badgeClassName: SECURITY_AGENT_STATUS_BADGE_CLASS.warning,
+      iconClassName: SECURITY_AGENT_STATUS_ICON_CLASS.warning,
+    };
+  }
+
+  if (!hasPermission) {
+    return {
+      key: 'permissions-required',
+      label: 'GitHub permissions required',
+      icon: ShieldAlert,
+      badgeClassName: SECURITY_AGENT_STATUS_BADGE_CLASS.warning,
+      iconClassName: SECURITY_AGENT_STATUS_ICON_CLASS.warning,
+    };
+  }
+
+  return {
+    key: 'connected',
+    label: 'GitHub connected',
+    icon: CheckCircle2,
+    badgeClassName: SECURITY_AGENT_STATUS_BADGE_CLASS.success,
+    iconClassName: SECURITY_AGENT_STATUS_ICON_CLASS.success,
+  };
+}
 
 export function getSecurityAgentNavItems({
   basePath,
   showSetupOnly,
   isEnabled,
+  canViewAuditReport = true,
+  showSetupAnnotation = showSetupOnly,
 }: {
   basePath: string;
   showSetupOnly: boolean;
   isEnabled: boolean | undefined;
+  canViewAuditReport?: boolean;
+  showSetupAnnotation?: boolean;
 }): SecurityAgentNavItem[] {
   const auditReport = {
     label: 'Audit report',
     href: `${basePath}/audit-report`,
     icon: FileClock,
+    ...(showSetupAnnotation ? { annotation: 'Setup required' } : {}),
   } satisfies SecurityAgentNavItem;
   const settings = {
     label: 'Settings',
@@ -216,12 +312,12 @@ export function getSecurityAgentNavItems({
     icon: Settings2,
   } satisfies SecurityAgentNavItem;
 
-  if (showSetupOnly) return [auditReport, settings];
+  if (showSetupOnly) return [...(canViewAuditReport ? [auditReport] : []), settings];
 
   return [
     { label: 'Dashboard', href: basePath, icon: LayoutDashboard },
     ...(isEnabled ? [{ label: 'Findings', href: `${basePath}/findings`, icon: ListChecks }] : []),
-    auditReport,
+    ...(canViewAuditReport ? [auditReport] : []),
     settings,
   ];
 }
@@ -299,11 +395,14 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
   const {
     organizationId,
     isOrg,
+    canViewAuditReport,
     hasIntegration,
     hasPermission,
     integrationId,
     isLoadingPermission,
     isLoadingConfig,
+    permissionError,
+    configError,
     isEnabled,
     hasConfig,
     reauthorizeUrl,
@@ -312,8 +411,22 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
   const basePath = isOrg ? `/organizations/${organizationId}/security-agent` : '/security-agent';
   const showSetupOnly =
     (!isLoadingPermission && !hasIntegration) || (!isLoadingConfig && !hasConfig);
+  const showSetupAnnotation = showSetupOnly && !permissionError && !configError;
+  const gitHubConnectionStatus = getSecurityAgentGitHubConnectionStatus({
+    isLoadingPermission,
+    permissionError,
+    hasIntegration,
+    hasPermission,
+  });
+  const GitHubConnectionIcon = gitHubConnectionStatus.icon;
 
-  const navItems = getSecurityAgentNavItems({ basePath, showSetupOnly, isEnabled });
+  const navItems = getSecurityAgentNavItems({
+    basePath,
+    showSetupOnly,
+    isEnabled,
+    canViewAuditReport,
+    showSetupAnnotation,
+  });
 
   // Refresh installation mutation (only used in layout for permission alert)
   const { mutate: refreshMutate, isPending: isRefreshing } = useMutation(
@@ -371,32 +484,45 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
 
   return (
     <div className="flex min-h-full flex-col">
-      <HideAppTopbar />
       <header className="border-border bg-surface-raised border-b">
-        <div className="flex min-w-0">
-          <div className="flex w-14 shrink-0 items-start justify-center pt-4 sm:w-16 sm:pt-5">
-            <SidebarTrigger
-              aria-label="Toggle sidebar"
-              className="size-control-touch sm:size-control-default"
-            />
-          </div>
-
-          <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 py-4 pr-4 sm:gap-x-6 sm:py-5 sm:pr-6 lg:pr-10">
-            <h1 id="security-agent-title" className="type-title self-center font-bold text-balance">
+        <div
+          className={cn(
+            SECURITY_AGENT_CONTENT_CONTAINER_CLASS,
+            'grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 py-4 sm:gap-x-6 sm:py-5'
+          )}
+        >
+          <div className="col-start-1 row-start-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+            <h1 id="security-agent-title" className="type-title font-bold text-balance">
               Security Agent
             </h1>
-            <div className="col-start-2 row-start-1 self-center sm:row-span-2">
-              <SecurityAgentHelp pathname={pathname} basePath={basePath} />
-            </div>
-            <p className="text-muted-foreground type-body col-span-2 col-start-1 row-start-2 text-pretty sm:col-span-1 md:whitespace-nowrap">
-              Monitor and manage Security Findings synced from Dependabot across your repositories.
-            </p>
+            <Badge
+              variant="outline"
+              role="status"
+              data-connection-status={gitHubConnectionStatus.key}
+              className={gitHubConnectionStatus.badgeClassName}
+            >
+              <GitHubConnectionIcon
+                aria-hidden="true"
+                className={cn(
+                  'shrink-0',
+                  gitHubConnectionStatus.iconClassName,
+                  gitHubConnectionStatus.spinning && 'animate-spin motion-reduce:animate-none'
+                )}
+              />
+              {gitHubConnectionStatus.label}
+            </Badge>
           </div>
+          <div className="col-start-2 row-start-1 self-center sm:row-span-2">
+            <SecurityAgentHelp pathname={pathname} basePath={basePath} />
+          </div>
+          <p className="text-muted-foreground type-body col-span-2 col-start-1 row-start-2 text-pretty sm:col-span-1">
+            Monitor and manage security findings synced from Dependabot across your repositories.
+          </p>
         </div>
       </header>
 
       <nav className="border-border bg-surface-background border-b" aria-label="Security Agent">
-        <div className="m-auto flex w-full max-w-[1140px] gap-1 overflow-x-auto px-4 md:px-6">
+        <div className={cn(SECURITY_AGENT_CONTENT_CONTAINER_CLASS, 'flex gap-6 overflow-x-auto')}>
           {navItems.map(item => {
             const Icon = item.icon;
             const active = isActive(item.href);
@@ -406,7 +532,7 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
                 href={item.href}
                 aria-current={active ? 'page' : undefined}
                 className={cn(
-                  'focus-visible:ring-ring flex min-h-control-touch shrink-0 items-center gap-2 rounded-t-md border-b-2 px-4 type-body font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none',
+                  'focus-visible:ring-ring flex min-h-control-touch shrink-0 items-center gap-2 rounded-t-md border-b-2 px-0 type-body font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none',
                   active
                     ? 'border-primary text-foreground'
                     : 'text-muted-foreground hover:text-foreground border-transparent hover:border-border'
@@ -414,13 +540,23 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
               >
                 <Icon className="size-4" aria-hidden="true" />
                 {item.label}
+                {item.annotation && (
+                  <Badge variant="outline" className={SECURITY_AGENT_STATUS_BADGE_CLASS.warning}>
+                    {item.annotation}
+                  </Badge>
+                )}
               </Link>
             );
           })}
         </div>
       </nav>
 
-      <div className="m-auto flex w-full max-w-[1140px] flex-1 flex-col gap-6 p-4 md:p-6">
+      <div
+        className={cn(
+          SECURITY_AGENT_CONTENT_CONTAINER_CLASS,
+          'flex flex-1 flex-col gap-6 py-4 md:py-6'
+        )}
+      >
         {showPermissionRequired && (
           <Alert variant="destructive">
             <AlertTriangle className="size-4" aria-hidden="true" />

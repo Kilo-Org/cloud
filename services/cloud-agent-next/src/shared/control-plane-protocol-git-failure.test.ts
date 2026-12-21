@@ -14,7 +14,8 @@ const gitFailure = {
   operation: 'clone',
   route: 'managed',
   termination: 'nonzero_exit',
-  httpStatus: 502,
+  httpStatus: 404,
+  errorClass: 'repository_not_found',
 } as const;
 
 describe('git failure evidence frame field', () => {
@@ -28,11 +29,22 @@ describe('git failure evidence frame field', () => {
     expect(frame).toMatchObject({ gitFailure });
   });
 
+  it('accepts evidence from an older wrapper without the error class', () => {
+    const { errorClass: _errorClass, ...olderEvidence } = gitFailure;
+    const frame = controlPlaneWrapperFrameSchema.parse({
+      ...failureFrame,
+      gitFailure: olderEvidence,
+    });
+
+    expect(frame).toMatchObject({ gitFailure: olderEvidence });
+  });
+
   it('drops invalid evidence without dropping the failure', () => {
     const invalid = [
       { ...gitFailure, matcher: 'made-up' },
       { ...gitFailure, httpStatus: 99 },
       { ...gitFailure, termination: 'killed' },
+      { ...gitFailure, errorClass: 'made-up' },
       // The object is strict: free text cannot ride along with the enums.
       { ...gitFailure, url: 'https://example.com/o/r.git' },
     ];

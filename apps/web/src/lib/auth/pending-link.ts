@@ -2,7 +2,7 @@ import 'server-only';
 import { randomBytes } from 'node:crypto';
 import { cookies } from 'next/headers';
 import * as z from 'zod';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, isNull, sql } from 'drizzle-orm';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilocode_users,
@@ -16,6 +16,7 @@ import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
+  accountMailboxProofStanding,
   getUserAuthProviders,
   linkAccountToExistingUser,
   type CreateOrUpdateUserArgs,
@@ -26,6 +27,8 @@ import {
   settleExpiredUtsAuthHandoffs,
 } from '@/lib/auth/uts-account-import';
 import { hashOpaqueSecret } from './secret-hash';
+import { PENDING_LINK_FAILURES, type PendingLinkFailureReason } from '@kilocode/app-shared/auth';
+import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
 const useSecureCookies = NEXTAUTH_URL?.startsWith('https://') ?? false;
 export const PENDING_LINK_COOKIE = useSecureCookies
@@ -34,31 +37,37 @@ export const PENDING_LINK_COOKIE = useSecureCookies
 export const PENDING_LINK_TTL_MINUTES = 15;
 export const MAX_EMAIL_CODE_SENDS_PER_PENDING_LINK = 3;
 
-export type PendingLinkFailureReason =
-  | 'EXPIRED'
-  | 'WRONG_ACCOUNT'
-  | 'ACCOUNT-ALREADY-LINKED'
-  | 'PROVIDER-ALREADY-LINKED'
-  | 'LINKING-FAILED';
+export type { PendingLinkFailureReason };
 
 export type PendingLinkResult =
   | { status: 'linked'; provider: AuthProviderId }
   | { status: 'failed'; reason: PendingLinkFailureReason };
 
-export type PendingLinkSummary = {
+type PendingLinkSummaryBase = {
   provider: AuthProviderId;
-  /** The email address of the identity being attached. */
+  /** The email address of the identity being attached (the caller's own claim). */
   email: string;
   displayName: string | null;
-  /** The primary address of the account the identity attaches to. */
-  accountEmail: string;
-  methods: AuthProviderId[];
   emailCode: boolean;
   expiresAt: string;
   kind: PendingAuthLink['kind'];
   callbackPath: string | null;
   kiloUserId: string;
 };
+
+/**
+ * Pre-proof, the caller has not shown they own the target account, so the
+ * summary names only the identity being attached: no `accountEmail`, no
+ * `methods` of the target account leak to whoever holds the pending-link secret.
+ */
+export type PendingLinkSummary =
+  | (PendingLinkSummaryBase & { proven: false })
+  | (PendingLinkSummaryBase & {
+      proven: true;
+      /** The primary address of the account the identity attaches to. */
+      accountEmail: string;
+      methods: AuthProviderId[];
+    });
 
 const secretSchema = z.string().trim().min(1).max(512);
 
@@ -230,19 +239,29 @@ export function pendingLinkIdentity(row: PendingAuthLink): CreateOrUpdateUserArg
   };
 }
 
-export async function summarizePendingLink(row: PendingAuthLink): Promise<PendingLinkSummary> {
-  const account = await findUserById(row.kilo_user_id);
-  return {
+export async function summarizePendingLink(
+  row: PendingAuthLink,
+  proven: boolean
+): Promise<PendingLinkSummary> {
+  const base: PendingLinkSummaryBase = {
     provider: row.provider,
     email: row.email,
     displayName: row.display_name,
-    accountEmail: account?.google_user_email ?? row.email,
-    methods: await getPendingLinkMethods(row.kilo_user_id, row.provider),
     emailCode: row.email_code_allowed,
     expiresAt: new Date(row.expires_at).toISOString(),
     kind: row.kind,
     callbackPath: row.callback_path,
     kiloUserId: row.kilo_user_id,
+  };
+  if (!proven) {
+    return { ...base, proven: false };
+  }
+  const account = await findUserById(row.kilo_user_id);
+  return {
+    ...base,
+    proven: true,
+    accountEmail: account?.google_user_email ?? row.email,
+    methods: await getPendingLinkMethods(row.kilo_user_id, row.provider),
   };
 }
 
@@ -288,33 +307,45 @@ export async function releaseEmailCodeSend(secret: string): Promise<void> {
 
 export async function completePendingLink(
   secret: unknown,
-  resolvedUserId: string
+  resolvedUserId: string,
+  ssoAuthority?: SsoDomainAuthority | null
 ): Promise<PendingLinkResult> {
   const parsed = parseSecret(secret);
-  if (!parsed) return { status: 'failed', reason: 'EXPIRED' };
-  return completePendingLinkByHash(hashPendingLinkSecret(parsed), resolvedUserId);
+  if (!parsed) return { status: 'failed', reason: PENDING_LINK_FAILURES.expired };
+  return completePendingLinkByHash(hashPendingLinkSecret(parsed), resolvedUserId, ssoAuthority);
 }
 
 async function completePendingLinkByHash(
   secretHash: string,
-  resolvedUserId: string
+  resolvedUserId: string,
+  ssoAuthority?: SsoDomainAuthority | null
 ): Promise<PendingLinkResult> {
-  const row = await getLivePendingLinkByHash(secretHash);
-  if (!row) return { status: 'failed', reason: 'EXPIRED' };
-  if (resolvedUserId !== row.kilo_user_id) return { status: 'failed', reason: 'WRONG_ACCOUNT' };
-
-  const [claimed] = await db
+  const [row] = await db
     .update(pending_auth_links)
     .set({ consumed_at: sql`NOW()` })
+    .from(kilocode_users)
     .where(
       and(
-        eq(pending_auth_links.id, row.id),
+        eq(pending_auth_links.secret_hash, secretHash),
+        eq(pending_auth_links.kilo_user_id, resolvedUserId),
+        eq(kilocode_users.id, pending_auth_links.kilo_user_id),
         isNull(pending_auth_links.consumed_at),
         sql`${pending_auth_links.expires_at} > NOW()`
       )
     )
-    .returning();
-  if (!claimed) return { status: 'failed', reason: 'EXPIRED' };
+    .returning({
+      ...getTableColumns(pending_auth_links),
+      webSessionPepper: kilocode_users.web_session_pepper,
+      apiTokenPepper: kilocode_users.api_token_pepper,
+    });
+  if (!row) {
+    const live = await getLivePendingLinkByHash(secretHash);
+    if (!live) return { status: 'failed', reason: PENDING_LINK_FAILURES.expired };
+    if (live.kilo_user_id !== resolvedUserId) {
+      return { status: 'failed', reason: PENDING_LINK_FAILURES.wrongAccount };
+    }
+    return { status: 'failed', reason: PENDING_LINK_FAILURES.linkingFailed };
+  }
 
   const restoreClaim = async () => {
     await db
@@ -331,53 +362,52 @@ async function completePendingLinkByHash(
   // both peppers under that same lock, so it either committed first and the
   // comparison refuses, or it waits for the link and then deletes the
   // provider with every other method.
-  const [claimedOwner] = await db
-    .select({
-      webSessionPepper: kilocode_users.web_session_pepper,
-      apiTokenPepper: kilocode_users.api_token_pepper,
-    })
-    .from(kilocode_users)
-    .where(eq(kilocode_users.id, row.kilo_user_id))
-    .limit(1);
-  if (!claimedOwner) {
-    await restoreClaim();
-    return { status: 'failed', reason: 'LINKING-FAILED' };
-  }
-
   let linkResult: Awaited<ReturnType<typeof linkAccountToExistingUser>>;
   try {
-    linkResult = await linkAccountToExistingUser(row.kilo_user_id, pendingLinkIdentity(row), {
-      assertAuthorized: async tx => {
-        const [owner] = await tx
-          .select({
-            webSessionPepper: kilocode_users.web_session_pepper,
-            apiTokenPepper: kilocode_users.api_token_pepper,
-          })
-          .from(kilocode_users)
-          .where(eq(kilocode_users.id, row.kilo_user_id))
-          .limit(1);
-        if (
-          !owner ||
-          owner.webSessionPepper !== claimedOwner.webSessionPepper ||
-          owner.apiTokenPepper !== claimedOwner.apiTokenPepper
-        ) {
-          return false;
-        }
-        const [pending] = await tx
-          .select({ id: pending_auth_links.id })
-          .from(pending_auth_links)
-          .where(
-            and(
-              eq(pending_auth_links.id, row.id),
-              eq(pending_auth_links.kilo_user_id, row.kilo_user_id),
-              sql`${pending_auth_links.consumed_at} IS NOT NULL`,
-              sql`${pending_auth_links.expires_at} > NOW()`
+    linkResult = await linkAccountToExistingUser(
+      row.kilo_user_id,
+      pendingLinkIdentity(row),
+      {
+        assertAuthorized: async tx => {
+          const [owner] = await tx
+            .select({
+              id: kilocode_users.id,
+              google_user_email: kilocode_users.google_user_email,
+              webSessionPepper: kilocode_users.web_session_pepper,
+              apiTokenPepper: kilocode_users.api_token_pepper,
+            })
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, row.kilo_user_id))
+            .limit(1);
+          if (
+            !owner ||
+            owner.webSessionPepper !== row.webSessionPepper ||
+            owner.apiTokenPepper !== row.apiTokenPepper
+          ) {
+            return false;
+          }
+          // Re-evaluate mailbox-proof standing under the account-row lock: a quarantine or a
+          // withdrawn proof committed after the caller's pre-check must refuse the attach.
+          const standing = await accountMailboxProofStanding(tx, owner);
+          if (standing.quarantined) return false;
+          if (row.email_code_allowed && !standing.verified) return false;
+          const [pending] = await tx
+            .select({ id: pending_auth_links.id })
+            .from(pending_auth_links)
+            .where(
+              and(
+                eq(pending_auth_links.id, row.id),
+                eq(pending_auth_links.kilo_user_id, row.kilo_user_id),
+                sql`${pending_auth_links.consumed_at} IS NOT NULL`,
+                sql`${pending_auth_links.expires_at} > NOW()`
+              )
             )
-          )
-          .limit(1);
-        return pending !== undefined;
+            .limit(1);
+          return pending !== undefined;
+        },
       },
-    });
+      ssoAuthority === undefined ? undefined : { ssoAuthority }
+    );
   } catch (error) {
     await restoreClaim();
     throw error;
@@ -385,16 +415,16 @@ async function completePendingLinkByHash(
   if (!linkResult.success) {
     await restoreClaim();
     const reason: PendingLinkFailureReason =
-      linkResult.error === 'ACCOUNT-ALREADY-LINKED' ||
-      linkResult.error === 'PROVIDER-ALREADY-LINKED'
+      linkResult.error === PENDING_LINK_FAILURES.accountAlreadyLinked ||
+      linkResult.error === PENDING_LINK_FAILURES.providerAlreadyLinked
         ? linkResult.error
-        : 'LINKING-FAILED';
+        : PENDING_LINK_FAILURES.linkingFailed;
     return { status: 'failed', reason };
   }
   await recordAcceptedUtsAccountImport(
     row.kilo_user_id,
     row,
-    claimed.uts_import_handoff_id ?? undefined
+    row.uts_import_handoff_id ?? undefined
   );
   return { status: 'linked', provider: row.provider };
 }
@@ -409,7 +439,7 @@ async function completeFailClosed(
   try {
     return await complete();
   } catch {
-    return { status: 'failed', reason: 'LINKING-FAILED' };
+    return { status: 'failed', reason: PENDING_LINK_FAILURES.linkingFailed };
   }
 }
 

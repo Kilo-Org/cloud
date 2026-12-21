@@ -10,7 +10,14 @@ import type { LocalAgentStoredEndpoint } from './pairing';
  * is not allowlisted, 404 means the token is unknown, expired, or already used.
  */
 
-export type LocalAgentRedeemFailure = 'expired' | 'invalid' | 'not_allowed' | 'unreachable';
+export const localAgentRedeemFailureSchema = z.enum([
+  'expired',
+  'invalid',
+  'not_allowed',
+  'unreachable',
+]);
+
+export type LocalAgentRedeemFailure = z.infer<typeof localAgentRedeemFailureSchema>;
 
 export type LocalAgentRedeemResult =
   | { ok: true; endpoint: LocalAgentStoredEndpoint }

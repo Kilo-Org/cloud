@@ -4,11 +4,10 @@ import { eq } from 'drizzle-orm';
 
 type UserSessionAdmissionDb = Pick<WorkerDb, 'select'>;
 
-// Serialize session mutations with disabling account access for account erasure.
+// Coordinate session mutations with account-erasure access disabling via a shared row lock.
 export async function canCreateCliSessionForUser(
   db: UserSessionAdmissionDb,
-  kiloUserId: string,
-  lock: 'update' | 'share' = 'update'
+  kiloUserId: string
 ): Promise<boolean> {
   const [user] = await db
     .select({
@@ -18,7 +17,7 @@ export async function canCreateCliSessionForUser(
     .from(kilocode_users)
     .where(eq(kilocode_users.id, kiloUserId))
     .limit(1)
-    .for(lock);
+    .for('share');
 
   return user !== undefined && user.blocked_at === null && user.blocked_reason === null;
 }

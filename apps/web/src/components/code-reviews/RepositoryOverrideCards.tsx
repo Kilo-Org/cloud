@@ -97,7 +97,10 @@ export function RepositoryOverrideSection({
   const branchEntryCount = cards.filter(card => card.branches.length > 0).length;
 
   return (
-    <section className="space-y-4" aria-labelledby="per-repository-overrides-heading">
+    <section
+      className="space-y-4 border-t border-border pt-6"
+      aria-labelledby="per-repository-overrides-heading"
+    >
       <div className="space-y-1">
         <h3 id="per-repository-overrides-heading" className="text-base font-semibold">
           Per-repository overrides
@@ -178,9 +181,10 @@ function RepositoryOverrideCardItem({
     () => models.find(model => model.id === override?.modelSlug)?.variants ?? [],
     [models, override?.modelSlug]
   );
+  const councilControlId = `council-${repositoryIdKey(card.repositoryId)}`;
 
   return (
-    <div className="space-y-4 rounded-lg border p-4">
+    <div className="bg-surface-inset space-y-4 rounded-lg p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
           <p className="truncate font-mono text-sm" title={card.repoFullName}>
@@ -197,12 +201,12 @@ function RepositoryOverrideCardItem({
           type="button"
           variant="ghost"
           size="sm"
-          className="text-muted-foreground h-9 px-2"
+          className="text-muted-foreground min-h-11 min-w-11 px-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9 sm:min-w-9"
           onClick={onRemove}
           disabled={disabled}
           aria-label={`Remove per-repository settings for ${card.repoFullName}`}
         >
-          <X className="h-4 w-4" />
+          <X className="h-4 w-4" aria-hidden="true" />
         </Button>
       </div>
 
@@ -229,6 +233,7 @@ function RepositoryOverrideCardItem({
               isLoading={isLoadingModels}
               value={override.modelSlug}
               disabled={disabled}
+              className="min-h-11 sm:min-h-9"
               onValueChange={modelSlug =>
                 onOverrideChange({
                   ...override,
@@ -250,7 +255,7 @@ function RepositoryOverrideCardItem({
                 disabled={disabled}
               >
                 <SelectTrigger
-                  className="h-9 w-44"
+                  className="min-h-11 w-full focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9 sm:w-44"
                   aria-label={`Thinking effort for ${card.repoFullName}`}
                 >
                   <SelectValue />
@@ -269,6 +274,7 @@ function RepositoryOverrideCardItem({
               type="button"
               variant="ghost"
               size="sm"
+              className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
               onClick={() => onOverrideChange(null)}
               disabled={disabled}
             >
@@ -288,6 +294,7 @@ function RepositoryOverrideCardItem({
               type="button"
               variant="outline"
               size="sm"
+              className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
               onClick={() =>
                 onOverrideChange({
                   repoFullName: card.repoFullName,
@@ -319,20 +326,30 @@ function RepositoryOverrideCardItem({
       />
 
       {councilAvailable && (
-        <div className="flex items-start justify-between gap-3 rounded-md border p-3">
-          <div className="space-y-0.5">
-            <Label htmlFor={`council-${repositoryIdKey(card.repositoryId)}`}>Council review</Label>
-            <p className="text-muted-foreground text-sm">
-              Run the shared council review for this repository instead of the single reviewer.
-              {!card.inScope && ' Applies when the repository returns to the review scope.'}
-            </p>
+        <div className="space-y-2 border-t border-border pt-4">
+          <div className="flex min-h-11 items-center justify-between gap-3 sm:min-h-9">
+            <label
+              htmlFor={councilControlId}
+              className="flex min-h-11 min-w-0 cursor-pointer items-center text-sm font-medium sm:min-h-9"
+            >
+              Council review
+            </label>
+            <Switch
+              id={councilControlId}
+              checked={card.councilEnabled}
+              onCheckedChange={onCouncilChange}
+              disabled={disabled}
+              aria-describedby={`${councilControlId}-description`}
+              className="shrink-0"
+            />
           </div>
-          <Switch
-            id={`council-${repositoryIdKey(card.repositoryId)}`}
-            checked={card.councilEnabled}
-            onCheckedChange={onCouncilChange}
-            disabled={disabled}
-          />
+          <p
+            id={`${councilControlId}-description`}
+            className="text-muted-foreground text-sm font-normal"
+          >
+            Run the shared council review for this repository instead of the single reviewer.
+            {!card.inScope && ' Applies when the repository returns to the review scope.'}
+          </p>
         </div>
       )}
     </div>
@@ -359,9 +376,9 @@ function AddRepositoryOverrideButton({
           variant="outline"
           size="sm"
           disabled={disabled || noneLeft}
-          className="gap-1.5"
+          className="min-h-11 gap-1.5 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
         >
-          <Plus className="h-4 w-4" />
+          <Plus className="h-4 w-4" aria-hidden="true" />
           Add repository override
         </Button>
       </PopoverTrigger>
@@ -379,7 +396,7 @@ function AddRepositoryOverrideButton({
                     onSelect(repository);
                     setOpen(false);
                   }}
-                  className="font-mono"
+                  className="min-h-11 font-mono sm:min-h-9"
                 >
                   {repository.full_name}
                 </CommandItem>

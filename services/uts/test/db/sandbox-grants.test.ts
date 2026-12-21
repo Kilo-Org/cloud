@@ -1,4 +1,5 @@
 import { AuditEventSchema } from '@kilocode/sts-contracts';
+import { UTS_ORG_ROLES, utsScopeEntry } from '@kilocode/uts-contracts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type pg from 'pg';
@@ -472,6 +473,17 @@ describe('sandbox grant issue and mint', () => {
     });
   });
 
+  it.each(UTS_ORG_ROLES)('applies the attribution destination role policy to %s', async role => {
+    const orgId = randomUUID();
+    authorityFixture.member(ACCOUNT, orgId, role);
+    const scope = 'ai-attribution:identity.read';
+    const rule = utsScopeEntry(scope)?.subjects;
+    if (rule?.kind !== 'org_member' || rule.roles === 'any')
+      throw new Error('Expected restricted attribution roles');
+    const grant = await store.issue(input({ orgId, scopes: [scope] }));
+    expect(grant.outcome).toBe(rule.roles.includes(role) ? 'issued' : 'scope_denied');
+  });
+
   it('denies credentials and export at issue and mint and reevaluates destination roles', async () => {
     const scopes = [
       'git-token-service:github-user-authorizations.disconnect',
@@ -506,6 +518,19 @@ describe('sandbox grant issue and mint', () => {
       outcome: 'scope_denied',
     });
     expect(await store.mint({ grantId: issued.grantId, scope: roleScope })).toEqual({
+      outcome: 'scope_not_granted',
+    });
+  });
+
+  it('refuses a role-limited scope on an org-less grant at mint', async () => {
+    const scope = 'ai-attribution:identity.read';
+    const issued = await store.issue(input({ orgId: null }));
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    await owner.query(
+      'UPDATE uts.sandbox_grants SET allowed_scopes = ARRAY[$2::text] WHERE id = $1',
+      [issued.grantId, scope]
+    );
+    expect(await store.mint({ grantId: issued.grantId, scope })).toEqual({
       outcome: 'scope_not_granted',
     });
   });

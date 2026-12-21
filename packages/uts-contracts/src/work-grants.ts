@@ -1,18 +1,26 @@
+import {
+  STS_UTS_WORK_GRANT_DERIVE,
+  STS_UTS_WORK_GRANT_REVOKE,
+  STS_UTS_WORK_GRANT_RUNTIME,
+  STS_WEB_BOT_LINK_VALIDATE,
+  STS_WEB_SECURITY_ANALYSIS_PRINCIPAL_RESOLVE,
+  STS_WEB_WORK_GRANT_LINK_VALIDATE,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 
 export const UTS_WORK_GRANT_TOKEN_TYPE = 'urn:kilocode:params:oauth:token-type:work-grant';
 export const UTS_WORK_GRANT_REVOKE_PATH = '/internal/work-grants/revoke';
-export const UTS_WORK_GRANT_REVOKE_SCOPE = 'uts:work-grant.revoke';
+export const UTS_WORK_GRANT_REVOKE_SCOPE = STS_UTS_WORK_GRANT_REVOKE.scope;
 export const UTS_WORK_GRANT_DERIVE_PATH = '/internal/work-grants/derive';
-export const UTS_WORK_GRANT_DERIVE_SCOPE = 'uts:work-grant.derive';
+export const UTS_WORK_GRANT_DERIVE_SCOPE = STS_UTS_WORK_GRANT_DERIVE.scope;
 export const UTS_WORK_GRANT_LINK_PATH = '/api/internal/work-grants/validate-link';
-export const UTS_WORK_GRANT_LINK_SCOPE = 'web:work-grant-link.validate';
+export const UTS_WORK_GRANT_LINK_SCOPE = STS_WEB_WORK_GRANT_LINK_VALIDATE.scope;
 export const UTS_BOT_RUNTIME_ISSUE_PATH = '/internal/work-grants/runtime';
-export const UTS_BOT_RUNTIME_ISSUE_SCOPE = 'uts:work-grant.runtime';
+export const UTS_BOT_RUNTIME_ISSUE_SCOPE = STS_UTS_WORK_GRANT_RUNTIME.scope;
 export const UTS_BOT_LINK_PATH = '/api/internal/work-grants/validate-bot-link';
-export const UTS_BOT_LINK_SCOPE = 'web:bot-link.validate';
+export const UTS_BOT_LINK_SCOPE = STS_WEB_BOT_LINK_VALIDATE.scope;
 export const UTS_SECURITY_PRINCIPAL_PATH = '/api/internal/security-analysis/resolve-principal';
-export const UTS_SECURITY_PRINCIPAL_SCOPE = 'web:security-analysis.principal.resolve';
+export const UTS_SECURITY_PRINCIPAL_SCOPE = STS_WEB_SECURITY_ANALYSIS_PRINCIPAL_RESOLVE.scope;
 
 /** The receiver compares the signed target with its own persisted resource identifier. */
 export const UtsWorkGrantTargetSchema = z
@@ -41,20 +49,89 @@ export const BotRuntimeIssueSchema = z.strictObject({
   session_deadline: z.number().int().positive().max(253402300799),
   request_id: z.uuid().optional(),
 });
-export const BOT_LAUNCH_PURPOSES = {
-  'cloud-agent-next:slack.session.launch': 'slack-bot',
-  'cloud-agent-next:github-bot.session.launch': 'github-bot',
-  'cloud-agent-next:discord.session.launch': 'discord-bot',
-} as const;
-export const BOT_RUNTIME_PROVIDER_BY_PURPOSE = {
-  'slack-bot': 'slack',
-  'github-bot': 'github',
-  'discord-bot': 'discord',
-} as const;
 export const BotRuntimePurposeSchema = z.enum(['slack-bot', 'github-bot', 'discord-bot']);
+export type BotRuntimePurpose = z.infer<typeof BotRuntimePurposeSchema>;
+export const BotRuntimePlatformSchema = z.enum(['slack', 'github', 'discord']);
+export type BotRuntimePlatform = z.infer<typeof BotRuntimePlatformSchema>;
+
+/** The bot work-grant scope audience: `<audience>:<application>.<operation>`. */
+export const BOT_WORK_GRANT_AUDIENCE = 'cloud-agent-next';
+export const BOT_SESSION_OPERATIONS = ['session.launch', 'session.continue'] as const;
+export type BotSessionOperation = (typeof BOT_SESSION_OPERATIONS)[number];
+
+/**
+ * The canonical bot work-grant applications: each application's platform and persisted purpose.
+ * The scope registry, exchange policy, and Cloud Agent runtime all derive from this table.
+ */
+export const BOT_SESSION_APPLICATIONS = {
+  slack: { platform: 'slack', purpose: 'slack-bot' },
+  'github-bot': { platform: 'github', purpose: 'github-bot' },
+  discord: { platform: 'discord', purpose: 'discord-bot' },
+} as const satisfies Record<string, { platform: BotRuntimePlatform; purpose: BotRuntimePurpose }>;
+export type BotSessionApplication = keyof typeof BOT_SESSION_APPLICATIONS;
+
+export function botSessionScope(
+  application: BotSessionApplication,
+  operation: BotSessionOperation
+): string {
+  return `${BOT_WORK_GRANT_AUDIENCE}:${application}.${operation}`;
+}
+
+export const BOT_SESSION_SCOPES = (
+  Object.keys(BOT_SESSION_APPLICATIONS) as BotSessionApplication[]
+).flatMap(application =>
+  BOT_SESSION_OPERATIONS.map(operation => ({
+    scope: botSessionScope(application, operation),
+    application,
+    operation,
+    ...BOT_SESSION_APPLICATIONS[application],
+  }))
+);
+
+export function parseBotSessionScope(scope: string): {
+  application: BotSessionApplication;
+  operation: BotSessionOperation;
+  platform: BotRuntimePlatform;
+  purpose: BotRuntimePurpose;
+} | null {
+  for (const entry of BOT_SESSION_SCOPES) {
+    if (entry.scope === scope)
+      return {
+        application: entry.application,
+        operation: entry.operation,
+        platform: entry.platform,
+        purpose: entry.purpose,
+      };
+  }
+  return null;
+}
+
+export function isBotSessionScope(scope: string): boolean {
+  return parseBotSessionScope(scope) !== null;
+}
+
+type BotLaunchScope<A extends BotSessionApplication> =
+  `${typeof BOT_WORK_GRANT_AUDIENCE}:${A}.session.launch`;
+type BotApplicationPurpose<A extends BotSessionApplication> =
+  (typeof BOT_SESSION_APPLICATIONS)[A]['purpose'];
+type BotLaunchPurposes = {
+  [A in BotSessionApplication as BotLaunchScope<A>]: BotApplicationPurpose<A>;
+};
+export const BOT_LAUNCH_PURPOSES = Object.fromEntries(
+  (Object.keys(BOT_SESSION_APPLICATIONS) as BotSessionApplication[]).map(application => [
+    botSessionScope(application, 'session.launch'),
+    BOT_SESSION_APPLICATIONS[application].purpose,
+  ])
+) as BotLaunchPurposes;
+export const BOT_RUNTIME_PROVIDER_BY_PURPOSE = Object.fromEntries(
+  (Object.keys(BOT_SESSION_APPLICATIONS) as BotSessionApplication[]).map(application => [
+    BOT_SESSION_APPLICATIONS[application].purpose,
+    BOT_SESSION_APPLICATIONS[application].platform,
+  ])
+) as Record<BotRuntimePurpose, BotRuntimePlatform>;
 export const BotRuntimeClaimFields = {
   bot_purpose: BotRuntimePurposeSchema.optional(),
-  bot_provider: z.enum(['slack', 'github', 'discord']).optional(),
+  bot_provider: BotRuntimePlatformSchema.optional(),
 };
 
 export function isValidBotRuntimeBinding(claims: {

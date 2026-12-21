@@ -13,21 +13,32 @@ export type UsageCoverage = { startDate: string; endDate: string };
 
 export const ISO_HOUR_FORMAT = 'YYYY-MM-DD"T"HH24:MI:SS.000"Z"';
 
+// Internal allowlist: callers select a key, never a SQL identifier.
+const COVERAGE_SOURCES = {
+  usage: sql`usage_hourly_hours`,
+  autoRouting: sql`auto_routing_usage_hourly_hours`,
+} as const;
+
+type CoverageSource = keyof typeof COVERAGE_SOURCES;
+
 /**
  * The unbroken run of built hours that ends at the latest recorded hour: it
  * starts at the earliest hour from which every hour up to the latest one is
- * recorded in `usage_hourly_hours`, and ends after the latest one. A missing
- * hour cuts coverage there, so history never has holes; hours that are not
- * built yet after the latest one only delay the end. Hours before
+ * recorded in the selected source table, and ends after the latest one. A
+ * missing hour cuts coverage there, so history never has holes; hours that are
+ * not built yet after the latest one only delay the end. Hours before
  * `USAGE_HOURLY_START`, where the builder starts, are ignored. Null when
  * nothing is built.
  */
-async function loadUsageCoverage(): Promise<UsageCoverage | null> {
+async function loadCoverage(
+  source: CoverageSource,
+  queryLabel: 'coverage' | 'routing_usage_coverage'
+): Promise<UsageCoverage | null> {
   const [row] = await timedUsageQuery(
     {
       db: readDb,
       route: 'usageAnalytics.coverage',
-      queryLabel: 'coverage',
+      queryLabel,
       scope: 'user',
       period: null,
       omitErrorMessage: true,
@@ -38,7 +49,7 @@ async function loadUsageCoverage(): Promise<UsageCoverage | null> {
       const result = await tx.execute<{ start_hour: string | null; end_hour: string | null }>(sql`
         WITH recorded AS (
           SELECT hour, lag(hour) OVER (ORDER BY hour) AS previous_hour
-          FROM usage_hourly_hours
+          FROM ${COVERAGE_SOURCES[source]}
           WHERE hour >= ${USAGE_HOURLY_START}::timestamptz
         )
         SELECT
@@ -72,7 +83,7 @@ export async function getUsageCoverage({
   if (cached && now - cached.loadedAt < Math.min(maxAgeMs, COVERAGE_CACHE_MS)) {
     return cached.coverage;
   }
-  const coverage = loadUsageCoverage();
+  const coverage = loadCoverage('usage', 'coverage');
   const entry = { loadedAt: now, coverage };
   cached = entry;
   coverage.catch(() => {
@@ -88,37 +99,7 @@ export async function getUsageCoverage({
  * separate measure.
  */
 export async function getAutoRoutingUsageCoverage(): Promise<UsageCoverage | null> {
-  const [row] = await timedUsageQuery(
-    {
-      db: readDb,
-      route: 'usageAnalytics.coverage',
-      queryLabel: 'routing_usage_coverage',
-      scope: 'user',
-      period: null,
-      omitErrorMessage: true,
-    },
-    async tx => {
-      const result = await tx.execute<{ start_hour: string | null; end_hour: string | null }>(sql`
-        WITH recorded AS (
-          SELECT hour, lag(hour) OVER (ORDER BY hour) AS previous_hour
-          FROM auto_routing_usage_hourly_hours
-          WHERE hour >= ${USAGE_HOURLY_START}::timestamptz
-        )
-        SELECT
-          to_char(
-            max(hour) FILTER (
-              WHERE previous_hour IS NULL OR previous_hour <> hour - interval '1 hour'
-            ) AT TIME ZONE 'UTC',
-            ${ISO_HOUR_FORMAT}
-          ) AS start_hour,
-          to_char((max(hour) + interval '1 hour') AT TIME ZONE 'UTC', ${ISO_HOUR_FORMAT}) AS end_hour
-        FROM recorded
-      `);
-      return result.rows;
-    }
-  );
-  if (!row?.start_hour || !row.end_hour) return null;
-  return { startDate: row.start_hour, endDate: row.end_hour };
+  return loadCoverage('autoRouting', 'routing_usage_coverage');
 }
 
 export function clearUsageCoverageCacheForTest(): void {

@@ -1,10 +1,5 @@
 import { createExecutionContext } from 'cloudflare:test';
-import {
-  STS_ISSUERS,
-  STS_UTS_PAT_LOOKUP,
-  STS_UTS_SANDBOX_PAT_LOOKUP,
-  type StsEnvironment,
-} from '@kilocode/sts-contracts';
+import { STS_ISSUERS, STS_UTS_PAT_LOOKUP, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -14,9 +9,9 @@ import {
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_ENDPOINTS,
+  UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_PAT_LOOKUP_PATH,
-  UTS_SANDBOX_PAT_LOOKUP_PATH,
-  SANDBOX_V1_SCOPES,
+  UTS_RECOVERY_CLEAR_SCOPE,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UTS_SIGNUP_JA4_SCOPE,
@@ -35,13 +30,12 @@ import type { UtsConfig } from '../../src/env';
 import type { StsCallerVerifier } from '../../src/exchange/endpoint';
 import { handleRequest } from '../../src/http';
 import { hexOfHash } from '../pat-format-support';
-import { handleBotKeyLookup, handlePatLookup, handleSandboxPatLookup } from '../../src/pat/http';
+import { handlePatLookup } from '../../src/pat/http';
 import { type PatRow, lookupPatHash } from '../../src/pat/lookup';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import { env } from '../runtime/test-env';
 
 const { scope: UTS_PAT_LOOKUP_SCOPE } = STS_UTS_PAT_LOOKUP;
-const { scope: SANDBOX_PAT_LOOKUP_SCOPE } = STS_UTS_SANDBOX_PAT_LOOKUP;
 const KID = 'sts-test-0';
 const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
 const jwk: JWK = { ...(await exportJWK(pair.publicKey)), kid: KID, alg: 'EdDSA', use: 'sig' };
@@ -50,6 +44,13 @@ const served: JwksSource = async () => ({ body: { keys: [jwk] }, age: null, olde
 const unreachable: JwksSource = async () => {
   throw new Error('connection refused');
 };
+const keySetOf =
+  (keys: () => readonly JWK[]): JwksSource =>
+  async () => ({
+    body: { keys: keys() },
+    age: null,
+    oldestAge: null,
+  });
 
 function configFor(environment: UtsEnvironment): UtsConfig {
   return {
@@ -70,15 +71,19 @@ async function stsToken(
     audience?: string;
     foreignKey?: boolean;
     issuer?: string;
+    kid?: string;
+    key?: typeof pair.privateKey;
   } = {}
 ): Promise<string> {
   const environment = options.environment ?? 'development';
-  const key = options.foreignKey
-    ? (await generateKeyPair('EdDSA', { crv: 'Ed25519' })).privateKey
-    : pair.privateKey;
+  const key =
+    options.key ??
+    (options.foreignKey
+      ? (await generateKeyPair('EdDSA', { crv: 'Ed25519' })).privateKey
+      : pair.privateKey);
   const now = Math.floor(Date.now() / 1000);
   return await new SignJWT({ client_id: workload, req: workload, scope, env: environment })
-    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: KID })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: options.kid ?? KID })
     .setIssuer(options.issuer ?? STS_ISSUERS[environment])
     .setAudience(options.audience ?? 'uts')
     .setSubject(`service:${workload}`)
@@ -102,6 +107,15 @@ afterEach(() => {
 });
 
 describe('deployed STS callers', () => {
+  it('refuses a token naming a foreign issuer', async () => {
+    const foreign = 'http://127.0.0.1:8826';
+    const { serviceTokens } = callers('development');
+    const token = await stsToken('web', UTS_AUTHORITY_SCOPE, { issuer: foreign });
+    expect(await serviceTokens(`Bearer ${token}`, UTS_AUTHORITY_SCOPE)).not.toMatchObject({
+      status: 'verified',
+    });
+  });
+
   it('admits the web app on every internal route scope', async () => {
     for (const scope of [UTS_AUTHORITY_SCOPE, 'uts:subjects.revoke']) {
       const token = await stsToken('web', scope);
@@ -320,6 +334,218 @@ describe('deployed STS callers', () => {
     }
   );
 
+  it('isolates unknown-kid refresh cooldowns between exchange, internal, and operator lanes', async () => {
+    const rotated = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
+    const rotatedKid = 'sts-test-1';
+    const rotatedJwk: JWK = {
+      ...(await exportJWK(rotated.publicKey)),
+      kid: rotatedKid,
+      alg: 'EdDSA',
+      use: 'sig',
+    };
+    let keys: JWK[] = [jwk];
+    const checks = callers(
+      'production',
+      keySetOf(() => keys)
+    );
+    const exchange = exchangeOf(checks);
+    const operatorScopes = [UTS_KEYS_REVOKE_KID_SCOPE, UTS_RECOVERY_CLEAR_SCOPE];
+    const preloadExchange = await stsToken(UTS_TOKEN_EXCHANGE_ACTOR, UTS_TOKEN_EXCHANGE_STS_SCOPE, {
+      environment: 'production',
+    });
+    expect(await exchange(preloadExchange)).toMatchObject({ status: 'verified' });
+    const preloadInternal = await stsToken('web', UTS_AUTHORITY_SCOPE, {
+      environment: 'production',
+    });
+    expect(await checks.serviceTokens(`Bearer ${preloadInternal}`, UTS_AUTHORITY_SCOPE)).toEqual({
+      status: 'verified',
+      workload: 'web',
+    });
+    for (const scope of operatorScopes) {
+      const preloadOperator = await stsToken('web', scope, { environment: 'production' });
+      expect(await checks.serviceTokens(`Bearer ${preloadOperator}`, scope)).toEqual({
+        status: 'verified',
+        workload: 'web',
+      });
+    }
+
+    const stranger = await stsToken(UTS_TOKEN_EXCHANGE_ACTOR, UTS_TOKEN_EXCHANGE_STS_SCOPE, {
+      environment: 'production',
+      kid: 'stranger',
+    });
+    expect(await exchange(stranger)).toEqual({ status: 'invalid' });
+
+    keys = [rotatedJwk];
+    const rotatedInternal = await stsToken('web', UTS_AUTHORITY_SCOPE, {
+      environment: 'production',
+      kid: rotatedKid,
+      key: rotated.privateKey,
+    });
+    expect(await checks.serviceTokens(`Bearer ${rotatedInternal}`, UTS_AUTHORITY_SCOPE)).toEqual({
+      status: 'verified',
+      workload: 'web',
+    });
+    for (const scope of operatorScopes) {
+      const rotatedOperator = await stsToken('web', scope, {
+        environment: 'production',
+        kid: rotatedKid,
+        key: rotated.privateKey,
+      });
+      expect(await checks.serviceTokens(`Bearer ${rotatedOperator}`, scope)).toEqual({
+        status: 'verified',
+        workload: 'web',
+      });
+    }
+  });
+
+  it('isolates unknown-kid refresh cooldowns between internal and break-glass operator lanes', async () => {
+    const rotated = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
+    const rotatedKid = 'sts-test-1';
+    const rotatedJwk: JWK = {
+      ...(await exportJWK(rotated.publicKey)),
+      kid: rotatedKid,
+      alg: 'EdDSA',
+      use: 'sig',
+    };
+    let keys: JWK[] = [jwk];
+    const checks = callers(
+      'production',
+      keySetOf(() => keys)
+    );
+    const preloadInternal = await stsToken('web', UTS_AUTHORITY_SCOPE, {
+      environment: 'production',
+    });
+    expect(await checks.serviceTokens(`Bearer ${preloadInternal}`, UTS_AUTHORITY_SCOPE)).toEqual({
+      status: 'verified',
+      workload: 'web',
+    });
+    const preloadOperator = await stsToken('web', UTS_KEYS_REVOKE_KID_SCOPE, {
+      environment: 'production',
+    });
+    expect(
+      await checks.serviceTokens(`Bearer ${preloadOperator}`, UTS_KEYS_REVOKE_KID_SCOPE)
+    ).toEqual({ status: 'verified', workload: 'web' });
+
+    const stranger = await stsToken('web', UTS_AUTHORITY_SCOPE, {
+      environment: 'production',
+      kid: 'stranger',
+    });
+    expect(await checks.serviceTokens(`Bearer ${stranger}`, UTS_AUTHORITY_SCOPE)).toEqual({
+      status: 'invalid',
+    });
+
+    keys = [rotatedJwk];
+    const rotatedOperator = await stsToken('web', UTS_KEYS_REVOKE_KID_SCOPE, {
+      environment: 'production',
+      kid: rotatedKid,
+      key: rotated.privateKey,
+    });
+    expect(
+      await checks.serviceTokens(`Bearer ${rotatedOperator}`, UTS_KEYS_REVOKE_KID_SCOPE)
+    ).toEqual({ status: 'verified', workload: 'web' });
+  });
+
+  it('isolates WaiterGate saturation between exchange and internal/operator lanes', async () => {
+    const heldAnswer = Promise.withResolvers<Awaited<ReturnType<JwksSource>>>();
+    let calls = 0;
+    const source: JwksSource = async () => {
+      calls += 1;
+      if (calls === 1) return await heldAnswer.promise;
+      return { body: { keys: [jwk] }, age: null, oldestAge: null };
+    };
+    const checks = callers('production', source);
+    const exchange = exchangeOf(checks);
+    const broker = await stsToken(UTS_TOKEN_EXCHANGE_ACTOR, UTS_TOKEN_EXCHANGE_STS_SCOPE, {
+      environment: 'production',
+    });
+    const owner = exchange(broker);
+    expect(calls).toBe(1);
+    const waiters = Array.from({ length: 130 }, () => exchange(broker));
+    const pending = [owner, ...waiters];
+    try {
+      for (const result of await Promise.all(waiters.slice(128))) {
+        expect(result).toEqual({ status: 'unavailable' });
+      }
+      expect(calls).toBe(1);
+      const internal = await stsToken('web', UTS_AUTHORITY_SCOPE, {
+        environment: 'production',
+      });
+      expect(await checks.serviceTokens(`Bearer ${internal}`, UTS_AUTHORITY_SCOPE)).toEqual({
+        status: 'verified',
+        workload: 'web',
+      });
+      const operator = await stsToken('web', UTS_KEYS_REVOKE_KID_SCOPE, {
+        environment: 'production',
+      });
+      expect(await checks.serviceTokens(`Bearer ${operator}`, UTS_KEYS_REVOKE_KID_SCOPE)).toEqual({
+        status: 'verified',
+        workload: 'web',
+      });
+    } finally {
+      heldAnswer.resolve({ body: { keys: [jwk] }, age: null, oldestAge: null });
+      await Promise.allSettled(pending);
+    }
+  }, 10_000);
+
+  it('isolates WaiterGate saturation between internal and break-glass operator lanes', async () => {
+    const heldAnswer = Promise.withResolvers<Awaited<ReturnType<JwksSource>>>();
+    let keys: JWK[] = [jwk];
+    let calls = 0;
+    const source: JwksSource = async () => {
+      calls += 1;
+      if (calls === 3) return await heldAnswer.promise;
+      return { body: { keys }, age: null, oldestAge: null };
+    };
+    const checks = callers('production', source);
+    const preloadInternal = await stsToken('web', UTS_AUTHORITY_SCOPE, {
+      environment: 'production',
+    });
+    expect(await checks.serviceTokens(`Bearer ${preloadInternal}`, UTS_AUTHORITY_SCOPE)).toEqual({
+      status: 'verified',
+      workload: 'web',
+    });
+    const preloadOperator = await stsToken('web', UTS_KEYS_REVOKE_KID_SCOPE, {
+      environment: 'production',
+    });
+    expect(
+      await checks.serviceTokens(`Bearer ${preloadOperator}`, UTS_KEYS_REVOKE_KID_SCOPE)
+    ).toEqual({ status: 'verified', workload: 'web' });
+    expect(calls).toBe(2);
+
+    const stranger = await stsToken('web', UTS_AUTHORITY_SCOPE, {
+      environment: 'production',
+      kid: 'stranger',
+    });
+    const owner = checks.serviceTokens(`Bearer ${stranger}`, UTS_AUTHORITY_SCOPE);
+    expect(calls).toBe(3);
+    const waiters = Array.from({ length: 130 }, () =>
+      checks.serviceTokens(`Bearer ${stranger}`, UTS_AUTHORITY_SCOPE)
+    );
+    const pending = [owner, ...waiters];
+    try {
+      for (const result of await Promise.all(waiters.slice(128))) {
+        expect(result).toMatchObject({ status: 'unavailable' });
+      }
+      expect(calls).toBe(3);
+      const rotated = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
+      const rotatedKid = 'sts-test-1';
+      keys = [
+        { ...(await exportJWK(rotated.publicKey)), kid: rotatedKid, alg: 'EdDSA', use: 'sig' },
+      ];
+      const rotatedOperator = await stsToken('web', UTS_KEYS_REVOKE_KID_SCOPE, {
+        environment: 'production',
+        kid: rotatedKid,
+        key: rotated.privateKey,
+      });
+      expect(
+        await checks.serviceTokens(`Bearer ${rotatedOperator}`, UTS_KEYS_REVOKE_KID_SCOPE)
+      ).toEqual({ status: 'verified', workload: 'web' });
+    } finally {
+      heldAnswer.resolve({ body: { keys }, age: null, oldestAge: null });
+      await Promise.allSettled(pending);
+    }
+  }, 10_000);
+
   it('fails closed with unavailable and the wait verify names while the STS key set cannot be read', async () => {
     const { serviceTokens } = callers('development', unreachable);
     const stsCallers = exchangeOf(callers('development', unreachable));
@@ -409,7 +635,9 @@ describe('the PAT lookup HTTP boundary', () => {
           subject: row.accountId,
           audience,
           scope,
+          scopes: [scope],
           org: row.orgId,
+          ssoOrg: null,
           expiresAt: Math.floor(row.expiresAt.getTime() / 1000),
         },
       });
@@ -599,134 +827,38 @@ describe('the PAT lookup HTTP boundary', () => {
     const wrongMethod = new Request(request(token).url);
     expect((await handleRequest(wrongMethod, target, context)).headers.get('allow')).toBe('POST');
   });
-});
 
-describe('the sandbox PAT lookup HTTP boundary', () => {
-  const hash = '6f'.repeat(32);
-  const inferenceHash = '7a'.repeat(32);
-
-  function request(token: string | null, body: BodyInit = JSON.stringify({ hash })): Request {
-    return new Request(`https://uts.example.test${UTS_SANDBOX_PAT_LOOKUP_PATH}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token === null ? {} : { Authorization: `Bearer ${token}` }),
-      },
-      body,
+  it('allows loopback HTTP on the unified PAT lookup route in development only', async () => {
+    const devToken = await stsToken('cloud-agent-next', UTS_PAT_LOOKUP_SCOPE, {
+      environment: 'development',
     });
-  }
-
-  const sandboxLookup = (environment: UtsEnvironment) => ({
-    environment,
-    callers: callers(environment).sandboxPatLookupCallers,
-  });
-
-  it('serves Cloud Agent only its sandbox capabilities', async () => {
-    const token = await stsToken('cloud-agent-next', SANDBOX_PAT_LOOKUP_SCOPE, {
+    const prodToken = await stsToken('cloud-agent-next', UTS_PAT_LOOKUP_SCOPE, {
       environment: 'production',
     });
-    const rows: Record<string, PatRow> = {
-      [hash]: {
-        patId: crypto.randomUUID(),
-        accountId: 'oauth/test-subject',
-        audience: 'cloud-agent-next',
-        scope: SANDBOX_V1_SCOPES.use,
-        orgId: null,
-        expiresAt: new Date(Date.now() + 60_000),
-      },
-      [inferenceHash]: {
-        patId: crypto.randomUUID(),
-        accountId: 'oauth/test-subject',
-        audience: KILO_GATEWAY_AUDIENCE,
-        scope: KILO_GATEWAY_INFERENCE_SCOPE,
-        orgId: null,
-        expiresAt: new Date(Date.now() + 60_000),
-      },
-    };
-    const find = (value: string) =>
-      handleSandboxPatLookup(request(token, JSON.stringify({ hash: value })), {
-        environment: 'production',
-        callers: callers('production').sandboxPatLookupCallers,
-        lookup: (key, target) =>
-          lookupPatHash(
-            key,
-            async bytes => {
-              const match = rows[hexOfHash(bytes)];
-              return match !== null &&
-                match !== undefined &&
-                match.audience === target.audience &&
-                target.scopes?.includes(match.scope) === true &&
-                match.expiresAt.getTime() > Date.now()
-                ? match
-                : null;
-            },
-            3
-          ),
-      });
-    const response = await find(hash);
-    expect(response.status).toBe(200);
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(await response.json()).toEqual({
-      status: 'found',
-      record: expect.objectContaining({
-        audience: 'cloud-agent-next',
-        scope: SANDBOX_V1_SCOPES.use,
-      }),
-    });
-    // An inference PAT is outside the sandbox target: the platform lookup rule answers not_found.
-    expect(await (await find(inferenceHash)).text()).toBe('{"status":"not_found"}');
-  });
-
-  it.each(['production', 'development'] as const)(
-    'refuses the %s gateway and web workloads before lookup',
-    async environment => {
-      const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
-      for (const workload of ['ai-gateway', 'web']) {
-        const token = await stsToken(workload, SANDBOX_PAT_LOOKUP_SCOPE, { environment });
-        const response = await handleSandboxPatLookup(request(token), {
-          ...sandboxLookup(environment),
-          lookup,
-        });
-        expect(response.status).toBe(403);
-      }
-      expect(lookup).not.toHaveBeenCalled();
-    }
-  );
-
-  it('does not let Cloud Agent resolve an inference PAT or a bot key', async () => {
-    const sandboxToken = await stsToken('cloud-agent-next', SANDBOX_PAT_LOOKUP_SCOPE, {
-      environment: 'production',
-    });
-    const inference = vi.fn(async () => ({ status: 'not_found' as const }));
-    expect(
-      (
-        await handlePatLookup(request(sandboxToken), {
-          environment: 'production',
-          callers: callers('production').patLookupCallers,
-          lookup: inference,
-        })
-      ).status
-    ).toBe(403);
-    expect(
-      (
-        await handleBotKeyLookup(request(sandboxToken), {
-          environment: 'production',
-          callers: callers('production').patLookupCallers,
-          lookup: inference,
-        })
-      ).status
-    ).toBe(403);
-    expect(inference).not.toHaveBeenCalled();
-  });
-
-  it('refuses a missing credential and a token of another scope', async () => {
     const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
-    const deps = { ...sandboxLookup('production'), lookup };
-    expect((await handleSandboxPatLookup(request(null), deps)).status).toBe(401);
-    const wrongScope = await stsToken('cloud-agent-next', UTS_ACCOUNT_CHECK_SCOPE, {
-      environment: 'production',
+    const loopback = (token: string) =>
+      new Request(`http://127.0.0.1:8800${UTS_PAT_LOOKUP_PATH}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ hash }),
+      });
+
+    const devResponse = await handlePatLookup(loopback(devToken), {
+      environment: 'development',
+      callers: callers('development').patLookupCallers,
+      lookup,
     });
-    expect((await handleSandboxPatLookup(request(wrongScope), deps)).status).toBe(403);
-    expect(lookup).not.toHaveBeenCalled();
+    expect(devResponse.status).toBe(200);
+    expect(lookup).toHaveBeenCalledTimes(1);
+
+    const prodResponse = await handlePatLookup(loopback(prodToken), {
+      ...productionLookup(),
+      lookup,
+    });
+    expect(prodResponse.status).toBe(400);
+    expect(lookup).toHaveBeenCalledTimes(1);
   });
 });

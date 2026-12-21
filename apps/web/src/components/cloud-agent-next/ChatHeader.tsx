@@ -190,7 +190,6 @@ export function ChatHeader({
         }}
         sessionId={cloudAgentSessionId}
         organizationId={organizationId}
-        sandboxScopeId={sandboxScopeId}
         computeBillingEnabled={sandboxStatusEligible}
         kiloSessionId={kiloSessionId}
         model={model}

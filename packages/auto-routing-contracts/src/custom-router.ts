@@ -4,18 +4,29 @@ import { OwnerIdentityShape, OwnerTypeSchema, type OwnerType } from './owner';
 import { ClassifierSubtaskTypeSchema, ClassifierTaskTypeSchema } from './taxonomy';
 import { VariantSchema } from './reasoning';
 import { addDuplicateKeyIssues } from './duplicate-keys';
-import { KILO_AUTO_MODEL_NAMESPACE_PREFIX, isVirtualAutoModelId } from './virtual-auto-model';
+import {
+  CUSTOM_ROUTER_MODEL_PREFIX,
+  ORG_CUSTOM_ROUTER_MODEL_PREFIX,
+  RESERVED_USER_CUSTOM_ROUTER_SLUG,
+} from '@kilocode/app-shared/organizations/model-access';
+import { isVirtualAutoModelId } from './virtual-auto-model';
 import { BenchmarkProfileFailureClassSchema, BenchmarkProfileFailureSchema } from './benchmark';
 
 // ADR 0005: docs/adr/0005-custom-auto-routers.md
 
-export const RESERVED_USER_CUSTOM_ROUTER_SLUG = 'org';
-export const CUSTOM_ROUTER_MODEL_PREFIX = `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}custom/`;
-export const ORG_CUSTOM_ROUTER_MODEL_PREFIX = `${CUSTOM_ROUTER_MODEL_PREFIX}${RESERVED_USER_CUSTOM_ROUTER_SLUG}/`;
+export {
+  CUSTOM_ROUTER_MODEL_PREFIX,
+  ORG_CUSTOM_ROUTER_MODEL_PREFIX,
+  RESERVED_USER_CUSTOM_ROUTER_SLUG,
+};
 export const MAX_CUSTOM_ROUTERS_PER_OWNER = 10;
 export const MAX_CUSTOM_ROUTER_ENTRIES = 20;
 export const MAX_CUSTOM_ROUTER_NAME_LENGTH = 100;
 export const CUSTOM_ROUTER_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+
+// Matches the gateway's GATEWAY_HEADER_VALUE_MAX_LENGTH: client metadata headers are capped there,
+// and bounded fields keep serialized classifier usage records compact for Durable Object storage.
+export const MAX_DECIDE_METADATA_LENGTH = 500;
 
 // Entry fields are client-supplied and stored verbatim, so each one carries an explicit bound.
 // Every limit sits far above the real catalogs: gateway and CLI provider/model IDs are well under
@@ -495,7 +506,13 @@ export const CustomRouterErrorResponseSchema = z.object({
 });
 export type CustomRouterErrorResponse = z.infer<typeof CustomRouterErrorResponseSchema>;
 
-const OptionalIdSchema = z.string().trim().min(1).nullable().optional();
+const OptionalIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAX_DECIDE_METADATA_LENGTH)
+  .nullable()
+  .optional();
 
 export const CustomRouterDecideRequestSchema = z.object({
   model: z
@@ -503,7 +520,7 @@ export const CustomRouterDecideRequestSchema = z.object({
     .refine(model => parseCustomRouterModelId(model) !== null, 'Not a custom router model ID'),
   messages: z.array(z.unknown()),
   tools: z.array(z.unknown()).optional(),
-  sessionId: z.string().trim().min(1).nullable(),
+  sessionId: z.string().trim().min(1).max(MAX_DECIDE_METADATA_LENGTH).nullable(),
   machineId: OptionalIdSchema,
   clientRequestId: OptionalIdSchema,
   // CLI session mode, mirrored from the gateway payload. It never overrides the router's mode.
@@ -1006,6 +1023,9 @@ export type RegisterClientEntryRequest = z.infer<typeof RegisterClientEntryReque
 
 export const CUSTOM_ROUTER_TABLE_PATH = '/admin/custom-router-table';
 export const CUSTOM_ROUTER_STATUS_PATH = '/admin/custom-router-status';
+export const CUSTOM_ROUTER_STATUS_BATCH_PATH = '/admin/custom-router-status-batch';
+/** Bounds the number of router contexts one status batch request may carry. */
+export const MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE = 20;
 // POST with a CustomRouterBenchmarkContext; answers a cheap readiness fingerprint. It reads one
 // indexed profile read per entry, never builds a table, and lets the serving Worker notice a newly
 // ready measurement without waiting for the table cache to expire. It is not the table's own
@@ -1132,6 +1152,25 @@ export const CustomRouterStatusResponseSchema = z.object({
   ),
 });
 export type CustomRouterStatusResponse = z.infer<typeof CustomRouterStatusResponseSchema>;
+
+export const CustomRouterStatusBatchRequestSchema = z.object({
+  requests: z
+    .array(CustomRouterBenchmarkContextSchema)
+    .min(1)
+    .max(MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE),
+});
+export type CustomRouterStatusBatchRequest = z.infer<typeof CustomRouterStatusBatchRequestSchema>;
+
+export const CustomRouterStatusBatchItemSchema = z.discriminatedUnion('ok', [
+  CustomRouterStatusResponseSchema.extend({ ok: z.literal(true) }),
+  z.object({ ok: z.literal(false), error: z.string() }),
+]);
+export type CustomRouterStatusBatchItem = z.infer<typeof CustomRouterStatusBatchItemSchema>;
+
+export const CustomRouterStatusBatchResponseSchema = z.object({
+  results: z.array(CustomRouterStatusBatchItemSchema),
+});
+export type CustomRouterStatusBatchResponse = z.infer<typeof CustomRouterStatusBatchResponseSchema>;
 
 export const InternalClientEvalPlanRequestSchema = ClientEvalPlanRequestSchema.extend(
   customRouterBenchmarkContextShape

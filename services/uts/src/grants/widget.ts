@@ -7,34 +7,39 @@ import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { refreshGrants } from '../db/schema';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockAccount } from '../subjects/authority-locks';
 import {
+  assertAuthorityFence,
   authorityForBoundRow,
   orgAuthorityRole,
+  originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
-  storedOrgAuthority,
 } from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
+import {
+  noPersonalGrantSso,
+  personalGrantSsoDecision,
+  type PersonalGrantSso,
+} from './personal-sso';
 import { consumeProof, readFirstPartyRefresh, roleAllowsScopes } from './refresh-queries';
 import type { HomeWidgetExchangeInput, HomeWidgetExchangeResult } from './store';
 
 export async function exchangeWidget(
   tx: UtsDb,
   input: HomeWidgetExchangeInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<HomeWidgetExchangeResult> {
   const [located] = await tx
     .select({
       accountId: refreshGrants.accountId,
       orgId: refreshGrants.orgId,
       scopes: refreshGrants.allowedScopes,
-      connection: refreshGrants.selectedSsoConnection,
-      organization: refreshGrants.selectedSsoOrganization,
-      activation: refreshGrants.selectedSsoActivation,
     })
     .from(refreshGrants)
     .where(sql`${refreshGrants.tokenHash} = ${input.parentTokenHash}`);
@@ -45,6 +50,10 @@ export async function exchangeWidget(
   )
     return { outcome: 'invalid_grant' };
   await lockAccount(tx, located.accountId, 'key share');
+  // Fence whenever an organization answer is consumed: the parent grant's org, or — for a
+  // personal parent — the requested org the cross-org widget grant is bound to.
+  if ((located.orgId ?? input.orgId) !== null)
+    await assertAuthorityFence(tx, located.accountId, authority);
   const parent = await readFirstPartyRefresh(tx, input.parentTokenHash, 'update');
   if (
     !parent ||
@@ -79,31 +88,56 @@ export async function exchangeWidget(
   // The organization check runs only after the grant proved live and the proof's key matched it:
   // a leaked or revoked refresh token without its key must never learn an org's membership or SSO.
   const requestedOrg = input.orgId;
-  const targetOrg = located.orgId ?? requestedOrg;
+  const targetOrg = parent.orgId ?? requestedOrg;
   authorityForBoundRow(targetOrg, authority);
   if (
     targetOrg !== null &&
     !selectedOrgAuthorityIsCurrent(authority, {
-      connection: located.connection,
-      organization: located.organization,
+      connection: parent.selectedSsoConnection,
+      organization: parent.selectedSsoOrganization,
     })
   )
-    return { outcome: located.orgId === null ? 'org_denied' : 'invalid_grant' };
+    return { outcome: parent.orgId === null ? 'org_denied' : 'invalid_grant' };
   // A prepared hold that began on an active account masks it as blocked while the removal is in
   // flight. The hold clears on its own, so the exchange answers a retryable 503 instead of the
   // terminal refusal that would make the app latch a widget-grant refusal. A hold that began
   // blocked, or a blocked account without a prepared hold, stays terminal.
   if (parent.accountHeld) return { outcome: 'temporarily_unavailable' };
   if (!parent.accountActive) return { outcome: 'invalid_grant' };
-  if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
-  authorityForBoundRow(parent.orgId ?? requestedOrg, authority);
-  if (
-    !storedOrgAuthority(authority, {
+  // A personal parent has no organization authority of its own to re-check, so its stored SSO
+  // proof is checked here instead (src/grants/personal-sso.ts). The full decision (original
+  // connection AND primary-email domain) runs on EVERY use, including a widget exchange that
+  // names an organization: an open requested organization must not receive an org-bound widget
+  // grant past a domain-SSO mandate the parent does not prove. A dead original connection is
+  // terminal; a domain-SSO refusal naming an organization answers `org_denied` (the same
+  // non-terminal refusal an SSO-required requested organization gets above). Same rule as the
+  // first-party silent-org refresh (which maps it to `interaction_required`).
+  if (parent.orgId === null) {
+    const proof = {
       connection: parent.selectedSsoConnection,
       organization: parent.selectedSsoOrganization,
-    }).allowed
-  )
+    };
+    const decision = personalGrantSsoDecision(personal, proof, {
+      flow: 'home_widget',
+      clientKind: 'first_party',
+      grantId: parent.id,
+    });
+    if (!decision.ok) {
+      if (decision.reason === 'domain_sso' && requestedOrg !== null)
+        return { outcome: 'org_denied' };
+      return { outcome: 'invalid_grant' };
+    }
+  } else if (
+    !originalConnectionLive(sessionSso, {
+      connection: parent.selectedSsoConnection,
+      organization: parent.selectedSsoOrganization,
+    })
+  ) {
+    // An organization-bound parent keeps its original WorkOS connection check even where the
+    // organization does not require SSO: disabling that connection revokes the widget exchange.
     return { outcome: 'invalid_grant' };
+  }
+  if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   const { scope } = input;
   if (scope !== 'kilo-api:home-widget.use' || !parent.scopes.includes(scope))
     return { outcome: 'invalid_scope' };

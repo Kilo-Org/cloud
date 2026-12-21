@@ -22,14 +22,18 @@ describe('importKiloWebSigningKey', () => {
     expect(imported.key.kid).toBe(key.kid);
     expect(imported.key.privateKey.extractable).toBe(false);
 
-    const url = 'http://localhost:8800/account/browser-sessions/read';
-    const assertion = await signClientAssertion(imported.key, url);
+    const issuer = 'http://localhost:8800';
+    const assertion = await signClientAssertion(imported.key, issuer);
     const { payload } = await jwtVerify(assertion, key.publicKey, {
       issuer: 'kilo-web',
       subject: 'kilo-web',
-      audience: url,
+      audience: issuer,
     });
-    expect(decodeProtectedHeader(assertion)).toEqual({ alg: 'EdDSA', kid: key.kid });
+    expect(decodeProtectedHeader(assertion)).toEqual({
+      alg: 'EdDSA',
+      kid: key.kid,
+      typ: 'client-authentication+jwt',
+    });
     expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBe(60);
     expect(payload.jti).toMatch(/^[A-Za-z0-9_-]{43}$/);
   });

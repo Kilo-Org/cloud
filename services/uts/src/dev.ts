@@ -3,14 +3,20 @@ import { encodeBase64Url, UtsFeedIndexSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { withIdentityStore } from './db/client';
 import { devMetadataFetcher, devStsCallers } from './dev-clients';
+import { DEV_ISSUANCE_OUTBOX_PATH } from './dev-issuance-path';
 import {
-  DEV_ISSUANCE_OUTBOX_PATH,
   type IssuanceFixtureEnv,
   issuanceFixtureOutbox,
   recordFixtureMint,
 } from './dev-issuance-receipts';
 import { handleDevNoticeRequest } from './dev-notices';
 import type { DevUtsFeedDO } from './dev-feed';
+import {
+  UTS_SIGNER_DO_CLASS,
+  doRpcAuthParam,
+  mintDoRpcAuth,
+  signerRpcIdentity,
+} from './dos/rpc-auth';
 import { getFeedStub, getLoginRotationStub, getSignerStub } from './dos/stubs';
 import { readConfig, type Env, type UtsConfig } from './env';
 import { rotationSecretName } from './manager/client';
@@ -42,6 +48,11 @@ import type { SignerAccess } from './token/mint';
  * any other config that runs it. Each part also
  * stays off unless `UTS_ENVIRONMENT` is `development`, and a token minted here names the
  * development issuer, which no production verifier accepts.
+ *
+ * `handleDevRequest` never exposes these routes outside `development`: it delegates straight to
+ * the deployed `handleRequest`. With `UTS_DEV_REAL_STS === 'true'`, `localStackRequest` runs a
+ * deployed-STS local stack whose only reachable development route is the fixture-key-protected
+ * `GET /__dev/mail`.
  *
  * * `POST /__dev/sign` signs a caller-supplied claim set through the signer the grant picks.
  * * `POST /__dev/feed/stop` makes one feed object fail every call for a number of seconds
@@ -142,11 +153,16 @@ export const DEV_ACCOUNT_ID = 'dev:uts-local';
  */
 export const DEV_MANAGER_WRITE_PATH = '/__dev/manager/write';
 
-async function devManagerWrite(request: Request, env: Env, config: UtsConfig): Promise<Response> {
+async function devManagerWrite(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig
+): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const manager = rotationManager(env, config);
+  const manager = rotationManager(env, config, ctx);
   if (manager === null) return jsonResponse({ error: 'no_manager' }, 400);
   const name = rotationSecretName('uts_app_a', new Date());
   const value = encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
@@ -234,6 +250,12 @@ export type DevEnv = Env &
     UTS_DEV_FIXTURE_HANDOFF?: string;
   };
 
+/**
+ * Fixture-key authentication for the real-STS local-stack routes. `UTS_DEV_FIXTURE_HANDOFF` must
+ * be exactly 43 base64url characters, and the request must carry `Authorization: Bearer <key>`
+ * with that same 43-character value. The values are compared with `timingSafeEqual`; an unset or
+ * malformed configured key, a missing or malformed header, and any mismatch reject.
+ */
 function hasFixtureKey(request: Request, key: string | undefined): boolean {
   const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(
     request.headers.get('authorization') ?? ''
@@ -268,6 +290,37 @@ async function handleDevAuthorityFixture(request: Request): Promise<Response> {
   return jsonResponse({ organizations: body.data.length }, 200, { 'Cache-Control': 'no-store' });
 }
 
+/**
+ * The `UTS_DEV_REAL_STS === 'true'` local-stack mode. It runs the deployed request handler with
+ * real STS caller verification, while keeping a narrow fixture surface for the local stack:
+ *
+ * - Every request must have the issuer origin (`config.endpoints.issuer`); any other origin gets
+ *   403.
+ * - The only reachable development route is `GET /__dev/mail` with a valid fixture key
+ *   (`hasFixtureKey`). Every other `/__dev/` path returns 404, including `/__dev/sign`, the
+ *   authority fixture, notice routes, issuance outbox, feed stop, ticket redeem, manager write,
+ *   and rotation routes.
+ * - `/internal/` and other STS-authenticated routes use the deployed `deployedStsCallers`
+ *   verifier instead of the `uts-dev-sts` development stand-in. Development-only signer and
+ *   authority hooks are absent (`signer: null`, no dev authority), and client metadata fetching
+ *   always returns 404.
+ *
+ * Its authorization hand-off is first-party only. When `x-kilo-local-account` is present, it
+ * approves only if all of these hold:
+ *
+ * - the request carries a valid fixture key;
+ * - `x-kilo-local-email` is a valid email whose domain is `example.com`, `example.test`, or a
+ *   subdomain of either;
+ * - the request has no `pending.orgHint` and its client is not third-party;
+ * - the identity store is ready, and the `active_account_matches` function in the
+ *   `kilo_dev_fixture` schema confirms that the active account matches the email.
+ *
+ * Any failed check denies. Without `x-kilo-local-account`, the request falls through to the
+ * deployed sign-in pages instead. A fixture approval has `browserSessionId: null` and
+ * `clientKind: 'first_party'`, so it cannot approve third-party requests or `confidential_web`
+ * (`kilo-web`) browser-session flows; the latter ends `access_denied` because it needs a browser
+ * session.
+ */
 async function localStackRequest(
   request: Request,
   env: DevEnv,
@@ -330,6 +383,12 @@ async function localStackRequest(
   });
 }
 
+/**
+ * The development entry's fetch handler. Outside `development` it exposes no development routes
+ * and delegates straight to the deployed `handleRequest`. In `development`,
+ * `UTS_DEV_REAL_STS === 'true'` selects `localStackRequest`; every other development request
+ * serves the fixture routes and synthetic sign-in hand-off described above.
+ */
 export async function handleDevRequest(
   request: Request,
   env: DevEnv,
@@ -357,7 +416,7 @@ export async function handleDevRequest(
     return await handleDevTicketRedeem(request, env, ctx, config);
   }
   if (pathname === DEV_MANAGER_WRITE_PATH) {
-    return await devManagerWrite(request, env, config);
+    return await devManagerWrite(request, env, ctx, config);
   }
   if (pathname === DEV_ROTATION_PATH) {
     const phase = await getLoginRotationStub(env, config).phase();
@@ -404,7 +463,15 @@ export async function handleDevRequest(
   const body = DevSignRequestSchema.safeParse(await request.json().catch(() => undefined));
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
   const signer = signerForGrant(body.data.grantId);
-  const result = await getSignerStub(env, config, signer).sign(body.data.claims);
+  const auth = doRpcAuthParam(
+    await mintDoRpcAuth(env, config, ctx, {
+      class: UTS_SIGNER_DO_CLASS,
+      method: 'sign',
+      object: signerRpcIdentity(config, signer),
+    })
+  );
+  if (auth === 'unavailable') return jsonResponse({ error: 'temporarily_unavailable' }, 503);
+  const result = await getSignerStub(env, config, signer).sign(body.data.claims, auth);
   if (result.status === 'refused') return jsonResponse({ error: result.reason }, 400);
   if (result.status === 'unavailable')
     return jsonResponse({ error: 'temporarily_unavailable' }, 503);

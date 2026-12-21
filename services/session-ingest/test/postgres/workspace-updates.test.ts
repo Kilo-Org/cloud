@@ -33,7 +33,8 @@ import { createDrizzleClient, getWorkerDb } from '@kilocode/db/client';
 import { getUserConnectionDO } from '../../src/dos/UserConnectionDO';
 import type { Env } from '../../src/env';
 import { api, type ApiContext } from '../../src/routes/api';
-import { SessionIngestRPC } from '../../src/session-ingest-rpc';
+import type { SessionIngestRPC } from '../../src/session-ingest-rpc';
+import { cloudAgentRpc } from '../../src/rpc-test-auth';
 
 const owner = 'oauth/workspace-update-owner';
 const otherOwner = 'oauth/workspace-update-other';
@@ -61,8 +62,11 @@ beforeAll(async () => {
     notifySessionEvent,
     notifyWorkspaceUpdates,
   } as never);
-  rpc = new SessionIngestRPC(
-    { waitUntil: (promise: Promise<unknown>) => pending.push(promise) } as never,
+  rpc = cloudAgentRpc(
+    {
+      waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+      props: { caller: 'cloud-agent-next' },
+    } as never,
     env
   );
   await client.db.execute(sql`

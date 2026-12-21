@@ -1,64 +1,80 @@
 import type { PreviewCredential } from '../auth.js';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import {
-  RESOURCE_METADATA_PATH,
-  createUtsUserGate,
-  userBearerFamily,
-  type UtsUserRoute,
+  createUtsAuthGate,
+  type UtsAuthDecision,
+  type UtsAuthOrgDecision,
+  type UtsAuthOrgProof,
+  type UtsAuthRoute,
+  type UserBearerEnv,
 } from '@kilocode/worker-uts-auth';
-import {
-  BOT_KEY_PREFIX,
-  PAT_PREFIX,
-  createVerifier,
-  inspectBearerScope,
-  type PatLookup,
-  type Verifier,
-  type VerifyFailure,
-} from '@kilocode/verify';
 import {
   SANDBOX_V1_SCOPES,
   UTS_ENDPOINTS,
-  UTS_SANDBOX_PAT_LOOKUP_PATH,
+  UTS_PAT_LOOKUP_PATH,
   UtsPatLookupResultSchema,
-  feedReaderSources,
-  resourceOriginOf,
-  utsVerifierScopeRegistry,
   type SandboxV1Scope,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
-import { STS_UTS_SANDBOX_PAT_LOOKUP } from '@kilocode/sts-contracts';
+import { STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { getWorkerDb } from '@kilocode/db/client';
-import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
+import { readOrganizationCredentialAccess } from '@kilocode/worker-utils/organization-sso';
+import { interactiveSsoProof, patSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 import type { HonoExecutionContext } from '@kilocode/worker-utils/sts-sender';
-import { decodeProtectedHeader } from 'jose';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { readCloudAgentNextSecret } from '../secrets.js';
-import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import { stsBrokerProof, readCloudAgentNextSecret } from '../secrets.js';
+import { diagnosticCause, logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
+import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
 import { V1Failure, authenticationUnavailable, forbidden, unauthorized } from './errors.js';
-import type { V1RouteId } from './scopes.js';
-import { scopesForRoute, V1_ENTITLEMENT_EXEMPT_ROUTES, V1_PUBLIC_ROUTE_IDS } from './scopes.js';
+import { verifyFactoryGrant, type FactoryGrant } from './factory-workflow.js';
+import {
+  FACTORY_WORKFLOW_ROUTES,
+  V1_ENTITLEMENT_EXEMPT_ROUTES,
+  V1_PUBLIC_ROUTE_IDS,
+  V1_ROUTES,
+  scopesForRoute,
+  type V1RouteId,
+} from './scopes.js';
 import type { V1Principal } from './admission.js';
 
 /** The verified proof one `/v1` request carries into its handler. */
 export type V1Auth = {
   principal: V1Principal;
-  credential: 'access_token' | 'pat';
-  previewCredential: PreviewCredential;
   scope: SandboxV1Scope;
   /**
    * A short-lived Worker-internal credential for this caller. It stays inside the Worker and is
    * used for the balance receiver and for chat metadata; it never reaches a sandbox or response.
    */
   token: string;
-  /** Re-proves the credential against the live revocation state; used by long-lived streams. */
+  /**
+   * Re-proves the credential against the live revocation state; used by long-lived streams.
+   * Throws a 503 `V1Failure` when the check cannot run, distinct from a revoked credential.
+   */
   revalidate: () => Promise<boolean>;
-};
+} & (
+  | { credential: 'access_token' | 'pat'; previewCredential: PreviewCredential; factory?: never }
+  | {
+      credential: 'workflow';
+      previewCredential: { kind: 'workflow'; exp: number };
+      factory: FactoryGrant;
+    }
+);
 
 const AUDIENCE = 'cloud-agent-next';
+/** Short bounded cache so repeated revalidation does not query Postgres on every check. */
+export const ACCOUNT_REVALIDATION_CACHE_TTL_MS = 2_000;
+export const ACCOUNT_REVALIDATION_CACHE_MAX_ENTRIES = 256;
+export const ORG_REVALIDATION_CACHE_TTL_MS = 2_000;
+export const ORG_REVALIDATION_CACHE_MAX_ENTRIES = 256;
+
+type GateEnv = UserBearerEnv & {
+  workerEnv: Env;
+  ctx?: HonoExecutionContext;
+  factory?: FactoryGrant;
+};
 
 function logRefusal(routeId: V1RouteId, reason: string, extra: Record<string, unknown> = {}): void {
   logControlDiagnostic(
@@ -73,10 +89,12 @@ function utsEnvironment(env: Env): UtsEnvironment | null {
   return value === 'production' || value === 'development' ? value : null;
 }
 
-const authContext = new AsyncLocalStorage<{ env: Env; ctx?: HonoExecutionContext }>();
-
-function feedEnv(env: Env): { environment: string | undefined; feed: Env['UTS_FEED'] } {
-  return { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
+function gateEnvOf(env: Env, ctx?: HonoExecutionContext): GateEnv {
+  return {
+    ...cloudAgentFeedEnv(env),
+    workerEnv: env,
+    ...(ctx === undefined ? {} : { ctx }),
+  };
 }
 
 function waitFor(ctx: HonoExecutionContext | undefined) {
@@ -86,105 +104,8 @@ function waitFor(ctx: HonoExecutionContext | undefined) {
   };
 }
 
-type UserGate = ReturnType<typeof createUtsUserGate>;
-const userGates = new Map<UtsEnvironment, UserGate>();
-
-/**
- * One gate per environment. Its route keys pair each `/v1` capability with the two tenant
- * shapes, so the gate itself enforces that an organization-bound token cannot act on a personal
- * request and vice versa, and that an interactive token names a live session.
- */
-function userGateFor(environment: UtsEnvironment): UserGate {
-  const held = userGates.get(environment);
-  if (held !== undefined) return held;
-  const routes: Record<string, UtsUserRoute> = {};
-  for (const scope of Object.values(SANDBOX_V1_SCOPES)) {
-    routes[`${scope}|personal`] = { scope, requiresSession: true, org: 'forbidden' };
-    routes[`${scope}|organization`] = { scope, requiresSession: true, org: 'required' };
-  }
-  const gate = createUtsUserGate({ audience: AUDIENCE, routes });
-  userGates.set(environment, gate);
-  return gate;
-}
-
-type PatVerifier = Verifier<true>;
-const patVerifiersByFeed = new WeakMap<
-  NonNullable<Env['UTS_FEED']>,
-  Map<UtsEnvironment, PatVerifier>
->();
-
-/**
- * The Port B verifier. It is a dedicated `@kilocode/verify` instance with the `uts.pat` lookup
- * port: the actor's PAT is resolved only by `/internal/sandbox-pats/lookup`, authenticated with
- * the Cloud Agent workload's own STS token, and only for the three sandbox capabilities. Keyed
- * per `env.UTS_FEED` binding so a steady isolate binding reuses one verifier and shares the
- * isolate trust cache, while a different feed binding never reads a stale one.
- */
-function patVerifierFor(environment: UtsEnvironment, env: Env): PatVerifier {
-  if (env.UTS_FEED === undefined) throw new Error('UTS feed binding is missing');
-  let byEnv = patVerifiersByFeed.get(env.UTS_FEED);
-  const held = byEnv?.get(environment);
-  if (held !== undefined) return held;
-  const issuer = UTS_ENDPOINTS[environment].issuer;
-  const sources = feedReaderSources(env.UTS_FEED);
-  const lookup: PatLookup = async (hash, signal) => {
-    const context = authContext.getStore();
-    const caller = await readStsToken(context?.env.STS, STS_UTS_SANDBOX_PAT_LOOKUP, context?.ctx);
-    if (caller.kind !== 'token') return { status: 'unavailable', retryAfterSeconds: 2 };
-    const timeout = AbortSignal.timeout(4_500);
-    const combined =
-      typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeout]) : timeout;
-    try {
-      const response = await fetch(`${issuer}${UTS_SANDBOX_PAT_LOOKUP_PATH}`, {
-        method: 'POST',
-        redirect: 'manual',
-        signal: combined,
-        headers: {
-          authorization: `Bearer ${caller.token}`,
-          'content-type': 'application/json',
-          accept: 'application/json',
-        },
-        body: JSON.stringify({ hash }),
-      });
-      const retry = Number(response.headers.get('retry-after') ?? '2');
-      if (response.status === 429) {
-        await response.body?.cancel().catch(() => undefined);
-        return { status: 'rate_limited', retryAfterSeconds: Number.isFinite(retry) ? retry : 2 };
-      }
-      if (response.status !== 200) {
-        await response.body?.cancel().catch(() => undefined);
-        return { status: 'unavailable', retryAfterSeconds: 2 };
-      }
-      const parsed = UtsPatLookupResultSchema.safeParse(await response.json());
-      return parsed.success ? parsed.data : { status: 'unavailable', retryAfterSeconds: 2 };
-    } catch {
-      return { status: 'unavailable', retryAfterSeconds: 2 };
-    }
-  };
-  const origin = resourceOriginOf(environment, AUDIENCE);
-  const verifier = createVerifier({
-    audience: AUDIENCE,
-    environment,
-    ...(origin === null ? {} : { resourceMetadataUrl: `${origin}${RESOURCE_METADATA_PATH}` }),
-    uts: {
-      issuer,
-      jwks: sources.jwks,
-      revocation: sources.feed,
-      bootstrap: sources.bootstrap,
-      scopeRegistry: utsVerifierScopeRegistry(),
-      pat: { lookup, workload: AUDIENCE },
-    },
-  });
-  if (byEnv === undefined) {
-    byEnv = new Map();
-    patVerifiersByFeed.set(env.UTS_FEED, byEnv);
-  }
-  byEnv.set(environment, verifier);
-  return verifier;
-}
-
 /** The client address of the request; a missing address refuses any PAT. */
-function clientAddress(request: Request, environment: UtsEnvironment): string | null {
+function clientAddress(request: Request, environment: UtsEnvironment | null): string | null {
   const address = request.headers.get('cf-connecting-ip');
   if (address !== null && address.trim() !== '') return address.trim();
   if (environment === 'development') {
@@ -195,67 +116,181 @@ function clientAddress(request: Request, environment: UtsEnvironment): string | 
   return null;
 }
 
-function requestOrganization(request: Request): { orgId: string | null; invalid: boolean } {
-  const raw = request.headers.get('x-kilocode-organizationid') ?? '';
-  if (raw === '') return { orgId: null, invalid: false };
-  const canonical = raw.trim().toLowerCase();
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(canonical)
-    ? { orgId: canonical, invalid: false }
-    : { orgId: null, invalid: true };
-}
-
-async function requireOrganization(
-  env: Env,
-  routeId: V1RouteId,
-  userId: string,
-  orgId: string,
-  credential?: { amr?: readonly string[]; org?: string; sso_org?: string }
-): Promise<void> {
-  const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 });
-  const refusal = await (async () => {
-    const access = await readInteractiveOrganizationAccess(db, {
-      kiloUserId: userId,
-      organizationId: orgId,
-      amr: credential?.amr,
-      ...(credential?.org === undefined ? {} : { tokenOrganizationId: credential.org }),
-      ...(credential?.sso_org === undefined ? {} : { ssoOrganizationId: credential.sso_org }),
+function toSsoProof(proof: Exclude<UtsAuthOrgProof, { kind: 'workflow' }>) {
+  if (proof.kind === 'pat') {
+    return patSsoProof({
+      tokenOrganizationId: proof.tokenOrganizationId,
+      workosOrganizationId: proof.ssoOrganizationId,
     });
-    if (access === 'not_member') return 'organization_not_admitted';
-    if (access === 'sso_required') return 'sso_required';
-    return null;
-  })().catch(() => {
-    throw new V1Failure(
-      503,
-      'organization_policy_unavailable',
-      'Organization policy is unavailable',
-      {
-        retryable: true,
-        retryAfterSeconds: 2,
-      }
-    );
+  }
+  return interactiveSsoProof({
+    amr: proof.amr,
+    tokenOrganizationId: proof.tokenOrganizationId,
+    ...(proof.ssoOrganizationId === null ? {} : { workosOrganizationId: proof.ssoOrganizationId }),
   });
-  if (refusal === null) return;
-  logRefusal(routeId, refusal);
-  throw forbidden(
-    refusal,
-    refusal === 'sso_required'
-      ? 'The organization requires interactive SSO'
-      : 'The token cannot act for this organization'
-  );
 }
 
-async function revalidateOrganization(
-  env: Env,
+async function authorizeOrganization(
+  gateEnv: GateEnv,
+  input: { userId: string; orgId: string; proof: UtsAuthOrgProof }
+): Promise<UtsAuthOrgDecision> {
+  try {
+    if (input.proof.kind === 'workflow') {
+      const { grantId, workload } = input.proof;
+      if (workload !== 'factory') return 'not_member';
+      const binding = await verifyFactoryGrant(
+        gateEnv.workerEnv,
+        {
+          grantId,
+          userId: input.userId,
+          orgId: input.orgId,
+        },
+        gateEnv.ctx
+      );
+      if (binding === null) return 'not_member';
+      gateEnv.factory = { ...binding, grantId };
+      return 'admitted';
+    }
+    const db = getWorkerDb(gateEnv.workerEnv.HYPERDRIVE.connectionString, {
+      statement_timeout: 2_000,
+    });
+    return await readOrganizationCredentialAccess(db, {
+      kiloUserId: input.userId,
+      organizationId: input.orgId,
+      proof: toSsoProof(input.proof),
+    });
+  } catch {
+    return 'unavailable';
+  }
+}
+
+async function lookupPatAtUts(
+  gateEnv: GateEnv,
+  hash: string,
+  signal: AbortSignal
+): Promise<unknown> {
+  const environment = utsEnvironment(gateEnv.workerEnv);
+  if (environment === null) return { status: 'unavailable', retryAfterSeconds: 2 };
+  const caller = await readStsToken(gateEnv.workerEnv.STS, STS_UTS_PAT_LOOKUP, gateEnv.ctx, {
+    brokerProof: stsBrokerProof(gateEnv.workerEnv),
+  });
+  if (caller.kind !== 'token') return { status: 'unavailable', retryAfterSeconds: 2 };
+  const issuer = UTS_ENDPOINTS[environment].issuer;
+  const timeout = AbortSignal.timeout(4_500);
+  const combined =
+    typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeout]) : timeout;
+  try {
+    const response = await fetch(`${issuer}${UTS_PAT_LOOKUP_PATH}`, {
+      method: 'POST',
+      redirect: 'manual',
+      signal: combined,
+      headers: {
+        authorization: `Bearer ${caller.token}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify({ hash }),
+    });
+    const retry = Number(response.headers.get('retry-after') ?? '2');
+    if (response.status === 429) {
+      await response.body?.cancel().catch(() => undefined);
+      return { status: 'rate_limited', retryAfterSeconds: Number.isFinite(retry) ? retry : 2 };
+    }
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => undefined);
+      return { status: 'unavailable', retryAfterSeconds: 2 };
+    }
+    const parsed = UtsPatLookupResultSchema.safeParse(await response.json());
+    return parsed.success ? parsed.data : { status: 'unavailable', retryAfterSeconds: 2 };
+  } catch {
+    return { status: 'unavailable', retryAfterSeconds: 2 };
+  }
+}
+
+function buildRoutes(): Readonly<Record<V1RouteId, UtsAuthRoute>> {
+  const routes = {} as Record<V1RouteId, UtsAuthRoute>;
+  for (const definition of V1_ROUTES) {
+    const allowed = scopesForRoute(definition.id);
+    const [first, ...rest] = allowed;
+    if (first === undefined) continue;
+    routes[definition.id] = {
+      scopes: [first, ...rest],
+      tenant: 'personal_or_org',
+      allowPat: true,
+      ...(FACTORY_WORKFLOW_ROUTES.has(definition.id)
+        ? { workflow: { workload: 'factory', scope: SANDBOX_V1_SCOPES.use } }
+        : {}),
+    };
+  }
+  return routes;
+}
+
+/**
+ * Factory grants use the original SSO proof held by UTS, never an interactive session proof.
+ */
+const v1AuthGate = createUtsAuthGate<Readonly<Record<V1RouteId, UtsAuthRoute>>, GateEnv>({
+  audience: AUDIENCE,
+  routes: buildRoutes(),
+  pat: {
+    workload: AUDIENCE,
+    lookup: lookupPatAtUts,
+  },
+  authorizeOrg: authorizeOrganization,
+});
+
+function v1FailureFromRefusal(
   routeId: V1RouteId,
-  userId: string,
-  orgId: string | null,
-  credential?: { amr?: readonly string[]; org?: string; sso_org?: string }
-): Promise<boolean> {
-  if (orgId === null) return true;
-  return requireOrganization(env, routeId, userId, orgId, credential).then(
-    () => true,
-    () => false
-  );
+  decision: Extract<UtsAuthDecision, { kind: 'refused' }>
+): V1Failure {
+  logRefusal(routeId, decision.reason);
+  if (decision.status === 400 && decision.code === 'invalid_organization') {
+    return new V1Failure(400, 'invalid_organization', 'The organization id is not canonical');
+  }
+  if (decision.status === 429) {
+    return new V1Failure(429, 'authentication_rate_limited', 'Too many authentication requests', {
+      retryable: true,
+      retryAfterSeconds: decision.retryAfterSeconds ?? 2,
+    });
+  }
+  if (decision.status >= 500) {
+    if (decision.code === 'organization_policy_unavailable') {
+      return new V1Failure(
+        503,
+        'organization_policy_unavailable',
+        'Organization policy is unavailable',
+        {
+          retryable: true,
+          retryAfterSeconds: decision.retryAfterSeconds ?? 2,
+        }
+      );
+    }
+    return authenticationUnavailable(decision.retryAfterSeconds ?? 2);
+  }
+  if (decision.status === 403) {
+    if (decision.code === 'org_mismatch') {
+      return forbidden('org_mismatch', 'The token is bound to another organization');
+    }
+    if (decision.code === 'sso_required') {
+      return forbidden('sso_required', 'The organization requires interactive SSO');
+    }
+    if (decision.code === 'organization_not_admitted') {
+      return forbidden('organization_not_admitted', 'The token cannot act for this organization');
+    }
+    return forbidden('insufficient_scope', 'The credential does not permit this route');
+  }
+  if (decision.reason === 'bot_key_not_supported') {
+    return unauthorized('Organization bot keys are not accepted by the sandbox API');
+  }
+  if (decision.reason === 'legacy_token_refused') {
+    return unauthorized('Only UTS access tokens and personal access tokens are accepted');
+  }
+  if (decision.reason === 'pat_client_address_missing') {
+    return unauthorized('The request has no client address');
+  }
+  if (decision.reason === 'malformed_authorization') {
+    return unauthorized('The credential is malformed');
+  }
+  return unauthorized('Invalid or expired token');
 }
 
 async function workerTokenFor(
@@ -264,7 +299,8 @@ async function workerTokenFor(
   orgId: string | null,
   expiresInSeconds: number,
   routeId: V1RouteId,
-  ctx?: HonoExecutionContext
+  ctx?: HonoExecutionContext,
+  factoryGrantId?: string
 ): Promise<string> {
   const account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, userId);
   if (!account || account.pepper === null) throw unauthorized('Invalid or expired token');
@@ -279,7 +315,7 @@ async function workerTokenFor(
     secret,
     env: env.ENVIRONMENT,
     audience: CLOUD_AGENT_NEXT_AUDIENCE,
-    tokenPurpose: 'human-api',
+    tokenPurpose: factoryGrantId === undefined ? 'human-api' : 'internal-service',
     credentialExchange: false,
     expiresInSeconds,
     now: new Date(),
@@ -287,7 +323,8 @@ async function workerTokenFor(
       ...(orgId === null ? {} : { organizationId: orgId }),
       tokenSource: 'cloud-agent',
       runtimeAdmission: {
-        source: 'user',
+        source: factoryGrantId === undefined ? 'user' : 'automation',
+        ...(factoryGrantId === undefined ? {} : { factoryGrantId }),
         authorizationUserId: userId,
         authorizationPepper: account.pepper,
       },
@@ -296,193 +333,97 @@ async function workerTokenFor(
   return signed.token;
 }
 
-function refusalFor(failure: VerifyFailure, routeId: V1RouteId): V1Failure {
-  logRefusal(routeId, failure.reason ?? 'verification_failed');
-  if (failure.status === 503 || failure.status === 429) {
-    const retry = Number(failure.headers['retry-after'] ?? '2');
-    const retryAfterSeconds = Number.isFinite(retry) && retry > 0 ? retry : 2;
-    return failure.status === 429
-      ? new V1Failure(429, 'authentication_rate_limited', 'Too many authentication requests', {
-          retryable: true,
-          retryAfterSeconds,
-        })
-      : authenticationUnavailable(retryAfterSeconds);
-  }
-  if (failure.status === 403) {
-    return forbidden('insufficient_scope', 'The credential does not permit this route');
-  }
-  return unauthorized('Invalid or expired token');
+async function revalidateOrg(
+  gateEnv: GateEnv,
+  userId: string,
+  orgId: string | null,
+  proof: UtsAuthOrgProof
+): Promise<boolean> {
+  if (orgId === null) return true;
+  const decision = await authorizeOrganization(gateEnv, { userId, orgId, proof });
+  if (decision === 'unavailable') throw authenticationUnavailable();
+  return decision === 'admitted';
 }
 
-/**
- * Port A: an interactive UTS access token. `inspectBearerScope` is only a hint that selects the
- * candidate scope; `@kilocode/verify` runs exactly once and enforces the signature, expiry,
- * revocation feed, session and exact scope.
- */
-async function verifyInteractive(
-  env: Env,
-  routeId: V1RouteId,
-  token: string,
-  requestOrg: string | null,
-  hint: string | null,
-  ctx?: HonoExecutionContext
-): Promise<V1Auth> {
-  const environment = utsEnvironment(env);
-  if (environment === null) {
-    logRefusal(routeId, 'environment_unknown');
-    throw unauthorized('Invalid or expired token');
+type AccountRevalidation = 'ok' | 'blocked' | 'missing';
+
+type CachedAccountRevalidation = {
+  result: AccountRevalidation;
+  expiresAt: number;
+};
+
+const accountRevalidationCache = new Map<string, CachedAccountRevalidation>();
+const accountRevalidationInflight = new Map<string, Promise<AccountRevalidation>>();
+
+export function clearAccountRevalidationCache(): void {
+  accountRevalidationCache.clear();
+  accountRevalidationInflight.clear();
+}
+
+function accountRevalidationKey(env: Env, userId: string): string {
+  return JSON.stringify([env.HYPERDRIVE.connectionString, userId]);
+}
+
+function readCachedAccountRevalidation(key: string): AccountRevalidation | undefined {
+  const entry = accountRevalidationCache.get(key);
+  if (entry === undefined) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    accountRevalidationCache.delete(key);
+    return undefined;
   }
-  const scopes = scopesForRoute(routeId);
-  const candidate = hint !== null && scopes.includes(hint as SandboxV1Scope) ? hint : scopes[0];
-  if (candidate === undefined) throw unauthorized('Invalid or expired token');
-  const gate = userGateFor(environment);
-  const waitUntil = waitFor(ctx);
-  const decision = await gate.decide(
-    token,
-    feedEnv(env),
-    `${candidate}|${requestOrg === null ? 'personal' : 'organization'}`,
-    waitUntil,
-    requestOrg ?? undefined
-  );
-  if (decision.kind === 'refused') {
-    logRefusal(routeId, decision.reason);
-    if (decision.reason === 'org_mismatch') {
-      throw forbidden('org_mismatch', 'The token is bound to another organization');
-    }
-    if (decision.response.status >= 500) {
+  accountRevalidationCache.delete(key);
+  accountRevalidationCache.set(key, entry);
+  return entry.result;
+}
+
+function writeCachedAccountRevalidation(key: string, result: AccountRevalidation): void {
+  const now = Date.now();
+  accountRevalidationCache.delete(key);
+  while (accountRevalidationCache.size >= ACCOUNT_REVALIDATION_CACHE_MAX_ENTRIES) {
+    const oldest = accountRevalidationCache.keys().next().value;
+    if (oldest === undefined) break;
+    accountRevalidationCache.delete(oldest);
+  }
+  accountRevalidationCache.set(key, {
+    result,
+    expiresAt: now + ACCOUNT_REVALIDATION_CACHE_TTL_MS,
+  });
+}
+
+async function revalidateAccount(env: Env, userId: string): Promise<AccountRevalidation> {
+  const key = accountRevalidationKey(env, userId);
+  const cached = readCachedAccountRevalidation(key);
+  if (cached !== undefined) return cached;
+  const inflight = accountRevalidationInflight.get(key);
+  if (inflight !== undefined) return inflight;
+  const lookup = (async (): Promise<AccountRevalidation> => {
+    let account: Awaited<ReturnType<typeof findKiloUserPepper>>;
+    try {
+      account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, userId);
+    } catch {
       throw authenticationUnavailable();
     }
-    throw decision.response.status === 403
-      ? forbidden('insufficient_scope', 'The credential does not permit this route')
-      : unauthorized('Invalid or expired token');
-  }
-  if (decision.kind !== 'uts') {
-    logRefusal(routeId, 'caller_kind');
-    throw unauthorized('Invalid or expired token');
-  }
-  const { userId, org } = decision.caller;
-  const claims = decision.claims;
-  if (org !== null) await requireOrganization(env, routeId, userId, org, claims);
-  const remaining = claims.exp - Math.floor(Date.now() / 1000);
-  if (remaining <= 0) throw unauthorized('Invalid or expired token');
-  const workerToken = await workerTokenFor(env, userId, org, remaining, routeId, ctx);
-  const { kid } = decodeProtectedHeader(token);
-  if (typeof kid !== 'string') throw unauthorized('Invalid or expired token');
-  const record = {
-    sub: userId,
-    sid: decision.caller.sessionId,
-    issuedAt: claims.iat,
-    kid,
-  };
-  return {
-    principal: { userId, orgId: org },
-    credential: 'access_token',
-    previewCredential: {
-      kind: 'access_token',
-      sid: record.sid,
-      kid,
-      issuedAt: record.issuedAt,
-      exp: claims.exp,
-      amr: claims.amr,
-      ...(claims.org === undefined ? {} : { org: claims.org }),
-      ...(claims.sso_org === undefined ? {} : { sso_org: claims.sso_org }),
-    },
-    scope: candidate as SandboxV1Scope,
-    token: workerToken,
-    revalidate: async () => {
-      if (Math.floor(Date.now() / 1000) >= claims.exp) return false;
-      const again = await userGateFor(environment)
-        .checkTokenRecord(record, feedEnv(env), waitUntil, 'refresh')
-        .catch(() => null);
-      return (
-        again?.ok === true && (await revalidateOrganization(env, routeId, userId, org, claims))
-      );
-    },
-  };
+    const result: AccountRevalidation =
+      !account || account.pepper === null ? 'missing' : account.blocked ? 'blocked' : 'ok';
+    writeCachedAccountRevalidation(key, result);
+    return result;
+  })();
+  accountRevalidationInflight.set(key, lookup);
+  lookup
+    .finally(() => {
+      if (accountRevalidationInflight.get(key) === lookup) accountRevalidationInflight.delete(key);
+    })
+    .catch(() => {});
+  return lookup;
 }
 
-/**
- * Port B: a UTS personal access token. The dedicated verifier resolves the hash through the
- * sandbox-only lookup and checks the revocation feed, exact scope and organization policy.
- */
-async function verifyPat(
+async function accountAllowsRevalidation(
   env: Env,
-  request: Request,
-  routeId: V1RouteId,
-  requestOrg: string | null,
-  ctx?: HonoExecutionContext
-): Promise<V1Auth> {
-  const environment = utsEnvironment(env);
-  if (environment === null) {
-    logRefusal(routeId, 'environment_unknown');
-    throw unauthorized('Invalid or expired token');
-  }
-  const address = clientAddress(request, environment);
-  if (address === null) {
-    logRefusal(routeId, 'pat_client_address_missing');
-    throw unauthorized('The request has no client address');
-  }
-  if (env.UTS_FEED === undefined) {
-    throw authenticationUnavailable();
-  }
-  const verifier = patVerifierFor(environment, env);
-  const waitUntil = waitFor(ctx);
-  const scopes = scopesForRoute(routeId);
-  let last: VerifyFailure | null = null;
-  for (const scope of scopes) {
-    const result = await verifier.verify(
-      request,
-      { issuer: 'uts', scope },
-      { waitUntil, clientAddress: address }
-    );
-    if (result.ok) {
-      if (result.credential !== 'pat' || result.caller.kind !== 'pat') {
-        logRefusal(routeId, 'caller_kind');
-        throw unauthorized('Invalid or expired token');
-      }
-      const patOrg = result.caller.org;
-      if (patOrg !== null && patOrg !== requestOrg) {
-        logRefusal(routeId, 'org_mismatch');
-        throw forbidden('org_mismatch', 'The token is bound to another organization');
-      }
-      if (requestOrg !== null) {
-        await requireOrganization(env, routeId, result.caller.subject, requestOrg);
-      }
-      const remaining = Math.min(result.pat.expiresAt - Math.floor(Date.now() / 1000), 600);
-      if (remaining <= 0) throw unauthorized('Invalid or expired token');
-      const workerToken = await workerTokenFor(
-        env,
-        result.caller.subject,
-        requestOrg,
-        remaining,
-        routeId,
-        ctx
-      );
-      const { subject } = result.caller;
-      const patId = result.pat.patId;
-      return {
-        principal: { userId: result.caller.subject, orgId: requestOrg },
-        credential: 'pat',
-        previewCredential: { kind: 'pat', patId, exp: result.pat.expiresAt },
-        scope,
-        token: workerToken,
-        revalidate: async () => {
-          if (Math.floor(Date.now() / 1000) >= result.pat.expiresAt) return false;
-          const again = await verifier
-            .checkUtsPatRecord({ sub: subject, patId }, { waitUntil, feed: 'refresh' })
-            .catch(() => null);
-          return (
-            again?.ok === true && (await revalidateOrganization(env, routeId, subject, requestOrg))
-          );
-        },
-      };
-    }
-    last = result;
-    // A failure other than "another scope" ends the walk: a revoked, expired, blocked or
-    // rate-limited PAT must not be retried against the next candidate.
-    if (!(result.status === 403 && result.reason === 'scope_mismatch')) break;
-  }
-  throw last === null ? unauthorized('Invalid or expired token') : refusalFor(last, routeId);
+  userId: string,
+  routeId: V1RouteId
+): Promise<boolean> {
+  const account = await revalidateAccount(env, userId);
+  return account === 'ok' || (account === 'blocked' && V1_ENTITLEMENT_EXEMPT_ROUTES.has(routeId));
 }
 
 /**
@@ -496,81 +437,333 @@ export async function authenticateV1(
   ctx?: HonoExecutionContext
 ): Promise<V1Auth | null> {
   if (V1_PUBLIC_ROUTE_IDS.has(routeId)) return null;
-  const authorization = request.headers.get('authorization');
-  if (authorization === null || authorization.trim() === '') {
-    throw unauthorized();
-  }
-  const match = /^Bearer\s+(.+)$/i.exec(authorization.trim());
-  if (match === null) throw unauthorized('The credential is malformed');
-  const token = match[1] ?? '';
-  const { orgId: requestOrg, invalid } = requestOrganization(request);
-  if (invalid) {
-    logRefusal(routeId, 'invalid_organization_header');
-    throw new V1Failure(400, 'invalid_organization', 'The organization id is not canonical');
+  const environment = utsEnvironment(env);
+  const gateEnv = gateEnvOf(env, ctx);
+  const waitUntil = waitFor(ctx);
+  const decision = await v1AuthGate.decide(
+    {
+      authorization: request.headers.get('authorization'),
+      organizationHeader: request.headers.get('x-kilocode-organizationid'),
+      clientAddress: clientAddress(request, environment),
+    },
+    routeId,
+    gateEnv,
+    waitUntil
+  );
+  if (decision.kind === 'refused') {
+    throw v1FailureFromRefusal(routeId, decision);
   }
 
-  if (token.startsWith(BOT_KEY_PREFIX)) {
-    logRefusal(routeId, 'bot_key_not_supported');
-    throw unauthorized('Organization bot keys are not accepted by the sandbox API');
+  const { userId, orgId } = decision.principal;
+  const scope = decision.principal.scope as SandboxV1Scope;
+
+  if (decision.credential === 'pat') {
+    const remaining = Math.min(decision.pat.expiresAt - Math.floor(Date.now() / 1000), 600);
+    if (remaining <= 0) throw unauthorized('Invalid or expired token');
+    const workerToken = await workerTokenFor(env, userId, orgId, remaining, routeId, ctx);
+    const patId = decision.pat.patId;
+    const patProof: UtsAuthOrgProof = {
+      kind: 'pat',
+      tokenOrganizationId: orgId,
+      ssoOrganizationId: decision.ssoOrg,
+    };
+    return {
+      principal: { userId, orgId },
+      credential: 'pat',
+      previewCredential: {
+        kind: 'pat',
+        patId,
+        exp: decision.pat.expiresAt,
+        ...(decision.ssoOrg === null ? {} : { ssoOrg: decision.ssoOrg }),
+      },
+      scope,
+      token: workerToken,
+      revalidate: async () => {
+        if (Math.floor(Date.now() / 1000) >= decision.pat.expiresAt) return false;
+        let again: Awaited<ReturnType<typeof v1AuthGate.checkPatRecord>>;
+        try {
+          again = await v1AuthGate.checkPatRecord(
+            { sub: userId, patId },
+            gateEnv,
+            waitUntil,
+            'refresh'
+          );
+        } catch {
+          throw authenticationUnavailable();
+        }
+        if (!again.ok) {
+          if (again.status === 503) throw authenticationUnavailable();
+          return false;
+        }
+        if (!(await revalidateOrg(gateEnv, userId, orgId, patProof))) return false;
+        return accountAllowsRevalidation(env, userId, routeId);
+      },
+    };
   }
-  if (token.startsWith(PAT_PREFIX)) {
-    return await authContext.run({ env, ctx }, () =>
-      verifyPat(env, request, routeId, requestOrg, ctx)
-    );
+
+  const { claims, sessionId, kid } = decision;
+  const factory = gateEnv.factory;
+  const sid = factory?.grantId ?? sessionId;
+  if (
+    sid === null ||
+    kid === undefined ||
+    (claims.workflow_grant === true) !== (factory !== undefined)
+  ) {
+    throw unauthorized('Invalid or expired token');
   }
-  if (userBearerFamily(token) !== 'uts') {
-    logRefusal(routeId, 'legacy_token_refused');
-    throw unauthorized('Only UTS access tokens and personal access tokens are accepted');
+  const remaining = claims.exp - Math.floor(Date.now() / 1000);
+  if (remaining <= 0) throw unauthorized('Invalid or expired token');
+  const workerToken = await workerTokenFor(
+    env,
+    userId,
+    orgId,
+    remaining,
+    routeId,
+    ctx,
+    factory?.grantId
+  );
+  const record = { sub: userId, sid, issuedAt: claims.iat, kid };
+  const common = {
+    principal: { userId, orgId },
+    scope,
+    token: workerToken,
+    revalidate: async () => {
+      if (Math.floor(Date.now() / 1000) >= claims.exp) return false;
+      let again: Awaited<ReturnType<typeof v1AuthGate.checkTokenRecord>>;
+      try {
+        again = await v1AuthGate.checkTokenRecord(record, gateEnv, waitUntil, 'refresh');
+      } catch {
+        throw authenticationUnavailable();
+      }
+      if (!again.ok) {
+        if (again.status === 503) throw authenticationUnavailable();
+        return false;
+      }
+      if (factory !== undefined) {
+        if (orgId === null) return false;
+        const binding = await verifyFactoryGrant(env, { userId, orgId, grantId: sid }, ctx);
+        return (
+          binding !== null &&
+          binding.activationVersion === factory.activationVersion &&
+          binding.repository === factory.repository &&
+          binding.workspaceId === factory.workspaceId &&
+          binding.workflowId === factory.workflowId &&
+          Math.floor(Date.now() / 1000) < claims.exp &&
+          (await accountAllowsRevalidation(env, userId, routeId))
+        );
+      }
+      if (
+        !(await revalidateOrg(gateEnv, userId, orgId, {
+          kind: 'interactive',
+          amr: claims.amr,
+          tokenOrganizationId: orgId,
+          ssoOrganizationId: claims.sso_org ?? null,
+        }))
+      ) {
+        return false;
+      }
+      return accountAllowsRevalidation(env, userId, routeId);
+    },
+  };
+  if (factory !== undefined) {
+    logControlDiagnostic('cloud_agent_sandbox_v1_workflow_admitted', {
+      route: diagnosticCause(routeId),
+      actor: 'factory',
+    });
+    return {
+      ...common,
+      credential: 'workflow',
+      factory,
+      previewCredential: { kind: 'workflow', exp: claims.exp },
+    };
   }
-  // `@kilocode/verify` parses the bearer once; the unverified scope only picks the candidate
-  // from the route's own list, and the verifier still enforces the exact scope.
-  const hint = inspectBearerScope(authorization)?.scopeHint ?? null;
-  return verifyInteractive(env, routeId, token, requestOrg, hint, ctx);
+  return {
+    ...common,
+    credential: 'access_token',
+    previewCredential: {
+      kind: 'access_token',
+      sid,
+      kid,
+      issuedAt: claims.iat,
+      exp: claims.exp,
+      amr: claims.amr,
+      ...(claims.org === undefined ? {} : { org: claims.org }),
+      ...(claims.sso_org === undefined ? {} : { sso_org: claims.sso_org }),
+    },
+  };
+}
+
+type CachedOrgRevalidation = { expiresAt: number };
+
+const orgRevalidationCache = new Map<string, CachedOrgRevalidation>();
+const orgRevalidationInflight = new Map<string, Promise<UtsAuthOrgDecision>>();
+/** Bumped whenever an admitted cache entry would be stale, so in-flight writes cannot repopulate it. */
+let orgRevalidationEpoch = 0;
+
+export function clearOrgRevalidationCache(): void {
+  orgRevalidationEpoch += 1;
+  orgRevalidationCache.clear();
+  orgRevalidationInflight.clear();
+}
+
+function orgRevalidationKey(
+  gateEnv: GateEnv,
+  userId: string,
+  orgId: string,
+  proof: UtsAuthOrgProof
+): string {
+  return JSON.stringify([gateEnv.workerEnv.HYPERDRIVE.connectionString, userId, orgId, proof]);
+}
+
+function readCachedOrgRevalidation(key: string, expiresAtMs: number): boolean {
+  const entry = orgRevalidationCache.get(key);
+  if (entry === undefined) return false;
+  const now = Date.now();
+  if (entry.expiresAt <= now || expiresAtMs <= now) {
+    orgRevalidationCache.delete(key);
+    return false;
+  }
+  orgRevalidationCache.delete(key);
+  orgRevalidationCache.set(key, entry);
+  return true;
+}
+
+function writeCachedOrgRevalidation(key: string, expiresAtMs: number | undefined): void {
+  const now = Date.now();
+  const expiresAt = Math.min(now + ORG_REVALIDATION_CACHE_TTL_MS, expiresAtMs ?? Infinity);
+  orgRevalidationCache.delete(key);
+  if (expiresAt <= now) return;
+  while (orgRevalidationCache.size >= ORG_REVALIDATION_CACHE_MAX_ENTRIES) {
+    const oldest = orgRevalidationCache.keys().next().value;
+    if (oldest === undefined) break;
+    orgRevalidationCache.delete(oldest);
+  }
+  orgRevalidationCache.set(key, { expiresAt });
+}
+
+async function authorizePreviewOrganization(
+  gateEnv: GateEnv,
+  input: { userId: string; orgId: string; proof: UtsAuthOrgProof },
+  options: { fresh: boolean; expiresAtMs: number | undefined }
+): Promise<UtsAuthOrgDecision> {
+  const epoch = orgRevalidationEpoch;
+  const key = orgRevalidationKey(gateEnv, input.userId, input.orgId, input.proof);
+  if (!options.fresh) {
+    if (readCachedOrgRevalidation(key, options.expiresAtMs ?? Infinity)) return 'admitted';
+    const inflight = orgRevalidationInflight.get(key);
+    if (inflight !== undefined) return inflight;
+  }
+  const lookup = (async (): Promise<UtsAuthOrgDecision> => {
+    const decision = await authorizeOrganization(gateEnv, input);
+    if (decision !== 'admitted') {
+      orgRevalidationCache.delete(key);
+      if (options.fresh) {
+        // A fresh denial invalidates any older lookup that is still in flight for this key.
+        orgRevalidationEpoch += 1;
+        orgRevalidationInflight.delete(key);
+      }
+      return decision;
+    }
+    if (orgRevalidationEpoch === epoch) writeCachedOrgRevalidation(key, options.expiresAtMs);
+    return decision;
+  })();
+  if (options.fresh) return lookup;
+  orgRevalidationInflight.set(key, lookup);
+  lookup
+    .finally(() => {
+      if (orgRevalidationInflight.get(key) === lookup) orgRevalidationInflight.delete(key);
+    })
+    .catch(() => {});
+  return lookup;
 }
 
 /** Recheck the verified credential that issued a single-use preview ticket. */
 export async function revalidatePreviewCredential(
   env: Env,
   principal: V1Principal,
-  credential: PreviewCredential,
-  ctx?: HonoExecutionContext
+  credential: V1Auth['previewCredential'],
+  ctx?: HonoExecutionContext,
+  options?: { fresh?: boolean }
 ): Promise<boolean> {
-  const environment = utsEnvironment(env);
-  if (environment === null || credential.exp <= Math.floor(Date.now() / 1000)) return false;
+  if (
+    credential.kind === 'workflow' ||
+    utsEnvironment(env) === null ||
+    credential.exp <= Math.floor(Date.now() / 1000)
+  ) {
+    return false;
+  }
   if (env.UTS_FEED === undefined) {
     throw authenticationUnavailable();
   }
+  const fresh = options?.fresh !== false;
+  const gateEnv = gateEnvOf(env, ctx);
   const waitUntil = waitFor(ctx);
   const checked =
     credential.kind === 'pat'
-      ? await patVerifierFor(environment, env).checkUtsPatRecord(
+      ? await v1AuthGate.checkPatRecord(
           { sub: principal.userId, patId: credential.patId },
-          { waitUntil, feed: 'refresh' }
-        )
-      : await userGateFor(environment).checkTokenRecord(
-          { sub: principal.userId, ...credential },
-          feedEnv(env),
+          gateEnv,
           waitUntil,
-          'refresh'
+          fresh ? 'refresh' : undefined
+        )
+      : await v1AuthGate.checkTokenRecord(
+          { sub: principal.userId, ...credential },
+          gateEnv,
+          waitUntil,
+          fresh ? 'refresh' : undefined
         );
   if (!checked.ok && checked.status === 503) {
     throw authenticationUnavailable();
   }
   if (!checked.ok) return false;
+  const account = await revalidateAccount(env, principal.userId);
+  if (account === 'missing') return false;
+  if (account === 'blocked') {
+    throw forbidden('account_blocked', 'The account cannot use sandbox compute');
+  }
   if (principal.orgId !== null) {
-    await requireOrganization(
-      env,
-      'POST /v1/sandboxes/:id/previews',
-      principal.userId,
-      principal.orgId,
-      credential.kind === 'access_token'
+    const proof: UtsAuthOrgProof =
+      credential.kind === 'pat'
         ? {
-            amr: credential.amr,
-            ...(credential.org === undefined ? {} : { org: credential.org }),
-            ...(credential.sso_org === undefined ? {} : { sso_org: credential.sso_org }),
+            kind: 'pat',
+            tokenOrganizationId: principal.orgId,
+            ssoOrganizationId: credential.ssoOrg ?? null,
           }
-        : undefined
+        : {
+            kind: 'interactive',
+            amr: credential.amr,
+            tokenOrganizationId: credential.org ?? null,
+            ssoOrganizationId: credential.sso_org ?? null,
+          };
+    const orgDecision = await authorizePreviewOrganization(
+      gateEnv,
+      {
+        userId: principal.userId,
+        orgId: principal.orgId,
+        proof,
+      },
+      { fresh, expiresAtMs: credential.exp * 1000 }
     );
+    if (orgDecision === 'unavailable') {
+      throw new V1Failure(
+        503,
+        'organization_policy_unavailable',
+        'Organization policy is unavailable',
+        { retryable: true, retryAfterSeconds: 2 }
+      );
+    }
+    if (orgDecision !== 'admitted') {
+      logRefusal(
+        'POST /v1/sandboxes/:id/previews',
+        orgDecision === 'sso_required' ? 'sso_required' : 'organization_not_admitted'
+      );
+      throw forbidden(
+        orgDecision === 'sso_required' ? 'sso_required' : 'organization_not_admitted',
+        orgDecision === 'sso_required'
+          ? 'The organization requires interactive SSO'
+          : 'The token cannot act for this organization'
+      );
+    }
   }
   return true;
 }

@@ -21,12 +21,12 @@ import {
   type InternalAuthAnalyticsBinding,
 } from '@kilocode/worker-utils/internal-auth-observation';
 import {
+  LOCAL_STS_ISSUER,
   STS_NOTIFICATIONS_INTERNAL_CALL,
   STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
 } from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
-  internalCredentialAcceptance,
   inspectBearerScope,
   type BearerInspection,
   type InternalReceiverEnv,
@@ -248,30 +248,11 @@ const receiverConfig = {
   audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
   // The root metadata is for UTS user tokens. STS discovery has its own resource path.
   resourcePath: '/internal',
-  // A deployed production Worker requires STS without a selector: every value but `disabled`
-  // reads `sts-only`, so a stale switch can never re-admit the shared secret.
-  production: (env: InternalReceiverEnv) => env.STS_ENVIRONMENT === 'production',
 } as const;
 const internalReceiver = createInternalServiceReceiver({
   ...receiverConfig,
   routes: WEB_INTERNAL_ROUTES,
 });
-
-// The Gateway contract is always enabled and STS-only: no selector can admit the shared secret
-// on this route. The Web mode still governs requests without that scope hint, including legacy
-// dispatch and all glanceable refreshes.
-
-/**
- * True when the Web routes admit STS. The receiver's production predicate pins a deployed Worker
- * to `sts-only` whatever the switch says; local development keeps the shared-secret profile.
- */
-function webStsAdmitted(env: NotificationsReceiverEnv): boolean {
-  return (
-    internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
-      production: env.STS_ENVIRONMENT === 'production',
-    })?.sts === true
-  );
-}
 
 async function internalAdmission(
   c: {
@@ -283,34 +264,27 @@ async function internalAdmission(
   bearerInspection?: BearerInspection,
   onStsVerified?: (workload: string) => void
 ): Promise<Response | null> {
-  return internalReceiver.admit(
-    c.req.raw,
-    c.env,
-    route,
-    async () => {
-      if (!(await hasValidInternalSecret(c, route.label))) {
-        return Response.json({ error: 'Unauthorized' }, { status: 401 });
-      }
-      return null;
-    },
-    {
-      waitUntil: promise => c.executionCtx.waitUntil(promise),
-      sink: onStsVerified ? undefined : internalAuthAnalyticsSink(c.env.INTERNAL_AUTH_COUNTER),
-      bearerInspection,
-      onStsVerified,
-    }
-  );
+  if (
+    c.env.STS_ENVIRONMENT !== 'production' &&
+    c.env.WORKER_ENV !== 'production' &&
+    c.env.STS_ISSUER !== LOCAL_STS_ISSUER &&
+    !c.req.raw.headers.has('authorization')
+  ) {
+    return (await hasValidInternalSecret(c, route.label))
+      ? null
+      : Response.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  return internalReceiver.admitSts(c.req.raw, c.env, route, {
+    waitUntil: promise => c.executionCtx.waitUntil(promise),
+    sink: onStsVerified ? undefined : internalAuthAnalyticsSink(c.env.INTERNAL_AUTH_COUNTER),
+    bearerInspection,
+    onStsVerified,
+  });
 }
 
 app.get(internalReceiver.metadataPath, c => {
-  const scopes = new Set<string>();
-  if (webStsAdmitted(c.env)) {
-    for (const route of WEB_INTERNAL_ROUTES) scopes.add(route.scope);
-  }
-  scopes.add(LOW_BALANCE_DISPATCH_ROUTE.scope);
-  return (
-    internalReceiver.stsProtectedResourceMetadata(c.env, { scopes: [...scopes] }) ?? c.notFound()
-  );
+  const scopes = [WEB_ROUTES.dispatch.scope, LOW_BALANCE_DISPATCH_ROUTE.scope];
+  return internalReceiver.stsProtectedResourceMetadata(c.env, { scopes }) ?? c.notFound();
 });
 
 // Internal service-to-service dispatch (low-balance + spend-alert +
@@ -357,23 +331,21 @@ app.post('/internal/v1/dispatch', async c => {
       })
     );
     // The token verified for one alert; the route this body needs is the Web contract, so the
-    // challenge names that scope. A Web edge that admits no STS token gets no scope hint.
-    const scope = webStsAdmitted(c.env) ? WEB_ROUTES.dispatch.scope : undefined;
+    // challenge names that scope.
+    const scope = WEB_ROUTES.dispatch.scope;
     const resourceMetadata =
       c.env.STS_RESOURCE_ORIGIN === undefined
         ? undefined
         : `${c.env.STS_RESOURCE_ORIGIN}${internalReceiver.metadataPath}`;
     return c.json(
-      scope === undefined
-        ? { error: 'insufficient_scope' }
-        : { error: 'insufficient_scope', scope },
+      { error: 'insufficient_scope', scope },
       {
         status: 403,
         headers: {
           'cache-control': 'no-store',
-          'www-authenticate': `Bearer error="insufficient_scope"${
-            scope === undefined ? '' : `, scope="${scope}"`
-          }${resourceMetadata === undefined ? '' : `, resource_metadata="${resourceMetadata}"`}`,
+          'www-authenticate': `Bearer error="insufficient_scope", scope="${scope}"${
+            resourceMetadata === undefined ? '' : `, resource_metadata="${resourceMetadata}"`
+          }`,
         },
       }
     );
@@ -391,7 +363,7 @@ app.post('/internal/v1/dispatch', async c => {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await dispatchInternalPushCore(parsed.data, {
     getRecipientDOStub: (userId: string) => getNotificationChannelStub(c.env, userId),
-    readPreferences: async userId => readPreferencesRow(db, userId),
+    readPreferencesBatch: async userIds => readPreferencesRows(db, userIds),
   });
   const failedRecipients = result.perRecipient.filter(r => r.outcome === 'failed').length;
   if (failedRecipients > 0) {
@@ -692,6 +664,12 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   private cloudAgentSessionPushDeps(): DispatchCloudAgentSessionPushDeps {
     let db: ReturnType<typeof getWorkerDb> | undefined;
     const getDbForCall = () => (db ??= getWorkerDb(this.env.HYPERDRIVE.connectionString));
+    // `getWorkerDb` fixes `pg.Pool` at `max: 1`, so a shared pool would
+    // serialize the preference read behind the session lookup even when both
+    // are started together. A separate pool lets the two queries overlap.
+    let preferencesDb: ReturnType<typeof getWorkerDb> | undefined;
+    const getPreferencesDb = () =>
+      (preferencesDb ??= getWorkerDb(this.env.HYPERDRIVE.connectionString));
 
     return {
       // Each read binds the user, session or organization id: a failure leaves
@@ -734,7 +712,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
         );
         return membership !== undefined;
       },
-      readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),
+      readPreferences: async userId => readPreferencesRow(getPreferencesDb(), userId),
       dispatchPush: input => getNotificationChannelStub(this.env, input.userId).dispatchPush(input),
     };
   }
@@ -767,4 +745,33 @@ async function readPreferencesRow(
     .limit(1);
   if (!row) return null;
   return row;
+}
+
+/**
+ * Read the full per-category preference rows for a set of users in one query.
+ * Users with no row are absent from the Map (default-on for every category).
+ * A thrown DB error propagates so dispatch can fail closed for the batch.
+ */
+async function readPreferencesRows(
+  db: ReturnType<typeof getWorkerDb>,
+  userIds: string[]
+): Promise<Map<string, UserNotificationPreferences>> {
+  const preferences = new Map<string, UserNotificationPreferences>();
+  if (userIds.length === 0) return preferences;
+  const rows = await db
+    .select({
+      userId: user_notification_preferences.user_id,
+      agentPushEnabled: user_notification_preferences.agent_push_enabled,
+      agentAttentionEnabled: user_notification_preferences.agent_attention_enabled,
+      sessionStatusEnabled: user_notification_preferences.session_status_enabled,
+      balanceAlertsEnabled: user_notification_preferences.balance_alerts_enabled,
+      spendAlertsEnabled: user_notification_preferences.spend_alerts_enabled,
+      securityFindingsEnabled: user_notification_preferences.security_findings_enabled,
+    })
+    .from(user_notification_preferences)
+    .where(inArray(user_notification_preferences.user_id, userIds));
+  for (const { userId, ...prefs } of rows) {
+    preferences.set(userId, prefs);
+  }
+  return preferences;
 }

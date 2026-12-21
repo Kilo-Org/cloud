@@ -1,10 +1,7 @@
 'use client';
 
 import { useId, useState } from 'react';
-import {
-  networkSecretInputSchema,
-  NETWORK_SECRET_LIMITS,
-} from '@kilocode/worker-utils/network-secrets';
+import { NETWORK_SECRET_LIMITS } from '@kilocode/worker-utils/network-secrets';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -12,6 +9,7 @@ import { Label } from '@/components/ui/label';
 import {
   emptyNetworkSecretForm,
   hasPendingNetworkSecret,
+  validateNetworkSecretForm,
   type NetworkSecretDraft,
   type NetworkSecretFormState,
 } from './network-secrets-form';
@@ -36,14 +34,9 @@ export function NetworkSecretsEditor({
   const pending = hasPendingNetworkSecret(form);
   const [error, setError] = useState<string | null>(null);
   const save = () => {
-    const parsed = networkSecretInputSchema.safeParse({
-      key,
-      value: secret,
-      allowedHosts: domains.split(/[\s,]+/).filter(Boolean),
-      locations: ['header'],
-    });
-    if (!parsed.success) {
-      setError(parsed.error.issues[0]?.message ?? 'Check the network secret.');
+    const parsed = validateNetworkSecretForm(form);
+    if (!parsed.ok) {
+      setError(parsed.message);
       return;
     }
     if (!replacing && value.some(row => row.key === key)) {

@@ -43,7 +43,7 @@ import { getSignerStub } from '../../src/dos/stubs';
 import { lastFour } from '../../src/pat/format';
 import { isWellFormedSecret } from '../pat-format-support';
 import { recordingPublisher, storeFailure } from './oauth-support';
-import { claims } from './support';
+import { claims, fixtureRpcAuth } from './support';
 import { config, env } from './test-env';
 
 /**
@@ -67,7 +67,8 @@ async function accessToken(overrides: Partial<SignableClaims> = {}, signer = 3):
       iat: now,
       exp: now + 600,
       ...overrides,
-    })
+    }),
+    fixtureRpcAuth('signer', 'sign', signer)
   );
   if (result.status !== 'signed') throw new Error(`signing failed: ${result.status}`);
   return result.token;
@@ -103,6 +104,9 @@ function fakeAccount(implementation: Partial<AccountStore>) {
     listBotKeys: recorded('listBotKeys', implementation.listBotKeys),
     revokeBotKey: recorded('revokeBotKey', implementation.revokeBotKey),
     keepBotKey: recorded('keepBotKey', implementation.keepBotKey),
+    listOidcPolicies: recorded('listOidcPolicies', implementation.listOidcPolicies),
+    createOidcPolicy: recorded('createOidcPolicy', implementation.createOidcPolicy),
+    revokeOidcPolicy: recorded('revokeOidcPolicy', implementation.revokeOidcPolicy),
   };
   const access: AccountAccess = work => work(store);
   return { access, calls };
@@ -192,8 +196,8 @@ describe('account API authentication', () => {
     ).toBe(401);
   });
 
-  it('refuses a token under a kid the key set lacks, and a token of another issuer', async () => {
-    const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
+  it.each(['EdDSA', 'ML-DSA-87'] as const)('checks %s account bearer signatures', async alg => {
+    const { publicKey, privateKey } = await generateKeyPair(alg, { extractable: true });
     const jwk = await exportJWK(publicKey);
     const kid = `uts-token-03-${await calculateJwkThumbprint(jwk, 'sha256')}`;
     const now = Math.floor(Date.now() / 1000);
@@ -207,7 +211,7 @@ describe('account API authentication', () => {
         sid: GRANT,
         env: 'development',
       })
-        .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+        .setProtectedHeader({ alg, typ: 'at+jwt', kid })
         .setIssuer(issuer)
         .setIssuedAt(now)
         .setExpirationTime(now + 600)
@@ -222,7 +226,7 @@ describe('account API authentication', () => {
     expect(unknownKid.status).toBe(401);
 
     // With the key known, the right issuer passes and another issuer is refused.
-    const key = UtsPublicJwkSchema.parse({ ...jwk, kid, alg: 'EdDSA', use: 'sig' });
+    const key = UtsPublicJwkSchema.parse({ ...jwk, kid, alg, use: 'sig' });
     const keys: AccessTokenKeys = async wanted =>
       wanted === kid ? { status: 'found', key } : { status: 'unknown' };
     const listing = fakeAccount({ listPats: async () => ({ outcome: 'listed', pats: [] }) });
@@ -231,6 +235,30 @@ describe('account API authentication', () => {
       deps(listing.access, { keys })
     );
     expect(known.status).toBe(200);
+    const token = await sign(config.endpoints.issuer);
+    const tampered = token.replace(/\.([^.]+)\./, (_, payload: string) => {
+      const json = Buffer.from(payload, 'base64url').toString();
+      return `.${Buffer.from(`${json} `).toString('base64url')}.`;
+    });
+    const denied = await call(
+      request('/account/pats', { token: tampered }),
+      deps(unused.access, { keys })
+    );
+    expect(denied.status).toBe(401);
+    for (const otherAlg of ['EdDSA', 'ML-DSA-87']) {
+      const other = await generateKeyPair(otherAlg, { extractable: true });
+      const wrong = UtsPublicJwkSchema.parse({
+        ...(await exportJWK(other.publicKey)),
+        kid,
+        alg: otherAlg,
+        use: 'sig',
+      });
+      const response = await call(
+        request('/account/pats', { token }),
+        deps(unused.access, { keys: async () => ({ status: 'found', key: wrong }) })
+      );
+      expect(response.status).toBe(401);
+    }
     const otherIssuer = await call(
       request('/account/pats', { token: await sign('https://uts.kiloapps.io') }),
       deps(unused.access, { keys })
@@ -1267,6 +1295,115 @@ describe('org bot key routes', () => {
     expect(isWellFormedSecret('bot_key', body.token)).toBe(true);
     expect(body).toMatchObject({ org: ORG, created_by: ACCOUNT });
     expect(fake.calls[0].input).toMatchObject({ orgId: ORG, accountId: ACCOUNT, lifetimeDays: 90 });
+  });
+
+  it('answers 404 bot_user_not_found when the named bot user is not an organization member', async () => {
+    const fake = fakeAccount({ createBotKey: async () => ({ outcome: 'bot_user_not_found' }) });
+    const response = await call(
+      request(`/account/orgs/${ORG}/bot-keys`, {
+        method: 'POST',
+        token: await botToken(),
+        json: {
+          name: 'deploy bot',
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          bot_user_id: 'bot-sa-11111111-1111-4111-8111-111111111111',
+        },
+      }),
+      deps(fake.access)
+    );
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({
+      error: 'bot_user_not_found',
+      error_description: 'the bot user is not an active member of the organization',
+    });
+  });
+
+  it('answers 404 bot_user_not_found for an OIDC policy whose bot user is absent', async () => {
+    const fake = fakeAccount({ createOidcPolicy: async () => ({ outcome: 'bot_user_not_found' }) });
+    const response = await call(
+      request(`/account/orgs/${ORG}/oidc-policies`, {
+        method: 'POST',
+        token: await botToken(),
+        json: {
+          name: 'ci',
+          bot_user_id: 'bot-sa-11111111-1111-4111-8111-111111111111',
+          issuer: 'https://issuer.example',
+          subject_pattern: 'repo:example',
+        },
+      }),
+      deps(fake.access)
+    );
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({ error: 'bot_user_not_found' });
+  });
+
+  it('answers 401 insufficient_user_authentication for an OIDC policy without a fresh gate', async () => {
+    const fake = fakeAccount({ createOidcPolicy: async () => ({ outcome: 'gate_required' }) });
+    const response = await call(
+      request(`/account/orgs/${ORG}/oidc-policies`, {
+        method: 'POST',
+        token: await botToken(),
+        json: {
+          name: 'ci',
+          bot_user_id: `bot-sa-${crypto.randomUUID()}`,
+          issuer: 'https://idp.example.com',
+          subject_pattern: 'repo:acme/app',
+        },
+      }),
+      deps(fake.access)
+    );
+    expect(response.status).toBe(401);
+    expect(response.headers.get('WWW-Authenticate')).toContain('insufficient_user_authentication');
+    expect(await response.json()).toMatchObject({ error: 'insufficient_user_authentication' });
+    expect(fake.calls[0]?.input).toMatchObject({
+      environment: config.environment,
+      orgId: ORG,
+      accountId: ACCOUNT,
+    });
+  });
+
+  it('delivers the credential notice after creating an OIDC policy', async () => {
+    const policy = {
+      id: crypto.randomUUID(),
+      orgId: ORG,
+      botUserId: `bot-sa-${crypto.randomUUID()}`,
+      name: 'ci',
+      issuer: 'https://idp.example.com',
+      audience: null,
+      subjectPattern: 'repo:acme/app',
+      extraClaims: {},
+      maxTtlSeconds: 600,
+      status: 'active' as const,
+      createdBy: ACCOUNT,
+      createdAt: new Date().toISOString(),
+      lastUsedAt: null,
+      revokedAt: null,
+    };
+    const fake = fakeAccount({ createOidcPolicy: async () => ({ outcome: 'created', policy }) });
+    const notices: CredentialNotice[] = [];
+    const accountDeps = deps(fake.access, {
+      notices: async notice => {
+        notices.push(notice);
+      },
+    });
+    const response = await call(
+      request(`/account/orgs/${ORG}/oidc-policies`, {
+        method: 'POST',
+        token: await botToken(),
+        json: {
+          name: 'ci',
+          bot_user_id: policy.botUserId,
+          issuer: policy.issuer,
+          subject_pattern: policy.subjectPattern,
+        },
+      }),
+      accountDeps
+    );
+    expect(response.status).toBe(201);
+    await Promise.all(accountDeps.waited);
+    expect(notices).toEqual([
+      { kind: 'oidc_policy_created', accountId: ACCOUNT, credentialId: policy.id },
+    ]);
   });
 
   it('always refuses a sandbox capability bot key, even for an allowlisted organization admin', async () => {

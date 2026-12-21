@@ -22,7 +22,9 @@ afterEach(async () => {
   await Promise.all(startedServers.splice(0).map(server => server.stop(true)));
 });
 
-function startStub(handle: (request: Request, url: URL, requests: RecordedRequest[]) => Response) {
+function startStub(
+  handle: (request: Request, url: URL, requests: RecordedRequest[]) => Response | Promise<Response>
+) {
   const requests: RecordedRequest[] = [];
   const server = Bun.serve({
     port: 0,
@@ -53,15 +55,45 @@ function withModelCatalog(
 
 function createHarness(
   serverUrl: string,
-  wait?: (ms: number, signal?: AbortSignal) => Promise<void>
+  wait?: (ms: number, signal?: AbortSignal) => Promise<void>,
+  catalogCheckBudgetMs?: number
 ) {
   return createKilo2Harness({
     server: { url: serverUrl, authorization: 'Basic harness-test' },
     directory,
     lifecycle: createKilo2Lifecycle(),
     wait,
+    ...(catalogCheckBudgetMs === undefined ? {} : { catalogCheckBudgetMs }),
   });
 }
+
+it('opens a new Kilo2 session on a fresh allocation without importing native history', async () => {
+  const sessionId = `ses_${'a'.repeat(26)}`;
+  const { url, requests } = startStub(
+    request => new Response(null, { status: request.method === 'GET' ? 404 : 204 })
+  );
+  const harness = createHarness(url);
+  expect(
+    await harness.open({
+      sessionId,
+      directory,
+      env: {},
+      freshAllocation: true,
+      restoreFiles: false,
+      readHistoryPage: async () => {
+        throw new Error('unexpected native history read');
+      },
+      onRestore: () => {
+        throw new Error('unexpected native restore progress');
+      },
+    })
+  ).toBe(true);
+  expect(requests.map(request => [request.method, request.pathname])).toEqual([
+    ['GET', `/api/session/${sessionId}`],
+    ['POST', '/api/session'],
+  ]);
+  expect(requests[1]?.body).toEqual({ id: sessionId, location: { directory } });
+});
 
 describe('Kilo v2 model lookup before native model calls', () => {
   const input = {
@@ -270,6 +302,235 @@ describe('Kilo v2 variant reconciliation', () => {
         .filter(request => request.pathname === modelPath)
         .map(request => (request.body as { model: { variant?: string } }).model.variant)
     ).toEqual(['none', 'none']);
+  });
+});
+
+describe('Kilo v2 pre-dispatch catalog check', () => {
+  const input = {
+    sessionId: `ses_${'a'.repeat(26)}`,
+    directory,
+    messageId: `msg_${'b'.repeat(26)}`,
+    model: 'test-model',
+    prompt: 'hello',
+  };
+  const statusPath = '/api/rpc/kilocode.gateway/catalog.status';
+
+  function catalogStub(options: { catalog?: unknown[]; status?: unknown; statusCode?: number }) {
+    return startStub((_request, url) => {
+      if (url.pathname === '/api/model') return Response.json({ data: options.catalog ?? [] });
+      if (url.pathname === statusPath) {
+        if (options.statusCode !== undefined && options.statusCode !== 200)
+          return Response.json({ type: 'rpc.unavailable' }, { status: options.statusCode });
+        return Response.json({ output: options.status ?? { failure: null } });
+      }
+      return new Response(null, { status: 204 });
+    });
+  }
+
+  it('reads the catalog once and reuses a ready result for the submit', async () => {
+    const { url, requests } = catalogStub({
+      catalog: [{ providerID: 'kilo', id: input.model }],
+    });
+    const harness = createHarness(url);
+    const check = await harness.checkModelCatalog?.({
+      sessionId: input.sessionId,
+      directory,
+      model: input.model,
+    });
+    expect(check).toEqual({ state: 'ready' });
+    expect(requests[0]).toMatchObject({
+      method: 'GET',
+      pathname: '/api/model',
+      directory,
+    });
+
+    await harness.submit(input);
+    expect(requests.filter(request => request.pathname === '/api/model')).toHaveLength(1);
+    expect(requests.filter(request => request.pathname === statusPath)).toHaveLength(0);
+    expect(requests.filter(request => request.pathname.endsWith('/prompt'))).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      name: 'catalog HTTP 500',
+      failure: { kind: 'http', status: 500 },
+      expected: { state: 'transient_failure', kind: 'http', status: 500 },
+    },
+    {
+      name: 'catalog network failure',
+      failure: { kind: 'network' },
+      expected: { state: 'transient_failure', kind: 'network' },
+    },
+  ])('reports a settled transient failure: $name', async ({ failure, expected }) => {
+    const { url, requests } = catalogStub({ status: { failure } });
+    const harness = createHarness(url, async () => {});
+    expect(
+      await harness.checkModelCatalog?.({
+        sessionId: input.sessionId,
+        directory,
+        model: input.model,
+      })
+    ).toEqual(expected);
+    expect(requests.filter(request => request.pathname === '/api/model')).toHaveLength(1);
+    expect(requests.filter(request => request.pathname === statusPath)).toEqual([
+      expect.objectContaining({
+        method: 'POST',
+        directory,
+        body: { input: {} },
+      }),
+    ]);
+    expect(requests.some(request => request.pathname.endsWith('/prompt'))).toBe(false);
+  });
+
+  it.each([
+    { name: 'healthy catalog with a missing model', status: { failure: null } },
+    { name: 'unauthorized catalog', status: { failure: { kind: 'unauthorized', status: 401 } } },
+    { name: 'schema failure', status: { failure: { kind: 'schema' } } },
+    { name: 'catalog HTTP 503', status: { failure: { kind: 'http', status: 503 } } },
+    { name: 'rpc unavailable', statusCode: 400 },
+  ])('does not classify $name as transient', async ({ status, statusCode }) => {
+    const { url } = catalogStub({
+      ...(status === undefined ? {} : { status }),
+      ...(statusCode === undefined ? {} : { statusCode }),
+    });
+    const waits: number[] = [];
+    const harness = createHarness(
+      url,
+      async ms => {
+        waits.push(ms);
+      },
+      20
+    );
+    expect(
+      await harness.checkModelCatalog?.({
+        sessionId: input.sessionId,
+        directory,
+        model: input.model,
+      })
+    ).toEqual({ state: 'unavailable' });
+  });
+
+  it('preserves the base model retry window on a settled catalog failure', async () => {
+    const waits: number[] = [];
+    const { url, requests } = catalogStub({
+      status: { failure: { kind: 'http', status: 500 } },
+    });
+    const harness = createHarness(url, async ms => {
+      waits.push(ms);
+    });
+    await harness.submit(input);
+    expect(waits).toEqual([
+      1_000, 2_000, 2_000, 2_000, 2_000, 3_000, 3_000, 3_000, 3_000, 3_000, 3_000, 3_000,
+    ]);
+    expect(requests.filter(request => request.pathname === '/api/model')).toHaveLength(13);
+    expect(requests.filter(request => request.pathname === statusPath)).toHaveLength(0);
+    expect(requests.filter(request => request.pathname.endsWith('/prompt'))).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      name: 'status RPC becomes available',
+      firstStatus: { kind: 'rpc.unavailable' },
+      nextStatus: { failure: { kind: 'http', status: 500 } },
+      expected: { state: 'transient_failure', kind: 'http', status: 500 },
+    },
+    {
+      name: 'pending catalog becomes a transient failure',
+      firstStatus: { failure: null },
+      nextStatus: { failure: { kind: 'network' } },
+      expected: { state: 'transient_failure', kind: 'network' },
+    },
+  ])(
+    'waits for a pending catalog transition: $name',
+    async ({ firstStatus, nextStatus, expected }) => {
+      let statusReads = 0;
+      const waits: number[] = [];
+      const stub = startStub((_request, url) => {
+        if (url.pathname === '/api/model') return Response.json({ data: [] });
+        if (url.pathname === statusPath) {
+          statusReads += 1;
+          if ('kind' in firstStatus && statusReads === 1)
+            return Response.json({ type: 'rpc.unavailable' }, { status: 400 });
+          if (statusReads === 1) return Response.json({ output: firstStatus });
+          return Response.json({ output: nextStatus });
+        }
+        return new Response(null, { status: 204 });
+      });
+      const harness = createHarness(stub.url, async ms => {
+        waits.push(ms);
+      });
+      expect(
+        await harness.checkModelCatalog?.({
+          sessionId: input.sessionId,
+          directory,
+          model: input.model,
+        })
+      ).toEqual(expected);
+      expect(waits).toEqual([250]);
+      expect(statusReads).toBe(2);
+      expect(stub.requests.filter(request => request.pathname === '/api/model')).toHaveLength(2);
+    }
+  );
+
+  function stallingCatalogStub() {
+    return startStub(async (request, url) => {
+      if (url.pathname === '/api/model') return Response.json({ data: [] });
+      if (url.pathname === statusPath) {
+        await new Promise<void>(resolve => {
+          if (request.signal.aborted) resolve();
+          else request.signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return new Response(null, { status: 499 });
+      }
+      return new Response(null, { status: 204 });
+    });
+  }
+
+  it('returns unavailable within the elapsed budget when a catalog status read stalls', async () => {
+    const { url } = stallingCatalogStub();
+    const harness = createHarness(url, async () => {}, 60);
+    const started = Date.now();
+    expect(
+      await harness.checkModelCatalog?.({
+        sessionId: input.sessionId,
+        directory,
+        model: input.model,
+      })
+    ).toEqual({ state: 'unavailable' });
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it('keeps Stop cancellation while a catalog status read stalls', async () => {
+    const stub = stallingCatalogStub();
+    const harness = createHarness(stub.url, async () => {}, 5_000);
+    const controller = new AbortController();
+    const pending = harness.checkModelCatalog?.({
+      sessionId: input.sessionId,
+      directory,
+      model: input.model,
+      signal: controller.signal,
+    });
+    const deadline = Date.now() + 2_000;
+    while (!stub.requests.some(request => request.pathname === statusPath) && Date.now() < deadline)
+      await Bun.sleep(5);
+    controller.abort(new Error('Stopped'));
+    await rejects(pending ?? Promise.resolve({ state: 'unavailable' }), /Stopped/);
+  });
+
+  it('propagates cancellation from the pre-dispatch catalog check', async () => {
+    const { url } = catalogStub({ catalog: [{ providerID: 'kilo', id: input.model }] });
+    const harness = createHarness(url);
+    const controller = new AbortController();
+    controller.abort(new Error('Stopped'));
+    await rejects(
+      harness.checkModelCatalog?.({
+        sessionId: input.sessionId,
+        directory,
+        model: input.model,
+        signal: controller.signal,
+      }) ?? Promise.resolve({ state: 'unavailable' }),
+      /Stopped/
+    );
   });
 });
 

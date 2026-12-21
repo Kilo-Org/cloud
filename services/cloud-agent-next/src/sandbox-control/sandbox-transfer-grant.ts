@@ -63,7 +63,7 @@ export function mintSandboxTransferGrant(
     },
     secret,
     {
-      algorithm: 'HS256',
+      algorithm: 'HS384',
       audience: SANDBOX_TRANSFER_GRANT_AUDIENCE,
       expiresIn: SANDBOX_TRANSFER_GRANT_SECONDS,
     }
@@ -87,7 +87,7 @@ export function validateSandboxTransferGrant(
   try {
     const parsed = transferGrantSchema.safeParse(
       jwt.verify(match[1], secret, {
-        algorithms: ['HS256'],
+        algorithms: ['HS384', 'HS256'],
         audience: SANDBOX_TRANSFER_GRANT_AUDIENCE,
       })
     );
@@ -111,7 +111,7 @@ export function mintControlLogUploadGrant(identity: ControlLogIdentity, secret: 
     { type: 'control_log_upload', identity: controlLogIdentitySchema.parse(identity) },
     secret,
     {
-      algorithm: 'HS256',
+      algorithm: 'HS384',
       audience: CONTROL_LOG_GRANT_AUDIENCE,
       expiresIn: CONTROL_LOG_GRANT_SECONDS,
     }
@@ -129,7 +129,7 @@ export function validateControlLogUploadGrant(
   try {
     const parsed = legacyGrantSchema.safeParse(
       jwt.verify(match[1], secret, {
-        algorithms: ['HS256'],
+        algorithms: ['HS384', 'HS256'],
         audience: CONTROL_LOG_GRANT_AUDIENCE,
       })
     );

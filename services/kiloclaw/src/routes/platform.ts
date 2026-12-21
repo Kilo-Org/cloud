@@ -13,11 +13,16 @@ import type { InstanceStatus } from '../durable-objects/kiloclaw-instance/types'
 import { isAgentConfigErrorEnvelope } from '../durable-objects/gateway-controller-types';
 import type { AppEnv } from '../types';
 import {
+  assertWritableKiloClawEnvelopes,
+  LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE,
+} from '../kms-envelope';
+import {
   ProvisionRequestSchema,
   UserIdRequestSchema,
   DestroyRequestSchema,
   ChannelsPatchSchema,
   GoogleCredentialsSchema,
+  GOOGLE_CREDENTIALS_TARGET_CHANGED,
   GoogleOAuthConnectionSchema,
   MachineSizeSchema,
   SecretsPatchSchema,
@@ -46,6 +51,7 @@ import { upsertCatalogVersion } from '../lib/catalog-registration';
 import { runScheduledActionNoticesSweep } from '../scheduled/scheduled-action-notices';
 import { flattenError, z } from 'zod';
 import { KiloclawStartReasonSchema, KiloclawStopReasonSchema } from '@kilocode/worker-utils';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import { readBillingCorrelationHeaders } from '@kilocode/worker-utils/kiloclaw-billing-observability';
 import {
   getOrphanVolumeContextProtections,
@@ -1030,6 +1036,7 @@ const SAFE_ERROR_PREFIXES = [
   'Stream Chat sendMessage failed', // sendMessage HTTP errors
   'Stream Chat is not set up', // no Stream Chat on this instance
   'Provider ', // explicit not-implemented provider errors
+  LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE,
 ];
 
 function sanitizeError(err: unknown, operation: string): { message: string; status: number } {
@@ -1071,6 +1078,7 @@ function classifyProvisionFailure(err: unknown, status: number): string {
  */
 function correctLostStatus(message: string, status: number): number {
   if (status === 500 && message === 'Instance not provisioned') return 404;
+  if (status === 500 && message === LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE) return 400;
   if (
     status === 500 &&
     message.startsWith('Provider ') &&
@@ -1276,6 +1284,13 @@ platform.post('/provision', async c => {
   } = result.data;
   if (requestedInstanceType && !isOfferedTier(requestedInstanceType)) {
     return c.json({ error: 'instanceType must be an offered tier' }, 400);
+  }
+  try {
+    assertWritableKiloClawEnvelopes(c.env, encryptedSecrets);
+    assertWritableKiloClawEnvelopes(c.env, channels);
+  } catch (err) {
+    const { message, status } = sanitizeError(err, 'provision');
+    return jsonError(message, status);
   }
   const provisionedInstanceId = instanceId ?? crypto.randomUUID();
   const shouldInsertInstanceRecord = !instanceId;
@@ -2142,6 +2157,7 @@ platform.patch('/bot-identity', async c => {
 const GoogleCredentialsPatchSchema = z.object({
   userId: z.string().min(1),
   googleCredentials: GoogleCredentialsSchema,
+  expectedSandboxId: z.string().min(1).optional(),
 });
 
 platform.post('/google-credentials', async c => {
@@ -2151,13 +2167,36 @@ platform.post('/google-credentials', async c => {
   const iidResult = parseInstanceIdQuery(c);
   if ('error' in iidResult) return iidResult.error;
 
-  const { userId, googleCredentials } = result.data;
+  const { userId, googleCredentials, expectedSandboxId } = result.data;
+  const { instanceId } = iidResult;
+  if (expectedSandboxId && !instanceId) return jsonError('Missing KiloClaw instance ID', 400);
+
+  let doKey: string;
+  if (instanceId) {
+    const connectionString = c.env.HYPERDRIVE?.connectionString;
+    if (!connectionString) return jsonError('KiloClaw instance lookup unavailable', 503);
+    try {
+      const instance = await getInstanceById(getWorkerDb(connectionString), instanceId);
+      if (!instance || instance.userId !== userId) {
+        return jsonError('KiloClaw instance not found', 404);
+      }
+      doKey = doKeyFromActiveInstance(instance);
+    } catch {
+      return jsonError('KiloClaw instance lookup unavailable', 503);
+    }
+  } else {
+    doKey = await resolveInstanceDoKey(c.env, userId);
+  }
 
   try {
-    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
-    const updated = await stub.updateGoogleCredentials(googleCredentials);
-    return c.json(updated, 200);
+    const stub = c.env.KILOCLAW_INSTANCE.get(c.env.KILOCLAW_INSTANCE.idFromName(doKey));
+    return c.json(await stub.updateGoogleCredentials(googleCredentials, expectedSandboxId), 200);
   } catch (err) {
+    const normalizedMessage =
+      err instanceof Error ? err.message.replace(/^(?:[A-Za-z]*Error:\s*)+/, '') : '';
+    if (normalizedMessage === GOOGLE_CREDENTIALS_TARGET_CHANGED) {
+      return jsonError(GOOGLE_CREDENTIALS_TARGET_CHANGED, 409);
+    }
     const { message, status } = sanitizeError(err, 'google-credentials');
     return jsonError(message, status);
   }
@@ -5514,7 +5553,7 @@ platform.post('/scheduled-action/wake', async c => {
 // invoking it on demand is safe.
 platform.post('/scheduled-action/run-notice-sweep', async c => {
   try {
-    const result = await runScheduledActionNoticesSweep(c.env);
+    const result = await runScheduledActionNoticesSweep(c.env, { ctx: honoExecutionCtx(c) });
     return c.json(result);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'scheduled-action-run-notice-sweep');

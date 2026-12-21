@@ -4,12 +4,13 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isMaintenanceWindowVisibleToPlans } from '@kilocode/web-shared/lib/maintenance/audience';
 import { type BalanceForUser, getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import { FIRST_TOPUP_BONUS_AMOUNT, APP_URL } from '@kilocode/web-shared/lib/constants';
-import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
-import type { UserOrganizationWithSeats } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { summarizeUserPayments } from '@kilocode/web-shared/lib/creditTransactions';
 import {
-  hasOrganizationEverPaid,
-  hasUserEverPaid,
+  getUserOrganizationsForNotifications,
+  type NotificationOrganization,
+} from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  hasUserPaidPersonallyWithNoPaidOrganization,
+  summarizeUserPayments,
 } from '@kilocode/web-shared/lib/creditTransactions';
 
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
@@ -17,7 +18,7 @@ import { hadAutocompleteUsageInNovember2026 } from '@/lib/autocomplete-november-
 
 /** Pre-fetched data shared across notification generators to avoid duplicate DB queries. */
 type NotificationContext = {
-  userOrganizations: UserOrganizationWithSeats[];
+  userOrganizations: NotificationOrganization[];
   isInTeam: boolean;
   balance: BalanceForUser;
 };
@@ -99,13 +100,13 @@ export async function generateUserNotifications(
   // This eliminates ~5 redundant queries per request (2× userHasOrganizations,
   // 3× getUserOrganizationsWithSeats, 2× getBalanceForUser → 1+1 queries).
   const [userOrganizations, balance] = await Promise.all([
-    getUserOrganizationsWithSeats(user.id),
+    getUserOrganizationsForNotifications(user.id),
     getBalanceForUser(user),
   ]);
   const ctx: NotificationContext = {
     userOrganizations,
     // Replaces the old userHasOrganizations() LIMIT-1 existence check; acceptable
-    // because getUserOrganizationsWithSeats is already needed by other generators.
+    // because the organization projection is already needed by other generators.
     isInTeam: userOrganizations.length > 0,
     balance,
   };
@@ -145,12 +146,12 @@ async function generateLowCreditNotification(
   const { balance } = ctx.balance;
 
   if (balance >= 2) return [];
-  const payments = await summarizeUserPayments(user.id);
+  const offerFirstTopupBonus =
+    FIRST_TOPUP_BONUS_AMOUNT > 0 && !(await summarizeUserPayments(user.id)).payments_count;
 
-  const message =
-    !payments.payments_count && FIRST_TOPUP_BONUS_AMOUNT > 0
-      ? `Your credit balance is low. Top up now and get $${FIRST_TOPUP_BONUS_AMOUNT} extra on your first purchase! Add any amount of credits and we'll add $${FIRST_TOPUP_BONUS_AMOUNT} on top instantly.`
-      : 'Your credit balance is low. Add credits to continue using the service without interruption.';
+  const message = offerFirstTopupBonus
+    ? `Your credit balance is low. Top up now and get $${FIRST_TOPUP_BONUS_AMOUNT} extra on your first purchase! Add any amount of credits and we'll add $${FIRST_TOPUP_BONUS_AMOUNT} on top instantly.`
+    : 'Your credit balance is low. Add credits to continue using the service without interruption.';
 
   return [
     {
@@ -158,10 +159,9 @@ async function generateLowCreditNotification(
       title: 'Low Credit Balance',
       message,
       action: {
-        actionText:
-          !payments.payments_count && FIRST_TOPUP_BONUS_AMOUNT > 0
-            ? `Add Credits & Get $${FIRST_TOPUP_BONUS_AMOUNT} Free`
-            : 'Add Credits',
+        actionText: offerFirstTopupBonus
+          ? `Add Credits & Get $${FIRST_TOPUP_BONUS_AMOUNT} Free`
+          : 'Add Credits',
         actionURL: `${APP_URL}/profile`,
       },
     },
@@ -172,14 +172,13 @@ async function generateAutoTopUpNotification(
   user: User,
   ctx: NotificationContext
 ): Promise<KiloNotification[]> {
-  if (!(await hasUserEverPaid(user.id))) {
+  if (
+    !(await hasUserPaidPersonallyWithNoPaidOrganization(
+      user.id,
+      ctx.userOrganizations.map(org => org.organizationId)
+    ))
+  ) {
     return [];
-  }
-
-  for (const org of ctx.userOrganizations) {
-    if (await hasOrganizationEverPaid(org.organizationId)) {
-      return [];
-    }
   }
 
   return [
@@ -267,9 +266,9 @@ async function generateKiloPassNotification(
 
 const AUTOCOMPLETE_REMOVED_NOTIFICATION: KiloNotification = {
   id: 'autocomplete-removed-dec-2026',
-  title: 'Autocomplete is going away',
+  title: 'Autocomplete has been retired',
   message:
-    "We're retiring autocomplete in Kilo because Mistral has deprecated Codestral and Inception is winding down its Mercury API. If you rely on autocomplete as you code, we're sorry for the disruption.",
+    "We've retired autocomplete in Kilo because Mistral deprecated Codestral and Inception wound down its Mercury API. If you relied on autocomplete as you coded, we're sorry for the disruption.",
   showIn: ['extension'],
   expiresAt: '2027-01-15T00:00:00Z',
 };

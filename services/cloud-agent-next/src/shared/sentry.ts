@@ -1,4 +1,10 @@
-import type { DebugImage, ErrorEvent, EventHint, StackFrame } from '@sentry/core';
+import type {
+  DebugImage,
+  ErrorEvent,
+  EventHint,
+  HttpBodyCollectionTarget,
+  StackFrame,
+} from '@sentry/core';
 
 export type CloudAgentSentryIdentity = {
   userId?: string;
@@ -16,10 +22,20 @@ function warnInvalidSentryConfig(key: SentryConfigKey): void {
   console.warn(`Cloud Agent Sentry reporting disabled: invalid ${key}`);
 }
 
-export function getSentryConfig(env: {
+type SentryConfig = { dsn: string; environment: string };
+
+const SENTRY_CONFIG_CACHE_MAX_SIZE = 64;
+const SENTRY_CONFIG_CACHE_TTL_MS = 60_000;
+const sentryConfigCache = new Map<string, { value: SentryConfig | undefined; expiresAt: number }>();
+
+export function invalidateSentryConfigCache(): void {
+  sentryConfigCache.clear();
+}
+
+function resolveSentryConfig(env: {
   CLOUD_AGENT_SENTRY_DSN?: string;
   CLOUD_AGENT_SENTRY_ENVIRONMENT?: string;
-}): { dsn: string; environment: string } | undefined {
+}): SentryConfig | undefined {
   if (!env.CLOUD_AGENT_SENTRY_DSN) return undefined;
   try {
     const url = new URL(env.CLOUD_AGENT_SENTRY_DSN);
@@ -49,6 +65,30 @@ export function getSentryConfig(env: {
     warnInvalidSentryConfig('CLOUD_AGENT_SENTRY_DSN');
     return undefined;
   }
+}
+
+export function getSentryConfig(env: {
+  CLOUD_AGENT_SENTRY_DSN?: string;
+  CLOUD_AGENT_SENTRY_ENVIRONMENT?: string;
+}): SentryConfig | undefined {
+  if (!env.CLOUD_AGENT_SENTRY_DSN) return undefined;
+  const key = `${env.CLOUD_AGENT_SENTRY_DSN}\0${env.CLOUD_AGENT_SENTRY_ENVIRONMENT ?? ''}`;
+  const now = Date.now();
+  const cached = sentryConfigCache.get(key);
+  if (cached !== undefined) {
+    if (cached.expiresAt > now) return cached.value;
+    sentryConfigCache.delete(key);
+  }
+  const value = resolveSentryConfig(env);
+  for (const [cachedKey, entry] of sentryConfigCache) {
+    if (entry.expiresAt <= now) sentryConfigCache.delete(cachedKey);
+  }
+  if (sentryConfigCache.size >= SENTRY_CONFIG_CACHE_MAX_SIZE) {
+    const oldest = sentryConfigCache.keys().next().value;
+    if (oldest !== undefined) sentryConfigCache.delete(oldest);
+  }
+  sentryConfigCache.set(key, { value, expiresAt: now + SENTRY_CONFIG_CACHE_TTL_MS });
+  return value;
 }
 
 const ERROR_TYPES = new Set([
@@ -187,6 +227,15 @@ type CloudflareErrorKind =
 
 const CLOUDFLARE_INTERNAL_ERROR_PREFIX = 'internal error; reference = ';
 const CLOUDFLARE_CODE_UPDATED_PREFIX = 'Durable Object reset because its code was updated';
+const CLOUDFLARE_STORAGE_REFERENCE_PREFIX = '; reference = ';
+const CLOUDFLARE_STORAGE_STARTUP_RESET =
+  'Internal error while starting up Durable Object storage caused object to be reset';
+const CLOUDFLARE_STORAGE_INTERNAL_RESET =
+  'Internal error in Durable Object storage caused object to be reset';
+const CLOUDFLARE_STORAGE_WRITE_RESET =
+  'Internal error in Durable Object storage write caused object to be reset; reference = ';
+const CLOUDFLARE_STORAGE_DELETE_ALL_RESET =
+  'Internal error in Durable Object storage deleteAll() caused object to be reset; reference = ';
 
 // Platform text, never application text. The internal-error entry keeps the
 // reference prefix so ordinary application text cannot select it.
@@ -205,15 +254,9 @@ const CLOUDFLARE_ERROR_PREFIXES: readonly (readonly [string, CloudflareErrorKind
     'storage_timeout_reset',
   ],
   ['Internal error while starting up Durable Object storage', 'storage_internal_reset'],
-  ['Internal error in Durable Object storage caused object to be reset', 'storage_internal_reset'],
-  [
-    'Internal error in Durable Object storage write caused object to be reset; reference = ',
-    'storage_internal_reset',
-  ],
-  [
-    'Internal error in Durable Object storage deleteAll() caused object to be reset; reference = ',
-    'storage_internal_reset',
-  ],
+  [CLOUDFLARE_STORAGE_INTERNAL_RESET, 'storage_internal_reset'],
+  [CLOUDFLARE_STORAGE_WRITE_RESET, 'storage_internal_reset'],
+  [CLOUDFLARE_STORAGE_DELETE_ALL_RESET, 'storage_internal_reset'],
   ['Durable Object is overloaded', 'overloaded'],
   [
     'Your account is generating too much load on Durable Objects. Please back off and try again later.',
@@ -325,6 +368,30 @@ function cloudflareKind(message: string): CloudflareErrorKind | undefined {
   return undefined;
 }
 
+function hasReferenceToken(reference: string): boolean {
+  return reference.length > 0 && !/\s/.test(reference);
+}
+
+function hasStorageResetReference(suffix: string): boolean {
+  const marker = suffix.startsWith('.')
+    ? `.${CLOUDFLARE_STORAGE_REFERENCE_PREFIX}`
+    : CLOUDFLARE_STORAGE_REFERENCE_PREFIX;
+  return suffix.startsWith(marker) && hasReferenceToken(suffix.slice(marker.length));
+}
+
+function confirmedStorageInternalReset(message: string): boolean {
+  for (const reset of [CLOUDFLARE_STORAGE_STARTUP_RESET, CLOUDFLARE_STORAGE_INTERNAL_RESET]) {
+    if (!message.startsWith(reset)) continue;
+    const suffix = message.slice(reset.length);
+    return suffix === '' || suffix === '.' || hasStorageResetReference(suffix);
+  }
+  for (const reset of [CLOUDFLARE_STORAGE_WRITE_RESET, CLOUDFLARE_STORAGE_DELETE_ALL_RESET]) {
+    if (!message.startsWith(reset)) continue;
+    return hasReferenceToken(message.slice(reset.length));
+  }
+  return false;
+}
+
 export function confirmedTransientCloudflareErrorKind(error: unknown) {
   if (
     !(error instanceof Error) ||
@@ -338,7 +405,7 @@ export function confirmedTransientCloudflareErrorKind(error: unknown) {
   const kind = cloudflareKind(message);
   if (kind === 'internal_error') {
     const reference = message.slice(CLOUDFLARE_INTERNAL_ERROR_PREFIX.length);
-    return reference.length > 0 && !/\s/.test(reference) ? kind : undefined;
+    return hasReferenceToken(reference) ? kind : undefined;
   }
   if (
     kind === 'code_updated_reset' &&
@@ -346,6 +413,10 @@ export function confirmedTransientCloudflareErrorKind(error: unknown) {
   ) {
     return kind;
   }
+  if (kind === 'storage_internal_reset') {
+    return confirmedStorageInternalReset(message) ? kind : undefined;
+  }
+  if (kind === 'network_lost') return kind;
   return undefined;
 }
 
@@ -497,14 +568,27 @@ export function sanitizeSentryEvent(
 
 export const SENTRY_ERROR_OPTIONS = {
   defaultIntegrations: false,
-  sendDefaultPii: false,
+  // v11 replaced `sendDefaultPii: false` with per-category switches whose
+  // default is more permissive. Keep the restrictive v10 posture for every
+  // category this Worker can collect.
+  dataCollection: {
+    userInfo: false,
+    cookies: false,
+    httpHeaders: false,
+    httpBodies: [] as HttpBodyCollectionTarget[],
+    // A stream ticket or a tRPC input can sit in a query value, and the SDK
+    // filters every value only for the keys an allowlist names.
+    urlQueryParams: { allow: [] as string[] },
+    genAI: { inputs: false, outputs: false },
+    databaseQueryData: false,
+    graphQL: { document: false, variables: false },
+    queues: false,
+  },
   sendClientReports: false,
-  enableLogs: false,
   tracesSampleRate: 0,
   // An incoming `sentry-trace` header with a positive decision outranks the
-  // rate; a sampler outranks the header. Transactions skip beforeSend.
+  // rate; a sampler outranks the header.
   tracesSampler: () => 0,
-  beforeSendTransaction: () => null,
   maxBreadcrumbs: 0,
   // Never throws: a throw makes core send an internal event that skips this hook.
   beforeSend: (event: ErrorEvent, hint?: EventHint) => {

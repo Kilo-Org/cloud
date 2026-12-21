@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import jwt from 'jsonwebtoken';
+import { SELECTED_MODEL_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/code-review';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
@@ -18,7 +20,8 @@ import type { PersistenceEnv } from './persistence/types.js';
 const MODEL_VALIDATION_TIMEOUT_MS = 5_000;
 const MODEL_VALIDATION_MAX_ATTEMPTS = 3;
 const MODEL_VALIDATION_RETRY_BASE_DELAY_MS = 100;
-const MODEL_UNAVAILABLE_MESSAGE = 'Selected model is not available for this cloud agent session';
+const MODEL_VALIDATION_CACHE_TTL_MS = 60_000;
+const MODEL_VALIDATION_CACHE_MAX_ENTRIES = 500;
 const MODEL_VALIDATION_UNAVAILABLE_MESSAGE = 'Model availability could not be verified';
 const KNOWN_PLATFORM_LABELS: ReadonlySet<string> = new Set(KNOWN_PLATFORMS);
 
@@ -69,6 +72,68 @@ type EndpointValidationResult =
   | { type: 'validated'; valid: boolean }
   | { type: 'http-error'; status: number }
   | { type: 'unavailable' };
+
+type CachedModelValidationResult = {
+  result: Extract<ModelValidationResult, { type: 'valid' }>;
+  expiresAt: number;
+};
+
+const modelValidationCache = new Map<string, CachedModelValidationResult>();
+
+export function clearModelValidationCache(): void {
+  modelValidationCache.clear();
+}
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function modelValidationCacheKey(
+  selectedUrl: string,
+  officialUrl: string,
+  modelId: string,
+  context: EffectiveCatalogContext
+): string {
+  const tokenDigest = sha256Hex(context.token ?? '');
+  return JSON.stringify([
+    selectedUrl,
+    officialUrl,
+    modelId,
+    context.organizationId ?? null,
+    context.feature,
+    Boolean(context.runtimeCredential),
+    tokenDigest,
+  ]);
+}
+
+function readModelValidationCache(key: string): CachedModelValidationResult['result'] | undefined {
+  const entry = modelValidationCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    modelValidationCache.delete(key);
+    return undefined;
+  }
+  // Refresh insertion order so the most recently used entry is evicted last.
+  modelValidationCache.delete(key);
+  modelValidationCache.set(key, entry);
+  return entry.result;
+}
+
+function writeModelValidationCache(
+  key: string,
+  result: CachedModelValidationResult['result']
+): void {
+  modelValidationCache.delete(key);
+  while (modelValidationCache.size >= MODEL_VALIDATION_CACHE_MAX_ENTRIES) {
+    const oldestKey = modelValidationCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    modelValidationCache.delete(oldestKey);
+  }
+  modelValidationCache.set(key, {
+    result,
+    expiresAt: Date.now() + MODEL_VALIDATION_CACHE_TTL_MS,
+  });
+}
 
 function effectiveCatalogContext(input: AssertKiloModelAvailableInput): EffectiveCatalogContext {
   return {
@@ -130,6 +195,11 @@ async function validateEndpoint(url: string, init: RequestInit): Promise<Endpoin
     }
 
     if (!response.ok) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // The body may be null or already closed.
+      }
       if (!isTransientValidationStatus(response.status)) {
         return { type: 'http-error', status: response.status };
       }
@@ -191,35 +261,41 @@ function officialValidationUrl(
     : `${backendUrl}/api/openrouter/models/validate`;
 }
 
-async function validateFromOfficialSource(
-  env: ModelValidationEnv,
+async function validateFromSource(
+  validationUrl: string,
+  publicOfficialUrl: string,
+  source: 'official' | 'override',
   modelId: string,
   context: EffectiveCatalogContext
 ): Promise<ModelValidationResult> {
-  const result = await validateEndpoint(officialValidationUrl(env, context.organizationId), {
+  const result = await validateEndpoint(validationUrl, {
     method: 'POST',
     headers: requestHeaders(context),
     ...(context.runtimeCredential ? { redirect: 'manual' as const } : {}),
     body: JSON.stringify({ modelId }),
   });
   if (result.type === 'unavailable') {
-    return { type: 'validation-unavailable', source: 'official' };
+    return { type: 'validation-unavailable', source };
   }
   if (result.type === 'http-error') {
-    if (result.status === 404 && !context.runtimeCredential)
+    if (source === 'official' && result.status === 404 && !context.runtimeCredential)
       return { type: 'skipped', source: 'official' };
     if (result.status === 401 && context.runtimeCredential) {
-      return { type: 'access-denied', source: 'official' };
+      return { type: 'access-denied', source };
     }
     if (result.status === 401 && (context.token || context.organizationId)) {
-      return validateFromOfficialSource(env, modelId, anonymousCatalogContext(context.feature));
+      return validateFromSource(
+        publicOfficialUrl,
+        publicOfficialUrl,
+        'official',
+        modelId,
+        anonymousCatalogContext(context.feature)
+      );
     }
-    if (result.status === 403) return { type: 'access-denied', source: 'official' };
-    return { type: 'validation-unavailable', source: 'official' };
+    if (result.status === 403) return { type: 'access-denied', source };
+    return { type: 'validation-unavailable', source };
   }
-  return result.valid
-    ? { type: 'valid', source: 'official' }
-    : { type: 'unavailable-model', source: 'official' };
+  return result.valid ? { type: 'valid', source } : { type: 'unavailable-model', source };
 }
 
 export function buildKiloOverrideValidationUrl(
@@ -257,45 +333,12 @@ function catalogBaseUrlEncodedInToken(token: string | undefined): string | undef
   }
 }
 
-async function validateFromOverrideSource(
-  env: ModelValidationEnv,
-  baseURL: string,
-  modelId: string,
-  context: EffectiveCatalogContext,
-  tokenSelectedSource = false
-): Promise<ModelValidationResult> {
-  const validationUrl = tokenSelectedSource
-    ? `${baseURL}/models/validate`
-    : buildKiloOverrideValidationUrl(baseURL, context.organizationId);
-  const result = await validateEndpoint(validationUrl, {
-    method: 'POST',
-    headers: requestHeaders(context),
-    ...(context.runtimeCredential ? { redirect: 'manual' as const } : {}),
-    body: JSON.stringify({ modelId }),
-  });
-  if (result.type === 'unavailable') {
-    return { type: 'validation-unavailable', source: 'override' };
-  }
-  if (result.type === 'http-error') {
-    if (result.status === 401 && context.runtimeCredential) {
-      return { type: 'access-denied', source: 'override' };
-    }
-    if (result.status === 401 && (context.token || context.organizationId)) {
-      return validateFromOfficialSource(env, modelId, anonymousCatalogContext(context.feature));
-    }
-    if (result.status === 403) return { type: 'access-denied', source: 'override' };
-    return { type: 'validation-unavailable', source: 'override' };
-  }
-  return result.valid
-    ? { type: 'valid', source: 'override' }
-    : { type: 'unavailable-model', source: 'override' };
-}
-
 // Decoding only selects the stricter path; every claim used to issue proof is verified below.
 async function attestCatalogContext(
   env: ModelValidationEnv,
   context: EffectiveCatalogContext,
   selectedUrl: string,
+  officialUrl: string,
   ctx?: SecretsExecutionContext
 ): Promise<void> {
   if (!context.token) return;
@@ -309,8 +352,7 @@ async function attestCatalogContext(
   const deny = () =>
     new TRPCError({ code: 'FORBIDDEN', message: 'Model catalog authentication unavailable' });
   // Only the exact configured backend route may receive a runtime proof or bearer.
-  if (encodedBase || selectedUrl !== officialValidationUrl(env, context.organizationId))
-    throw deny();
+  if (encodedBase || selectedUrl !== officialUrl) throw deny();
   const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
   if (!secret) throw deny();
   try {
@@ -345,23 +387,32 @@ export async function assertKiloModelAvailable(
 
   const context = effectiveCatalogContext(input);
   const startTime = Date.now();
+  const officialUrl = officialValidationUrl(input.env, context.organizationId);
+  const publicOfficialUrl = context.organizationId
+    ? officialValidationUrl(input.env, undefined)
+    : officialUrl;
   const tokenSelectedBaseUrl = catalogBaseUrlEncodedInToken(context.token);
-  const selectedUrl = tokenSelectedBaseUrl
-    ? `${tokenSelectedBaseUrl}/models/validate`
-    : input.env.KILO_OPENROUTER_BASE
-      ? buildKiloOverrideValidationUrl(input.env.KILO_OPENROUTER_BASE, context.organizationId)
-      : officialValidationUrl(input.env, context.organizationId);
-  await attestCatalogContext(input.env, context, selectedUrl, input.ctx);
-  const result = tokenSelectedBaseUrl
-    ? await validateFromOverrideSource(input.env, tokenSelectedBaseUrl, modelId, context, true)
-    : input.env.KILO_OPENROUTER_BASE
-      ? await validateFromOverrideSource(
-          input.env,
-          input.env.KILO_OPENROUTER_BASE,
-          modelId,
-          context
-        )
-      : await validateFromOfficialSource(input.env, modelId, context);
+  let source: 'official' | 'override' = 'official';
+  let selectedUrl = officialUrl;
+  if (tokenSelectedBaseUrl) {
+    source = 'override';
+    selectedUrl = `${tokenSelectedBaseUrl}/models/validate`;
+  } else if (input.env.KILO_OPENROUTER_BASE) {
+    source = 'override';
+    selectedUrl = buildKiloOverrideValidationUrl(
+      input.env.KILO_OPENROUTER_BASE,
+      context.organizationId
+    );
+  }
+  await attestCatalogContext(input.env, context, selectedUrl, officialUrl, input.ctx);
+  const cacheKey = modelValidationCacheKey(selectedUrl, officialUrl, modelId, context);
+  let result: ModelValidationResult | undefined = readModelValidationCache(cacheKey);
+  if (!result) {
+    result = await validateFromSource(selectedUrl, publicOfficialUrl, source, modelId, context);
+    if (result.type === 'valid') {
+      writeModelValidationCache(cacheKey, result);
+    }
+  }
   const fields = {
     procedure: input.procedure,
     catalogSource: result.source,
@@ -388,7 +439,7 @@ export async function assertKiloModelAvailable(
         createdOnPlatform: loggedCreatedOnPlatform(input.createdOnPlatform),
       })
       .warn('Selected model is unavailable');
-    throw new TRPCError({ code: 'BAD_REQUEST', message: MODEL_UNAVAILABLE_MESSAGE });
+    throw new TRPCError({ code: 'BAD_REQUEST', message: SELECTED_MODEL_UNAVAILABLE_MESSAGE });
   }
   if (result.type === 'access-denied') {
     logger.withFields(fields).warn('Model catalog access denied');

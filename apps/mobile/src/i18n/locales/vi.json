@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Chào mừng",
+    "subtitle": "Đăng nhập để tiếp tục đến Kilo.",
     "logo": "Biểu trưng Kilo",
-    "openSignInPageInBrowser": "Mở trang đăng nhập trong trình duyệt",
     "organizationUsesSso": "Tổ chức của bạn sử dụng đăng nhập một lần.",
     "continueWithSso": "Tiếp tục với SSO",
     "useDifferentEmail": "Sử dụng email khác",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Nếu địa chỉ này đủ điều kiện, bạn sẽ nhận được mã trong vòng một phút.",
     "verifyCode": "Xác minh mã",
     "resendCode": "Gửi lại mã",
-    "termsPrefix": "Khi tiếp tục, bạn đồng ý với ",
-    "termsInSentence": "Điều khoản dịch vụ",
-    "terms": "Điều khoản",
-    "termsConnector": " và ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Thêm tùy chọn đăng nhập",
     "passkeyCancelled": "Đăng nhập bằng khóa truy cập đã bị hủy. Vui lòng thử lại.",
     "passkeyNotFound": "Không có khóa truy cập nào được lưu cho thiết bị này. Hãy đăng nhập bằng Apple, Google hoặc email của bạn.",
@@ -258,7 +253,8 @@
     "codeSent": "Đã gửi mã",
     "signInCodeField": "Mã đăng nhập",
     "pleaseEnterEmail": "Vui lòng nhập địa chỉ email của bạn.",
-    "or": "hoặc"
+    "or": "hoặc",
+    "termsLeadIn": "Khi tiếp tục, bạn đồng ý với:"
   },
   "pendingLink": {
     "description": "Đã có tài khoản sử dụng {{email}}. Hãy đăng nhập bằng một trong các phương thức của tài khoản đó để thêm {{provider}}.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Phương thức đăng nhập",
-      "unlink": "Xóa liên kết",
-      "unlinkProvider": "Hủy liên kết {{provider}}",
-      "unlinkTitle": "Hủy liên kết {{provider}}?",
-      "unlinkMessage": "Bạn sẽ không thể đăng nhập bằng {{provider}} nữa. Các phương thức khác của bạn vẫn giữ nguyên.",
-      "unlinked": "Đã hủy liên kết {{provider}}",
-      "lastMethod": "Bạn không thể hủy liên kết phương thức đăng nhập duy nhất của mình. Hãy liên kết một phương thức khác trước.",
-      "notLinked": "{{provider}} không còn được liên kết với tài khoản của bạn nữa.",
       "linkAnother": "Liên kết nhà cung cấp khác",
       "linkAnotherSubtitle": "Mở trang tài khoản đã kết nối trên kilo.ai",
       "emptyTitle": "Chưa có phương thức đăng nhập",
@@ -431,7 +420,6 @@
       "testIncomplete": "Nhà cung cấp đã kết thúc quá trình kiểm tra trước khi hoàn tất. Hãy thử lại.",
       "testUnsupportedProvider": "Nhà cung cấp này không còn được hỗ trợ. Hãy xóa khóa.",
       "testUnreadableKey": "Không thể đọc khóa đã lưu. Hãy thử lại sau.",
-      "testDeprecatedProvider": "Nhà cung cấp này đã ngừng hỗ trợ, vì vậy không thể kiểm tra khóa của nó.",
       "keyManagedByCodingPlan": "Gói lập trình của bạn quản lý khóa của nhà cung cấp này và khóa này ở chế độ chỉ đọc. Bạn cần hủy gói lập trình để thêm khóa của riêng mình.",
       "providerUnavailable": "Nhà cung cấp này chưa khả dụng nên bạn không thể thêm khóa cho nhà cung cấp này.",
       "testFailed": "Kiểm tra khóa thất bại. Hãy thử lại.",
@@ -448,7 +436,6 @@
       "privateKeyBlockRequired": "Dán toàn bộ khối khóa, từ dòng BEGIN đến dòng END.",
       "privateKeyEncrypted": "Khối khóa này được bảo vệ bằng cụm mật khẩu. Dán khóa tài khoản dịch vụ không có cụm mật khẩu.",
       "names": {
-        "codestral": "Chỉ hỗ trợ Codestral cũ",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Đăng nhập bằng ChatGPT)",
         "xiaomi": "Xiaomi (trả theo mức sử dụng)",
@@ -2775,11 +2762,9 @@
     "aiProvidersTitle": "Nhà cung cấp mô hình AI",
     "gatewayTitle": "Kilo Gateway (hệ thống máy chủ của chúng tôi)",
     "crashReportingTitle": "Báo cáo sự cố",
-    "crashReportingNote": "Báo cáo sự cố chỉ kèm ảnh chụp màn hình khi bạn bật tùy chọn chia sẻ tương ứng (xem bên dưới). Chúng tôi không bao giờ ghi lại cấu trúc phân cấp các thành phần trên màn hình của bạn.",
+    "crashReportingNote": "Báo cáo sự cố không bao giờ kèm ảnh chụp màn hình hoặc cấu trúc phân cấp các thành phần trên màn hình của bạn.",
     "productAnalyticsTitle": "Phân tích sản phẩm",
     "productAnalyticsNote": "Nội dung yêu cầu và cuộc trò chuyện không được gửi đến hệ thống phân tích sản phẩm.",
-    "errorScreenshotsTitle": "Ảnh chụp màn hình lỗi và phát lại phiên",
-    "errorScreenshotsNote": "Văn bản và hình ảnh được che ngay trên thiết bị trước khi gửi dữ liệu đi.",
     "installAttributionTitle": "Xác định nguồn cài đặt",
     "voiceTranscriptionTitle": "Chuyển giọng nói thành văn bản",
     "retentionPrefix": "Thông tin đầy đủ về thời hạn lưu giữ dữ liệu, quyền của bạn và cách liên hệ có trong",
@@ -2817,12 +2802,6 @@
     "productAnalyticsWhat": "Các sự kiện trong ứng dụng (mở ứng dụng, xem màn hình, dùng tính năng), loại thiết bị và phiên bản ứng dụng.",
     "productAnalyticsWhy": "Đo lường hiệu suất ứng dụng và hiểu cách các tính năng được sử dụng.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Ảnh chụp màn hình khi xảy ra lỗi và bản ghi của một số ít phiên được chọn làm mẫu, tất cả đều đã được che nội dung.",
-    "errorScreenshotsWhy": "Xem những gì ứng dụng hiển thị khi có sự cố.",
-    "performanceProfilingTitle": "Tạo hồ sơ hiệu năng",
-    "performanceProfilingWhat": "Hồ sơ CPU từ một số ít phiên được chọn làm mẫu, bao gồm tên hàm và ngăn xếp cuộc gọi.",
-    "performanceProfilingWhy": "Tìm và sửa mã khiến ứng dụng chậm.",
-    "performanceProfilingNote": "Hồ sơ chỉ ghi tên hàm và ngăn xếp cuộc gọi, không bao giờ ghi yêu cầu hay nội dung cuộc trò chuyện của bạn.",
     "installAttributionWhat": "Nguồn cài đặt và mã nhận diện chiến dịch.",
     "installAttributionWhy": "Hiểu kênh nào mang lại người dùng mới.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3876,8 @@
     "signInTimedOut": "Đã hết thời gian chờ đăng nhập. Vui lòng thử lại.",
     "tooManySignInAttempts": "Bạn đã thử đăng nhập quá nhiều lần. Vui lòng đợi một lát rồi thử lại.",
     "emailLinkSent": "Chúng tôi đã gửi liên kết đăng nhập đến email của bạn. Mở liên kết để đăng nhập, hoặc dùng '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Mã đăng nhập tạm thời không khả dụng cho email này. Hãy dùng liên kết đăng nhập trong hộp thư của bạn hoặc '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Mã đăng nhập tạm thời không khả dụng cho email này. Hãy dùng liên kết đăng nhập trong hộp thư của bạn hoặc '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Quá nhiều phiên đăng nhập đang hoạt động. Hãy đăng xuất khỏi một thiết bị tại app.kilo.ai/account/sessions và thử lại sau khoảng 20 phút."
   },
   "models": {
     "auto": {
@@ -4978,7 +4958,23 @@
     "historyPartialNotice": "Chưa có mức sử dụng trước {{date}}, nên các tổng này có thể chưa đầy đủ.",
     "historyNotBuiltNotice": "Chưa có lịch sử mức sử dụng.",
     "viewDetails": "Xem chi tiết mức sử dụng",
-    "orgSelfEntryTitle": "Mức sử dụng của bạn"
+    "orgSelfEntryTitle": "Mức sử dụng của bạn",
+    "viewPicker": "Chế độ xem mức sử dụng",
+    "compute": {
+      "title": "Chi phí tính toán",
+      "groupPicker": "Nhóm chi phí tính toán",
+      "byDay": "Theo ngày",
+      "bySession": "Theo phiên",
+      "payerPersonal": "Tài khoản cá nhân",
+      "payerNotice": "Thanh toán bởi: {{payer}}. Chi phí mô hình được liệt kê riêng. Ngày sử dụng UTC.",
+      "emptyTitle": "Không có chi phí tính toán trong kỳ này.",
+      "truncated": "Còn có thêm chi phí. Chọn khoảng thời gian ngắn hơn để xem.",
+      "sharedSession": "Tính toán dùng chung hoặc chưa được gán",
+      "unassignedMember": "Chưa được gán",
+      "page": "Trang {{page}} · Tối đa 100 dòng",
+      "previous": "Trước",
+      "next": "Tiếp"
+    }
   },
   "integrations": {
     "title": "Tích hợp",
@@ -5178,17 +5174,20 @@
         "description": "Phát hiện các nỗ lực ghi đè hướng dẫn hoặc vượt qua rào chắn mô hình."
       },
       "pii": {
-        "label": "PII và bí mật"
+        "label": "PII và bí mật",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Khóa API",
+      "contactInformation": "Thông tin liên hệ",
       "personalData": {
         "label": "Dữ liệu cá nhân",
         "description": "Tên, địa chỉ thư điện tử, số điện thoại."
       },
       "secrets": {
         "label": "Bí mật",
-        "description": "Khóa API, mã thông báo, mật khẩu."
+        "description": "Khóa API, mã thông báo."
       }
     }
   },
@@ -5243,5 +5242,24 @@
       "notifications": "cảnh báo|thông báo đẩy",
       "privacy": "phân tích|theo dõi"
     }
+  },
+  "codingPlans": {
+    "title": "Gói lập trình",
+    "profileSubtitle": "Xem các gói lập trình bạn đã đăng ký",
+    "intro": "Các gói nhà cung cấp được thanh toán bằng Kilo Credits.",
+    "emptyTitle": "Không có gói lập trình nào",
+    "emptyDescription": "Các gói lập trình bạn đăng ký sẽ xuất hiện ở đây.",
+    "sectionLive": "Gói đang hoạt động",
+    "sectionEnded": "Gói đã kết thúc",
+    "statusCanceled": "Đã hủy",
+    "priceMonthly": "{{amount}} mỗi tháng",
+    "priceForDays": "{{amount}} mỗi {{days}} ngày",
+    "billingDateEndedAt": "Đã kết thúc vào",
+    "billingDateGraceExpires": "Hết thời gian ân hạn",
+    "billingDateAccessEnds": "Quyền truy cập kết thúc",
+    "billingDateRenewsAt": "Gia hạn vào",
+    "attentionPastDue": "Cần khôi phục thanh toán trước {{date}}.",
+    "attentionPendingCancellation": "Quyền truy cập vẫn hoạt động đến hết {{date}}.",
+    "staleRefresh": "Không thể làm mới các gói lập trình của bạn."
   }
 }

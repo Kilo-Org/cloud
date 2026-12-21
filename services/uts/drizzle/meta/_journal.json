@@ -561,6 +561,496 @@
       "when": 1797248308902,
       "tag": "0079_uts_import_email_codes_and_kept_flag",
       "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1797269552099,
+      "tag": "0080_revocation_feed_seq",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1797276614285,
+      "tag": "0081_subject_operations_fence_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1797281400000,
+      "tag": "0082_pat_sso_and_scopes",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1797281401000,
+      "tag": "0083_pat_sso_and_scopes_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1797299200000,
+      "tag": "0084_drop_legacy_lookup_pat",
+      "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1797382152786,
+      "tag": "0085_personal_grant_sso_proof",
+      "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1797382153615,
+      "tag": "0086_validate_personal_grant_sso_proof",
+      "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1797425489804,
+      "tag": "0087_email_mailbox_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1797428263545,
+      "tag": "0088_mailbox_recovery_purpose",
+      "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1797428264955,
+      "tag": "0089_mailbox_recovery_challenge_shape",
+      "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1797428266324,
+      "tag": "0090_validate_mailbox_recovery_shape",
+      "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1797449853543,
+      "tag": "0091_e2e_ed25519_attestation_type",
+      "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1797449882831,
+      "tag": "0092_code_attestations_e2e_key_shape",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1797449884344,
+      "tag": "0093_validate_code_attestations_key_shape",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1797458400000,
+      "tag": "0094_org_bot_keys_service_account_and_oidc",
+      "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1797504000000,
+      "tag": "0095_third_party_oauth_service_accounts",
+      "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1797515000000,
+      "tag": "0096_backfill_org_bot_keys_fn",
+      "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1797518600000,
+      "tag": "0097_secret_crud_confirmations_fk_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1797518600001,
+      "tag": "0098_sign_ins_browser_session_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1797518600002,
+      "tag": "0099_issuance_limit_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1797518600003,
+      "tag": "0100_oidc_trust_policies_org_created_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1797518600004,
+      "tag": "0101_third_party_consent_resources",
+      "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1797518600005,
+      "tag": "0102_third_party_consent_resources_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1797518600006,
+      "tag": "0103_third_party_consent_resources_key_swap",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1797518600007,
+      "tag": "0104_third_party_consent_resources_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1797518600008,
+      "tag": "0105_authorization_codes_nonce",
+      "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1797518600009,
+      "tag": "0106_authorization_codes_nonce_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1797518600010,
+      "tag": "0107_credential_reset_operation",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1797518600011,
+      "tag": "0108_credential_reset_guards",
+      "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1797518600012,
+      "tag": "0109_workspace_grant_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1797518600013,
+      "tag": "0110_ssf_signal_device_code_guard",
+      "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1797550205019,
+      "tag": "0111_authorization_details",
+      "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1797550223120,
+      "tag": "0112_authorization_details_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1797550223121,
+      "tag": "0113_workos_relink_operation",
+      "breakpoints": true
+    },
+    {
+      "idx": 114,
+      "version": "7",
+      "when": 1797550223122,
+      "tag": "0114_workos_relink_guards",
+      "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1797550223123,
+      "tag": "0115_subject_operation_request_digest",
+      "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1797550223124,
+      "tag": "0116_subject_operation_request_digest_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1797559867997,
+      "tag": "0117_credential_leaked_notice",
+      "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1797559867998,
+      "tag": "0118_workos_relink_connection_rollover",
+      "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1797593940915,
+      "tag": "0119_backchannel_logout",
+      "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1797593955115,
+      "tag": "0120_backchannel_logout_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1797593956546,
+      "tag": "0121_backchannel_logout_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1797598221484,
+      "tag": "0122_factory_workflow_binding",
+      "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1797598300000,
+      "tag": "0123_device_codes_account_approved_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1797625604289,
+      "tag": "0124_bot_runtime_delegations_automation_source_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1797626000000,
+      "tag": "0125_third_party_grant_families_client_id_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1797626400000,
+      "tag": "0126_third_party_grant_families_maintenance_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1797626800000,
+      "tag": "0127_email_codes_open_sign_in_email_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 128,
+      "version": "7",
+      "when": 1797627200000,
+      "tag": "0128_notices_pending_created_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1797627600000,
+      "tag": "0129_org_bot_keys_creator_org_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 130,
+      "version": "7",
+      "when": 1797628000000,
+      "tag": "0130_account_import_receipts_provider_subject_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 131,
+      "version": "7",
+      "when": 1797628400000,
+      "tag": "0131_runtime_handles_expires_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1797628800000,
+      "tag": "0132_network_email_start_attestations_day_window_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 133,
+      "version": "7",
+      "when": 1797629200000,
+      "tag": "0133_gate_passes_open_session_action_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 134,
+      "version": "7",
+      "when": 1797629600000,
+      "tag": "0134_personal_access_tokens_account_expires_active_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 135,
+      "version": "7",
+      "when": 1797630000000,
+      "tag": "0135_sign_in_flows_workos_connection_consumed_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 136,
+      "version": "7",
+      "when": 1797630400000,
+      "tag": "0136_org_bot_keys_org_expires_live_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 137,
+      "version": "7",
+      "when": 1797630800000,
+      "tag": "0137_workspace_grant_expiry_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 138,
+      "version": "7",
+      "when": 1797631200000,
+      "tag": "0138_sign_in_methods_provider_verified_email_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 139,
+      "version": "7",
+      "when": 1797631600000,
+      "tag": "0139_audit_events_account_type_created_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 140,
+      "version": "7",
+      "when": 1797632000000,
+      "tag": "0140_email_codes_email_hash_purpose_created_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 141,
+      "version": "7",
+      "when": 1797632400000,
+      "tag": "0141_revoked_session_and_grant_account_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 142,
+      "version": "7",
+      "when": 1797632800000,
+      "tag": "0142_device_session_and_passkey_fk_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 143,
+      "version": "7",
+      "when": 1797633200000,
+      "tag": "0143_account_deletion_cascade_fk_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 144,
+      "version": "7",
+      "when": 1797633600000,
+      "tag": "0144_workflow_grants_org_account_active_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 145,
+      "version": "7",
+      "when": 1797634000000,
+      "tag": "0145_backchannel_logout_revocation_fence",
+      "breakpoints": true
+    },
+    {
+      "idx": 146,
+      "version": "7",
+      "when": 1797634400000,
+      "tag": "0146_oidc_policy_gated_action",
+      "breakpoints": true
+    },
+    {
+      "idx": 147,
+      "version": "7",
+      "when": 1797634800000,
+      "tag": "0147_oidc_trust_policies_guards",
+      "breakpoints": true
+    },
+    {
+      "idx": 148,
+      "version": "7",
+      "when": 1797635200000,
+      "tag": "0148_lookup_pat_v3",
+      "breakpoints": true
+    },
+    {
+      "idx": 149,
+      "version": "7",
+      "when": 1797635600000,
+      "tag": "0149_third_party_client_cache_seconds",
+      "breakpoints": true
     }
   ]
 }

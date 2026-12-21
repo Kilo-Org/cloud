@@ -1,9 +1,13 @@
+import { Info } from 'lucide-react';
+
 export function UsageWarning() {
   return (
-    <div className="text-muted-foreground mb-4 text-sm">
-      This usage overview includes all of your usage of the Kilo Gateway. It does <b>NOT </b>include
-      any of the usage made via the Kilo Code extension to other, non-Kilo Code providers. You can
-      choose which API provider to use from the extension&apos;s main settings page.
+    <div role="note" className="text-muted-foreground flex items-start gap-2 text-sm leading-5">
+      <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+      <p>
+        Usage includes Kilo Gateway activity only. Usage sent through the Kilo Code extension to
+        third-party API providers is not included.
+      </p>
     </div>
   );
 }

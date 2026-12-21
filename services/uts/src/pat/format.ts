@@ -20,8 +20,6 @@ import { createBotKeyString, createPatString } from '@kilocode/verify';
  * last four characters.
  */
 
-export const PAT_PREFIX = 'kilo_pat_';
-
 export type SecretKind = 'pat' | 'bot_key';
 
 /** A new secret from 32 bytes of `crypto.getRandomValues`. UTS shows it once. */

@@ -1,4 +1,5 @@
 import {
+  FEED_MAX_FUTURE_MS,
   UTS_SIGNER_KEYS_HOLD_MS,
   UtsPublicJwkSchema,
   UtsSignerIndexSchema,
@@ -40,7 +41,7 @@ const KeyMaterialShape = {
  * verifier may hold a key set for `UTS_SIGNER_KEYS_HOLD_MS` (24 hours) after its read, so the
  * removal receipt must answer a retry for at least that long, plus the head's 5-second skew.
  */
-export const KID_REMOVAL_RECEIPT_MS = UTS_SIGNER_KEYS_HOLD_MS + 5_000;
+export const KID_REMOVAL_RECEIPT_MS = UTS_SIGNER_KEYS_HOLD_MS + FEED_MAX_FUTURE_MS;
 
 /**
  * What an emergency removal leaves for the revocation feed (design 5.7): verifiers must reject

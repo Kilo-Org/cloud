@@ -246,7 +246,7 @@ const orgQueued = {
   scope: START,
 };
 
-async function bearer(workload = 'uts', grantedScope = UTS_WORK_GRANT_LINK_SCOPE) {
+async function bearer(workload = 'uts', grantedScope: string = UTS_WORK_GRANT_LINK_SCOPE) {
   const now = Math.floor(Date.now() / 1000);
   return `Bearer ${await new SignJWT({
     client_id: workload,
@@ -552,6 +552,18 @@ it('admits only the work grant link workload with its link scope', async () => {
 
 it('validates a reserved queued attempt for a user and for an organization', async () => {
   await expectValid(gitlabQueued);
+  await expectValid(orgQueued);
+});
+
+it('rejects a soft-deleted organization while preserving personal links', async () => {
+  const orgRow = eq(organizations.id, orgId);
+  try {
+    await db.update(organizations).set({ deleted_at: '2024-01-01T00:00:00Z' }).where(orgRow);
+    await expectNotFound(orgQueued);
+    await expectValid(gitlabQueued);
+  } finally {
+    await db.update(organizations).set({ deleted_at: null }).where(orgRow);
+  }
   await expectValid(orgQueued);
 });
 
@@ -877,8 +889,7 @@ it('preserves an installation root while excluding one repository and allows onl
 it('completes an exact retirement after its account deletion is acknowledged, then drains an unrelated root', async () => {
   const env = jest.replaceProperty(process, 'env', {
     ...process.env,
-    UTS_WEB_AUTHORITY_SCRUB: 'on',
-    UTS_WEB_AUTHORITY_OUTBOX: 'on',
+    UTS_BROWSER_SESSIONS: 'on',
   });
   const user = await insertTestUser();
   const integrationId = randomUUID();

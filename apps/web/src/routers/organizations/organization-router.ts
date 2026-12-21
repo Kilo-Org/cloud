@@ -1,5 +1,6 @@
 import { KILO_API_MCP_CALL_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { organizationAwsComputeRouter } from '@/routers/aws-compute-router';
+import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import {
   organization_memberships,
   organization_seats_purchases,
@@ -43,6 +44,8 @@ import {
 import {
   OrganizationIdInputSchema,
   ensureOrganizationAccess,
+  getOrganizationsAccessRoles,
+  assertOrganizationSso,
   requireLiveOrganizationForPlatformAdmin,
   organizationMemberProcedure,
   organizationAdminMutationProcedure,
@@ -54,6 +57,7 @@ import { organizationsSubscriptionRouter } from '@/routers/organizations/organiz
 import { organizationsSettingsRouter } from '@/routers/organizations/organization-settings-router';
 import { organizationsUsageDetailsRouter } from '@/routers/organizations/organization-usage-details-router';
 import { organizationRequestLogsRouter } from '@/routers/organizations/organization-request-logs-router';
+import { organizationServiceAccountsRouter } from '@/routers/organizations/organization-service-accounts-router';
 import { TRPCError } from '@trpc/server';
 import {
   addAdminAuditMetadata,
@@ -79,11 +83,11 @@ import { organizationSsoRouter } from '@/routers/organizations/organization-sso-
 import { organizationAuditLogRouter } from '@/routers/organizations/organization-audit-log-router';
 import { organizationAdminRouter } from '@/routers/organizations/organization-admin-router';
 import { organizationModesRouter } from '@/routers/organizations/organization-modes-router';
+import { organizationAiAttributionRouter } from '@/routers/organizations/organization-ai-attribution-router';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { organizationReviewAgentRouter } from '@/routers/organizations/organization-code-reviews-router';
 import { organizationCloudAgentNextRouter } from '@/routers/organizations/organization-cloud-agent-next-router';
-import { organizationVercelComputeRouter } from '@/routers/organizations/organization-vercel-compute-router';
 import { organizationSecurityAgentRouter } from '@/routers/organizations/organization-security-agent-router';
 import { organizationSecurityAuditLogRouter } from '@/routers/organizations/organization-security-audit-log-router';
 import { organizationAutoTopUpRouter } from '@/routers/organizations/organization-auto-top-up-router';
@@ -99,6 +103,9 @@ import { organizationMcpGuardrailsRouter } from './organization-mcp-guardrails-r
 import { organizationGuardrailsRouter } from '@/routers/organizations/organization-guardrails-router';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
+import { readOrganizationEntitlementClassification } from '@kilocode/web-shared/lib/organizations/trial-middleware';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import { getOrganizationTrialEndDate } from '@kilocode/web-shared/lib/organizations/trial-utils';
 import { runAfterResponse } from '@/lib/after-response';
 import {
   isGitForgeAutoEnrollCandidate,
@@ -156,6 +163,64 @@ function getDateThreshold(period: string): Date | null {
   }
 }
 
+function organizationTrialStatusProcedure({
+  includeCheckoutTarget,
+}: {
+  includeCheckoutTarget: boolean;
+}) {
+  return organizationMemberProcedure.query(async ({ ctx, input }) => {
+    const entitlement = await readOrganizationEntitlementClassification(input.organizationId);
+    if (!entitlement) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization entitlement not found' });
+    }
+
+    const { billingOrganization } = entitlement;
+    if (!billingOrganization) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Billing organization unavailable' });
+    }
+    const isParentManaged = billingOrganization.id !== input.organizationId.toLowerCase();
+    let canCheckout = false;
+    if (includeCheckoutTarget && ctx.organizationAccess.kind === 'member') {
+      if (!isParentManaged) {
+        canCheckout = canManageOrganizationBilling(ctx.organizationAccess.role);
+      } else if (entitlement.displayStatus !== 'subscribed') {
+        try {
+          const roles = await getOrganizationsAccessRoles(ctx, [billingOrganization.id]);
+          if (canManageOrganizationBilling(roles.get(billingOrganization.id))) {
+            await assertOrganizationSso(ctx, billingOrganization.id);
+            canCheckout = true;
+          }
+        } catch (error) {
+          if (!(error instanceof TRPCError) || error.code !== 'FORBIDDEN') throw error;
+        }
+      }
+    }
+
+    return {
+      status: entitlement.displayStatus,
+      daysRemaining: entitlement.daysRemaining,
+      trialEndsAt: getOrganizationTrialEndDate(
+        billingOrganization.free_trial_end_at,
+        billingOrganization.created_at
+      ).toISOString(),
+      plan: billingOrganization.plan,
+      isParentManaged,
+      checkoutOrganization: canCheckout
+        ? {
+            id: billingOrganization.id,
+            name: billingOrganization.name,
+            plan: billingOrganization.plan,
+          }
+        : null,
+    };
+  });
+}
+
+// The shell session carries neither browser SSO provenance nor checkout authority.
+export const appShellOrganizationTrialStatus = organizationTrialStatusProcedure({
+  includeCheckoutTarget: false,
+});
+
 export const organizationsRouter = createTRPCRouter({
   members: organizationsMembersRouter,
   subscription: organizationsSubscriptionRouter,
@@ -166,9 +231,9 @@ export const organizationsRouter = createTRPCRouter({
   auditLogs: organizationAuditLogRouter,
   admin: organizationAdminRouter,
   modes: organizationModesRouter,
+  aiAttribution: organizationAiAttributionRouter,
   reviewAgent: organizationReviewAgentRouter,
   cloudAgentNext: organizationCloudAgentNextRouter,
-  vercelCompute: organizationVercelComputeRouter,
   awsCompute: organizationAwsComputeRouter,
   securityAgent: organizationSecurityAgentRouter,
   securityAuditLog: organizationSecurityAuditLogRouter,
@@ -332,6 +397,8 @@ export const organizationsRouter = createTRPCRouter({
         .where(eq(organizations.id, input.organizationId));
       return successResult();
     }),
+
+  trialStatus: organizationTrialStatusProcedure({ includeCheckoutTarget: true }),
 
   withMembers: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
@@ -592,6 +659,7 @@ export const organizationsRouter = createTRPCRouter({
           .set({ plan: opts.input.plan })
           .where(eq(organizations.id, opts.input.organizationId));
       });
+      invalidateOrganizationEntitlementCache(opts.input.organizationId);
       return {
         organization: {
           id: opts.input.organizationId,
@@ -616,6 +684,7 @@ export const organizationsRouter = createTRPCRouter({
         .update(organizations)
         .set({ require_seats: opts.input.seatsRequired })
         .where(eq(organizations.id, opts.input.organizationId));
+      invalidateOrganizationEntitlementCache(opts.input.organizationId);
       return {
         organization: {
           id: opts.input.organizationId,
@@ -744,4 +813,6 @@ export const organizationsRouter = createTRPCRouter({
 
       return await getStripeInvoicesPage(stripeId, dateThreshold, opts.input.cursor);
     }),
+
+  serviceAccounts: organizationServiceAccountsRouter,
 });

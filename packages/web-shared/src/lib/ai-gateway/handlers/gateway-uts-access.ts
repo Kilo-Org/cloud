@@ -15,6 +15,7 @@ import {
   KILO_GATEWAY_PROFILE_READ_SCOPE,
   KILO_WEB_CLIENT_ID,
   KWF_INFERENCE_GRANTS,
+  isServiceAccountUserId,
   matchesInternalBotGrant,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
@@ -22,6 +23,7 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { BENCHMARK_BOT_GRANT } from '../../user/benchmark-bot-grant';
+import { WORKSPACE_SESSION_ID_PREFIX } from '@kilocode/worker-utils/cloud-agent-authority';
 import type { GatewayInteractiveSso } from './gateway-interactive-sso';
 import { z } from 'zod';
 
@@ -235,7 +237,48 @@ export async function decideGatewayUtsAccess(
         reason: 'bot_key_org',
       } as const;
     }
-    return { kind: 'uts-org-bot', organizationId } as const;
+    const botUserId =
+      typeof result.caller.botUserId === 'string' && result.caller.botUserId.length > 0
+        ? result.caller.botUserId
+        : undefined;
+    return {
+      kind: 'uts-org-bot',
+      organizationId,
+      ...(botUserId !== undefined ? { botUserId } : {}),
+    } as const;
+  }
+  if (result.credential === 'pat') {
+    if (result.caller.kind !== 'pat') {
+      return {
+        kind: 'refused',
+        status: 401,
+        error: 'invalid_token',
+        reason: 'caller_kind',
+      } as const;
+    }
+    if (scope !== SCOPE) return insufficientScope('pat_scope', scope);
+    const boundOrg = result.caller.org === null ? null : canonicalUuid(result.caller.org);
+    if (result.caller.org !== null && boundOrg === null) {
+      return {
+        kind: 'refused',
+        status: 401,
+        error: 'invalid_token',
+        reason: 'pat_org',
+      } as const;
+    }
+    return {
+      kind: 'uts',
+      subject: result.caller.subject,
+      // Unified PAT context rule: a personal PAT (`org === null`) acts only on personal scope
+      // (refusing any organization header); an org-bound PAT acts only on its bound organization
+      // (defaulting the payer when the header is omitted) and answers to live SSO via `ssoOrg`.
+      boundOrganizationId: boundOrg,
+      interactiveSso: {
+        kind: 'pat',
+        tokenOrganizationId: boundOrg,
+        ssoOrganizationId: result.caller.ssoOrg ?? null,
+      },
+    } as const;
   }
   if (result.credential !== 'access_token' || result.caller.kind !== 'user') {
     return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'caller_kind' } as const;
@@ -243,7 +286,8 @@ export async function decideGatewayUtsAccess(
   const { actor, clientId, org, subject } = result.caller;
   const { claims } = result;
   if (claims.automation_runtime === true) {
-    const workspace = claims.sid === undefined ? undefined : `workspace_${claims.sid}`;
+    const workspace =
+      claims.sid === undefined ? undefined : `${WORKSPACE_SESSION_ID_PREFIX}${claims.sid}`;
     if (
       !automation ||
       scope !== SCOPE ||
@@ -381,7 +425,7 @@ export async function decideGatewayUtsAccess(
       !claims.sid ||
       !z.uuid().safeParse(claims.workflow_root).success ||
       claims.workflow_root === claims.sid ||
-      claims.target !== `workspace_${claims.sid}`
+      claims.target !== `${WORKSPACE_SESSION_ID_PREFIX}${claims.sid}`
     ) {
       return insufficientScope('bot_runtime_shape');
     }
@@ -407,7 +451,7 @@ export async function decideGatewayUtsAccess(
       subject,
       organizationId: org,
       leaseId: claims.sid,
-      target: `workspace_${claims.sid}`,
+      target: `${WORKSPACE_SESSION_ID_PREFIX}${claims.sid}`,
       ...(purpose.data === undefined ? {} : { purpose: purpose.data }),
     } as const;
   }
@@ -417,6 +461,21 @@ export async function decideGatewayUtsAccess(
     'bot_user' in claims
   ) {
     return insufficientScope('non_user_grant');
+  }
+  // Workload OIDC tokens minted via RFC 8693 for a managed service account (`bot-sa-*`).
+  if (
+    actor === null &&
+    clientId === 'workload-oidc' &&
+    org !== null &&
+    isServiceAccountUserId(subject) &&
+    scopeEntry &&
+    claims.exp - claims.iat <= scopeEntry.maxLifetimeSeconds
+  ) {
+    return {
+      kind: 'uts-org-bot',
+      organizationId: org,
+      botUserId: subject,
+    } as const;
   }
   // The issuer's canonical HTTPS client IDs name consent-based CIMD clients.
   const cimd = actor === null && clientId.startsWith('https://');
@@ -464,6 +523,7 @@ export async function decideGatewayUtsAccess(
     subject,
     ...(actor !== null ? { boundOrganizationId: org } : {}),
     ...(actor !== null && org !== null ? { requireOrganizationHeader: true } : {}),
+    ...(actor?.sub === UTS_RUNTIME_DELEGATION_ACTOR ? { runtimeDelegated: true as const } : {}),
     // Only a person acting in their own session answers to the organization's live SSO policy.
     // A renewable runtime delegation carries `actor` and reaches this branch without `amr`; it
     // keeps its grant-based admission and must not be read as an interactive user token.

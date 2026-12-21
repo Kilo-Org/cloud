@@ -12,6 +12,8 @@ import m0009 from './0009_callback_capability.sql';
 import m0010 from './0010_automation_runtime_claim.sql';
 import m0011 from './0011_skip_if_running.sql';
 import m0012 from './0012_requests_created_at_index.sql';
+import m0013 from './0013_requests_status_created_at_id_index.sql';
+import m0014 from './0014_requests_idempotency_key.sql';
 
 export default {
   journal,
@@ -29,5 +31,7 @@ export default {
     m0010,
     m0011,
     m0012,
+    m0013,
+    m0014,
   },
 };

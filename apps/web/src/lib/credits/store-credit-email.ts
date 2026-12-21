@@ -19,7 +19,7 @@ import {
   KiloPassPaymentProvider,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 
-import { findEffectiveStoreCreditRefundEvent } from './store-refund';
+import { hasEffectiveStoreCreditRefundEventSql } from './store-refund';
 
 const EMAIL_TYPE = 'store_credit_web_tip';
 const DELAY_MS = 24 * 60 * 60 * 1000;
@@ -29,11 +29,73 @@ const purchaseSchema = z.object({
   paymentProvider: z.enum([KiloPassPaymentProvider.AppStore, KiloPassPaymentProvider.GooglePlay]),
   providerTransactionId: z.string().min(1),
 });
+const webPayment = alias(credit_transactions, 'web_payment');
+const clawback = alias(credit_transactions, 'store_clawback');
+const restoration = alias(credit_transactions, 'store_restoration');
+
+function recipientEligibilitySql(refundPrefix: SQL) {
+  return and(
+    isNull(kilocode_users.blocked_reason),
+    eq(kilocode_users.is_bot, false),
+    eq(kilocode_users.personal_account_disabled, false),
+    isNull(kilocode_users.account_deletion_requested_at),
+    notExists(
+      db
+        .select({ id: webPayment.id })
+        .from(webPayment)
+        .where(
+          and(
+            eq(webPayment.kilo_user_id, kilocode_users.id),
+            isNull(webPayment.organization_id),
+            eq(webPayment.is_free, false),
+            gt(webPayment.amount_microdollars, 0),
+            or(
+              sql`starts_with(${webPayment.stripe_payment_id}, 'ch_')`,
+              sql`starts_with(${webPayment.stripe_payment_id}, 'pi_')`,
+              sql`${webPayment.coinbase_credit_block_id} IS NOT NULL`
+            ),
+            notExists(
+              db
+                .select({ id: kilo_pass_issuance_items.id })
+                .from(kilo_pass_issuance_items)
+                .where(eq(kilo_pass_issuance_items.credit_transaction_id, webPayment.id))
+            )
+          )
+        )
+    ),
+    // A Play grant may use a token digest while its event uses an order id.
+    // The refund handler's ledger clawback still uses the grant's identity.
+    notExists(
+      db
+        .select({ id: clawback.id })
+        .from(clawback)
+        .where(
+          and(
+            eq(clawback.kilo_user_id, kilocode_users.id),
+            lt(clawback.amount_microdollars, 0),
+            or(
+              eq(clawback.credit_category, refundPrefix),
+              sql`starts_with(${clawback.credit_category}, ${refundPrefix} || ':')`
+            ),
+            notExists(
+              db
+                .select({ id: restoration.id })
+                .from(restoration)
+                .where(
+                  and(
+                    eq(restoration.kilo_user_id, kilocode_users.id),
+                    gt(restoration.amount_microdollars, 0),
+                    sql`${restoration.credit_category} = 'store-credit-refund-reversal:' || substr(${clawback.credit_category}, length('store-credit-refund:') + 1)`
+                  )
+                )
+            )
+          )
+        )
+    )
+  );
+}
 
 function eligiblePurchases(now: Date, condition: SQL) {
-  const webPayment = alias(credit_transactions, 'web_payment');
-  const clawback = alias(credit_transactions, 'store_clawback');
-  const restoration = alias(credit_transactions, 'store_restoration');
   const refundPrefix = sql`'store-credit-refund:' || (${kilo_pass_audit_log.payload_json}->>'paymentProvider') || ':' || (${kilo_pass_audit_log.payload_json}->>'providerTransactionId')`;
 
   return db
@@ -61,65 +123,43 @@ function eligiblePurchases(now: Date, condition: SQL) {
         eq(credit_transactions.is_free, false),
         gt(credit_transactions.amount_microdollars, 0),
         lte(credit_transactions.created_at, new Date(now.getTime() - DELAY_MS).toISOString()),
-        isNull(kilocode_users.blocked_reason),
-        eq(kilocode_users.is_bot, false),
-        eq(kilocode_users.personal_account_disabled, false),
-        isNull(kilocode_users.account_deletion_requested_at),
-        notExists(
-          db
-            .select({ id: webPayment.id })
-            .from(webPayment)
-            .where(
-              and(
-                eq(webPayment.kilo_user_id, kilocode_users.id),
-                isNull(webPayment.organization_id),
-                eq(webPayment.is_free, false),
-                gt(webPayment.amount_microdollars, 0),
-                or(
-                  sql`starts_with(${webPayment.stripe_payment_id}, 'ch_')`,
-                  sql`starts_with(${webPayment.stripe_payment_id}, 'pi_')`,
-                  sql`${webPayment.coinbase_credit_block_id} IS NOT NULL`
-                ),
-                notExists(
-                  db
-                    .select({ id: kilo_pass_issuance_items.id })
-                    .from(kilo_pass_issuance_items)
-                    .where(eq(kilo_pass_issuance_items.credit_transaction_id, webPayment.id))
-                )
-              )
-            )
-        ),
-        // A Play grant may use a token digest while its event uses an order id.
-        // The refund handler's ledger clawback still uses the grant's identity.
-        notExists(
-          db
-            .select({ id: clawback.id })
-            .from(clawback)
-            .where(
-              and(
-                eq(clawback.kilo_user_id, kilocode_users.id),
-                lt(clawback.amount_microdollars, 0),
-                or(
-                  eq(clawback.credit_category, refundPrefix),
-                  sql`starts_with(${clawback.credit_category}, ${refundPrefix} || ':')`
-                ),
-                notExists(
-                  db
-                    .select({ id: restoration.id })
-                    .from(restoration)
-                    .where(
-                      and(
-                        eq(restoration.kilo_user_id, kilocode_users.id),
-                        gt(restoration.amount_microdollars, 0),
-                        sql`${restoration.credit_category} = 'store-credit-refund-reversal:' || substr(${clawback.credit_category}, length('store-credit-refund:') + 1)`
-                      )
-                    )
-                )
-              )
-            )
-        )
+        recipientEligibilitySql(refundPrefix)
       )
     );
+}
+
+/**
+ * Atomically claims a recipient and re-checks only the state that can change
+ * while other recipients are being delivered. Returns null when an overlapping
+ * run already owns the claim, or the claimed recipient's current email and
+ * whether it is still eligible.
+ */
+async function claimEligibleRecipient(candidate: { userId: string; payload: unknown }) {
+  const purchase = purchaseSchema.parse(candidate.payload);
+  const refundPrefix = sql`'store-credit-refund:' || ${purchase.paymentProvider} || ':' || ${purchase.providerTransactionId}`;
+  const eligible = and(
+    recipientEligibilitySql(refundPrefix),
+    sql`NOT (${hasEffectiveStoreCreditRefundEventSql({
+      paymentProvider: purchase.paymentProvider,
+      providerTransactionIds: [purchase.providerTransactionId],
+    })})`
+  );
+
+  const result = await db.execute(sql`
+    WITH claim AS (
+      INSERT INTO ${transactional_email_log} (user_id, email_type, idempotency_key)
+      VALUES (${candidate.userId}, ${EMAIL_TYPE}, ${candidate.userId})
+      ON CONFLICT DO NOTHING
+      RETURNING user_id
+    )
+    SELECT
+      ${kilocode_users.google_user_email} AS email,
+      (${eligible}) AS eligible
+    FROM claim
+    INNER JOIN ${kilocode_users} ON ${kilocode_users.id} = claim.user_id
+  `);
+  const [row] = result.rows as { email: string; eligible: boolean }[];
+  return row ?? null;
 }
 
 /** Delivers only newly scheduled first production grants; existing buyers are not backfilled. */
@@ -164,38 +204,19 @@ export async function dispatchStoreCreditWebTipEmails(
     try {
       // Commit the unique claim before any external call. An overlapping cron
       // must never resend after a timeout that may have accepted the message.
-      const claim = await db
-        .insert(transactional_email_log)
-        .values({
-          user_id: candidate.userId,
-          email_type: EMAIL_TYPE,
-          idempotency_key: candidate.userId,
-        })
-        .onConflictDoNothing();
-      if ((claim.rowCount ?? 0) === 0) {
+      // The same statement re-checks the mutable state of the claimed recipient.
+      const claimed = await claimEligibleRecipient(candidate);
+      if (!claimed) {
         summary.skipped += 1;
         continue;
       }
       summary.claimed += 1;
-
-      // Re-read the primary after claiming: account status, web purchases and
-      // refund state can change while another recipient is being delivered.
-      const [current] = await eligiblePurchases(now, eq(kilo_pass_audit_log.id, candidate.auditId));
-      if (!current) {
-        summary.skipped += 1;
-        continue;
-      }
-      const purchase = purchaseSchema.parse(current.payload);
-      const refunded = await findEffectiveStoreCreditRefundEvent(db, {
-        paymentProvider: purchase.paymentProvider,
-        providerTransactionIds: [purchase.providerTransactionId],
-      });
-      if (refunded) {
+      if (!claimed.eligible) {
         summary.skipped += 1;
         continue;
       }
 
-      const result = await sendEmail(current.email);
+      const result = await sendEmail(claimed.email);
       if (result.sent) {
         summary.sent += 1;
       } else if (result.reason === 'provider_not_configured') {
@@ -206,7 +227,7 @@ export async function dispatchStoreCreditWebTipEmails(
           .where(
             and(
               eq(transactional_email_log.email_type, EMAIL_TYPE),
-              eq(transactional_email_log.idempotency_key, current.userId)
+              eq(transactional_email_log.idempotency_key, candidate.userId)
             )
           );
         summary.providerNotConfigured += 1;

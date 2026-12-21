@@ -2,9 +2,138 @@ import { expect, it } from 'bun:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { git } from '../utils.js';
+import { pathToFileURL } from 'node:url';
+import { git, type ExecResult, type ProcessOptions } from '../utils.js';
 import { fetchIsolatedWorkspace, setIsolatedWorkspaceHead } from './workspace-network-git.js';
 import { handOverWorkspace, runWorkloadGit } from './workload-identity.js';
+
+type GitRunner = (args: string[], options: ProcessOptions) => Promise<ExecResult>;
+
+async function gitOutput(
+  directory: string,
+  args: string[],
+  env: NodeJS.ProcessEnv
+): Promise<string> {
+  const result = await git(args, { cwd: directory, inheritEnv: false, env });
+  if (result.exitCode !== 0) throw new Error(result.stderr);
+  return result.stdout.trim();
+}
+
+async function createFetchFixture(
+  root: string,
+  commitCount: number,
+  shallow = false,
+  partial = false
+) {
+  const home = path.join(root, 'home');
+  await fs.mkdir(home);
+  const env = {
+    ...process.env,
+    HOME: home,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+  };
+  const source = path.join(root, 'source');
+  const checkout = path.join(root, 'checkout');
+  await fs.mkdir(source);
+  await gitOutput(source, ['init', '-b', 'main'], env);
+  for (let index = 0; index < commitCount; index++) {
+    await fs.writeFile(path.join(source, `file-${index}.txt`), `content-${index}\n`.repeat(128));
+    await gitOutput(source, ['add', '.'], env);
+    await gitOutput(
+      source,
+      [
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=fixture@example.com',
+        'commit',
+        '-m',
+        `commit ${index}`,
+      ],
+      env
+    );
+  }
+  if (partial) await gitOutput(source, ['config', 'uploadpack.allowFilter', 'true'], env);
+  await gitOutput(
+    root,
+    partial
+      ? [
+          'clone',
+          '--filter=blob:none',
+          '--no-checkout',
+          '--no-local',
+          '--quiet',
+          pathToFileURL(source).href,
+          checkout,
+        ]
+      : shallow
+        ? [
+            'clone',
+            '--depth',
+            '1',
+            '--no-hardlinks',
+            '--quiet',
+            pathToFileURL(source).href,
+            checkout,
+          ]
+        : ['clone', '--no-hardlinks', '--quiet', source, checkout],
+    env
+  );
+  const oldRevision = await gitOutput(checkout, ['rev-parse', 'HEAD'], env);
+  return { env, source, checkout, oldRevision };
+}
+
+async function advanceFetchFixture(fixture: Awaited<ReturnType<typeof createFetchFixture>>) {
+  await fs.writeFile(path.join(fixture.source, 'remote.txt'), 'remote\n');
+  await gitOutput(fixture.source, ['add', '.'], fixture.env);
+  await gitOutput(
+    fixture.source,
+    ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-m', 'remote'],
+    fixture.env
+  );
+  return gitOutput(fixture.source, ['rev-parse', 'HEAD'], fixture.env);
+}
+
+function isolatedFetchInput(
+  fixture: Awaited<ReturnType<typeof createFetchFixture>>,
+  onRemote: (args: string[], options: ProcessOptions, result: ExecResult) => Promise<void>,
+  localCalls: string[][]
+) {
+  const runner: GitRunner = (args, options) =>
+    git(args, {
+      ...options,
+      inheritEnv: false,
+      env: { ...fixture.env, ...options.env },
+    });
+  const input = {
+    remoteUrl: pathToFileURL(fixture.source).href,
+    remoteConfig: [],
+    remoteEnv: {},
+    options: { cwd: fixture.checkout, inheritEnv: false },
+    workloadGid: process.getgid?.() ?? 0,
+    runRemote: async (args: string[], options: ProcessOptions) => {
+      const result = await runner(args, options);
+      await onRemote(args, options, result);
+      return result;
+    },
+    runLocal: (args: string[], options: ProcessOptions) => {
+      localCalls.push(args);
+      return runner(args, options);
+    },
+  };
+  return input;
+}
+
+function objectCount(stdout: string): number {
+  const values = Object.fromEntries(
+    stdout
+      .trim()
+      .split('\n')
+      .map(line => line.split(': '))
+  );
+  return Number(values.count) + Number(values['in-pack']);
+}
 
 it.skipIf(process.platform !== 'linux' || process.getuid?.() !== 0)(
   'fetches protected refs and resolves the default branch without exposing the credential',
@@ -105,3 +234,325 @@ it.skipIf(process.platform !== 'linux' || process.getuid?.() !== 0)(
     }
   }
 );
+
+it('negotiates incremental isolated fetches without creating a bundle', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-incremental-'));
+  try {
+    const fixture = await createFetchFixture(root, 16);
+    const localCommits = (
+      await gitOutput(fixture.checkout, ['rev-list', 'HEAD'], fixture.env)
+    ).split('\n');
+    for (let index = 0; index < 12; index++) {
+      await gitOutput(
+        fixture.checkout,
+        ['update-ref', `refs/heads/tip-${index}`, localCommits[index]],
+        fixture.env
+      );
+    }
+    const newRevision = await advanceFetchFixture(fixture);
+    const expectedObjects = (
+      await gitOutput(
+        fixture.source,
+        ['rev-list', '--objects', newRevision, '--not', fixture.oldRevision],
+        fixture.env
+      )
+    )
+      .split('\n')
+      .filter(Boolean).length;
+    const allObjects = (
+      await gitOutput(fixture.source, ['rev-list', '--objects', newRevision], fixture.env)
+    )
+      .split('\n')
+      .filter(Boolean).length;
+    expect(expectedObjects).toBeLessThan(allObjects / 2);
+    let bare: string | undefined;
+    let fetchedObjects: number | undefined;
+    const remoteCalls: string[][] = [];
+    const localCalls: string[][] = [];
+    const input = isolatedFetchInput(
+      fixture,
+      async (args, options, result) => {
+        remoteCalls.push(args);
+        if (result.exitCode !== 0) return;
+        if (args.includes('fetch')) bare = options.cwd;
+        if (args.includes('fetch') && bare !== undefined) {
+          expect(await fs.stat(path.join(bare, 'FETCH_HEAD')).catch(() => null)).toBeNull();
+          const packedRefs = await fs.readFile(path.join(bare, 'packed-refs'), 'utf8');
+          const seedRefs = packedRefs
+            .split('\n')
+            .filter(line => line.includes(' refs/kilo/have/'))
+            .map(line => line.split(' ')[1]);
+          expect(seedRefs.length).toBe(12);
+          expect(seedRefs).toEqual([...seedRefs].sort());
+          const alternates = (
+            await fs.readFile(path.join(bare, 'objects', 'info', 'alternates'), 'utf8')
+          ).trim();
+          expect(path.relative(fixture.checkout, alternates).startsWith('..')).toBe(true);
+          const objectPath = path.join(
+            fixture.oldRevision.slice(0, 2),
+            fixture.oldRevision.slice(2)
+          );
+          const sourceStat = await fs.stat(
+            path.join(fixture.checkout, '.git', 'objects', objectPath)
+          );
+          const snapshotStat = await fs.stat(path.join(alternates, objectPath));
+          expect(snapshotStat.ino).not.toBe(sourceStat.ino);
+          expect(snapshotStat.mode & 0o777).toBe(0o640);
+          const counted = await git(['count-objects', '-v'], {
+            cwd: bare,
+            inheritEnv: false,
+            env: fixture.env,
+          });
+          if (counted.exitCode !== 0) throw new Error(counted.stderr);
+          fetchedObjects = objectCount(counted.stdout);
+        }
+      },
+      localCalls
+    );
+    expect(await fetchIsolatedWorkspace(input, undefined)).toMatchObject({ exitCode: 0 });
+    expect(fetchedObjects).toBe(expectedObjects);
+    expect(
+      await gitOutput(fixture.checkout, ['rev-parse', 'refs/remotes/origin/main'], fixture.env)
+    ).toBe(newRevision);
+    expect([...remoteCalls, ...localCalls].some(args => args.includes('bundle'))).toBe(false);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('handles targeted fetches, pruning, and annotated tags', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-refs-'));
+  try {
+    const fixture = await createFetchFixture(root, 4);
+    const baseRevision = fixture.oldRevision;
+    await gitOutput(fixture.source, ['branch', 'base'], fixture.env);
+    await gitOutput(
+      fixture.source,
+      [
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=fixture@example.com',
+        'tag',
+        '-a',
+        'v1',
+        '-m',
+        'v1',
+        baseRevision,
+      ],
+      fixture.env
+    );
+    const newRevision = await advanceFetchFixture(fixture);
+    await gitOutput(fixture.source, ['branch', 'obsolete'], fixture.env);
+    const localCalls: string[][] = [];
+    const input = isolatedFetchInput(fixture, async () => {}, localCalls);
+    expect(await fetchIsolatedWorkspace(input, 'base')).toMatchObject({ exitCode: 0 });
+    expect(
+      await gitOutput(fixture.checkout, ['rev-parse', 'refs/remotes/origin/base'], fixture.env)
+    ).toBe(baseRevision);
+    expect(await gitOutput(fixture.checkout, ['rev-parse', 'FETCH_HEAD'], fixture.env)).toBe(
+      baseRevision
+    );
+    expect(
+      (await git(['rev-parse', '--verify', 'refs/tags/v1'], { cwd: fixture.checkout })).exitCode
+    ).not.toBe(0);
+    expect(
+      localCalls.some(
+        args => args.includes('fetch') && args.includes('--no-tags') && !args.includes('--prune')
+      )
+    ).toBe(true);
+    expect(await fetchIsolatedWorkspace(input, undefined)).toMatchObject({ exitCode: 0 });
+    expect(
+      await gitOutput(fixture.checkout, ['rev-parse', 'refs/remotes/origin/main'], fixture.env)
+    ).toBe(newRevision);
+    expect(
+      await gitOutput(fixture.checkout, ['rev-parse', 'refs/remotes/origin/obsolete'], fixture.env)
+    ).toBe(newRevision);
+    await gitOutput(fixture.source, ['branch', '-D', 'obsolete'], fixture.env);
+    await gitOutput(
+      fixture.source,
+      [
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=fixture@example.com',
+        'tag',
+        '-a',
+        'v2',
+        '-m',
+        'v2',
+        newRevision,
+      ],
+      fixture.env
+    );
+    expect(await fetchIsolatedWorkspace(input, undefined)).toMatchObject({ exitCode: 0 });
+    expect(
+      (
+        await git(['rev-parse', '--verify', 'refs/remotes/origin/obsolete'], {
+          cwd: fixture.checkout,
+        })
+      ).exitCode
+    ).not.toBe(0);
+    expect(await gitOutput(fixture.checkout, ['rev-parse', 'refs/tags/v2^{}'], fixture.env)).toBe(
+      newRevision
+    );
+    expect(localCalls.some(args => args.includes('fetch') && args.includes('--prune'))).toBe(true);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+const fallbackCases = [
+  {
+    name: 'objects alternates',
+    mutate: async (checkout: string) => {
+      await fs.writeFile(
+        path.join(checkout, '.git', 'objects', 'info', 'alternates'),
+        path.join(checkout, '.git', 'objects') + '\n'
+      );
+    },
+  },
+  {
+    name: 'a promisor packfile',
+    mutate: async (checkout: string) => {
+      await fs.writeFile(path.join(checkout, '.git', 'objects', 'pack', 'fixture.promisor'), '');
+    },
+  },
+  {
+    name: 'a symlinked pack directory',
+    mutate: async (checkout: string) => {
+      const pack = path.join(checkout, '.git', 'objects', 'pack');
+      const target = path.join(checkout, '.git', 'objects', 'pack-real');
+      await fs.rename(pack, target);
+      await fs.symlink(target, pack);
+    },
+  },
+  {
+    name: 'a symlinked pack entry',
+    mutate: async (checkout: string) => {
+      await fs.symlink(
+        path.join(checkout, 'untrusted'),
+        path.join(checkout, '.git', 'objects', 'pack', 'fixture.pack')
+      );
+    },
+  },
+  {
+    name: 'a symlinked loose object',
+    mutate: async (checkout: string) => {
+      const fanout = path.join(checkout, '.git', 'objects', 'ab');
+      await fs.mkdir(fanout, { recursive: true });
+      await fs.symlink(path.join(checkout, 'untrusted'), path.join(fanout, 'c'.repeat(38)));
+    },
+  },
+  {
+    name: 'an HTTP alternates file',
+    mutate: async (checkout: string) => {
+      await fs.writeFile(
+        path.join(checkout, '.git', 'objects', 'info', 'http-alternates'),
+        'https://example.test/objects\n'
+      );
+    },
+  },
+  {
+    name: 'an oversized objects info directory',
+    mutate: async (checkout: string) => {
+      const info = path.join(checkout, '.git', 'objects', 'info');
+      const batchSize = 128;
+      for (let start = 0; start <= 10_000; start += batchSize) {
+        await Promise.all(
+          Array.from({ length: Math.min(batchSize, 10_001 - start) }, (_, offset) =>
+            fs.writeFile(path.join(info, `entry-${start + offset}`), '')
+          )
+        );
+      }
+    },
+  },
+  { name: 'a shallow clone', shallow: true, mutate: async () => {} },
+] satisfies {
+  name: string;
+  shallow?: boolean;
+  mutate: (checkout: string) => Promise<void>;
+}[];
+
+for (const scenario of fallbackCases) {
+  it(`falls back to a full fetch when the checkout has ${scenario.name}`, async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-fallback-'));
+    try {
+      const fixture = await createFetchFixture(root, 6, scenario.shallow === true);
+      await scenario.mutate(fixture.checkout);
+      const newRevision = await advanceFetchFixture(fixture);
+      const allObjects = (
+        await gitOutput(fixture.source, ['rev-list', '--objects', newRevision], fixture.env)
+      )
+        .split('\n')
+        .filter(Boolean).length;
+      let bare: string | undefined;
+      let fetchedObjects: number | undefined;
+      const input = isolatedFetchInput(
+        fixture,
+        async (args, options, result) => {
+          if (result.exitCode !== 0) return;
+          if (args.includes('fetch')) bare = options.cwd;
+          if (args.includes('fetch') && bare !== undefined) {
+            const counted = await git(['count-objects', '-v'], {
+              cwd: bare,
+              inheritEnv: false,
+              env: fixture.env,
+            });
+            if (counted.exitCode !== 0) throw new Error(counted.stderr);
+            fetchedObjects = objectCount(counted.stdout);
+          }
+        },
+        []
+      );
+      expect(await fetchIsolatedWorkspace(input, undefined)).toMatchObject({ exitCode: 0 });
+      expect(fetchedObjects).toBe(allObjects);
+      expect(
+        await gitOutput(fixture.checkout, ['rev-parse', 'refs/remotes/origin/main'], fixture.env)
+      ).toBe(newRevision);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }, 20_000);
+}
+
+it('delivers missing partial-clone objects on the fallback fetch', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-partial-'));
+  try {
+    const fixture = await createFetchFixture(root, 6, false, true);
+    const oldBlob = await gitOutput(
+      fixture.source,
+      ['rev-parse', `${fixture.oldRevision}:file-0.txt`],
+      fixture.env
+    );
+    const missingBefore = await gitOutput(
+      fixture.checkout,
+      ['rev-list', '--objects', '--all', '--missing=print'],
+      fixture.env
+    );
+    expect(missingBefore).toContain(`?${oldBlob}`);
+    const newRevision = await advanceFetchFixture(fixture);
+    const newBlob = await gitOutput(
+      fixture.source,
+      ['rev-parse', `${newRevision}:remote.txt`],
+      fixture.env
+    );
+    const input = isolatedFetchInput(fixture, async () => {}, []);
+    expect(await fetchIsolatedWorkspace(input, undefined)).toMatchObject({ exitCode: 0 });
+    const offlineSource = `${fixture.source}-offline`;
+    await fs.rename(fixture.source, offlineSource);
+    for (const object of [oldBlob, newBlob]) {
+      const present = await git(['cat-file', '-e', object], {
+        cwd: fixture.checkout,
+        inheritEnv: false,
+        env: fixture.env,
+      });
+      expect(present.exitCode).toBe(0);
+    }
+    expect(
+      await gitOutput(fixture.checkout, ['rev-parse', 'refs/remotes/origin/main'], fixture.env)
+    ).toBe(newRevision);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

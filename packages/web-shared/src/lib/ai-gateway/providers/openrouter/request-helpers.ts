@@ -1,7 +1,6 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
 import { ReasoningDetailType } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
-import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { removeUnsupportedFields } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import type {
   GatewayRequest,
@@ -10,6 +9,8 @@ import type {
   OpenCodeSpecificProperties,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+
+export { getReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
 
 export function getMaxTokens(request: GatewayRequest) {
   switch (request.kind) {
@@ -23,21 +24,6 @@ export function getMaxTokens(request: GatewayRequest) {
     }
     case 'chat_completions':
       return request.body.max_completion_tokens ?? request.body.max_tokens ?? null;
-  }
-}
-
-export function getReasoningEffort(request: GatewayRequest) {
-  switch (request.kind) {
-    case 'messages':
-      return request.body.output_config?.effort ?? null;
-    case 'responses':
-      return request.body.reasoning?.effort ?? null;
-    case 'generate_content': {
-      const level: unknown = request.body.generationConfig?.thinkingConfig?.thinkingLevel;
-      return typeof level === 'string' ? level.toLowerCase() : null;
-    }
-    case 'chat_completions':
-      return request.body.reasoning?.effort ?? request.body.reasoning_effort ?? null;
   }
 }
 
@@ -235,32 +221,48 @@ function hasCacheableMessagesContent(message: Anthropic.MessageParam) {
 export const CACHE_CONTROL_NODE_BUDGET = 100_000;
 
 function containsCacheControl(value: unknown): boolean {
-  const pending: unknown[] = [value];
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const pending: object[] = [value];
   let visited = 0;
-  while (pending.length > 0) {
-    const current = pending.pop();
+  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
     visited += 1;
-    let children: readonly unknown[];
     if (Array.isArray(current)) {
-      children = current;
-    } else if (isRecord(current)) {
+      const items = current as readonly unknown[];
+      // Bounds the queued frontier and, through it, the total visited work. An over-budget
+      // payload returns `true` so the caller skips the transformation.
+      if (visited + pending.length + items.length > CACHE_CONTROL_NODE_BUDGET) {
+        return true;
+      }
+      for (const child of items) {
+        if (typeof child === 'object' && child !== null) {
+          pending.push(child);
+        } else {
+          visited += 1;
+        }
+      }
+    } else {
+      const record = current as Record<string, unknown>;
       if (
-        Object.hasOwn(current, 'cache_control') ||
-        Object.hasOwn(current, 'prompt_cache_breakpoint')
+        Object.hasOwn(record, 'cache_control') ||
+        Object.hasOwn(record, 'prompt_cache_breakpoint')
       ) {
         return true;
       }
-      children = Object.values(current);
-    } else {
-      continue;
-    }
-    // Bounds the queued frontier and, through it, the total visited work. An over-budget payload
-    // returns `true` so the caller skips the transformation.
-    if (visited + pending.length + children.length > CACHE_CONTROL_NODE_BUDGET) {
-      return true;
-    }
-    for (const child of children) {
-      pending.push(child);
+      // Single-pass enumeration bounds per-object work as well as the queued frontier.
+      for (const key in record) {
+        if (!Object.hasOwn(record, key)) continue;
+        if (visited + pending.length >= CACHE_CONTROL_NODE_BUDGET) {
+          return true;
+        }
+        const child = record[key];
+        if (typeof child === 'object' && child !== null) {
+          pending.push(child);
+        } else {
+          visited += 1;
+        }
+      }
     }
   }
   return false;

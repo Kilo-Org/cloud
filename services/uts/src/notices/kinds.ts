@@ -1,3 +1,8 @@
+import {
+  UTS_BOT_KEY_FLAGGED_GRACE_DAYS,
+  UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
+  type UtsOAuthProvider,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { noticeKind } from '../db/tables';
 import { emailHtml } from './email-layout';
@@ -40,6 +45,7 @@ export const NOTICE_CHANNEL_PLAN: Readonly<Record<NoticeKind, readonly OutOfBand
   suspicious_sign_in: ['push', 'email'],
   sign_in_code_stopped: ['push'],
   bot_key_flagged: ['push', 'email'],
+  credential_leaked: ['push', 'email'],
 };
 
 /** The kind of client that signed in, as the sign-in trigger records it; a closed list. */
@@ -62,7 +68,7 @@ const NoticeDetailsSchema = z.object({
     .catch(undefined),
   /** The city from the network's location (Cloudflare), not from the client. */
   city: z.string().min(1).max(128).optional().catch(undefined),
-  credential: z.enum(['pat', 'bot_key']).optional().catch(undefined),
+  credential: z.enum(['pat', 'bot_key', 'oidc_policy']).optional().catch(undefined),
   /** A sign-in method or passkey change: what changed and how. */
   method: z.string().max(32).optional().catch(undefined),
   change: z.enum(['added', 'removed']).optional().catch(undefined),
@@ -101,21 +107,15 @@ export function placeName(value: string): string {
     .trim();
 }
 
-/** The closed names of sign-in methods a notice can mention; any other value reads generically. */
-const METHOD_NAMES: Readonly<Record<string, string>> = Object.freeze({
-  passkey: 'A passkey',
-  google: 'Google sign-in',
-  openai: 'OpenAI sign-in',
-  anthropic: 'Anthropic sign-in',
-  anaconda: 'Anaconda sign-in',
-  apple: 'Sign in with Apple',
-  github: 'GitHub sign-in',
-  gitlab: 'GitLab sign-in',
-  discord: 'Discord sign-in',
-  linkedin: 'LinkedIn sign-in',
-  workos: 'Single sign-on',
-  email: 'Email sign-in',
-});
+function methodName(method: string): string {
+  if (method === 'passkey') return 'A passkey';
+  if (method === 'workos') return 'Single sign-on';
+  if (method === 'email') return 'Email sign-in';
+  if (!Object.hasOwn(UTS_OAUTH_PROVIDER_DISPLAY_NAMES, method)) return 'A sign-in method';
+  const provider = method as UtsOAuthProvider;
+  const name = UTS_OAUTH_PROVIDER_DISPLAY_NAMES[provider];
+  return provider === 'apple' ? `Sign in with ${name}` : `${name} sign-in`;
+}
 
 function what(kind: NoticeKind, details: NoticeDetails): { title: string; line: string } {
   const by = details.actor === 'support' ? ' by Kilo support' : '';
@@ -128,9 +128,7 @@ function what(kind: NoticeKind, details: NoticeDetails): { title: string; line: 
     case 'sign_in_method_changed': {
       let method = 'A passkey or sign-in method';
       if (details.method !== undefined) {
-        method = Object.hasOwn(METHOD_NAMES, details.method)
-          ? METHOD_NAMES[details.method]
-          : 'A sign-in method';
+        method = methodName(details.method);
       }
       const change = details.change === undefined ? 'added or removed' : details.change;
       return {
@@ -144,15 +142,22 @@ function what(kind: NoticeKind, details: NoticeDetails): { title: string; line: 
         line: `The email address of your Kilo account was changed${by}. This notice goes to the previous and the new address.`,
       };
     case 'credential_created':
-      return details.credential === 'bot_key'
-        ? {
-            title: 'New organization bot key',
-            line: 'Your Kilo account created an organization bot key.',
-          }
-        : {
-            title: 'New personal access token',
-            line: 'A personal access token was created for your Kilo account.',
-          };
+      if (details.credential === 'bot_key') {
+        return {
+          title: 'New organization bot key',
+          line: 'Your Kilo account created an organization bot key.',
+        };
+      }
+      if (details.credential === 'oidc_policy') {
+        return {
+          title: 'New OIDC trust policy',
+          line: 'Your Kilo account added an OIDC trust policy for an organization service account.',
+        };
+      }
+      return {
+        title: 'New personal access token',
+        line: 'A personal access token was created for your Kilo account.',
+      };
     case 'device_sign_in_approved':
       return {
         title: 'Device sign-in approved',
@@ -188,9 +193,19 @@ function what(kind: NoticeKind, details: NoticeDetails): { title: string; line: 
         details.flaggedKeys === undefined ? 'Bot keys' : `${details.flaggedKeys} bot key(s)`;
       return {
         title: 'Organization bot keys flagged',
-        line: `${keys} of a member who left your organization or lost its owner or admin role were flagged. They stop working in 7 days unless an owner or admin keeps them.`,
+        line: `${keys} of a member who left your organization or lost its owner or admin role were flagged. They stop working in ${UTS_BOT_KEY_FLAGGED_GRACE_DAYS} days unless an owner or admin keeps them.`,
       };
     }
+    case 'credential_leaked':
+      return details.credential === 'bot_key'
+        ? {
+            title: 'Leaked organization bot key revoked',
+            line: 'GitHub secret scanning found an organization bot key you created in public content, so Kilo revoked it. Create a new key and remove the old one from where it was published.',
+          }
+        : {
+            title: 'Leaked personal access token revoked',
+            line: 'GitHub secret scanning found a personal access token of your Kilo account in public content, so Kilo revoked it. Create a new token and remove the old one from where it was published.',
+          };
   }
 }
 

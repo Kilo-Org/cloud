@@ -1,3 +1,11 @@
+import {
+  MANAGER_LOGIN_ALGORITHM,
+  MANAGER_LOGIN_JWT_LIFETIME_SECONDS,
+  ManagerPrivateJwkSchema,
+  ManagerPublicJwkSchema,
+  toManagerJwk,
+  type ManagerJwks,
+} from '@kilocode/sts-contracts';
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
@@ -8,39 +16,13 @@ import migrations from '../../drizzle.signer/migrations';
 import { loadOrCreateKey } from '../crypto/key-store';
 import * as schema from '../db/signer-schema';
 import { readConfig, type Env, type ManagerLoginClaims, type ManagerPrincipal } from '../env';
+import { doCapabilityRefused } from './capability-auth';
 import { ensureSchemaVersion } from './common';
+
+export type { ManagerJwk, ManagerJwks } from '@kilocode/sts-contracts';
 
 type SignerDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
-const PublicJwkSchema = z.object({
-  kty: z.literal('EC'),
-  crv: z.literal('P-256'),
-  x: z.string().min(1),
-  y: z.string().min(1),
-});
-
-const PrivateJwkSchema = PublicJwkSchema.extend({ d: z.string().min(1) });
-
-export type ManagerJwk = {
-  kty: 'EC';
-  crv: 'P-256';
-  x: string;
-  y: string;
-  kid: string;
-  alg: 'ES256';
-  use: 'sig';
-};
-
-export type ManagerJwks = { keys: ManagerJwk[] };
-
-/**
- * ES256, because Infisical JWT Auth documents RSA and ECDSA keys
- * (https://infisical.com/docs/documentation/platform/identities/jwt-auth).
- */
-const ALGORITHM = 'ES256';
-
-/** Infisical checks the JWT once, at login; a short life limits a leaked login JWT. */
-const LOGIN_JWT_LIFETIME_SECONDS = 120;
 const MAX_ASSERTION_CLOCK_DRIFT_SECONDS = 5;
 
 const ManagerAssertionIdentitySchema = z.strictObject({
@@ -86,11 +68,13 @@ export class SignerDO extends DurableObject<Env> {
 
   readonly #logins: Partial<Record<ManagerPrincipal, ManagerLoginClaims>>;
   readonly #db: SignerDatabase;
+  readonly #environment: string;
   #signing: SigningState | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const config = readConfig(env);
+    this.#environment = config.environment;
     this.#logins = {
       refresher: config.manager.login,
       minting: config.minting.login,
@@ -108,7 +92,21 @@ export class SignerDO extends DurableObject<Env> {
   }
 
   /** Identical claims on retries, even if the first result was signed and then lost. */
-  async signManagerAssertion(identity: ManagerAssertionIdentity): Promise<string> {
+  async signManagerAssertion(
+    identity: ManagerAssertionIdentity,
+    capability?: string
+  ): Promise<string> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'SignerDO',
+        'signManagerAssertion',
+        this.#environment,
+        capability
+      )
+    ) {
+      throw new Error('sts do capability refused');
+    }
     const { jti, issuedAt, principal } = ManagerAssertionIdentitySchema.parse(identity);
     const now = Math.floor(Date.now() / 1000);
     if (Math.abs(now - issuedAt) > MAX_ASSERTION_CLOCK_DRIFT_SECONDS) {
@@ -120,17 +118,20 @@ export class SignerDO extends DurableObject<Env> {
     return await this.#managerJwt(signing, login)
       .setJti(jti)
       .setIssuedAt(issuedAt)
-      .setExpirationTime(issuedAt + LOGIN_JWT_LIFETIME_SECONDS)
+      .setExpirationTime(issuedAt + MANAGER_LOGIN_JWT_LIFETIME_SECONDS)
       .sign(signing.key);
   }
 
-  async getJwks(): Promise<ManagerJwks> {
+  async getJwks(capability?: string): Promise<ManagerJwks> {
+    if (await doCapabilityRefused(this.env, 'SignerDO', 'getJwks', this.#environment, capability)) {
+      throw new Error('sts do capability refused');
+    }
     return this.#requireSigning().jwks;
   }
 
   #managerJwt(signing: SigningState, login: ManagerLoginClaims): SignJWT {
     return new SignJWT({})
-      .setProtectedHeader({ alg: ALGORITHM, kid: signing.kid, typ: 'JWT' })
+      .setProtectedHeader({ alg: MANAGER_LOGIN_ALGORITHM, kid: signing.kid, typ: 'JWT' })
       .setIssuer(login.issuer)
       .setAudience(login.audience)
       .setSubject(login.subject);
@@ -160,7 +161,7 @@ export class SignerDO extends DurableObject<Env> {
       create: async () => {
         // Generated extractable only so the private JWK can be stored in this object's own
         // storage; the key used for signing is re-imported non-extractable.
-        const pair = await generateKeyPair(ALGORITHM, { extractable: true });
+        const pair = await generateKeyPair(MANAGER_LOGIN_ALGORITHM, { extractable: true });
         const publicJwk = await exportJWK(pair.publicKey);
         return {
           kid: await calculateJwkThumbprint(publicJwk),
@@ -177,26 +178,10 @@ export class SignerDO extends DurableObject<Env> {
     privateJwkJson: string,
     publicJwkJson: string
   ): Promise<SigningState> {
-    const privateJwk = PrivateJwkSchema.parse(JSON.parse(privateJwkJson));
-    const publicJwk = PublicJwkSchema.parse(JSON.parse(publicJwkJson));
-    const key = await importJWK(privateJwk, ALGORITHM, { extractable: false });
+    const privateJwk = ManagerPrivateJwkSchema.parse(JSON.parse(privateJwkJson));
+    const publicJwk = ManagerPublicJwkSchema.parse(JSON.parse(publicJwkJson));
+    const key = await importJWK(privateJwk, MANAGER_LOGIN_ALGORITHM, { extractable: false });
     if (!(key instanceof CryptoKey)) throw new Error('signing key did not import as a CryptoKey');
-    return {
-      key,
-      kid,
-      jwks: {
-        keys: [
-          {
-            kty: publicJwk.kty,
-            crv: publicJwk.crv,
-            x: publicJwk.x,
-            y: publicJwk.y,
-            kid,
-            alg: ALGORITHM,
-            use: 'sig',
-          },
-        ],
-      },
-    };
+    return { key, kid, jwks: { keys: [toManagerJwk(publicJwk, kid)] } };
   }
 }

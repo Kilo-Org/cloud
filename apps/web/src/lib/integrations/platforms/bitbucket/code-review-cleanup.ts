@@ -29,7 +29,8 @@ async function interruptDisabledBitbucketReviews(
         codeReviewWorkerClient.cancelReview(
           review.id,
           'Bitbucket Code Reviewer disabled',
-          review.latestActiveAttemptId ?? undefined
+          review.latestActiveAttemptId ?? undefined,
+          'user_cancelled'
         )
       )
   );
@@ -42,18 +43,19 @@ export async function cleanupBitbucketCodeReviewerForIntegration(
     organizationId: input.organizationId,
     integrationId: input.integrationId,
   });
-  await interruptDisabledBitbucketReviews(cancelledReviews);
+  const reviewCancellation = interruptDisabledBitbucketReviews(cancelledReviews);
+  const webhookDeletion = input.workspace
+    ? deleteBitbucketCodeReviewWorkspaceWebhooksBestEffort({
+        organizationId: input.organizationId,
+        workspace: {
+          integrationId: input.integrationId,
+          workspaceUuid: input.workspace.uuid,
+          workspaceSlug: input.workspace.slug,
+        },
+      })
+    : undefined;
 
-  if (input.workspace) {
-    // The webhook delete still acts through the grant, so the grant ends after it.
-    await deleteBitbucketCodeReviewWorkspaceWebhooksBestEffort({
-      organizationId: input.organizationId,
-      workspace: {
-        integrationId: input.integrationId,
-        workspaceUuid: input.workspace.uuid,
-        workspaceSlug: input.workspace.slug,
-      },
-    });
-  }
+  // The webhook delete still acts through the grant, so the grant ends after it.
+  await Promise.all([reviewCancellation, webhookDeletion]);
   await revokeBitbucketCodeReviewGrants(input.organizationId, input.integrationId);
 }

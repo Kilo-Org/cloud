@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { renderPromptTemplate } from './prompt-template';
 
 describe('renderPromptTemplate', () => {
@@ -63,6 +63,32 @@ describe('renderPromptTemplate', () => {
     expect(renderPromptTemplate('{{body}} | {{query}} | {{unknown}}', request)).toBe(
       'payload {{sourceIp}} {{headers}} | {{body}} | {{unknown}}'
     );
+  });
+
+  it('lazily evaluates placeholders and memoizes repeated references', () => {
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      renderPromptTemplate('{{method}} {{body}}', baseRequest);
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      renderPromptTemplate('{{bodyJson}} / {{bodyJson}}', baseRequest);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('falls back to the raw body when JSON exceeds the depth budget', () => {
+    const body = '['.repeat(200) + '1' + ']'.repeat(200);
+    expect(renderPromptTemplate('{{bodyJson}}', { ...baseRequest, body })).toBe(body);
+  });
+
+  it('falls back to the raw body when pretty-printed JSON exceeds the size budget', () => {
+    const depth = 20;
+    const element = '['.repeat(depth) + '1' + ']'.repeat(depth);
+    const body = `[${Array.from({ length: 2000 }, () => element).join(',')}]`;
+    expect(body.length).toBeLessThanOrEqual(256 * 1024);
+    expect(renderPromptTemplate('{{bodyJson}}', { ...baseRequest, body })).toBe(body);
   });
 
   it('replaces multiple placeholders in a template', () => {

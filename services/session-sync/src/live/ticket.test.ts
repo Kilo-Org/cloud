@@ -1,5 +1,7 @@
 import {
   SESSION_SYNC_LIVE_AUDIENCE,
+  SESSION_SYNC_NOTIFICATION_RESOURCE,
+  sessionSyncPresenceResource,
   sessionSyncRelayResource,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
@@ -7,6 +9,7 @@ import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { app } from '../app';
+import * as auth from '../auth';
 import { authorize, verifyGrant } from '../auth';
 import type { Env } from '../env';
 import type { Principal } from '../protocol';
@@ -25,6 +28,7 @@ import {
   type LiveTicket,
 } from './ticket';
 import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
+import type { MintRequest } from '@kilocode/sts-contracts';
 
 const SECRET = 'synthetic-live-ticket-signing-key-0123456789';
 const USER = 'usr-ticket-owner';
@@ -277,7 +281,11 @@ describe('live tickets', () => {
     await expect(
       mintTicket(
         req,
-        { ...env, STS: stsBinding({ SESSION_SYNC_SECRET: 'weak', NEXTAUTH_SECRET: SECRET }) },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          ...env,
+          STS: stsBinding({ SESSION_SYNC_SECRET: 'weak', NEXTAUTH_SECRET: SECRET }),
+        },
         principal,
         'session-relay',
         'viewer',
@@ -386,6 +394,12 @@ describe('UTS one-use live tickets', () => {
     };
   }
 
+  async function socketResource(name: 'relay' | 'presence' | 'notifications') {
+    if (name === 'relay') return sessionSyncRelayResource('viewer', SESSION);
+    if (name === 'presence') return sessionSyncPresenceResource('viewer');
+    return SESSION_SYNC_NOTIFICATION_RESOURCE;
+  }
+
   it('recognises only a 32-byte opaque credential as a UTS ticket', () => {
     expect(isUtsTicket(OPAQUE)).toBe(true);
     expect(isUtsTicket(`${OPAQUE}A`)).toBe(false);
@@ -420,6 +434,72 @@ describe('UTS one-use live tickets', () => {
       resource,
       true
     );
+  });
+
+  it('passes the minted STS caller token to UTS in production', async () => {
+    const resource = await sessionSyncRelayResource('viewer', SESSION);
+    const binding = redeemer('redeemed', redeemed(resource));
+    const mintTokens = vi.fn(async (request: MintRequest) => ({
+      status: 'ok' as const,
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'minted.redeem.token',
+        jti: 'jti-redeem',
+        expiresAt: nowSeconds() + 300,
+      })),
+    }));
+    const ticket = await redeemLiveTicket(
+      {
+        ...utsEnv,
+        ENVIRONMENT: 'production',
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: Object.assign(stsBinding({ SESSION_SYNC_SECRET: SECRET, NEXTAUTH_SECRET: SECRET }), {
+          mintTokens,
+        }),
+        UTS_TICKETS: binding,
+      },
+      OPAQUE,
+      'session-relay',
+      'viewer',
+      SESSION
+    );
+    expect(ticket.ok).toBe(true);
+    expect(mintTokens).toHaveBeenCalledWith(
+      { tokens: [{ audience: 'uts', scope: 'uts:tickets.redeem' }] },
+      expect.any(String)
+    );
+    expect(binding.redeem).toHaveBeenCalledWith(
+      OPAQUE,
+      SESSION_SYNC_LIVE_AUDIENCE,
+      'stream',
+      resource,
+      true,
+      'minted.redeem.token'
+    );
+  });
+
+  it('does not redeem without the STS caller token when STS cannot mint it', async () => {
+    const resource = await sessionSyncRelayResource('viewer', SESSION);
+    const binding = redeemer('redeemed', redeemed(resource));
+    const result = await redeemLiveTicket(
+      {
+        ...utsEnv,
+        ENVIRONMENT: 'production',
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: Object.assign(stsBinding({ SESSION_SYNC_SECRET: SECRET, NEXTAUTH_SECRET: SECRET }), {
+          mintTokens: async () => ({ status: 'unavailable' as const, retryAfterSeconds: 1 }),
+        }),
+        UTS_TICKETS: binding,
+      },
+      OPAQUE,
+      'session-relay',
+      'viewer',
+      SESSION
+    );
+    expect(result).toEqual({ ok: false, retryable: true });
+    expect(binding.redeem).not.toHaveBeenCalled();
   });
 
   it('preserves the organization tenant and the presence marker', async () => {
@@ -509,9 +589,85 @@ describe('UTS one-use live tickets', () => {
     expect(binding.redeem).not.toHaveBeenCalled();
   });
 
+  it('does not authorize the account when renewal redemption fails', async () => {
+    const legacy = await verified(await sign(ticketClaims()));
+    const expected = { ...legacy, sid: SID };
+    const authorizeSpy = vi.spyOn(auth, 'authorizeUtsAccount').mockResolvedValue(undefined);
+    expect(
+      await verifyLiveTicket(
+        OPAQUE,
+        { ...utsEnv, UTS_TICKETS: redeemer('invalid_ticket') },
+        expected
+      )
+    ).toBeUndefined();
+
+    const resource = await sessionSyncRelayResource('viewer', SESSION);
+    expect(
+      await verifyLiveTicket(
+        OPAQUE,
+        {
+          ...utsEnv,
+          UTS_TICKETS: redeemer('redeemed', redeemed(resource, { sid: crypto.randomUUID() })),
+        },
+        expected
+      )
+    ).toBeUndefined();
+
+    expect(authorizeSpy).not.toHaveBeenCalled();
+  });
+
+  it('refuses renewal without redeeming or authorizing when preconditions fail', async () => {
+    const legacy = await verified(await sign(ticketClaims()));
+    const expected = { ...legacy, sid: SID };
+    const resource = await sessionSyncRelayResource('viewer', SESSION);
+    const binding = redeemer('redeemed', redeemed(resource));
+    const configured = { ...utsEnv, UTS_TICKETS: binding };
+    const authorizeSpy = vi.spyOn(auth, 'authorizeUtsAccount').mockResolvedValue(undefined);
+
+    expect(await verifyLiveTicket(OPAQUE, configured, legacy)).toBeUndefined();
+    expect(
+      await verifyLiveTicket(OPAQUE, { ...configured, ENVIRONMENT: undefined }, expected)
+    ).toBeUndefined();
+    expect(
+      await verifyLiveTicket(await sign(ticketClaims()), configured, expected)
+    ).toBeUndefined();
+    expect(
+      await verifyLiveTicket(OPAQUE, { ...utsEnv, UTS_TICKETS: undefined }, expected)
+    ).toBeUndefined();
+
+    expect(binding.redeem).not.toHaveBeenCalled();
+    expect(authorizeSpy).not.toHaveBeenCalled();
+  });
+
+  it('refuses renewal when the account check denies or the principal changes', async () => {
+    const legacy = await verified(await sign(ticketClaims()));
+    const expected = { ...legacy, sid: SID };
+    const resource = await sessionSyncRelayResource('viewer', SESSION);
+    const authorizeSpy = vi
+      .spyOn(auth, 'authorizeUtsAccount')
+      .mockResolvedValue(Response.json({ error: { code: 'sso_required' } }, { status: 403 }));
+    expect(
+      await verifyLiveTicket(
+        OPAQUE,
+        { ...utsEnv, UTS_TICKETS: redeemer('redeemed', redeemed(resource)) },
+        expected
+      )
+    ).toBeUndefined();
+
+    authorizeSpy.mockResolvedValue(undefined);
+    expect(
+      await verifyLiveTicket(
+        OPAQUE,
+        { ...utsEnv, UTS_TICKETS: redeemer('redeemed', redeemed(resource, { org: ORG })) },
+        expected
+      )
+    ).toBeUndefined();
+  });
+
   it('redeems renewal only for the already connected role, and refuses a different device', async () => {
     const legacy = await verified(await sign(ticketClaims()));
     const resource = await sessionSyncRelayResource('viewer', SESSION);
+    const authorizeSpy = vi.spyOn(auth, 'authorizeUtsAccount').mockResolvedValue(undefined);
     const binding = redeemer('redeemed', redeemed(resource, { sid: crypto.randomUUID() }));
     expect(
       await verifyLiveTicket(OPAQUE, { ...utsEnv, UTS_TICKETS: binding }, { ...legacy, sid: SID })
@@ -523,6 +679,7 @@ describe('UTS one-use live tickets', () => {
       resource,
       true
     );
+    expect(authorizeSpy).not.toHaveBeenCalled();
   });
 
   it('cannot substitute a direct UTS access token for a legacy mint grant', async () => {
@@ -563,6 +720,63 @@ describe('UTS one-use live tickets', () => {
         SESSION
       )
     ).toEqual({ ok: false, retryable });
+  });
+
+  it.each([
+    ['relay', `/v1/sessions/${SESSION}/live?role=viewer`],
+    ['presence', '/v1/presence?role=viewer'],
+    ['notifications', '/v1/notifications'],
+  ] as const)('rejects a rate-limited redeemed ticket on the %s socket', async (name, path) => {
+    const authorizeSpy = vi.spyOn(auth, 'authorizeUtsAccount').mockResolvedValue(undefined);
+    const limiter = {
+      limit: vi.fn(async () => ({ success: false })),
+    } as unknown as Env['USER_REQUEST_LIMITER'];
+    const response = await app.request(
+      path,
+      { headers: { upgrade: 'websocket', authorization: `Bearer ${OPAQUE}` } },
+      {
+        ...utsEnv,
+        UTS_TICKETS: redeemer('redeemed', redeemed(await socketResource(name))),
+        USER_REQUEST_LIMITER: limiter,
+      }
+    );
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ error: { code: 'rate_limited' } });
+    expect(authorizeSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['relay', `/v1/sessions/${SESSION}/live?role=viewer`],
+    ['presence', '/v1/presence?role=viewer'],
+    ['notifications', '/v1/notifications'],
+  ] as const)('rejects an account-denied redeemed ticket on the %s socket', async (name, path) => {
+    const limiter = {
+      limit: vi.fn(async () => ({ success: true })),
+    } as unknown as Env['USER_REQUEST_LIMITER'];
+    const authorizeSpy = vi
+      .spyOn(auth, 'authorizeUtsAccount')
+      .mockResolvedValue(
+        Response.json(
+          { error: { code: 'account_denied', message: 'Account denied' } },
+          { status: 403 }
+        )
+      );
+    const response = await app.request(
+      path,
+      { headers: { upgrade: 'websocket', authorization: `Bearer ${OPAQUE}` } },
+      {
+        ...utsEnv,
+        UTS_TICKETS: redeemer('redeemed', redeemed(await socketResource(name))),
+        USER_REQUEST_LIMITER: limiter,
+      }
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: 'account_denied' } });
+    expect(authorizeSpy).toHaveBeenCalledOnce();
+    expect(authorizeSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ userID: USER })
+    );
   });
 
   it('never accepts a signed socket handoff on the public upgrade or on renewal', async () => {

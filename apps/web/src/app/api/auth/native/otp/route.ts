@@ -6,12 +6,18 @@ import {
 import { sendSignInCodeEmail } from '@kilocode/web-shared/lib/email';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import * as z from 'zod';
-import { checkEmailSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import {
+  checkEmailSignInEligibility,
+  isSendBudgetRefused,
+} from '@/lib/auth/email-signin-eligibility';
+import { ADMISSION_REQUIRED, countAdmissionCondition } from '@/lib/auth/native-admission';
+import { evaluateNativeAdmission } from '@/lib/auth/native-admission-gate';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 
 const requestSchema = z.object({
   email: z.string().email(),
+  admission: z.unknown().optional(),
 });
 
 /**
@@ -50,7 +56,7 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
 
   let body: unknown;
   try {
-    body = await readBoundedJson(request, 8 * 1024);
+    body = await readBoundedJson(request, 64 * 1024);
   } catch (error) {
     if (!(error instanceof BoundedJsonTooLargeError)) throw error;
     return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
@@ -62,9 +68,43 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
     return NextResponse.json({ success: false, error: 'INVALID_REQUEST' }, { status: 400 });
   }
 
-  const { email } = validation.data;
+  const { email, admission } = validation.data;
 
-  const eligibility = await checkEmailSignInEligibility(email, request);
+  // The per-address / per-caller firewall budget runs first, before any
+  // admission proof is decoded, so an unauthenticated flood cannot burn Play
+  // Integrity decode quota (or Apple attestation work) ahead of the rate
+  // limit. Admission still runs strictly before eligibility (SSO-domain and
+  // account lookup), code issuance, and mail. `sendBudgetAlreadyChecked`
+  // stops eligibility from spending the same firewall allowance twice.
+  if (await isSendBudgetRefused(email, request)) {
+    await enforceResponseFloor(startTime);
+    return NextResponse.json({ success: false, error: 'SIGNUP-RATE-LIMITED' }, { status: 429 });
+  }
+
+  // Zero-downtime expand for device-proof admission on OTP issuance: shipped
+  // clients that send no `admission` keep the legacy flow, but a client that
+  // sends one is gated on it. A malformed or refused proof is a refusal, a
+  // provider or decode-budget fault is retryable unavailability, and a
+  // present-invalid proof never falls back to the proofless path.
+  const admissionEvaluation = await evaluateNativeAdmission({ admission }, { allowAbsent: true });
+  if (admissionEvaluation.kind === 'refused') {
+    await enforceResponseFloor(startTime);
+    return NextResponse.json({ success: false, error: ADMISSION_REQUIRED }, { status: 403 });
+  }
+  if (
+    admissionEvaluation.kind === 'budget_exhausted' ||
+    admissionEvaluation.kind === 'unavailable'
+  ) {
+    await enforceResponseFloor(startTime);
+    return NextResponse.json({ success: false, error: 'ADMISSION_UNAVAILABLE' }, { status: 503 });
+  }
+  if (admissionEvaluation.kind === 'absent') {
+    countAdmissionCondition('native_otp_without_admission');
+  }
+
+  const eligibility = await checkEmailSignInEligibility(email, request, {
+    sendBudgetAlreadyChecked: true,
+  });
   // Deliver the code so the response does not reveal account existence; the
   // token exchange refuses the signup with a step-up shipped apps can render.
   if (!eligibility.ok && eligibility.errorCode !== 'EMAIL-SIGNUP-DISABLED') {

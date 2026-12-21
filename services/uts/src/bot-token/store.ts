@@ -1,22 +1,26 @@
 import {
   gatewayCiBotAccountId,
+  INTERNAL_BOT_ORGANIZATION_ROLES,
   isGatewayCiBotAccountId,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  UTS_BOT_ACCOUNT_PATTERN,
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import {
   IdentityStoreError,
   type IdentityStore,
+  type UtsDb,
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import { accounts, authorityHolds } from '../db/schema';
+import { accounts, authorityHolds, subjectOperations } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import { orgMembershipOf, type OrgsDirectory } from '../sso-authority/ports';
-import { lockSubject } from '../subjects/authority-locks';
-import { lockSelectedOrgAuthority, orgAuthorityUnavailable } from '../subjects/selected-sso';
+import { lockSubjectShared } from '../subjects/authority-locks';
+import { orgAuthorityUnavailable } from '../subjects/selected-sso';
 import { botAccountRevoked } from './revocation';
 
 export type BotTokenInput = {
@@ -39,17 +43,17 @@ export type BotTokenAccess = <Result>(
   work: (store: BotTokenStore) => Promise<Result>
 ) => Promise<Result>;
 
-export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory): BotTokenStore {
+type RunBotTokenTransaction = <Result>(work: (tx: UtsDb) => PromiseLike<Result>) => Promise<Result>;
+
+function botTokenStore(orgs: OrgsDirectory, runTransaction: RunBotTokenTransaction): BotTokenStore {
   return {
     async mint(input) {
       if (
         !Number.isInteger(input.lifetimeSeconds) ||
         input.lifetimeSeconds < 60 ||
-        input.lifetimeSeconds > 3600 ||
+        input.lifetimeSeconds > UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS ||
         !/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/.test(input.scope) ||
-        !/^(?:bot-internal-[a-z0-9][a-z0-9-]{0,40}|bot-(?:webhook|ci)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.test(
-          input.accountId
-        ) ||
+        !UTS_BOT_ACCOUNT_PATTERN.test(input.accountId) ||
         !/^[a-z][a-z0-9-]{0,62}$/.test(input.workload)
       )
         throw new IdentityStoreError('permanent', {
@@ -67,51 +71,54 @@ export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory
         gatewayCiBotAccountId(input.workload) === input.accountId &&
         orgId === KILO_CI_BOT_PAYER_ORGANIZATION_ID;
       const membership = ciBot ? null : await orgMembershipOf(orgs, input.accountId, orgId);
-      // Every bot class keeps its `active` status after a subject revocation, so the durable
-      // revocation is read for every bot (not only ensurable ones), under the subject lock
-      // that orders it against this mint.
-      const revocable = true;
-      return store.transaction<BotTokenResult>(async tx => {
-        let accountStatus: string | undefined | null;
-        let revoked = false;
-        if (revocable) {
-          // The exclusive subject lock fences the prepared-hold check as the shared one would.
-          // The statement after it (never the lock's own snapshot) reads the account standing
-          // and the prepared-hold existence in one round trip: the anchor keeps the row when
-          // the account is absent, so a prepared hold still answers the retryable refusal.
-          await lockSubject(tx, input.accountId);
-          const { rows } = await tx.execute<{
-            account_status: string | null;
-            revoked: boolean;
-            held: boolean;
-          }>(sql`
-            SELECT a.status AS account_status,
-              (${botAccountRevoked(tx, input.accountId)}) AS revoked,
-              EXISTS (
-                SELECT 1 FROM ${authorityHolds} AS h
-                WHERE h.subject = ${input.accountId} AND h.state = 'prepared'
-              ) AS held
-            FROM (SELECT 1) AS anchor
-            LEFT JOIN ${accounts} AS a ON a.id = ${input.accountId}`);
-          const row = rows[0];
-          if (row?.held === true) orgAuthorityUnavailable();
-          accountStatus = row?.account_status;
-          revoked = row?.revoked ?? false;
-        } else {
-          await lockSelectedOrgAuthority(tx, input.accountId);
-          const [row] = await tx
-            .select({ accountStatus: accounts.status })
-            .from(accounts)
-            .where(eq(accounts.id, input.accountId));
-          accountStatus = row?.accountStatus;
-        }
+      const authorityVersion =
+        membership === null || membership.kind === 'unavailable'
+          ? undefined
+          : membership.authorityVersion;
+      return runTransaction<BotTokenResult>(async tx => {
+        // Every bot class keeps its `active` status after a subject revocation, so the durable
+        // revocation is read for every bot (not only ensurable ones), under the shared subject
+        // lock that orders it against subject writers.
+        // The shared subject lock fences the prepared-hold check as the exclusive one would.
+        // The statement after it (never the lock's own snapshot) reads the account standing,
+        // the prepared-hold existence and, when available, the newer-operation version fence in
+        // one round trip: the anchor keeps the row when the account is absent, so a prepared
+        // hold still answers the retryable refusal.
+        await lockSubjectShared(tx, input.accountId);
+        const preparedHold = sql`EXISTS (
+            SELECT 1 FROM ${authorityHolds} AS h
+            WHERE h.subject = ${input.accountId} AND h.state = 'prepared'
+          )`;
+        const fenced =
+          authorityVersion === undefined
+            ? preparedHold
+            : sql`(${preparedHold} OR EXISTS (
+                SELECT 1 FROM ${subjectOperations} AS so
+                WHERE so.target = ${input.accountId}
+                  AND so.source_version > ${String(authorityVersion)}::bigint
+              ))`;
+        const { rows } = await tx.execute<{
+          account_status: string | null;
+          revoked: boolean;
+          fenced: boolean;
+        }>(sql`
+          SELECT a.status AS account_status,
+            (${botAccountRevoked(tx, input.accountId, sql`a.revoked_before IS NOT NULL`)}) AS revoked,
+            (${fenced}) AS fenced
+          FROM (SELECT 1) AS anchor
+          LEFT JOIN ${accounts} AS a ON a.id = ${input.accountId}`);
+        const row = rows[0];
+        if (row?.fenced === true) orgAuthorityUnavailable();
+        const accountStatus = row?.account_status;
+        const revoked = row?.revoked ?? false;
         const active = accountStatus === 'active' && !revoked;
         if (active && membership?.kind === 'unavailable') orgAuthorityUnavailable();
         const membershipRole = membership?.kind === 'ok' ? membership.organization.role : null;
         const role = active ? (ciMember ? 'member' : membershipRole) : null;
         const denial = !active
           ? 'account_inactive'
-          : (role !== 'owner' && role !== 'member') || !roleAllowsScopes([input.scope], role)
+          : !INTERNAL_BOT_ORGANIZATION_ROLES.some(allowed => allowed === role) ||
+              !roleAllowsScopes([input.scope], role)
             ? 'membership_denied'
             : null;
         const result: BotTokenResult =
@@ -148,14 +155,20 @@ export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory
   };
 }
 
-/** Each call opens one identity-store connection for its work and closes it in the background. */
+export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory): BotTokenStore {
+  return botTokenStore(orgs, work => store.transaction(work));
+}
+
+/** Opens one identity-store connection per mint, after input validation and the org lookup. */
 export function botTokenAccess(
   connectionString: string,
   context: WaitUntil,
   orgs: OrgsDirectory
 ): BotTokenAccess {
   return work =>
-    withIdentityStore(connectionString, context, store =>
-      work(identityStoreBotTokens(store, orgs))
+    work(
+      botTokenStore(orgs, work =>
+        withIdentityStore(connectionString, context, store => store.transaction(work))
+      )
     );
 }

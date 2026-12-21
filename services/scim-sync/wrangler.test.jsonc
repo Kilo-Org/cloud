@@ -27,13 +27,13 @@
 
   // `BACKEND_API_URL` and the WorkOS hostname are both stubbed at the `fetch`
   // boundary rather than served, so these origins are never dialed.
-  // `development` keeps `WEB_INTERNAL_AUTH` in charge: the production profile pins STS, which a
-  // test of the legacy arm cannot select.
+  // `development` without the loopback STS sends the legacy secret: the production profile pins
+  // STS, which a test of the legacy arm cannot select.
   "vars": {
+    "STS_BROKER_CALLER_HMAC_KEY": "synthetic-sts-worker-test-broker-key",
     "ENVIRONMENT": "development",
     "BACKEND_API_URL": "https://app.kilo.ai",
     "SCIM_POLL_INTERVAL_SECONDS": "60",
     "WORKOS_EVENT_CURSOR": "",
-    "WEB_INTERNAL_AUTH": "legacy",
   },
 }

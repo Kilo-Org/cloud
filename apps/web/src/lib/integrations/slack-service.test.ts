@@ -53,11 +53,13 @@ jest.mock('@slack/web-api', () => ({
   })),
 }));
 
-const mockWriteSlackCredential = jest.fn();
+const mockSealSlackCredential = jest.fn();
+const mockWriteSealedSlackCredential = jest.fn();
 const mockGetSlackCredentialByIntegrationId = jest.fn();
 const mockDecryptSlackBotToken = jest.fn();
 jest.mock('@/lib/integrations/platforms/slack/credential-store', () => ({
-  writeSlackCredential: (...args: unknown[]) => mockWriteSlackCredential(...args),
+  sealSlackCredential: (...args: unknown[]) => mockSealSlackCredential(...args),
+  writeSealedSlackCredential: (...args: unknown[]) => mockWriteSealedSlackCredential(...args),
   getSlackCredentialByIntegrationId: (...args: unknown[]) =>
     mockGetSlackCredentialByIntegrationId(...args),
   decryptSlackBotToken: (...args: unknown[]) => mockDecryptSlackBotToken(...args),
@@ -81,6 +83,7 @@ import type { Owner } from '@/lib/integrations/core/types';
 import type { SlackInstallation } from '@chat-adapter/slack';
 import type * as SlackWebApi from '@slack/web-api';
 import type { PlatformIntegration } from '@kilocode/db/schema';
+import { StaleCredentialSealError } from '@/lib/gcp/kms-envelope';
 import {
   SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE,
   SLACK_DISCONNECT_UNCONFIRMED_MESSAGE,
@@ -93,12 +96,18 @@ import {
 } from '@/lib/integrations/platforms/slack/credential-keyset';
 import {
   addSlackReactionByAccessToken,
+  clearSlackBotTokenCache,
   deleteInstallationByTeamId,
   getMissingSlackScopes,
+  getSlackBotToken,
+  invalidateSlackBotTokenCache,
   postSlackMessageByAccessToken,
   readSlackBotToken,
+  removeDbRowOnly,
   removeSlackReactionByAccessToken,
   revokeSlackToken,
+  SLACK_BOT_TOKEN_CACHE_MAX_ENTRIES,
+  SLACK_BOT_TOKEN_CACHE_TTL_MS,
   SlackWorkspaceAlreadyConnectedError,
   SlackWorkspaceRebindNotAllowedError,
   SLACK_SCOPES,
@@ -113,6 +122,7 @@ const orgOwner = { type: 'org', id: 'org-1' } satisfies Owner;
 // The revoke path reports failures on purpose; no test may inherit that call count.
 afterEach(() => {
   mockCaptureException.mockReset();
+  clearSlackBotTokenCache();
 });
 
 function buildSlackIntegration(overrides: Record<string, unknown> = {}) {
@@ -472,6 +482,333 @@ describe('slack-service readSlackBotToken', () => {
   });
 });
 
+describe('slack-service Slack bot token cache', () => {
+  const cachedValue = ['fixture', 'stored', 'value'].join('-');
+  const rotatedValue = ['fixture', 'rotated', 'value'].join('-');
+
+  beforeEach(() => {
+    clearSlackBotTokenCache();
+    mockGetSlackCredentialByIntegrationId.mockReset();
+    mockDecryptSlackBotToken.mockReset();
+    mockGetSlackCredentialByIntegrationId.mockResolvedValue({ id: 'credential-1' });
+    mockDecryptSlackBotToken.mockReturnValue(cachedValue);
+  });
+
+  afterEach(() => {
+    clearSlackBotTokenCache();
+  });
+
+  it('reuses a cached token without repeating DB reads or KMS decryptions', async () => {
+    const integration = buildSlackIntegration() as PlatformIntegration;
+
+    const first = await readSlackBotToken(integration);
+    const second = await readSlackBotToken(integration);
+    const viaWrapper = await getSlackBotToken(integration);
+
+    expect(first).toEqual({ status: 'available', token: cachedValue });
+    expect(second).toEqual({ status: 'available', token: cachedValue });
+    expect(viaWrapper).toBe(cachedValue);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(1);
+    expect(mockDecryptSlackBotToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('expires cached tokens after the TTL', async () => {
+    let now = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const integration = buildSlackIntegration() as PlatformIntegration;
+
+    try {
+      await readSlackBotToken(integration);
+      await readSlackBotToken(integration);
+      expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(1);
+
+      now += SLACK_BOT_TOKEN_CACHE_TTL_MS;
+      await readSlackBotToken(integration);
+      expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('evicts the least recently used token at capacity', async () => {
+    await readSlackBotToken(buildSlackIntegration({ id: 'integration-0' }) as PlatformIntegration);
+    for (let i = 1; i < SLACK_BOT_TOKEN_CACHE_MAX_ENTRIES; i++) {
+      await readSlackBotToken(
+        buildSlackIntegration({ id: `integration-${i}` }) as PlatformIntegration
+      );
+    }
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(
+      SLACK_BOT_TOKEN_CACHE_MAX_ENTRIES
+    );
+
+    // Promote integration-0 to most-recently used.
+    await readSlackBotToken(buildSlackIntegration({ id: 'integration-0' }) as PlatformIntegration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(
+      SLACK_BOT_TOKEN_CACHE_MAX_ENTRIES
+    );
+
+    // Inserting one more evicts integration-1 (the LRU), not integration-0.
+    await readSlackBotToken(
+      buildSlackIntegration({
+        id: `integration-${SLACK_BOT_TOKEN_CACHE_MAX_ENTRIES}`,
+      }) as PlatformIntegration
+    );
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(
+      SLACK_BOT_TOKEN_CACHE_MAX_ENTRIES + 1
+    );
+
+    await readSlackBotToken(buildSlackIntegration({ id: 'integration-0' }) as PlatformIntegration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(
+      SLACK_BOT_TOKEN_CACHE_MAX_ENTRIES + 1
+    );
+
+    await readSlackBotToken(buildSlackIntegration({ id: 'integration-1' }) as PlatformIntegration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(
+      SLACK_BOT_TOKEN_CACHE_MAX_ENTRIES + 2
+    );
+  });
+
+  it('binds cached entries to the exclusive owner', async () => {
+    await readSlackBotToken(buildSlackIntegration() as PlatformIntegration);
+    const sameIdOrgOwned = buildSlackIntegration({
+      owned_by_user_id: null,
+      owned_by_organization_id: 'org-1',
+    }) as PlatformIntegration;
+
+    const read = await readSlackBotToken(sameIdOrgOwned);
+
+    expect(read).toEqual({ status: 'available', token: cachedValue });
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(2);
+    expect(mockDecryptSlackBotToken).toHaveBeenLastCalledWith({ id: 'credential-1' }, orgOwner);
+  });
+
+  it('never caches absent, failed, or ownerless outcomes', async () => {
+    const integration = buildSlackIntegration() as PlatformIntegration;
+
+    mockGetSlackCredentialByIntegrationId.mockResolvedValue(null);
+    await readSlackBotToken(integration);
+    await readSlackBotToken(integration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(2);
+
+    mockGetSlackCredentialByIntegrationId.mockResolvedValue({ id: 'credential-1' });
+    mockDecryptSlackBotToken.mockImplementation(() => {
+      throw new SlackCredentialDecryptionError('access');
+    });
+    await readSlackBotToken(integration);
+    await readSlackBotToken(integration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(4);
+
+    mockDecryptSlackBotToken.mockRejectedValue(new SlackCredentialKeysetReadError());
+    await expect(readSlackBotToken(integration)).rejects.toThrow(SlackCredentialKeysetReadError);
+    await expect(readSlackBotToken(integration)).rejects.toThrow(SlackCredentialKeysetReadError);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(6);
+
+    mockCaptureException.mockReset();
+    const ownerless = buildSlackIntegration({
+      owned_by_user_id: null,
+      owned_by_organization_id: null,
+    }) as PlatformIntegration;
+    await readSlackBotToken(ownerless);
+    await readSlackBotToken(ownerless);
+    expect(mockCaptureException).toHaveBeenCalledTimes(2);
+  });
+
+  it('prevents an in-flight read from repopulating the cache after invalidation', async () => {
+    const integration = buildSlackIntegration() as PlatformIntegration;
+    const credential = Promise.withResolvers<{ id: string }>();
+    mockGetSlackCredentialByIntegrationId.mockReturnValueOnce(credential.promise);
+
+    const pending = readSlackBotToken(integration);
+    await Promise.resolve();
+    await Promise.resolve();
+    invalidateSlackBotTokenCache(integration.id);
+    credential.resolve({ id: 'credential-1' });
+
+    await expect(pending).resolves.toEqual({ status: 'available', token: cachedValue });
+
+    await readSlackBotToken(integration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not invalidate the cache inside a caller-owned transaction', async () => {
+    const integration = buildSlackIntegration() as PlatformIntegration;
+    await readSlackBotToken(integration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(1);
+
+    mockLimit.mockReset();
+    mockLimit.mockResolvedValue([integration]);
+    mockSealSlackCredential.mockReset();
+    mockWriteSealedSlackCredential.mockReset();
+    mockSealSlackCredential.mockImplementation(async (input: unknown) => ({ input }));
+    mockWriteSealedSlackCredential.mockResolvedValue({ id: 'credential-1' });
+    mockUpdateSet.mockReset();
+    mockUpdateWhere.mockReset();
+    mockUpdateReturning.mockReset();
+    mockUpdateSet.mockReturnValue({ where: mockUpdateWhere });
+    mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning });
+    mockUpdateReturning.mockResolvedValue([integration]);
+    mockTransaction.mockReset();
+    mockTransaction.mockImplementation(
+      async (fn: (tx: Record<string, unknown>) => Promise<unknown>) =>
+        fn({ update: () => ({ set: mockUpdateSet }) })
+    );
+    const callerTx = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: () => ({ limit: mockLimit }),
+            limit: mockLimit,
+          }),
+        }),
+      }),
+      transaction: mockTransaction,
+    };
+
+    await upsertSlackInstallation(
+      {
+        owner,
+        teamId: 'T123',
+        installation: {
+          botToken: rotatedValue,
+          botUserId: 'U_NEW_BOT',
+          teamName: 'Kilo Team',
+        } satisfies SlackInstallation,
+      },
+      callerTx as never
+    );
+
+    await readSlackBotToken(integration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(1);
+
+    invalidateSlackBotTokenCache(integration.id);
+    await readSlackBotToken(integration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates the cached token when an installation is updated', async () => {
+    await readSlackBotToken(buildSlackIntegration() as PlatformIntegration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(1);
+
+    mockLimit.mockReset();
+    mockLimit.mockResolvedValue([buildSlackIntegration()]);
+    mockSealSlackCredential.mockReset();
+    mockWriteSealedSlackCredential.mockReset();
+    mockSealSlackCredential.mockImplementation(async (input: unknown) => ({ input }));
+    mockWriteSealedSlackCredential.mockResolvedValue({ id: 'credential-1' });
+    mockUpdateSet.mockReset();
+    mockUpdateWhere.mockReset();
+    mockUpdateReturning.mockReset();
+    mockUpdateSet.mockReturnValue({ where: mockUpdateWhere });
+    mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning });
+    mockUpdateReturning.mockResolvedValue([buildSlackIntegration()]);
+    mockTransaction.mockReset();
+    mockTransaction.mockImplementation(
+      async (fn: (tx: Record<string, unknown>) => Promise<unknown>) =>
+        fn({ update: () => ({ set: mockUpdateSet }) })
+    );
+
+    await upsertSlackInstallation({
+      owner,
+      teamId: 'T123',
+      installation: {
+        botToken: rotatedValue,
+        botUserId: 'U_NEW_BOT',
+        teamName: 'Kilo Team',
+      } satisfies SlackInstallation,
+    });
+
+    await readSlackBotToken(buildSlackIntegration() as PlatformIntegration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates the cached token when an installation is uninstalled', async () => {
+    await readSlackBotToken(buildSlackIntegration() as PlatformIntegration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(1);
+
+    mockLimit.mockReset();
+    mockLimit.mockResolvedValue([buildSlackIntegration({ integration_status: 'suspended' })]);
+    mockDeleteWhere.mockReset();
+    mockDeleteWhere.mockResolvedValue(undefined);
+
+    await uninstallApp(owner);
+
+    await readSlackBotToken(buildSlackIntegration() as PlatformIntegration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached tokens when a workspace is deleted by team ID', async () => {
+    await readSlackBotToken(buildSlackIntegration() as PlatformIntegration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(1);
+
+    mockDeleteReturning.mockReset();
+    mockDeleteReturning.mockResolvedValue([{ id: 'integration-1' }]);
+    mockDeleteWhere.mockReset();
+    mockDeleteWhere.mockReturnValue({ returning: mockDeleteReturning });
+
+    await deleteInstallationByTeamId('T123');
+
+    await readSlackBotToken(buildSlackIntegration() as PlatformIntegration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates the cached token when only the database row is removed', async () => {
+    await readSlackBotToken(buildSlackIntegration() as PlatformIntegration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(1);
+
+    mockLimit.mockReset();
+    mockLimit.mockResolvedValue([buildSlackIntegration()]);
+    mockDeleteWhere.mockReset();
+    mockDeleteWhere.mockResolvedValue(undefined);
+
+    await removeDbRowOnly(owner);
+
+    await readSlackBotToken(buildSlackIntegration() as PlatformIntegration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['revoked', 'already_invalid'] as const)(
+    'invalidates the cached token when Slack reports it %s',
+    async outcome => {
+      await readSlackBotToken(buildSlackIntegration() as PlatformIntegration);
+      expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(1);
+
+      if (outcome === 'revoked') {
+        mockAuthRevoke.mockReset();
+        mockAuthRevoke.mockResolvedValue({ ok: true });
+      } else {
+        mockAuthRevoke.mockReset();
+        mockAuthRevoke.mockRejectedValue({
+          code: 'slack_webapi_platform_error',
+          data: { ok: false, error: 'invalid_auth' },
+        });
+      }
+
+      await revokeSlackToken(cachedValue);
+
+      await readSlackBotToken(buildSlackIntegration() as PlatformIntegration);
+      expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('invalidates the cached token when testConnection reports it already invalid', async () => {
+    await readSlackBotToken(buildSlackIntegration() as PlatformIntegration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(1);
+
+    mockLimit.mockReset();
+    mockLimit.mockResolvedValue([buildSlackIntegration()]);
+    mockAuthTest.mockReset();
+    mockAuthTest.mockResolvedValue({ ok: false, error: 'invalid_auth' });
+
+    await expect(testConnection(owner)).resolves.toEqual({
+      success: false,
+      error: 'invalid_auth',
+    });
+
+    await readSlackBotToken(buildSlackIntegration() as PlatformIntegration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('slack-service revokeSlackToken', () => {
   beforeEach(() => {
     mockAuthRevoke.mockReset();
@@ -771,10 +1108,12 @@ describe('upsertSlackInstallation', () => {
     mockInsertReturning.mockReset();
     mockInsertValues.mockReturnValue({ returning: mockInsertReturning });
     mockInsertReturning.mockResolvedValue([buildSlackIntegration()]);
-    mockWriteSlackCredential.mockReset();
+    mockSealSlackCredential.mockReset();
+    mockWriteSealedSlackCredential.mockReset();
     mockGetSlackCredentialByIntegrationId.mockReset();
     mockDecryptSlackBotToken.mockReset();
-    mockWriteSlackCredential.mockResolvedValue({ id: 'credential-1' });
+    mockSealSlackCredential.mockImplementation(async (input: unknown) => ({ input }));
+    mockWriteSealedSlackCredential.mockResolvedValue({ id: 'credential-1' });
     mockCaptureException.mockReset();
     // The upsert wraps both writes in one transaction and awaits its callback.
     mockTransaction.mockReset();
@@ -969,14 +1308,22 @@ describe('upsertSlackInstallation', () => {
 
     await upsertSlackInstallation({ owner, teamId: 'T123', installation });
 
-    expect(mockWriteSlackCredential).toHaveBeenCalledWith(
-      {
-        integrationId: 'integration-1',
-        slackTeamId: 'T123',
-        owner,
-        botToken: 'xoxb-new-token',
-        botUserId: 'U_NEW_BOT',
-      },
+    // The credential is sealed before the transaction, for the id the insert then uses.
+    const sealedInput = {
+      integrationId: expect.any(String),
+      slackTeamId: 'T123',
+      owner,
+      botToken: 'xoxb-new-token',
+      botUserId: 'U_NEW_BOT',
+    };
+    expect(mockSealSlackCredential).toHaveBeenCalledWith(sealedInput, expect.anything());
+    const insertedId = (mockInsertValues.mock.calls[0][0] as { id: string }).id;
+    expect(mockSealSlackCredential.mock.calls[0][0]).toMatchObject({ integrationId: insertedId });
+    expect(mockTransaction.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mockSealSlackCredential.mock.invocationCallOrder[0]
+    );
+    expect(mockWriteSealedSlackCredential).toHaveBeenCalledWith(
+      { input: sealedInput },
       expect.objectContaining({ insert: expect.any(Function) })
     );
   });
@@ -992,8 +1339,16 @@ describe('upsertSlackInstallation', () => {
 
     await upsertSlackInstallation({ owner, teamId: 'T123', installation });
 
-    expect(mockWriteSlackCredential).toHaveBeenCalledWith(
-      expect.objectContaining({ botToken: 'xoxb-rotated-token', slackTeamId: 'T123' }),
+    expect(mockSealSlackCredential).toHaveBeenCalledWith(
+      expect.objectContaining({
+        integrationId: 'integration-1',
+        botToken: 'xoxb-rotated-token',
+        slackTeamId: 'T123',
+      }),
+      expect.anything()
+    );
+    expect(mockWriteSealedSlackCredential).toHaveBeenCalledWith(
+      { input: expect.objectContaining({ slackTeamId: 'T123' }) },
       expect.objectContaining({ update: expect.any(Function) })
     );
   });
@@ -1001,7 +1356,7 @@ describe('upsertSlackInstallation', () => {
   // A failed credential write fails the install.
   it('fails the install when the credential store write fails', async () => {
     mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
-    mockWriteSlackCredential.mockRejectedValue(new Error('encryption not configured'));
+    mockSealSlackCredential.mockRejectedValue(new Error('encryption not configured'));
 
     const installation = {
       botToken: 'xoxb-new-token',
@@ -1012,6 +1367,31 @@ describe('upsertSlackInstallation', () => {
     await expect(upsertSlackInstallation({ owner, teamId: 'T123', installation })).rejects.toThrow(
       'encryption not configured'
     );
+    expect(mockTransaction).not.toHaveBeenCalled();
+  });
+
+  it('refuses a credential sealed for another installation row without opening a transaction', async () => {
+    mockLimit.mockResolvedValue([buildSlackIntegration()]);
+    const installation = {
+      botToken: 'xoxb-new-token',
+      botUserId: 'U_NEW_BOT',
+      teamName: 'Kilo Team',
+    } satisfies SlackInstallation;
+
+    await expect(
+      upsertSlackInstallation({
+        owner,
+        teamId: 'T123',
+        installation,
+        prepared: {
+          integrationId: 'integration-2',
+          integrationExisted: false,
+          credential: { input: { slackTeamId: 'T123' } } as never,
+        },
+      })
+    ).rejects.toBeInstanceOf(StaleCredentialSealError);
+    expect(mockSealSlackCredential).not.toHaveBeenCalled();
+    expect(mockTransaction).not.toHaveBeenCalled();
   });
 });
 
@@ -1045,8 +1425,10 @@ describe('upsertSlackInstallation organization workspace binding', () => {
     mockUpdateSet.mockReturnValue({ where: mockUpdateWhere });
     mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning });
     mockUpdateReturning.mockResolvedValue([buildSlackIntegration()]);
-    mockWriteSlackCredential.mockReset();
-    mockWriteSlackCredential.mockResolvedValue({ id: 'credential-1' });
+    mockSealSlackCredential.mockReset();
+    mockWriteSealedSlackCredential.mockReset();
+    mockSealSlackCredential.mockImplementation(async (input: unknown) => ({ input }));
+    mockWriteSealedSlackCredential.mockResolvedValue({ id: 'credential-1' });
     mockGetDefaultAllowedModel.mockReset();
     mockGetDefaultAllowedModel.mockResolvedValue(DEFAULT_BOT_MODEL);
   });

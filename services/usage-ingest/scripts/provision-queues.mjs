@@ -13,12 +13,16 @@ export const SOURCE_MESSAGE_RETENTION_SECONDS = 345_600;
 
 export async function prepareQueues(
   environment,
-  { token = process.env.CLOUDFLARE_API_TOKEN, request = fetch } = {}
+  {
+    token = process.env.CLOUDFLARE_API_TOKEN,
+    request = fetch,
+    configPath = new URL('../wrangler.jsonc', import.meta.url).pathname,
+  } = {}
 ) {
   if (!supportedEnvironments.includes(environment))
     throw new Error('Queue preparation requires production.');
   const { rawConfig: config } = experimental_readRawConfig({
-    config: new URL('../wrangler.jsonc', import.meta.url).pathname,
+    config: configPath,
   });
   const selected = config;
   const suffix = '';
@@ -136,35 +140,18 @@ export async function prepareQueues(
       throw new Error(`Queue identity mismatch: ${name}.`);
     return result;
   };
-  const names = [dlq, source];
-  const existing = [];
   const verify = (queue, name) => {
     if (queue?.jurisdiction !== 'eu')
       throw new Error(`Queue ${name} is not verified EU; preserve it.`);
   };
   // The stall hedge keeps the global pair attached as a second source with its own DLQ.
-  const hedgeNames = hedged ? [globalDlq, globalSource] : [];
-  const hedgeExisting = [];
   const verifyHedge = (queue, name) => {
     if (queue.jurisdiction === 'eu')
       throw new Error(`Global hedge queue ${name} is EU-bound; preserve it, stop deployment.`);
   };
-  // Inspect every queue before creating any; then create/read back each DLQ first.
-  for (const name of names) {
-    const queue = await find(name);
-    if (queue && eu) verify(queue, name);
-    if (!queue && !eu) throw new Error(`Rollback queue ${name} is missing; preserve resources.`);
-    existing.push(queue);
-  }
-  for (const name of hedgeNames) {
-    const queue = await find(name);
-    if (queue) verifyHedge(queue, name);
-    hedgeExisting.push(queue);
-  }
   // The dedicated Enkrypt pair is only ever created or retained, never detached. Its DLQ must
   // stay unconsumed so failed records remain visible, and its source must keep at least the
   // default retention so records outlive the retry budget.
-  const enkryptNames = [enkryptDlq, enkryptSource];
   const verifyEnkrypt = (queue, name) => {
     verify(queue, name);
     if (name === enkryptDlq && (!Array.isArray(queue.consumers) || queue.consumers.length))
@@ -185,11 +172,65 @@ export async function prepareQueues(
     )
       throw new Error(`Cannot confirm ${name} delivery is unpaused; stop deployment.`);
   };
-  const enkryptExisting = [];
-  for (const name of enkryptNames) {
-    const queue = await find(name);
-    if (queue) verifyEnkrypt(queue, name);
-    enkryptExisting.push(queue);
+  const createBody = (name, groupDlq, jurisdiction) => ({
+    queue_name: name,
+    ...(jurisdiction ? { jurisdiction } : {}),
+    ...(name === groupDlq
+      ? { settings: { message_retention_period: DLQ_MESSAGE_RETENTION_SECONDS } }
+      : {}),
+  });
+  // One fixed order drives inspection, consumer validation, and provisioning: each DLQ comes
+  // before its source, and the shared pair precedes the hedge and Enkrypt pairs.
+  const queueGroups = [
+    {
+      names: [dlq, source],
+      source,
+      dlq,
+      createBody: name => createBody(name, dlq, 'eu'),
+      verifyExisting(queue, name) {
+        if (queue && eu) verify(queue, name);
+        if (!queue && !eu)
+          throw new Error(`Rollback queue ${name} is missing; preserve resources.`);
+      },
+      verifyCreated: verify,
+    },
+    ...(hedged
+      ? [
+          {
+            names: [globalDlq, globalSource],
+            source: globalSource,
+            dlq: globalDlq,
+            createBody: name => createBody(name, globalDlq),
+            verifyExisting(queue, name) {
+              if (queue) verifyHedge(queue, name);
+            },
+            verifyCreated(queue, name) {
+              if (!queue)
+                throw new Error(`Created queue ${name} was not read back; stop deployment.`);
+              verifyHedge(queue, name);
+            },
+          },
+        ]
+      : []),
+    {
+      names: [enkryptDlq, enkryptSource],
+      source: enkryptSource,
+      dlq: enkryptDlq,
+      createBody: name => createBody(name, enkryptDlq, 'eu'),
+      verifyExisting(queue, name) {
+        if (queue) verifyEnkrypt(queue, name);
+      },
+      verifyCreated: verifyEnkrypt,
+    },
+  ];
+  // Inspect every queue in every group before creating or updating any.
+  for (const group of queueGroups) {
+    group.existing = [];
+    for (const name of group.names) {
+      const queue = await find(name);
+      group.verifyExisting(queue, name);
+      group.existing.push(queue);
+    }
   }
   const verifyConsumer = async queue => {
     if (!queue) return;
@@ -219,10 +260,8 @@ export async function prepareQueues(
     }
     return consumer;
   };
-  // Validate the selected slot before changing the old attachment.
-  await verifyConsumer(existing[1]);
-  if (hedged) await verifyConsumer(hedgeExisting[1]);
-  await verifyConsumer(enkryptExisting[1]);
+  // Validate each selected slot before changing the old attachment.
+  for (const group of queueGroups) await verifyConsumer(group.existing[1]);
   const obsolete = hedged ? undefined : await find(eu ? globalSource : `${globalSource}-eu`);
   const consumer = await verifyConsumer(obsolete);
   // The API does not document whether PATCH keeps omitted settings, so resend them all.
@@ -243,53 +282,17 @@ export async function prepareQueues(
     )
       throw new Error(`${name} retention update was not confirmed; stop deployment.`);
   };
-  for (const [index, name] of names.entries()) {
-    let queue = existing[index];
-    if (!queue) {
-      await api('/queues', {
-        queue_name: name,
-        jurisdiction: 'eu',
-        ...(name === dlq
-          ? { settings: { message_retention_period: DLQ_MESSAGE_RETENTION_SECONDS } }
-          : {}),
-      });
-      queue = await find(name);
-      verify(queue, name);
-      if (name === source) await verifyConsumer(queue);
+  for (const group of queueGroups) {
+    for (const [index, name] of group.names.entries()) {
+      let queue = group.existing[index];
+      if (!queue) {
+        await api('/queues', group.createBody(name));
+        queue = await find(name);
+        group.verifyCreated(queue, name);
+        if (name === group.source) await verifyConsumer(queue);
+      }
+      if (name === group.dlq) await retainDlqMessages(queue, name);
     }
-    if (name === dlq) await retainDlqMessages(queue, name);
-  }
-  for (const [index, name] of hedgeNames.entries()) {
-    let queue = hedgeExisting[index];
-    if (!queue) {
-      await api('/queues', {
-        queue_name: name,
-        ...(name === globalDlq
-          ? { settings: { message_retention_period: DLQ_MESSAGE_RETENTION_SECONDS } }
-          : {}),
-      });
-      queue = await find(name);
-      if (!queue) throw new Error(`Created queue ${name} was not read back; stop deployment.`);
-      verifyHedge(queue, name);
-      if (name === globalSource) await verifyConsumer(queue);
-    }
-    if (name === globalDlq) await retainDlqMessages(queue, name);
-  }
-  for (const [index, name] of enkryptNames.entries()) {
-    let queue = enkryptExisting[index];
-    if (!queue) {
-      await api('/queues', {
-        queue_name: name,
-        jurisdiction: 'eu',
-        ...(name === enkryptDlq
-          ? { settings: { message_retention_period: DLQ_MESSAGE_RETENTION_SECONDS } }
-          : {}),
-      });
-      queue = await find(name);
-      verifyEnkrypt(queue, name);
-      if (name === enkryptSource) await verifyConsumer(queue);
-    }
-    if (name === enkryptDlq) await retainDlqMessages(queue, name);
   }
   // Traffic must already be paused/drained. This detaches, never deletes a queue.
   if (consumer) {

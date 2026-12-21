@@ -9,7 +9,7 @@ import type {
 import { sql } from 'drizzle-orm';
 import type * as SessionEvents from '../../src/session-events';
 import { notifyUserSessionEvent } from '../../src/session-events';
-import { SessionIngestRPC } from '../../src/session-ingest-rpc';
+import { cloudAgentRpc } from '../../src/rpc-test-auth';
 import { refreshGlanceableSessions } from '../../src/remote-session-notifications';
 
 vi.mock('cloudflare:workers', () => ({
@@ -47,7 +47,10 @@ const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
 const env = { HYPERDRIVE: { connectionString: 'unused' } };
 const firstTransitionId = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
 const laterTransitionId = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
-const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+const ctx = {
+  waitUntil: vi.fn(),
+  props: { caller: 'cloud-agent-next' },
+} as unknown as ExecutionContext;
 let client: DrizzleClient;
 
 beforeAll(async () => {
@@ -82,7 +85,7 @@ beforeEach(async () => {
 });
 
 function publish(update: Partial<PublishCloudAgentSessionStatusParams>) {
-  return new SessionIngestRPC(ctx, env as never).publishCloudAgentSessionStatus({
+  return cloudAgentRpc(ctx, env as never).publishCloudAgentSessionStatus({
     sessionId,
     kiloUserId: userId,
     cloudAgentSessionId,

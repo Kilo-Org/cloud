@@ -1,9 +1,11 @@
 import {
+  GITHUB_APP_JWT_LIFETIME_SECONDS,
   GithubAppPermissionMapSchema,
   GithubRepositoryNameSchema,
   SERVICE_TOKEN_RENEW_FRACTION,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_INTERNAL_WORKLOAD,
+  TOKEN_SIGNER_DEADLINE_MS,
   StsEnvironmentSchema,
   type GithubAppTokenLimitedReason,
 } from '@kilocode/sts-contracts';
@@ -25,7 +27,6 @@ import {
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
   GITHUB_APP_TOKEN_ROW_RETENTION_MS,
   STS_INTERNAL_IDENTITY,
-  TOKEN_SIGNER_DEADLINE_MS,
   type GithubAppInstallationConfig,
 } from '../constants';
 import { createEncryptionKey, openJson, sealJson, type SealedPayload } from '../crypto/aes';
@@ -37,6 +38,7 @@ import {
   GithubAppTokens,
   type GithubAppTokenFailureCause,
 } from '../github/app-tokens';
+import { selectGithubAppTokenGrant } from '../github-app-tokens/grants';
 import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
@@ -45,7 +47,19 @@ import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING,
   GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING,
+  isPinnedKwfPublisherIdentity,
+  isPinnedKwfReadonlyFleetIdentity,
+  KWF_PUBLISHER_MAX_PER_HOUR_CEILING,
+  KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING,
   GithubAppTokenGrantSchema,
+  KILOCODE_RELEASE_COMMITTER_REPOSITORY,
+  KILOCODE_RELEASE_COMMITTER_WORKLOAD,
+  KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING,
+  KWF_DEPS_BUMP_REPOSITORY,
+  KWF_DEPS_BUMP_WORKLOAD,
+  KWF_PUBLISHER_PERMISSION_CAPS,
+  KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS,
+  KWF_PUBLISHER_WORKLOAD,
   githubAppTokenGrants,
   type GithubAppInstallationName,
   type GithubAppTokenGrant,
@@ -58,7 +72,8 @@ import {
   retryAfterSeconds,
   runKey,
 } from './common';
-import { getTokenSignerStub, pickTokenSignerShard } from './stubs';
+import { doCapabilityRefused, mintDoCapability } from './capability-auth';
+import { getTokenSignerStub, pickTokenSignerShard, tokenSignerObjectName } from './stubs';
 
 type GithubAppTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
@@ -128,14 +143,13 @@ const TOKEN_REVOKE_CURSOR_KEY = 'github-token-revoke-cursor';
 const SealedRevocationSchema = z.strictObject({
   sealed: z.strictObject({ iv: z.string().min(1), ciphertext: z.string().min(1) }),
   workload: z.string().min(1),
+  policyIdentityDigest: z.string().length(43).optional(),
   installation: z.string().min(1),
   repositories: z.array(z.string()),
   permissions: z.record(z.string(), z.enum(['read', 'write'])),
   expiresAt: z.number().int().positive(),
 });
 type SealedRevocation = z.infer<typeof SealedRevocationSchema>;
-/** `signAppJwt`'s lifetime: `exp` is this long after the signing time (plus sub-second truncation). */
-const APP_JWT_TTL_MS = 9 * 60 * 1000;
 
 /**
  * One-way SHA-256 cache fingerprint of the normalized PKCS#8 DER key bytes, computed without
@@ -196,7 +210,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   /**
    * The imported App key and its public thumbprint per installation, read through the manager at
    * most once per cache period each. The thumbprint names the key for cache validation; it holds
-   * no key material. One cache per installation keeps `kilo-maintainer` and `kwf-readonly` from
+   * no key material. One cache per installation keeps `kilo-maintainer`, `kwf-readonly` and `kwf-publisher` from
    * ever cross-signing: each mint reads only its own installation's `privateKeySecret`.
    */
   readonly #privateKeys = new Map<
@@ -293,7 +307,21 @@ export class GithubAppTokenDO extends DurableObject<Env> {
    * the limits together. Never retried by STS: a GitHub call whose answer was lost may have made a
    * token, which expires within the hour.
    */
-  async mint(raw: GithubAppTokenMintRequest): Promise<GithubAppTokenMintResult> {
+  async mint(
+    raw: GithubAppTokenMintRequest,
+    capability?: string
+  ): Promise<GithubAppTokenMintResult> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'GithubAppTokenDO',
+        'mint',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return UNAVAILABLE;
+    }
     const input = GithubAppTokenMintRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
     const { caller } = input;
@@ -303,34 +331,26 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     // with no compiled grant, or no grant for the named installation, is refused.
     const index = (this.constructor as typeof GithubAppTokenDO).policyIndexOverride ?? policyIndex;
     const bundledPolicy = index.get(input.environment, caller.workload);
-    const candidates =
-      bundledPolicy === null
-        ? []
-        : githubAppTokenGrants(bundledPolicy).filter(
-            grant => grant.installation === input.grant.installation
-          );
+    if (bundledPolicy === null) return { status: 'denied', reason: 'grant_not_allowed' };
+    const candidates = githubAppTokenGrants(bundledPolicy).filter(
+      grant => grant.installation === input.grant.installation
+    );
     if (candidates.length === 0) return { status: 'denied', reason: 'grant_not_allowed' };
+    const currentPolicyIdentityDigest = await policyIdentityDigest(bundledPolicy);
     if (
-      bundledPolicy === null ||
-      (input.policyIdentityDigest !== undefined &&
-        input.policyIdentityDigest !== (await policyIdentityDigest(bundledPolicy)))
+      input.policyIdentityDigest !== undefined &&
+      input.policyIdentityDigest !== currentPolicyIdentityDigest
     ) {
       return UNAVAILABLE;
     }
-    const asked = input.repositories;
-    // The one compiled grant that holds every asked repository and permission at its level.
-    const grant = candidates.find(candidate => {
-      const allowedPermissions: Readonly<Record<string, 'read' | 'write' | undefined>> =
-        candidate.permissions;
-      return (
-        asked.every(repository => candidate.repositories.includes(repository)) &&
-        Object.entries(input.permissions).every(([name, level]) => {
-          const allowed = allowedPermissions[name];
-          return allowed !== undefined && (level !== 'write' || allowed === 'write');
-        })
-      );
+    // The compiled grant that holds every asked repository and permission at its level, with
+    // repositories canonicalized to the grant's spelling. Never unions across entries.
+    const matched = selectGithubAppTokenGrant(candidates, {
+      repositories: input.repositories,
+      permissions: input.permissions,
     });
-    if (grant === undefined) return { status: 'denied', reason: 'request_exceeds_grant' };
+    if (matched === null) return { status: 'denied', reason: 'request_exceeds_grant' };
+    const { grant, repositories: asked, permissions } = matched;
     const installationConfig: GithubAppInstallationConfig =
       GITHUB_APP_INSTALLATIONS[grant.installation];
     // The loader refuses a grant outside the installation's owner; this holds even for one that
@@ -347,16 +367,101 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     if (caller.run === null && grant.maxPerRun !== undefined) {
       return { status: 'denied', reason: 'request_exceeds_grant' };
     }
+    const isKwfPublisherGrant =
+      caller.identity === 'gcp' &&
+      caller.workload === KWF_PUBLISHER_WORKLOAD &&
+      grant.installation === 'kwf-publisher';
+    const isKwfDepsBumpGrant =
+      caller.identity === 'github' &&
+      caller.workload === KWF_DEPS_BUMP_WORKLOAD &&
+      grant.installation === 'kwf-publisher';
+    if (grant.installation === 'kwf-publisher' && !isKwfPublisherGrant && !isKwfDepsBumpGrant) {
+      return { status: 'denied', reason: 'request_exceeds_grant' };
+    }
+    const isKilocodeReleaseCommitterGrant =
+      caller.identity === 'github' &&
+      caller.workload === KILOCODE_RELEASE_COMMITTER_WORKLOAD &&
+      grant.installation === 'kilo-release-committer';
+    if (grant.installation === 'kilo-release-committer') {
+      const invalidRepo = [grant.repositories, asked].some(repos =>
+        repos.some(repo => repo !== KILOCODE_RELEASE_COMMITTER_REPOSITORY)
+      );
+      const invalidPerm = [grant.permissions, permissions].some(grantPermissions =>
+        Object.keys(grantPermissions).some(name => name !== 'contents')
+      );
+      if (!isKilocodeReleaseCommitterGrant || invalidRepo || invalidPerm) {
+        return { status: 'denied', reason: 'request_exceeds_grant' };
+      }
+    }
+    if (grant.installation === 'kilo-env-sync') {
+      const invalidRepoCount = grant.repositories.length !== 1 || asked.length !== 1;
+      const invalidPerm = [grant.permissions, permissions].some(grantPermissions =>
+        Object.keys(grantPermissions).some(name => name !== 'actions_variables')
+      );
+      if (caller.identity !== 'github' || invalidRepoCount || invalidPerm) {
+        return { status: 'denied', reason: 'request_exceeds_grant' };
+      }
+    }
     if (caller.identity === 'github') {
       if (grant.maxPerHour > GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING) {
         return { status: 'denied', reason: 'request_exceeds_grant' };
       }
+      if (isKwfDepsBumpGrant) {
+        const invalidRepo = [grant.repositories, asked].some(repos =>
+          repos.some(repo => repo !== KWF_DEPS_BUMP_REPOSITORY)
+        );
+        const invalidPerm = [grant.permissions, permissions].some(grantPermissions =>
+          Object.keys(grantPermissions).some(
+            name => name !== 'contents' && name !== 'pull_requests'
+          )
+        );
+        if (
+          invalidRepo ||
+          invalidPerm ||
+          grant.maxPerRun !== undefined ||
+          grant.maxPerHour > KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING
+        ) {
+          return { status: 'denied', reason: 'request_exceeds_grant' };
+        }
+      }
+    } else if (isKwfPublisherGrant) {
+      const exceedsPublisherCap = [grant.permissions, permissions].some(grantPermissions =>
+        Object.entries(grantPermissions).some(([name, level]) => {
+          const cap = KWF_PUBLISHER_PERMISSION_CAPS[name];
+          return cap === undefined || (level === 'write' && cap !== 'write');
+        })
+      );
+      const workflowsWriteDisallowedRepo =
+        [grant.permissions, permissions].some(
+          grantPermissions => grantPermissions.workflows === 'write'
+        ) &&
+        [grant.repositories, asked].some(repos =>
+          repos.some(repo => !KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS.includes(repo))
+        );
+      // The raised ceiling holds only for the exact pinned identity, as for the readonly fleet.
+      const maxPerHourCeiling = isPinnedKwfPublisherIdentity(bundledPolicy)
+        ? KWF_PUBLISHER_MAX_PER_HOUR_CEILING
+        : GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING;
+      if (
+        grant.maxPerHour > maxPerHourCeiling ||
+        exceedsPublisherCap ||
+        workflowsWriteDisallowedRepo
+      ) {
+        return { status: 'denied', reason: 'request_exceeds_grant' };
+      }
     } else {
       // Each list on its own: a narrower request must not hide a write the grant carries.
-      const holdsWrite = [grant.permissions, input.permissions].some(permissions =>
-        Object.values(permissions).some(level => level !== 'read')
+      const holdsWrite = [grant.permissions, permissions].some(grantPermissions =>
+        Object.values(grantPermissions).some(level => level !== 'read')
       );
-      if (grant.maxPerHour > GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING || holdsWrite) {
+      const isKwfReadonlyFleetGrant =
+        caller.identity === 'gcp' &&
+        grant.installation === 'kwf-readonly' &&
+        isPinnedKwfReadonlyFleetIdentity(bundledPolicy);
+      const maxPerHourCeiling = isKwfReadonlyFleetGrant
+        ? KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING
+        : GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING;
+      if (grant.maxPerHour > maxPerHourCeiling || holdsWrite) {
         return { status: 'denied', reason: 'request_exceeds_grant' };
       }
     }
@@ -378,7 +483,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         runAttempt: caller.run?.runAttempt ?? null,
         installation: grant.installation,
         repositories: JSON.stringify(asked),
-        permissions: JSON.stringify(input.permissions),
+        permissions: JSON.stringify(permissions),
         state: 'pending',
         createdAt: callStartedAt,
         expiresAt: deadline,
@@ -392,8 +497,9 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         grant,
         installationConfig,
         asked,
-        input.permissions,
-        deadline
+        permissions,
+        deadline,
+        currentPolicyIdentityDigest
       );
     } finally {
       await this.#scheduleAlarm(Date.now(), false);
@@ -408,7 +514,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     installationConfig: GithubAppInstallationConfig,
     repositories: string[],
     permissions: Record<string, 'read' | 'write'>,
-    deadline: number
+    deadline: number,
+    currentPolicyIdentityDigest: string
   ): Promise<GithubAppTokenMintResult> {
     // A relay mint runs beside the key read, so its latency hides under the manager read; a
     // failed warm-up only logs inside `#relayTokenForGithub` and the client asks again later.
@@ -602,6 +709,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       const revocation: SealedRevocation = {
         sealed,
         workload: caller.workload,
+        policyIdentityDigest: currentPolicyIdentityDigest,
         installation: grant.installation,
         repositories: created.token.repositories,
         permissions: created.token.permissions,
@@ -711,7 +819,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         clientId,
         keyThumbprint,
         jwt,
-        expiresAtMs: Math.floor(now / 1000) * 1000 + APP_JWT_TTL_MS,
+        expiresAtMs: Math.floor(now / 1000) * 1000 + GITHUB_APP_JWT_LIFETIME_SECONDS * 1000,
       };
     }
     return jwt;
@@ -728,22 +836,31 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   }
 
   async #mintRelayToken(): Promise<string | null> {
+    const shard = pickTokenSignerShard();
     const outcome = await callWithDeadline(
       async () =>
-        await getTokenSignerStub(this.env, this.#config, pickTokenSignerShard()).mint({
-          environment: this.#config.environment,
-          workload: STS_INTERNAL_WORKLOAD,
-          identity: STS_INTERNAL_IDENTITY,
-          attestationExp: null,
-          request: {
-            tokens: [
-              {
-                audience: STS_GITHUB_APP_RELAY_STS_MINT.audience,
-                scope: STS_GITHUB_APP_RELAY_STS_MINT.scope,
-              },
-            ],
+        await getTokenSignerStub(this.env, this.#config, shard).mint(
+          {
+            environment: this.#config.environment,
+            workload: STS_INTERNAL_WORKLOAD,
+            identity: STS_INTERNAL_IDENTITY,
+            attestationExp: null,
+            request: {
+              tokens: [
+                {
+                  audience: STS_GITHUB_APP_RELAY_STS_MINT.audience,
+                  scope: STS_GITHUB_APP_RELAY_STS_MINT.scope,
+                },
+              ],
+            },
           },
-        }),
+          await mintDoCapability(
+            this.env,
+            'TokenSignerDO',
+            'mint',
+            tokenSignerObjectName(this.#config, shard)
+          )
+        ),
       TOKEN_SIGNER_DEADLINE_MS
     );
     if (outcome.status !== 'answered' || outcome.value.status !== 'signed') {
@@ -985,22 +1102,21 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         nextCheck =
           nextCheck === null ? now + TOKEN_REVOKE_CHECK_MS : Math.min(nextCheck, entry.expiresAt);
         const policy = index.get(this.#config.environment, entry.workload);
+        // Fail closed for pre-deploy entries sealed before `policyIdentityDigest` existed:
+        // a missing digest cannot prove the token was minted under the current identity, so
+        // the first post-deploy sweep revokes it (bounded cost: one re-mint per workload).
+        const identityMatches =
+          policy !== null &&
+          entry.policyIdentityDigest !== undefined &&
+          entry.policyIdentityDigest === (await policyIdentityDigest(policy));
         const grants = policy === null ? [] : githubAppTokenGrants(policy);
-        const covered = grants.some(
-          grant =>
-            grant.installation === entry.installation &&
-            entry.repositories.every(repository =>
-              grant.repositories.some(listed => listed.toLowerCase() === repository.toLowerCase())
-            ) &&
-            Object.entries(entry.permissions).every(([name, level]) => {
-              // GitHub adds `metadata: read` to every installation token, grant or not.
-              if (name === 'metadata' && level === 'read') return true;
-              const allowedByName: Readonly<Record<string, 'read' | 'write' | undefined>> =
-                grant.permissions;
-              const allowed = allowedByName[name];
-              return allowed !== undefined && (level === 'read' || allowed === 'write');
-            })
-        );
+        const covered =
+          identityMatches &&
+          selectGithubAppTokenGrant(
+            grants.filter(grant => grant.installation === entry.installation),
+            { repositories: entry.repositories, permissions: entry.permissions },
+            true
+          ) !== null;
         if (covered) continue;
         let revoked = false;
         try {

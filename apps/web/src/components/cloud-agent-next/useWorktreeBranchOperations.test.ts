@@ -1,15 +1,71 @@
 import { describe, expect, it, jest } from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import type {
   WorktreeBranchOperationResult as WorkerResult,
   WorktreeBranchOperationRefusalReason,
 } from '@kilocode/worker-utils/cloud-agent-worktree-operations';
-import {
+import type * as WorktreeBranchOperationsModule from './useWorktreeBranchOperations';
+import type { WorktreeBranchOperationTarget } from './useWorktreeBranchOperations';
+
+type InvalidateOptions = {
+  predicate: (query: { queryKey: readonly unknown[] }) => boolean;
+};
+const mockInvalidateQueries = jest.fn<(options: InvalidateOptions) => Promise<void>>(
+  async () => undefined
+);
+const mockRestack = jest.fn(async () => ({ status: 'unchanged' as const }));
+
+jest.mock('@tanstack/react-query', () => ({
+  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
+}));
+jest.mock('@/lib/trpc/utils', () => ({
+  useRawTRPCClient: () => ({
+    cloudAgentNext: { restackWorktreeBranch: { mutate: mockRestack } },
+  }),
+}));
+
+// The hook is loaded after the mock registrations above: under @swc/jest a
+// jest.mock call is not hoisted above the imports, so a static import would
+// bind the real tRPC context hook.
+const requireFromTest = createRequire(__filename);
+const {
   buildBranchConflictInstruction,
   dispatchWorktreeInstruction,
   orderRestackTargets,
   restackStackTargets,
-  type WorktreeBranchOperationTarget,
-} from './useWorktreeBranchOperations';
+  useWorktreeBranchOperations,
+} = requireFromTest('./useWorktreeBranchOperations') as typeof WorktreeBranchOperationsModule;
+
+function installDom() {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { parseHTML } = requireFromNext('linkedom') as {
+    parseHTML: (html: string) => { window: Record<string, unknown>; document: Document };
+  };
+  const { window, document } = parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const previous = new Map<string, unknown>();
+  const replacements = {
+    React,
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  for (const [name, value] of Object.entries(replacements)) {
+    previous.set(name, globals[name]);
+    globals[name] = value;
+  }
+  const container = document.getElementById('root');
+  if (!container) throw new Error('linkedom root missing');
+  return { container, cleanup: () => previous.forEach((value, name) => (globals[name] = value)) };
+}
 
 function target(
   worktreeId: string,
@@ -245,6 +301,43 @@ describe('dispatchWorktreeInstruction', () => {
         },
       })
     );
+  });
+});
+
+describe('useWorktreeBranchOperations invalidation', () => {
+  it('invalidates canonical worktree snapshots without touching file or other worktree keys', async () => {
+    const worktreeId = 'worktree_00000000-0000-4000-8000-000000000001';
+    const sessionId = 'workspace_00000000-0000-4000-8000-000000000001';
+    mockInvalidateQueries.mockClear();
+    mockRestack.mockClear();
+    const dom = installDom();
+    const root = createRoot(dom.container);
+    let latest: ReturnType<typeof useWorktreeBranchOperations> | undefined;
+    function Probe() {
+      latest = useWorktreeBranchOperations({});
+      return null;
+    }
+    try {
+      act(() => root.render(createElement(Probe)));
+      await act(async () => {
+        await latest?.restack({ worktreeId, cloudAgentSessionId: sessionId });
+      });
+
+      expect(mockInvalidateQueries).toHaveBeenCalledTimes(1);
+      const predicate = mockInvalidateQueries.mock.calls[0][0].predicate;
+      const canonicalKey = ['worktree-changes', 'user-a', null, ['worktree', worktreeId]];
+      expect(predicate({ queryKey: canonicalKey })).toBe(true);
+      expect(predicate({ queryKey: [...canonicalKey, 'file', null, 'src/a.ts', 3] })).toBe(false);
+      expect(
+        predicate({ queryKey: ['worktree-changes', 'user-a', null, ['worktree', 'other']] })
+      ).toBe(false);
+      expect(
+        predicate({ queryKey: ['worktree-changes', 'user-a', null, ['session', sessionId]] })
+      ).toBe(false);
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
   });
 });
 

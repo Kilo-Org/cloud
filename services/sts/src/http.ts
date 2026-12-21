@@ -55,6 +55,7 @@ import {
   serveDeployTokenRevoke,
 } from './deploy-tokens/serve';
 import { recordGithubAppTokenDenial, serveGithubAppToken } from './github-app-tokens/serve';
+import { mintDoCapability } from './dos/capability-auth';
 import { getRefresherStub, getSignerStub, getTokenKeySetStub } from './dos/stubs';
 import { errorName } from './dos/common';
 import type { ManagerJwks } from './dos/SignerDO';
@@ -81,8 +82,10 @@ const decoder = new TextDecoder();
 /** Infisical posts `secrets.modified` for this environment here (README). */
 export const MANAGER_WEBHOOK_PATH = '/manager-webhook';
 
-/** The key set changes only when the signer key does, so an isolate serves it from memory. */
-const JWKS_CACHE_MS = 5 * 60 * 1000;
+/** The key set changes only when the signer key does, so an isolate serves it from memory this long. */
+const JWKS_CACHE_SECONDS = 300;
+const JWKS_CACHE_MS = JWKS_CACHE_SECONDS * 1000;
+const JWKS_CACHE_CONTROL = `public, max-age=${JWKS_CACHE_SECONDS}`;
 
 /**
  * Plain data only, never a promise: workerd ties a promise to the request that created it, so a
@@ -191,26 +194,49 @@ export async function readCappedText(
 /** A route body read as JSON and left unchecked: the route's serve validates it itself. */
 const ANY_JSON = z.unknown();
 
-/**
- * The body a route hands its serve: a JSON document its schema accepts, or `invalid_request`. A
- * blank body reads as `{}` where the route allows it, and is refused elsewhere.
- */
-function parseBody<Body>(
-  text: string,
-  emptyBody: 'blank' | 'empty' | false,
-  schema: z.ZodType<Body>
-): { status: 'ok'; body: Body } | { status: 'invalid_request' } {
-  const isEmpty = emptyBody === 'blank' ? text.trim() === '' : text === '';
-  const source = isEmpty ? (emptyBody === false ? null : '{}') : text;
-  if (source === null) return { status: 'invalid_request' };
+export type JsonHttpRoute<Body> = {
+  readonly maxBodyBytes: number;
+  readonly schema: z.ZodType<Body>;
+  readonly emptyBody?: 'blank' | 'empty';
+  readonly refused?: (status: 400 | 413) => Response;
+};
+export const TOKEN_HTTP_ROUTE = {
+  maxBodyBytes: TOKEN_REQUEST_MAX_BODY_BYTES,
+  schema: ANY_JSON,
+} satisfies JsonHttpRoute<unknown>;
+export const BUNDLE_HTTP_ROUTE = {
+  maxBodyBytes: BUNDLE_REQUEST_MAX_BODY_BYTES,
+  emptyBody: 'blank',
+  schema: BundleRequestSchema,
+  refused: (status: 400 | 413) =>
+    jsonResponse({ error: status === 413 ? 'too_large' : 'invalid_request' }, status, 'no-store'),
+} satisfies JsonHttpRoute<BundleRequest>;
+
+export async function serveJsonRoute<Body>(
+  request: Request,
+  route: JsonHttpRoute<Body>,
+  serve: (body: Body) => Promise<Response>,
+  hooks?: { onTimeout?: () => void; afterRead?: () => Response | null }
+): Promise<Response> {
+  const refuse = (status: 400 | 413) =>
+    route.refused?.(status) ?? jsonResponse({ status: 'invalid_request' }, status, 'no-store');
+  const raw = await readCappedText(request, route.maxBodyBytes);
+  if (raw.status === 'timed_out') {
+    hooks?.onTimeout?.();
+    return jsonResponse({ error: 'request_timeout' }, 408, 'no-store');
+  }
+  if (raw.status === 'too_large') return refuse(413);
+  const refused = hooks?.afterRead?.();
+  if (refused) return refused;
+  const empty = route.emptyBody === 'blank' ? raw.text.trim() === '' : raw.text === '';
   let document: unknown;
   try {
-    document = JSON.parse(source);
+    document = JSON.parse(empty && route.emptyBody ? '{}' : raw.text);
   } catch {
-    return { status: 'invalid_request' };
+    return refuse(400);
   }
-  const parsed = schema.safeParse(document);
-  return parsed.success ? { status: 'ok', body: parsed.data } : { status: 'invalid_request' };
+  const parsed = route.schema.safeParse(document);
+  return parsed.success ? await serve(parsed.data) : refuse(400);
 }
 
 /** Plain-data in-flight markers for public key-set fills (never a promise; see `jwksSnapshot`). */
@@ -242,7 +268,7 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
     return cached !== null &&
       cached.environment === config.environment &&
       cached.expiresAt > Date.now()
-      ? jsonResponse(cached.jwks, 200, 'public, max-age=300')
+      ? jsonResponse(cached.jwks, 200, JWKS_CACHE_CONTROL)
       : null;
   };
   const hit = fresh();
@@ -264,13 +290,16 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
   keySetInFlight = marker;
   try {
     const outcome = await callWithDeadline(
-      async () => await getSignerStub(env, config).getJwks(),
+      async () =>
+        await getSignerStub(env, config).getJwks(
+          await mintDoCapability(env, 'SignerDO', 'getJwks', config.environment)
+        ),
       TOKEN_KEY_SET_DEADLINE_MS
     );
     if (outcome.status !== 'answered') return unavailableResponse();
     const jwks = outcome.value;
     jwksCache = { environment: config.environment, jwks, expiresAt: Date.now() + JWKS_CACHE_MS };
-    return jsonResponse(jwks, 200, 'public, max-age=300');
+    return jsonResponse(jwks, 200, JWKS_CACHE_CONTROL);
   } finally {
     if (keySetInFlight === marker) keySetInFlight = null;
   }
@@ -339,7 +368,10 @@ async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] 
     try {
       const outcome = await callWithDeadline(
         async (): Promise<TokenKeySetRead> =>
-          await getTokenKeySetStub(env, config).read(config.revokedTokenKids),
+          await getTokenKeySetStub(env, config).read(
+            config.revokedTokenKids,
+            await mintDoCapability(env, 'TokenKeySetDO', 'read', config.environment)
+          ),
         TOKEN_KEY_SET_DEADLINE_MS
       );
       if (outcome.status !== 'answered' || outcome.value.status !== 'ok') {
@@ -463,7 +495,12 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
   signedSnapshotInFlight = marker;
   try {
     const result = await callWithDeadline(
-      () => getTokenKeySetStub(env, config).signSnapshot(keyVersion, config.revokedTokenKids),
+      async () =>
+        await getTokenKeySetStub(env, config).signSnapshot(
+          keyVersion,
+          config.revokedTokenKids,
+          await mintDoCapability(env, 'TokenKeySetDO', 'signSnapshot', config.environment)
+        ),
       TOKEN_KEY_SET_DEADLINE_MS
     );
     if (result.status !== 'answered' || typeof result.value?.jws !== 'string') {
@@ -541,8 +578,7 @@ async function tokenRequest(
 ): Promise<Response> {
   return await oidcRoute<unknown, MintResult>(request, ctx, config, authority.policies, {
     route: 'token',
-    maxBodyBytes: TOKEN_REQUEST_MAX_BODY_BYTES,
-    schema: ANY_JSON,
+    ...TOKEN_HTTP_ROUTE,
     denyIdentity: (subject, reason, waitUntil) =>
       recordDenial(env, config, waitUntil, {
         kind: 'token',
@@ -581,10 +617,7 @@ async function bundleRequest(
 ): Promise<Response> {
   return await oidcRoute<BundleRequest, BundleResult>(request, ctx, config, authority.policies, {
     route: 'bundle',
-    maxBodyBytes: BUNDLE_REQUEST_MAX_BODY_BYTES,
-    tooLargeResponse: () => jsonResponse({ error: 'too_large' }, 413, 'no-store'),
-    emptyBody: 'blank',
-    schema: BundleRequestSchema,
+    ...BUNDLE_HTTP_ROUTE,
     denyIdentity: (subject, reason, waitUntil) =>
       recordDenial(env, config, waitUntil, {
         kind: 'bundle',
@@ -665,12 +698,6 @@ async function oidcRoute<Body, Result>(
   policies: PolicyIndex,
   route: {
     route: string;
-    maxBodyBytes: number;
-    /** A body above `maxBodyBytes`; the default is the CI routes' 413 shape. */
-    tooLargeResponse?: () => Response;
-    /** `'blank'` treats whitespace-only as `{}`, `'empty'` treats only `''` as `{}`; default rejects empty. */
-    emptyBody?: 'blank' | 'empty';
-    schema: z.ZodType<Body>;
     denyIdentity: (
       subject: { workload: string; claims: Record<string, string> },
       reason: DeniedReason,
@@ -682,7 +709,7 @@ async function oidcRoute<Body, Result>(
       waitUntil: (promise: Promise<unknown>) => void
     ) => Promise<Result>;
     respond: (result: Result | RouteRefusal) => Response;
-  }
+  } & JsonHttpRoute<Body>
 ): Promise<Response> {
   const waitUntil = (promise: Promise<unknown>) => ctx.waitUntil(promise);
   const { respond } = route;
@@ -733,37 +760,31 @@ async function oidcRoute<Body, Result>(
     claims: { provider: outcome.provider },
   };
 
-  const body = await readCappedText(request, route.maxBodyBytes);
-  if (body.status === 'timed_out') {
-    // The body never finished arriving: the caller may retry the whole request.
-    console.warn(`sts: ${route.route} request refused: body read timed out`, {
-      stage: 'body',
-      outcome: 'timed_out',
-    });
-    return jsonResponse({ error: 'request_timeout' }, 408, 'no-store');
-  }
-  if (body.status === 'too_large') {
-    return route.tooLargeResponse === undefined
-      ? jsonResponse({ status: 'invalid_request' }, 413, 'no-store')
-      : route.tooLargeResponse();
-  }
-  // The attestation can age out during the upload. Apply its provider's expiry rule again.
-  if (attestationExpired(caller.identity, caller.attestationExp, Math.floor(Date.now() / 1000))) {
-    console.warn(`sts: ${route.route} request refused: attestation expired during the read`, {
-      stage: 'attestation',
-      outcome: 'expired',
-      environment: config.environment,
-    });
-    route.denyIdentity(
-      { workload: caller.workload, claims: caller.claims },
-      'identity_rejected',
-      waitUntil
-    );
-    return respond({ status: 'denied', reason: 'identity_rejected' });
-  }
-  const parsed = parseBody(body.text, route.emptyBody ?? false, route.schema);
-  if (parsed.status !== 'ok') return respond(parsed);
-  return respond(await route.serve(caller, parsed.body, waitUntil));
+  return await serveJsonRoute(
+    request,
+    route,
+    async body => respond(await route.serve(caller, body, waitUntil)),
+    {
+      onTimeout: () =>
+        console.warn(`sts: ${route.route} request refused: body read timed out`, {
+          stage: 'body',
+          outcome: 'timed_out',
+        }),
+      afterRead: () =>
+        attestationExpired(caller.identity, caller.attestationExp, Math.floor(Date.now() / 1000))
+          ? (console.warn(
+              `sts: ${route.route} request refused: attestation expired during the read`,
+              { stage: 'attestation', outcome: 'expired', environment: config.environment }
+            ),
+            route.denyIdentity(
+              { workload: caller.workload, claims: caller.claims },
+              'identity_rejected',
+              waitUntil
+            ),
+            route.respond({ status: 'denied', reason: 'identity_rejected' }))
+          : null,
+    }
+  );
 }
 
 function webhookGate(config: StsConfig): WebhookGate {
@@ -793,7 +814,10 @@ async function managerWebhook(request: Request, env: Env, config: StsConfig): Pr
   let outcome: WebhookOutcome;
   try {
     outcome = await webhookGate(config).verify(body.text, signature, {
-      loadSecret: () => getRefresherStub(env, config).webhookSecret(),
+      loadSecret: async () =>
+        await getRefresherStub(env, config).webhookSecret(
+          await mintDoCapability(env, 'RefresherDO', 'webhookSecret', config.environment)
+        ),
       projectId: config.manager.projectId,
       environmentSlug: config.manager.environmentSlug,
     });
@@ -808,7 +832,9 @@ async function managerWebhook(request: Request, env: Env, config: StsConfig): Pr
   }
   if (outcome.status === 'refresh') {
     try {
-      await getRefresherStub(env, config).requestWebhookRefresh();
+      await getRefresherStub(env, config).requestWebhookRefresh(
+        await mintDoCapability(env, 'RefresherDO', 'requestWebhookRefresh', config.environment)
+      );
     } catch (error) {
       console.warn('sts: manager webhook refresh request failed', {
         reason: errorName(error),

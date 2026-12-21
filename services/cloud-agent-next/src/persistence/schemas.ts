@@ -15,6 +15,7 @@ import {
 } from '../shared/runtime-profile.js';
 export * from '../shared/runtime-profile.js';
 import * as z from 'zod';
+import { aadBoundGcpKmsEnvelopeSchema } from '@kilocode/encryption/gcp-kms';
 import { webSearchProviderSchema } from '../shared/web-search-provider.js';
 import { networkSecretsSchema } from '@kilocode/worker-utils/network-secrets';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
@@ -75,6 +76,28 @@ export const EncryptedSecretEnvelopeSchema = z.object({
 
 export type EncryptedSecretEnvelope = z.infer<typeof EncryptedSecretEnvelopeSchema>;
 
+const MAX_KMS_KEY_VERSION_NAME_LENGTH = 512;
+
+/**
+ * A secret envelope the Worker stored after it read the row: a legacy RSA
+ * envelope, or a GCP KMS envelope bound to the row AAD the profile reader
+ * derived. Only the Worker's own reads produce the KMS form; a caller's
+ * request accepts legacy RSA envelopes only, so a caller can never choose the
+ * AAD a KMS envelope is opened under.
+ */
+export const StoredSecretEnvelopeSchema = z.union([
+  EncryptedSecretEnvelopeSchema,
+  // The same ciphertext budget as a legacy envelope; the AAD and wrapped DEK keep their own caps.
+  aadBoundGcpKmsEnvelopeSchema.refine(
+    envelope =>
+      envelope.ciphertext.length <= MAX_ENCRYPTED_DATA_LENGTH &&
+      envelope.kmsKeyVersionName.length <= MAX_KMS_KEY_VERSION_NAME_LENGTH,
+    'KMS envelope exceeds the stored secret limits'
+  ),
+]);
+
+export type StoredSecretEnvelope = z.infer<typeof StoredSecretEnvelopeSchema>;
+
 /**
  * A single MCP env value or remote header value. Plain strings are passed
  * through verbatim; encrypted envelopes are decrypted by the worker just
@@ -87,7 +110,13 @@ export const MCPSecretValueSchema = z.union([
   EncryptedSecretEnvelopeSchema,
 ]);
 
-export type MCPSecretValue = z.infer<typeof MCPSecretValueSchema>;
+/** A stored MCP env or header value: a plain string or a stored secret envelope. */
+export const StoredMCPSecretValueSchema = z.union([
+  z.string().max(Limits.MAX_ENV_VAR_VALUE_LENGTH),
+  StoredSecretEnvelopeSchema,
+]);
+
+export type MCPSecretValue = z.infer<typeof StoredMCPSecretValueSchema>;
 
 /**
  * Schema for encrypted secrets - a record of key names to encrypted envelopes.
@@ -99,7 +128,14 @@ export const EncryptedSecretsSchema = z
     message: `Maximum ${Limits.MAX_ENV_VARS} encrypted secrets allowed`,
   });
 
-export type EncryptedSecrets = z.infer<typeof EncryptedSecretsSchema>;
+/** The encrypted secrets a session stores: legacy RSA or AAD-bound KMS envelopes. */
+export const StoredEncryptedSecretsSchema = z
+  .record(z.string().max(Limits.MAX_ENV_VAR_KEY_LENGTH), StoredSecretEnvelopeSchema)
+  .refine(obj => Object.keys(obj).length <= Limits.MAX_ENV_VARS, {
+    message: `Maximum ${Limits.MAX_ENV_VARS} encrypted secrets allowed`,
+  });
+
+export type EncryptedSecrets = z.infer<typeof StoredEncryptedSecretsSchema>;
 
 const forbiddenGitBranchCharacters = new Set(['~', '^', ':', '?', '*', '[', '\\', "'"]);
 
@@ -141,44 +177,39 @@ export const modelIdSchema = z
   .regex(MODEL_ID_PATTERN, MODEL_ID_FORMAT_DESCRIPTION);
 
 /**
- * Local MCP server configuration schema (runs a command).
- * Each env value is either a plain string or an encrypted envelope; the
- * worker decrypts envelope-shaped values per key when materializing the
- * `KILO_CONFIG_CONTENT.mcp` block for the sandbox session.
- */
-const MCPLocalServerConfigSchema = z
-  .object({
-    type: z.literal('local'),
-    command: mcpCommandSchema,
-    environment: mcpEnvOrHeadersRecordSchema(MCPSecretValueSchema).optional(),
-    enabled: z.boolean().optional(),
-    timeout: z.number().min(1).max(3_600_000).optional(),
-  })
-  .strict();
-
-/**
- * Remote MCP server configuration schema (connects to a URL).
- * Each header value is either a plain string or an encrypted envelope; the
- * worker decrypts envelope-shaped values per key when materializing the
- * `KILO_CONFIG_CONTENT.mcp` block for the sandbox session.
- */
-const MCPRemoteServerConfigSchema = z
-  .object({
-    type: z.literal('remote'),
-    url: mcpRemoteUrlSchema,
-    headers: mcpEnvOrHeadersRecordSchema(MCPSecretValueSchema).optional(),
-    enabled: z.boolean().optional(),
-    timeout: z.number().min(1).max(3_600_000).optional(),
-  })
-  .strict();
-
-/**
  * MCP Server configuration schema — CLI-native local/remote discriminated union.
+ * Each local env value or remote header value is either a plain string or an
+ * encrypted envelope; the worker decrypts envelope-shaped values per key when
+ * materializing the `KILO_CONFIG_CONTENT.mcp` block for the sandbox session.
  */
-export const MCPServerConfigSchema = z.discriminatedUnion('type', [
-  MCPLocalServerConfigSchema,
-  MCPRemoteServerConfigSchema,
-]);
+function mcpServerConfigSchema<ValueSchema extends z.ZodType<MCPSecretValue>>(value: ValueSchema) {
+  return z.discriminatedUnion('type', [
+    z
+      .object({
+        type: z.literal('local'),
+        command: mcpCommandSchema,
+        environment: mcpEnvOrHeadersRecordSchema(value).optional(),
+        enabled: z.boolean().optional(),
+        timeout: z.number().min(1).max(3_600_000).optional(),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal('remote'),
+        url: mcpRemoteUrlSchema,
+        headers: mcpEnvOrHeadersRecordSchema(value).optional(),
+        enabled: z.boolean().optional(),
+        timeout: z.number().min(1).max(3_600_000).optional(),
+      })
+      .strict(),
+  ]);
+}
+
+/** A caller's MCP server: secret values are legacy RSA envelopes only. */
+export const MCPServerConfigSchema = mcpServerConfigSchema(MCPSecretValueSchema);
+
+/** A stored MCP server: secret values may also be AAD-bound KMS envelopes. */
+export const StoredMCPServerConfigSchema = mcpServerConfigSchema(StoredMCPSecretValueSchema);
 
 /** Discriminated payload for the initial execution on a newly-prepared session. */
 export const InitialExecutionPayloadSchema = z.discriminatedUnion('type', [
@@ -210,9 +241,9 @@ const SharedSessionProfileFields = {
       message: 'Maximum 50 environment variables allowed',
     })
     .optional(),
-  encryptedSecrets: EncryptedSecretsSchema.optional(),
+  encryptedSecrets: StoredEncryptedSecretsSchema.optional(),
   setupCommands: setupCommandsSchema.optional(),
-  mcpServers: mcpServersRecordSchema(MCPServerConfigSchema).optional(),
+  mcpServers: mcpServersRecordSchema(StoredMCPServerConfigSchema).optional(),
   /**
    * Stored bundles are read with the path rule's tolerance for skills and for
    * agent slugs the CLI owns: a companion file written under an earlier rule,

@@ -1,4 +1,9 @@
-import { getModelVariants } from '@kilocode/app-shared/model-variants';
+import {
+  getModelVariants,
+  type OpenRouterCatalogPricing,
+  type OpenRouterClientModelsResponse,
+  OpenRouterClientModelsResponseSchema,
+} from '@kilocode/app-shared/model-variants';
 import {
   type OrganizationModelAudience,
   organizationModelsPath,
@@ -37,12 +42,7 @@ function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | un
 // ── Types ─────────────────────────────────────────────────────────────
 
 /** US dollars per token, as decimal strings, the way the catalog sends them. */
-export type ModelPricing = {
-  prompt?: string;
-  completion?: string;
-  input_cache_read?: string;
-  input_cache_write?: string;
-};
+export type ModelPricing = OpenRouterCatalogPricing;
 
 export type ModelOption = {
   id: string;
@@ -58,28 +58,10 @@ export type ModelOption = {
   pricing?: ModelPricing;
   /** The catalog lists image input for this model. */
   supportsImages?: boolean;
+  /** The catalog lists the `tools` parameter for this model; absent when it omits the list. */
+  supportsTools?: boolean;
   /** The `yyyy-MM-dd` the model retires, when the catalog entry dates it. */
   retires_on?: string;
-};
-
-type ModelResponse = {
-  data: {
-    id: string;
-    name: string;
-    isFree?: boolean;
-    mayTrainOnYourPrompts?: boolean;
-    hasUserByokAvailable?: boolean;
-    context_length?: number | null;
-    preferredIndex?: number;
-    pricing?: ModelPricing;
-    architecture?: { input_modalities?: string[] };
-    opencode?: {
-      variants?: Record<string, unknown>;
-      reasoning_options?: unknown[];
-      ai_sdk_provider?: string | null;
-    };
-    retires_on?: string;
-  }[];
 };
 
 // ── Pure model-option helpers ─────────────────────────────────────────
@@ -114,7 +96,10 @@ function retirementDay(value: string | undefined): string | undefined {
   return value !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : undefined;
 }
 
-export function toModelOptions(data: ModelResponse | undefined, language: string): ModelOption[] {
+export function toModelOptions(
+  data: OpenRouterClientModelsResponse | undefined,
+  language: string
+): ModelOption[] {
   if (!data?.data) {
     return [];
   }
@@ -134,6 +119,7 @@ export function toModelOptions(data: ModelResponse | undefined, language: string
         pricing: model.pricing,
         context_length: model.context_length ?? null,
         supportsImages: model.architecture?.input_modalities?.includes('image') === true,
+        supportsTools: model.supported_parameters?.includes('tools'),
         retires_on: retirementDay(model.retires_on),
         ...(model.preferredIndex === undefined ? {} : { preferredIndex: model.preferredIndex }),
       };
@@ -157,52 +143,10 @@ export function thinkingEffortLabel(variant: string): string {
 // ── Helpers ──────────────────────────────────────────────────────────
 
 /**
- * Wire contract for the openrouter / org models endpoints. The response is a
- * `data` array of model descriptors matching the `ModelResponse` fields.
+ * Wire contract for the openrouter / org models endpoints, shared with the gateway
+ * through `@kilocode/app-shared/model-variants`.
  */
-export const OpenRouterModelsResponseSchema = z.object({
-  data: z.array(
-    z.object({
-      id: z.string(),
-      name: z.string(),
-      isFree: z.boolean().optional(),
-      mayTrainOnYourPrompts: z.boolean().optional(),
-      hasUserByokAvailable: z.boolean().optional(),
-      context_length: z.number().nullable().optional(),
-      preferredIndex: z.number().optional(),
-      pricing: z
-        .object({
-          prompt: z.string().optional(),
-          completion: z.string().optional(),
-          input_cache_read: z.string().optional(),
-          input_cache_write: z.string().optional(),
-        })
-        .optional(),
-      opencode: z
-        .object({
-          variants: z.record(z.string(), z.unknown()).optional(),
-          // Either field off the contract reads as absent instead of rejecting the catalog.
-          reasoning_options: z
-            .array(z.unknown())
-            .optional()
-            .or(z.unknown().transform(() => undefined)),
-          ai_sdk_provider: z
-            .string()
-            .nullable()
-            .optional()
-            .or(z.unknown().transform(() => undefined)),
-        })
-        .optional(),
-      architecture: z.object({ input_modalities: z.array(z.string()).optional() }).optional(),
-      // A value off the contract drops only the note, never the catalog body: any non-string reads
-      // as absent here, and `toModelOptions` keeps only the date-only shape.
-      retires_on: z
-        .string()
-        .optional()
-        .or(z.unknown().transform(() => undefined)),
-    })
-  ),
-});
+export const OpenRouterModelsResponseSchema = OpenRouterClientModelsResponseSchema;
 
 /**
  * Wire contract for the organization defaults endpoint.
@@ -220,7 +164,7 @@ export const OrganizationDefaultsResponseSchema = z.object({ defaultModel: z.str
 export async function fetchModels(
   organizationId: string | undefined,
   audience: OrganizationModelAudience
-): Promise<ModelResponse> {
+): Promise<OpenRouterClientModelsResponse> {
   const response = organizationId
     ? await fetchOrganizationModels(organizationId, audience)
     : await fetchPersonalModels();

@@ -152,7 +152,7 @@ const transcriptionsEndpoint: UsageEndpoint<ParsedTranscriptionRequest> = {
     body: parsedRequest,
     requestedModel,
     safetyIdentifier,
-    organizationProvider,
+    providerOverrides,
   }) {
     if (parsedRequest.kind === 'multipart') {
       const upstreamForm = new FormData();
@@ -162,22 +162,25 @@ const transcriptionsEndpoint: UsageEndpoint<ParsedTranscriptionRequest> = {
       upstreamForm.append('safety_identifier', safetyIdentifier);
       upstreamForm.append('user', safetyIdentifier);
       // The multipart form takes the provider preferences as a JSON string.
-      if (organizationProvider) {
-        upstreamForm.append('provider', JSON.stringify(organizationProvider));
+      if (providerOverrides) {
+        upstreamForm.append('provider', JSON.stringify(providerOverrides));
       }
       return { body: upstreamForm };
     }
 
     parsedRequest.body.safety_identifier = safetyIdentifier;
     parsedRequest.body.user = safetyIdentifier;
-    if (organizationProvider) {
-      parsedRequest.body.provider = { ...parsedRequest.body.provider, ...organizationProvider };
+    if (providerOverrides) {
+      parsedRequest.body.provider = { ...parsedRequest.body.provider, ...providerOverrides };
     }
     return { body: buildUpstreamBody(parsedRequest.body) };
   },
 
   accountAndRespond: upstream =>
-    accountAndRewriteUsageResponse(upstream, countAndStoreTranscriptionUsage),
+    accountAndRewriteUsageResponse(upstream, {
+      mode: 'clone',
+      countAndStoreUsage: countAndStoreTranscriptionUsage,
+    }),
 };
 
 export async function handleAudioTranscriptionsRequest(

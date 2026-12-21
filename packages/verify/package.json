@@ -8,7 +8,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./limits": "./src/limits.ts",
-    "./pat-format": "./src/pat-format.ts"
+    "./pat-format": "./src/pat-format.ts",
+    "./bearer-family": "./src/bearer-family.ts"
   },
   "scripts": {
     "typecheck": "tsgo --noEmit",

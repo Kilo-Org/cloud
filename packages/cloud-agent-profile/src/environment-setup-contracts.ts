@@ -1,10 +1,25 @@
 import type {
   EnvironmentSetupRunData,
   EnvironmentSetupNetworkRequest,
-  EnvironmentSetupRunStatus,
   EnvironmentSetupSecretRequest,
-} from '@kilocode/db/schema';
+} from '@kilocode/db/schema-types';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
+
+export {
+  ENVIRONMENT_SETUP_RUN_STATUSES,
+  ENVIRONMENT_SETUP_RUN_STATUS_METADATA,
+  OPEN_SETUP_RUN_STATUSES,
+  TERMINAL_SETUP_RUN_STATUSES,
+  ABANDONABLE_SETUP_RUN_STATUSES,
+  AGENT_WRITABLE_SETUP_RUN_STATUSES,
+  RESUMABLE_SETUP_RUN_STATUSES,
+  STALE_DRAFT_SETUP_RUN_STATUSES,
+  isOpenSetupRunStatus,
+  isTerminalSetupRunStatus,
+  isAgentWritableSetupRunStatus,
+  isResumableSetupRunStatus,
+  isStaleDraftSetupRunStatus,
+} from '@kilocode/db/schema-types';
 
 export type {
   EnvironmentSetupCheck,
@@ -12,10 +27,11 @@ export type {
   EnvironmentSetupPendingVerification,
   EnvironmentSetupPreviousConfiguration,
   EnvironmentSetupRunStatus,
+  EnvironmentSetupRunStatusMetadata,
   EnvironmentSetupSecretRequest,
   EnvironmentSetupTargetSettings,
   EnvironmentSetupVerification,
-} from '@kilocode/db/schema';
+} from '@kilocode/db/schema-types';
 
 export const ENVIRONMENT_SETUP_LIMITS = {
   MAX_REQUIREMENTS_LENGTH: 8000,
@@ -29,17 +45,6 @@ export const ENVIRONMENT_SETUP_LIMITS = {
   MAX_CHECKS: 10,
   MAX_SUMMARY_LENGTH: 5000,
 } as const;
-
-export const OPEN_SETUP_RUN_STATUSES = [
-  'starting',
-  'running',
-  'needs_input',
-  'verifying',
-  'publish_conflict',
-  'failed',
-] as const;
-
-export const AGENT_WRITABLE_SETUP_RUN_STATUSES = ['running', 'needs_input', 'verifying'] as const;
 
 export const ENVIRONMENT_SETUP_STATUS_REASONS = [
   'session_start_failed',
@@ -67,26 +72,6 @@ export const HIGH_PRIVILEGE_SECRET_PATTERNS: readonly RegExp[] = [
 
 export function isHighPrivilegeSecretKey(key: string): boolean {
   return HIGH_PRIVILEGE_SECRET_PATTERNS.some(pattern => pattern.test(key.toUpperCase()));
-}
-
-const OPEN_SETUP_RUN_STATUS_SET: ReadonlySet<EnvironmentSetupRunStatus> = new Set(
-  OPEN_SETUP_RUN_STATUSES
-);
-
-const AGENT_WRITABLE_SETUP_RUN_STATUS_SET: ReadonlySet<EnvironmentSetupRunStatus> = new Set(
-  AGENT_WRITABLE_SETUP_RUN_STATUSES
-);
-
-export function isResumableSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
-  return status === 'running' || status === 'failed';
-}
-
-export function isOpenSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
-  return OPEN_SETUP_RUN_STATUS_SET.has(status);
-}
-
-export function isAgentWritableSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
-  return AGENT_WRITABLE_SETUP_RUN_STATUS_SET.has(status);
 }
 
 type SetupRunRequests = {

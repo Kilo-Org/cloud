@@ -4,6 +4,8 @@ import {
   OrganizationIdInputSchema,
   organizationMemberProcedure,
   organizationMemberMutationProcedure,
+  effectiveMembershipRole,
+  assertOrganizationSso,
   resolveOrganizationAccessWithRoles,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
@@ -17,6 +19,7 @@ import {
   deleteOrganizationMode,
   getAllOrganizationModes,
   getOrganizationModeById,
+  getOrganizationModeBySlug,
   type OrganizationMode,
   updateOrganizationMode,
 } from '@/lib/organizations/organization-modes';
@@ -37,8 +40,15 @@ import {
   mutateOrganizationSettings,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
-import { db, readDb, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import type { Organization } from '@kilocode/db/schema';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import {
+  canonicalSettingsFrom,
+  readOrganizationGroupPolicySettingsRow,
+} from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
+import { eq } from 'drizzle-orm';
+import { organizations, type Organization } from '@kilocode/db/schema';
 import {
   DEFAULT_ORGANIZATION_AUTO_MODEL_SETTINGS,
   MAX_ORGANIZATION_AUTO_ROUTES,
@@ -136,45 +146,132 @@ async function recordElevatedModeWrite(
   );
 }
 
-async function applyOrganizationAutoRouteChange(
-  organization: Pick<Organization, 'id' | 'settings' | 'plan'>,
-  modeSlug: string,
-  routeModel: string | null,
-  ctx: OrganizationAccessContext,
-  tx?: DrizzleTransaction,
-  onElevated?: () => void
-): Promise<OrganizationSettings> {
-  await assertOrganizationAutoWriteEnabled(ctx.user.id);
-  assertOrganizationAutoEligible(organization);
-  const access = await resolveOrganizationAccessWithRoles(
-    ctx,
-    organization.id,
-    ORGANIZATION_MANAGE_ROLES
+const MAX_MODE_MUTATION_ATTEMPTS = 3;
+
+class RetryModeMutationError extends Error {
+  constructor() {
+    super('Retry mode mutation after concurrent organization change');
+    this.name = 'RetryModeMutationError';
+  }
+}
+
+function modeMutationConflictError(): TRPCError {
+  return new TRPCError({
+    code: 'CONFLICT',
+    message: 'Organization settings changed concurrently; please retry.',
+  });
+}
+
+function requireModeMutationResult(
+  mode: OrganizationMode | null | undefined,
+  message: string
+): OrganizationMode {
+  if (!mode) {
+    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+  }
+  return mode;
+}
+
+type OrganizationManageAccess = Awaited<ReturnType<typeof resolveOrganizationAccessWithRoles>>;
+
+async function organizationAutoPolicyFingerprint(
+  organization: Pick<Organization, 'id' | 'plan' | 'settings'>,
+  client: typeof db | DrizzleTransaction = db
+): Promise<string> {
+  const { settings } = organization;
+  const { defaultPolicies } = canonicalSettingsFrom(
+    await readOrganizationGroupPolicySettingsRow(client, organization.id),
+    organization.id
   );
-  // The authorization that admits the route change is also the one that may
-  // elevate: report it before any later statement in the transaction can throw.
-  if (access.kind !== 'member') onElevated?.();
+  // Validation reads only the default model_access policy. Unrelated policy
+  // revisions (membership, seat, plan, and named-policy edits) must not
+  // invalidate preflight validation and trigger spurious retries.
+  const defaultModelAccessPolicy =
+    defaultPolicies.find(policy => policy.type === 'model_access') ?? null;
+  return JSON.stringify({
+    plan: organization.plan,
+    provider_allow_list: settings.provider_allow_list ?? null,
+    model_deny_list: settings.model_deny_list ?? null,
+    model_allow_list: settings.model_allow_list ?? null,
+    disable_new_models: settings.disable_new_models ?? null,
+    data_collection: settings.data_collection ?? null,
+    default_model_access_policy: defaultModelAccessPolicy,
+  });
+}
+
+/**
+ * Re-checks that the caller still holds the route-management admission while
+ * holding the organizations row lock. Real members are verified against the
+ * locked transaction's membership rows; staff and support admissions are
+ * re-resolved so a revoked grant cannot reuse the preflight authorization.
+ */
+async function revalidateOrganizationManageAccess(
+  ctx: OrganizationAccessContext,
+  organizationId: string,
+  prefetchedAccess: OrganizationManageAccess,
+  tx: DrizzleTransaction
+): Promise<OrganizationManageAccess> {
+  if (prefetchedAccess.kind === 'member') {
+    const membershipRows = await loadEffectiveMembershipRows(ctx.user.id, organizationId, tx);
+    if (effectiveMembershipRole(membershipRows, ORGANIZATION_MANAGE_ROLES)) {
+      await assertOrganizationSso(ctx, organizationId);
+      return prefetchedAccess;
+    }
+  }
+  return resolveOrganizationAccessWithRoles(ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
+}
+
+async function assertModeSlugAvailable(
+  organizationId: string,
+  slug: string,
+  excludeModeId?: string
+): Promise<void> {
+  const existing = await getOrganizationModeBySlug(organizationId, slug);
+  if (existing && existing.id !== excludeModeId) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: `A mode with slug "${slug}" already exists in this organization`,
+    });
+  }
+}
+
+async function validateOrganizationAutoRouteModel(
+  organization: Pick<Organization, 'id' | 'plan' | 'settings'>,
+  routeModel: string | null
+): Promise<string | null> {
+  assertOrganizationAutoEligible(organization);
+  if (routeModel === null) {
+    return null;
+  }
+  const validation = await validateOrganizationAutoTarget(organization, routeModel, {
+    read: { fromDb: db },
+  });
+  if (validation.kind === 'error') {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: validation.message });
+  }
+  return validation.modelId;
+}
+
+function applyOrganizationAutoRouteChange(
+  organization: Pick<Organization, 'settings' | 'plan'>,
+  modeSlug: string,
+  validatedRouteModel: string | null
+): OrganizationSettings {
+  assertOrganizationAutoEligible(organization);
   const orgAutoModel = getOrganizationAutoSettings(organization.settings);
   const currentRoute = orgAutoModel.routes[modeSlug];
-  if (routeModel === null && !currentRoute) {
+  if (validatedRouteModel === null && !currentRoute) {
     return organization.settings;
   }
 
   const routes = { ...orgAutoModel.routes };
-  if (routeModel === null) {
+  if (validatedRouteModel === null) {
     delete routes[modeSlug];
   } else {
-    const validation = await validateOrganizationAutoTarget(organization, routeModel, {
-      read: tx ? { tx } : { fromDb: readDb },
-    });
-
-    if (validation.kind === 'error') {
-      throw new TRPCError({ code: 'BAD_REQUEST', message: validation.message });
-    }
-    if (currentRoute === validation.modelId) {
+    if (currentRoute === validatedRouteModel) {
       return organization.settings;
     }
-    routes[modeSlug] = validation.modelId;
+    routes[modeSlug] = validatedRouteModel;
   }
 
   if (Object.keys(routes).length > MAX_ORGANIZATION_AUTO_ROUTES) {
@@ -312,6 +409,15 @@ function modeUpdateFields(
   return fields;
 }
 
+async function withOrganizationEntitlementInvalidation<T>(
+  organizationId: string,
+  run: (tx: DrizzleTransaction) => Promise<T>
+): Promise<T> {
+  const result = await db.transaction(run);
+  invalidateOrganizationEntitlementCache(organizationId);
+  return result;
+}
+
 export const organizationModesRouter = createTRPCRouter({
   create: organizationMemberMutationProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
@@ -319,32 +425,59 @@ export const organizationModesRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const { organizationId, name, slug, config, route_model } = input;
       let elevated = false;
-      const organization = await getOrganizationById(organizationId);
-      if (!organization) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Organization not found',
-        });
-      }
+      let autoWriteEnabledChecked = false;
 
-      if (route_model !== undefined) {
+      const ensureAutoWriteEnabled = async () => {
+        if (autoWriteEnabledChecked) return;
         await assertOrganizationAutoWriteEnabled(ctx.user.id);
-        assertOrganizationAutoEligible(organization);
-        const access = await resolveOrganizationAccessWithRoles(
-          ctx,
-          organizationId,
-          ORGANIZATION_MANAGE_ROLES
-        );
-        elevated = access.kind !== 'member';
-      }
+        autoWriteEnabledChecked = true;
+      };
 
       let createdMode: OrganizationMode | null | undefined;
-      let routeAuditMessage: string | undefined;
-      await db
-        .transaction(async tx => {
-          await mutateOrganizationSettings(
-            organizationId,
-            async lockedOrganization => {
+      for (let attempt = 0; ; attempt++) {
+        elevated = false;
+        createdMode = undefined;
+        let routeAuditMessage: string | undefined;
+        let validatedRouteModel: string | null = null;
+        let policyFingerprint: string | undefined;
+        let manageAccess: OrganizationManageAccess | undefined;
+
+        try {
+          const organization = await getOrganizationById(organizationId);
+          if (!organization) {
+            throw new TRPCError({
+              code: 'NOT_FOUND',
+              message: 'Organization not found',
+            });
+          }
+
+          if (route_model !== undefined) {
+            await ensureAutoWriteEnabled();
+            assertOrganizationAutoEligible(organization);
+            manageAccess = await resolveOrganizationAccessWithRoles(
+              ctx,
+              organizationId,
+              ORGANIZATION_MANAGE_ROLES
+            );
+            if (manageAccess.kind !== 'member') elevated = true;
+            if (route_model !== null) {
+              policyFingerprint = await organizationAutoPolicyFingerprint(organization);
+            }
+            try {
+              validatedRouteModel = await validateOrganizationAutoRouteModel(
+                organization,
+                route_model
+              );
+            } catch (error) {
+              if (error instanceof TRPCError && error.code === 'BAD_REQUEST') {
+                await assertModeSlugAvailable(organizationId, slug);
+              }
+              throw error;
+            }
+          }
+
+          await withOrganizationEntitlementInvalidation(organizationId, async tx => {
+            if (route_model === undefined) {
               createdMode = await createOrganizationMode(
                 organizationId,
                 ctx.user.id,
@@ -360,51 +493,100 @@ export const organizationModesRouter = createTRPCRouter({
                   message: `A mode with slug "${slug}" already exists in this organization`,
                 });
               }
+            } else {
+              await mutateOrganizationSettings(
+                organizationId,
+                async lockedOrganization => {
+                  if (
+                    policyFingerprint !== undefined &&
+                    (await organizationAutoPolicyFingerprint(lockedOrganization, tx)) !==
+                      policyFingerprint
+                  ) {
+                    throw new RetryModeMutationError();
+                  }
 
-              if (route_model === undefined) {
-                return lockedOrganization.settings;
-              }
-              const previousRoute =
-                lockedOrganization.settings.org_auto_model?.routes[createdMode.slug];
-              const nextSettings = await applyOrganizationAutoRouteChange(
-                lockedOrganization,
-                createdMode.slug,
-                route_model,
-                ctx,
-                tx,
-                () => {
-                  elevated = true;
-                }
+                  if (!manageAccess) {
+                    throw new RetryModeMutationError();
+                  }
+                  const currentAccess = await revalidateOrganizationManageAccess(
+                    ctx,
+                    organizationId,
+                    manageAccess,
+                    tx
+                  );
+                  if (currentAccess.kind !== 'member') elevated = true;
+
+                  createdMode = await createOrganizationMode(
+                    organizationId,
+                    ctx.user.id,
+                    name,
+                    slug,
+                    config,
+                    tx
+                  );
+
+                  if (!createdMode) {
+                    throw new TRPCError({
+                      code: 'CONFLICT',
+                      message: `A mode with slug "${slug}" already exists in this organization`,
+                    });
+                  }
+
+                  const previousRoute =
+                    lockedOrganization.settings.org_auto_model?.routes[createdMode.slug];
+                  const nextSettings = applyOrganizationAutoRouteChange(
+                    lockedOrganization,
+                    createdMode.slug,
+                    validatedRouteModel
+                  );
+
+                  const nextRoute = nextSettings.org_auto_model?.routes[createdMode.slug];
+                  if (previousRoute !== nextRoute) {
+                    routeAuditMessage = nextRoute
+                      ? `Organization Auto route set: "${createdMode.slug}" → "${nextRoute}"`
+                      : `Organization Auto route cleared: "${createdMode.slug}"${previousRoute ? ` (was "${previousRoute}")` : ''}`;
+                  }
+
+                  return nextSettings;
+                },
+                tx
               );
+            }
 
-              const nextRoute = nextSettings.org_auto_model?.routes[createdMode.slug];
-              if (previousRoute !== nextRoute) {
-                routeAuditMessage = nextRoute
-                  ? `Organization Auto route set: "${createdMode.slug}" → "${nextRoute}"`
-                  : `Organization Auto route cleared: "${createdMode.slug}"${previousRoute ? ` (was "${previousRoute}")` : ''}`;
-              }
+            if (!createdMode) {
+              throw new TRPCError({
+                code: 'INTERNAL_SERVER_ERROR',
+                message: 'Mode creation failed',
+              });
+            }
 
-              return nextSettings;
-            },
-            tx
-          );
-
-          if (!createdMode) {
-            throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Mode creation failed' });
-          }
-
-          await createAuditLog({
-            action: 'organization.mode.create',
-            actor_email: ctx.user.google_user_email,
-            actor_id: ctx.user.id,
-            actor_name: ctx.user.google_user_name,
-            details: { id: 'mode.identity', name, slug },
-            message: `Created mode "${name}" with slug "${slug}": ${JSON.stringify(config)}${routeAuditMessage ? `, ${routeAuditMessage}` : ''}`,
-            organization_id: organizationId,
-            tx,
+            await createAuditLog({
+              action: 'organization.mode.create',
+              actor_email: ctx.user.google_user_email,
+              actor_id: ctx.user.id,
+              actor_name: ctx.user.google_user_name,
+              details: { id: 'mode.identity', name, slug },
+              message: `Created mode "${name}" with slug "${slug}": ${JSON.stringify(config)}${routeAuditMessage ? `, ${routeAuditMessage}` : ''}`,
+              organization_id: organizationId,
+              tx,
+            });
           });
-        })
-        .catch(async error => {
+        } catch (error) {
+          if (error instanceof RetryModeMutationError) {
+            if (attempt + 1 >= MAX_MODE_MUTATION_ATTEMPTS) {
+              const conflictError = modeMutationConflictError();
+              await recordElevatedModeWrite(
+                ctx,
+                organizationId,
+                'organizations.modes.create',
+                elevated,
+                { slug },
+                conflictError
+              );
+              throw conflictError;
+            }
+            continue;
+          }
           await recordElevatedModeWrite(
             ctx,
             organizationId,
@@ -414,17 +596,17 @@ export const organizationModesRouter = createTRPCRouter({
             error
           );
           throw error;
-        });
-
-      if (!createdMode) {
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Mode creation failed' });
+        }
+        break;
       }
+
+      const created = requireModeMutationResult(createdMode, 'Mode creation failed');
 
       await recordElevatedModeWrite(ctx, organizationId, 'organizations.modes.create', elevated, {
         slug,
       });
 
-      return { mode: createdMode };
+      return { mode: created };
     }),
 
   list: organizationMemberProcedure
@@ -457,36 +639,127 @@ export const organizationModesRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const { modeId, organizationId, route_model, ...updates } = input;
       let elevated = false;
+      let autoWriteEnabledChecked = false;
 
-      const organization = await getOrganizationById(organizationId);
-      if (!organization) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Organization not found',
-        });
-      }
-
-      if (route_model !== undefined) {
+      const ensureAutoWriteEnabled = async () => {
+        if (autoWriteEnabledChecked) return;
         await assertOrganizationAutoWriteEnabled(ctx.user.id);
-        assertOrganizationAutoEligible(organization);
-        const access = await resolveOrganizationAccessWithRoles(
-          ctx,
-          organizationId,
-          ORGANIZATION_MANAGE_ROLES
-        );
-        elevated = access.kind !== 'member';
-      }
+        autoWriteEnabledChecked = true;
+      };
 
       const hasModeUpdates =
         updates.name !== undefined || updates.slug !== undefined || updates.config !== undefined;
       let existingMode: OrganizationMode | undefined;
       let updatedMode: OrganizationMode | null | undefined;
-      const routeAuditChanges: string[] = [];
-      await db
-        .transaction(async tx => {
-          await mutateOrganizationSettings(
-            organizationId,
-            async lockedOrganization => {
+
+      for (let attempt = 0; ; attempt++) {
+        elevated = false;
+        existingMode = undefined;
+        updatedMode = undefined;
+        const routeAuditChanges: string[] = [];
+        let validatedRouteModel: string | null = null;
+        let policyFingerprint: string | undefined;
+        let useOrganizationLock: boolean;
+        let manageAccess: OrganizationManageAccess | undefined;
+        let pendingManageAccessError: TRPCError | undefined;
+        let prefetchedRouteAccessRequested = false;
+
+        try {
+          const organization = await getOrganizationById(organizationId);
+          if (!organization) {
+            throw new TRPCError({
+              code: 'NOT_FOUND',
+              message: 'Organization not found',
+            });
+          }
+
+          const prefetchRouteManageAccess = async () => {
+            prefetchedRouteAccessRequested = true;
+            try {
+              manageAccess = await resolveOrganizationAccessWithRoles(
+                ctx,
+                organizationId,
+                ORGANIZATION_MANAGE_ROLES
+              );
+            } catch (error) {
+              if (error instanceof TRPCError && error.code === 'UNAUTHORIZED') {
+                pendingManageAccessError = error;
+                return;
+              }
+              throw error;
+            }
+          };
+
+          if (route_model !== undefined) {
+            await ensureAutoWriteEnabled();
+            assertOrganizationAutoEligible(organization);
+            manageAccess = await resolveOrganizationAccessWithRoles(
+              ctx,
+              organizationId,
+              ORGANIZATION_MANAGE_ROLES
+            );
+            prefetchedRouteAccessRequested = true;
+            if (manageAccess.kind !== 'member') elevated = true;
+            const prefetchedMode = await getOrganizationModeById(organizationId, modeId);
+            if (!prefetchedMode) {
+              throw new TRPCError({ code: 'NOT_FOUND', message: 'Mode not found' });
+            }
+            if (route_model !== null) {
+              policyFingerprint = await organizationAutoPolicyFingerprint(organization);
+            }
+            try {
+              validatedRouteModel = await validateOrganizationAutoRouteModel(
+                organization,
+                route_model
+              );
+            } catch (error) {
+              if (error instanceof TRPCError && error.code === 'BAD_REQUEST') {
+                const prefetchedRoutes = getOrganizationAutoSettings(organization.settings).routes;
+                const prefetchedSourceHasRoute = hasOrganizationAutoRoute(
+                  prefetchedRoutes,
+                  prefetchedMode.slug
+                );
+                if (
+                  prefetchedSourceHasRoute &&
+                  updates.slug !== undefined &&
+                  updates.slug !== prefetchedMode.slug
+                ) {
+                  if (hasOrganizationAutoRoute(prefetchedRoutes, updates.slug)) {
+                    throw new TRPCError({
+                      code: 'CONFLICT',
+                      message: `Organization Auto route already exists for mode "${updates.slug}"`,
+                    });
+                  }
+                }
+                if (updates.slug !== undefined && updates.slug !== prefetchedMode.slug) {
+                  await assertModeSlugAvailable(organizationId, updates.slug, modeId);
+                }
+              }
+              throw error;
+            }
+            useOrganizationLock = true;
+          } else if (updates.slug === undefined) {
+            useOrganizationLock = false;
+          } else {
+            const prefetchedMode = await getOrganizationModeById(organizationId, modeId);
+            if (prefetchedMode !== null && updates.slug === prefetchedMode.slug) {
+              useOrganizationLock = false;
+            } else {
+              useOrganizationLock = true;
+              const prefetchedSourceHasRoute =
+                prefetchedMode !== null &&
+                hasOrganizationAutoRoute(
+                  getOrganizationAutoSettings(organization.settings).routes,
+                  prefetchedMode.slug
+                );
+              if (prefetchedSourceHasRoute && updates.slug !== prefetchedMode.slug) {
+                await prefetchRouteManageAccess();
+              }
+            }
+          }
+
+          await withOrganizationEntitlementInvalidation(organizationId, async tx => {
+            if (!useOrganizationLock) {
               const lockedMode = await getOrganizationModeById(organizationId, modeId, tx, true);
               if (!lockedMode) {
                 throw new TRPCError({
@@ -496,43 +769,8 @@ export const organizationModesRouter = createTRPCRouter({
               }
               existingMode = lockedMode;
 
-              const orgAutoModel = getOrganizationAutoSettings(lockedOrganization.settings);
-              const routes = { ...orgAutoModel.routes };
-              const nextSlug = updates.slug ?? lockedMode.slug;
-              const slugChanged = nextSlug !== lockedMode.slug;
-              const sourceHasRoute = hasOrganizationAutoRoute(routes, lockedMode.slug);
-              const initialRoute = routes[lockedMode.slug];
-
-              let nextSettings = lockedOrganization.settings;
-
-              if (sourceHasRoute && slugChanged) {
-                const access = await resolveOrganizationAccessWithRoles(
-                  ctx,
-                  organizationId,
-                  ORGANIZATION_MANAGE_ROLES
-                );
-                if (access.kind !== 'member') elevated = true;
-                if (hasOrganizationAutoRoute(routes, nextSlug)) {
-                  throw new TRPCError({
-                    code: 'CONFLICT',
-                    message: `Organization Auto route already exists for mode "${nextSlug}"`,
-                  });
-                }
-
-                const targetModelId = routes[lockedMode.slug];
-                delete routes[lockedMode.slug];
-                routes[nextSlug] = targetModelId;
-                routeAuditChanges.push(
-                  `Organization Auto route migrated: "${lockedMode.slug}" → "${nextSlug}" (${targetModelId})`
-                );
-
-                nextSettings = {
-                  ...lockedOrganization.settings,
-                  org_auto_model: {
-                    ...orgAutoModel,
-                    routes,
-                  },
-                };
+              if (updates.slug !== undefined && lockedMode.slug !== updates.slug) {
+                throw new RetryModeMutationError();
               }
 
               if (hasModeUpdates) {
@@ -544,78 +782,192 @@ export const organizationModesRouter = createTRPCRouter({
                     message: `A mode with slug "${updates.slug}" already exists in this organization`,
                   });
                 }
-              } else if (route_model !== undefined) {
-                updatedMode = lockedMode;
               } else {
                 throw new TRPCError({ code: 'BAD_REQUEST', message: 'No mode updates provided' });
               }
-
-              if (route_model !== undefined) {
-                const previousRoute = nextSettings.org_auto_model?.routes[nextSlug];
-                nextSettings = await applyOrganizationAutoRouteChange(
-                  { ...lockedOrganization, settings: nextSettings },
-                  nextSlug,
-                  route_model,
-                  ctx,
-                  tx,
-                  () => {
-                    elevated = true;
+            } else {
+              await mutateOrganizationSettings(
+                organizationId,
+                async lockedOrganization => {
+                  if (
+                    policyFingerprint !== undefined &&
+                    (await organizationAutoPolicyFingerprint(lockedOrganization, tx)) !==
+                      policyFingerprint
+                  ) {
+                    throw new RetryModeMutationError();
                   }
-                );
-                const nextRoute = nextSettings.org_auto_model?.routes[nextSlug];
-                if (previousRoute !== nextRoute) {
-                  if (slugChanged) {
-                    routeAuditChanges.length = 0;
-                    routeAuditChanges.push(
-                      nextRoute
-                        ? `Organization Auto route: "${lockedMode.slug}"${initialRoute ? ` "${initialRoute}"` : ''} → "${nextSlug}" "${nextRoute}"`
-                        : `Organization Auto route removed: "${lockedMode.slug}"${initialRoute ? ` (was "${initialRoute}")` : ''}`
+
+                  const lockedMode = await getOrganizationModeById(
+                    organizationId,
+                    modeId,
+                    tx,
+                    true
+                  );
+                  if (!lockedMode) {
+                    throw new TRPCError({
+                      code: 'NOT_FOUND',
+                      message: 'Mode not found',
+                    });
+                  }
+                  existingMode = lockedMode;
+
+                  const orgAutoModel = getOrganizationAutoSettings(lockedOrganization.settings);
+                  const routes = { ...orgAutoModel.routes };
+                  const nextSlug = updates.slug ?? lockedMode.slug;
+                  const slugChanged = nextSlug !== lockedMode.slug;
+                  const sourceHasRoute = hasOrganizationAutoRoute(routes, lockedMode.slug);
+                  const initialRoute = routes[lockedMode.slug];
+
+                  let nextSettings = lockedOrganization.settings;
+                  let routeAccessChecked = false;
+                  const ensureRouteAccess = async () => {
+                    if (routeAccessChecked) return;
+                    if (!prefetchedRouteAccessRequested) {
+                      throw new RetryModeMutationError();
+                    }
+                    if (pendingManageAccessError) {
+                      throw pendingManageAccessError;
+                    }
+                    if (!manageAccess) {
+                      throw new RetryModeMutationError();
+                    }
+                    const currentAccess = await revalidateOrganizationManageAccess(
+                      ctx,
+                      organizationId,
+                      manageAccess,
+                      tx
                     );
+                    if (currentAccess.kind !== 'member') elevated = true;
+                    routeAccessChecked = true;
+                  };
+
+                  if (sourceHasRoute && slugChanged) {
+                    await ensureRouteAccess();
+                    if (hasOrganizationAutoRoute(routes, nextSlug)) {
+                      throw new TRPCError({
+                        code: 'CONFLICT',
+                        message: `Organization Auto route already exists for mode "${nextSlug}"`,
+                      });
+                    }
+
+                    const targetModelId = routes[lockedMode.slug];
+                    delete routes[lockedMode.slug];
+                    routes[nextSlug] = targetModelId;
+                    routeAuditChanges.push(
+                      `Organization Auto route migrated: "${lockedMode.slug}" → "${nextSlug}" (${targetModelId})`
+                    );
+
+                    nextSettings = {
+                      ...lockedOrganization.settings,
+                      org_auto_model: {
+                        ...orgAutoModel,
+                        routes,
+                      },
+                    };
+                  }
+
+                  if (route_model !== undefined) {
+                    await ensureRouteAccess();
+                  }
+
+                  if (hasModeUpdates) {
+                    updatedMode = await updateOrganizationMode(organizationId, modeId, updates, tx);
+
+                    if (!updatedMode) {
+                      throw new TRPCError({
+                        code: 'CONFLICT',
+                        message: `A mode with slug "${updates.slug}" already exists in this organization`,
+                      });
+                    }
+                  } else if (route_model !== undefined) {
+                    updatedMode = lockedMode;
                   } else {
-                    routeAuditChanges.push(
-                      nextRoute
-                        ? `Organization Auto route: "${nextSlug}" ${previousRoute ? `"${previousRoute}" → ` : 'set to '}"${nextRoute}"`
-                        : `Organization Auto route cleared: "${nextSlug}"${previousRoute ? ` (was "${previousRoute}")` : ''}`
-                    );
+                    throw new TRPCError({
+                      code: 'BAD_REQUEST',
+                      message: 'No mode updates provided',
+                    });
                   }
-                }
-              }
 
-              return nextSettings;
-            },
-            tx
-          );
+                  if (route_model !== undefined) {
+                    const previousRoute = nextSettings.org_auto_model?.routes[nextSlug];
+                    nextSettings = applyOrganizationAutoRouteChange(
+                      { ...lockedOrganization, settings: nextSettings },
+                      nextSlug,
+                      validatedRouteModel
+                    );
+                    const nextRoute = nextSettings.org_auto_model?.routes[nextSlug];
+                    if (previousRoute !== nextRoute) {
+                      if (slugChanged) {
+                        routeAuditChanges.length = 0;
+                        routeAuditChanges.push(
+                          nextRoute
+                            ? `Organization Auto route: "${lockedMode.slug}"${initialRoute ? ` "${initialRoute}"` : ''} → "${nextSlug}" "${nextRoute}"`
+                            : `Organization Auto route removed: "${lockedMode.slug}"${initialRoute ? ` (was "${initialRoute}")` : ''}`
+                        );
+                      } else {
+                        routeAuditChanges.push(
+                          nextRoute
+                            ? `Organization Auto route: "${nextSlug}" ${previousRoute ? `"${previousRoute}" → ` : 'set to '}"${nextRoute}"`
+                            : `Organization Auto route cleared: "${nextSlug}"${previousRoute ? ` (was "${previousRoute}")` : ''}`
+                        );
+                      }
+                    }
+                  }
 
-          if (!existingMode) {
-            throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Mode update failed' });
-          }
-
-          if (hasModeUpdates || routeAuditChanges.length > 0) {
-            // The structured fields come from the change list, not from parsing
-            // the sentence: an auto-route move is its own field, and a prose field
-            // reads as its label alone.
-            const changedFields = modeUpdateFields(existingMode, updates);
-            if (routeAuditChanges.length > 0) {
-              changedFields.push({ field: 'autoRoute' });
+                  return nextSettings;
+                },
+                tx
+              );
             }
-            await createAuditLog({
-              action: 'organization.mode.update',
-              actor_email: ctx.user.google_user_email,
-              actor_id: ctx.user.id,
-              actor_name: ctx.user.google_user_name,
-              details: {
-                id: 'mode.update',
-                name: updates.name ?? existingMode.name,
-                slug: updates.slug ?? existingMode.slug,
-                fields: changedFields,
-              },
-              message: `${createModeUpdateAuditMessage(existingMode, updates)}${routeAuditChanges.length > 0 ? `, ${routeAuditChanges.join(', ')}` : ''}`,
-              organization_id: existingMode.organization_id,
-              tx,
-            });
+
+            if (!existingMode) {
+              throw new TRPCError({
+                code: 'INTERNAL_SERVER_ERROR',
+                message: 'Mode update failed',
+              });
+            }
+
+            if (hasModeUpdates || routeAuditChanges.length > 0) {
+              // The structured fields come from the change list, not from parsing
+              // the sentence: an auto-route move is its own field, and a prose field
+              // reads as its label alone.
+              const changedFields = modeUpdateFields(existingMode, updates);
+              if (routeAuditChanges.length > 0) {
+                changedFields.push({ field: 'autoRoute' });
+              }
+              await createAuditLog({
+                action: 'organization.mode.update',
+                actor_email: ctx.user.google_user_email,
+                actor_id: ctx.user.id,
+                actor_name: ctx.user.google_user_name,
+                details: {
+                  id: 'mode.update',
+                  name: updates.name ?? existingMode.name,
+                  slug: updates.slug ?? existingMode.slug,
+                  fields: changedFields,
+                },
+                message: `${createModeUpdateAuditMessage(existingMode, updates)}${routeAuditChanges.length > 0 ? `, ${routeAuditChanges.join(', ')}` : ''}`,
+                organization_id: existingMode.organization_id,
+                tx,
+              });
+            }
+          });
+        } catch (error) {
+          if (error instanceof RetryModeMutationError) {
+            if (attempt + 1 >= MAX_MODE_MUTATION_ATTEMPTS) {
+              const conflictError = modeMutationConflictError();
+              await recordElevatedModeWrite(
+                ctx,
+                organizationId,
+                'organizations.modes.update',
+                elevated,
+                { modeId },
+                conflictError
+              );
+              throw conflictError;
+            }
+            continue;
           }
-        })
-        .catch(async error => {
           await recordElevatedModeWrite(
             ctx,
             organizationId,
@@ -625,17 +977,17 @@ export const organizationModesRouter = createTRPCRouter({
             error
           );
           throw error;
-        });
-
-      if (!updatedMode) {
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Mode update failed' });
+        }
+        break;
       }
+
+      const updated = requireModeMutationResult(updatedMode, 'Mode update failed');
 
       await recordElevatedModeWrite(ctx, organizationId, 'organizations.modes.update', elevated, {
         modeId,
       });
 
-      return { mode: updatedMode };
+      return { mode: updated };
     }),
 
   delete: organizationMemberMutationProcedure
@@ -644,32 +996,109 @@ export const organizationModesRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const { modeId, organizationId, preserve_route = false, route_model } = input;
       let elevated = false;
+      let autoWriteEnabledChecked = false;
 
-      const organization = await getOrganizationById(organizationId);
-      if (!organization) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Organization not found',
-        });
-      }
-
-      if (route_model !== undefined) {
+      const ensureAutoWriteEnabled = async () => {
+        if (autoWriteEnabledChecked) return;
         await assertOrganizationAutoWriteEnabled(ctx.user.id);
-        assertOrganizationAutoEligible(organization);
-        const access = await resolveOrganizationAccessWithRoles(
-          ctx,
-          organizationId,
-          ORGANIZATION_MANAGE_ROLES
-        );
-        elevated = access.kind !== 'member';
-      }
+        autoWriteEnabledChecked = true;
+      };
 
-      const routeAuditChanges: string[] = [];
-      await db
-        .transaction(async tx => {
-          const settings = await mutateOrganizationSettings(
-            organizationId,
-            async lockedOrganization => {
+      for (let attempt = 0; ; attempt++) {
+        elevated = false;
+        const routeAuditChanges: string[] = [];
+        let validatedRouteModel: string | null = null;
+        let policyFingerprint: string | undefined;
+        let useOrganizationLock: boolean;
+        let manageAccess: OrganizationManageAccess | undefined;
+        let pendingManageAccessError: TRPCError | undefined;
+        let prefetchedRouteAccessRequested = false;
+
+        try {
+          const organization = await getOrganizationById(organizationId);
+          if (!organization) {
+            throw new TRPCError({
+              code: 'NOT_FOUND',
+              message: 'Organization not found',
+            });
+          }
+
+          const prefetchRouteManageAccess = async () => {
+            prefetchedRouteAccessRequested = true;
+            try {
+              manageAccess = await resolveOrganizationAccessWithRoles(
+                ctx,
+                organizationId,
+                ORGANIZATION_MANAGE_ROLES
+              );
+            } catch (error) {
+              if (error instanceof TRPCError && error.code === 'UNAUTHORIZED') {
+                pendingManageAccessError = error;
+                return;
+              }
+              throw error;
+            }
+          };
+
+          let prefetchedMode: OrganizationMode | null | undefined;
+
+          if (route_model !== undefined) {
+            await ensureAutoWriteEnabled();
+            assertOrganizationAutoEligible(organization);
+            manageAccess = await resolveOrganizationAccessWithRoles(
+              ctx,
+              organizationId,
+              ORGANIZATION_MANAGE_ROLES
+            );
+            prefetchedRouteAccessRequested = true;
+            if (manageAccess.kind !== 'member') elevated = true;
+            prefetchedMode = await getOrganizationModeById(organizationId, modeId);
+            if (!prefetchedMode) {
+              throw new TRPCError({ code: 'NOT_FOUND', message: 'Mode not found' });
+            }
+            if (!(preserve_route && BUILT_IN_MODE_SLUGS.has(prefetchedMode.slug))) {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Route updates can only be preserved when reverting a built-in mode.',
+              });
+            }
+            if (route_model !== null) {
+              policyFingerprint = await organizationAutoPolicyFingerprint(organization);
+            }
+            validatedRouteModel = await validateOrganizationAutoRouteModel(
+              organization,
+              route_model
+            );
+            useOrganizationLock = true;
+          } else {
+            prefetchedMode = await getOrganizationModeById(organizationId, modeId);
+            const prefetchedHasRoute =
+              prefetchedMode !== null &&
+              hasOrganizationAutoRoute(
+                getOrganizationAutoSettings(organization.settings).routes,
+                prefetchedMode.slug
+              );
+            if (prefetchedHasRoute) {
+              await prefetchRouteManageAccess();
+              useOrganizationLock = true;
+            } else {
+              useOrganizationLock = false;
+            }
+          }
+
+          await withOrganizationEntitlementInvalidation(organizationId, async tx => {
+            if (!useOrganizationLock) {
+              const [lockedOrganization] = await tx
+                .select()
+                .from(organizations)
+                .where(eq(organizations.id, organizationId))
+                .for('share');
+              if (!lockedOrganization) {
+                throw new TRPCError({
+                  code: 'NOT_FOUND',
+                  message: 'Organization not found',
+                });
+              }
               const lockedMode = await getOrganizationModeById(organizationId, modeId, tx, true);
               if (!lockedMode) {
                 throw new TRPCError({
@@ -677,71 +1106,16 @@ export const organizationModesRouter = createTRPCRouter({
                   message: 'Mode not found',
                 });
               }
-
-              const orgAutoModel = getOrganizationAutoSettings(lockedOrganization.settings);
-              let nextSettings = lockedOrganization.settings;
-
-              const preserveBuiltInRoute =
-                preserve_route && BUILT_IN_MODE_SLUGS.has(lockedMode.slug);
-              const hasExistingRoute = hasOrganizationAutoRoute(
-                orgAutoModel.routes,
-                lockedMode.slug
-              );
-
-              if (route_model !== undefined && !preserveBuiltInRoute) {
-                throw new TRPCError({
-                  code: 'BAD_REQUEST',
-                  message: 'Route updates can only be preserved when reverting a built-in mode.',
-                });
+              if (prefetchedMode && lockedMode.slug !== prefetchedMode.slug) {
+                throw new RetryModeMutationError();
               }
-
-              if (route_model !== undefined) {
-                const previousRoute =
-                  lockedOrganization.settings.org_auto_model?.routes[lockedMode.slug];
-                nextSettings = await applyOrganizationAutoRouteChange(
-                  lockedOrganization,
-                  lockedMode.slug,
-                  route_model,
-                  ctx,
-                  tx,
-                  () => {
-                    elevated = true;
-                  }
-                );
-                const nextRoute = nextSettings.org_auto_model?.routes[lockedMode.slug];
-                if (previousRoute !== nextRoute) {
-                  routeAuditChanges.push(
-                    nextRoute
-                      ? `Organization Auto route: "${lockedMode.slug}" ${previousRoute ? `"${previousRoute}" → ` : 'set to '}"${nextRoute}"`
-                      : `Organization Auto route cleared: "${lockedMode.slug}"${previousRoute ? ` (was "${previousRoute}")` : ''}`
-                  );
-                }
-              } else if (hasExistingRoute) {
-                const access = await resolveOrganizationAccessWithRoles(
-                  ctx,
-                  organizationId,
-                  ORGANIZATION_MANAGE_ROLES
-                );
-                if (access.kind !== 'member') elevated = true;
-
-                if (!preserveBuiltInRoute) {
-                  routeAuditChanges.push(
-                    `Organization Auto route removed: "${lockedMode.slug}" (was "${orgAutoModel.routes[lockedMode.slug]}")`
-                  );
-                  const routes = { ...orgAutoModel.routes };
-                  delete routes[lockedMode.slug];
-                  nextSettings = {
-                    ...lockedOrganization.settings,
-                    org_auto_model: {
-                      ...orgAutoModel,
-                      routes,
-                    },
-                  };
-                } else {
-                  routeAuditChanges.push(
-                    `Organization Auto route preserved: "${lockedMode.slug}" (${orgAutoModel.routes[lockedMode.slug]})`
-                  );
-                }
+              if (
+                hasOrganizationAutoRoute(
+                  getOrganizationAutoSettings(lockedOrganization.settings).routes,
+                  lockedMode.slug
+                )
+              ) {
+                throw new RetryModeMutationError();
               }
 
               await deleteOrganizationMode(modeId, tx);
@@ -751,19 +1125,141 @@ export const organizationModesRouter = createTRPCRouter({
                 actor_id: ctx.user.id,
                 actor_name: ctx.user.google_user_name,
                 details: { id: 'mode.identity', name: lockedMode.name, slug: lockedMode.slug },
-                message: `Deleted mode "${lockedMode.name}" (slug: "${lockedMode.slug}")${routeAuditChanges.length > 0 ? `, ${routeAuditChanges.join(', ')}` : ''}`,
-
+                message: `Deleted mode "${lockedMode.name}" (slug: "${lockedMode.slug}")`,
                 organization_id: lockedMode.organization_id,
                 tx,
               });
-              return nextSettings;
-            },
-            tx
-          );
+              return;
+            }
 
-          return settings;
-        })
-        .catch(async error => {
+            await mutateOrganizationSettings(
+              organizationId,
+              async lockedOrganization => {
+                if (
+                  policyFingerprint !== undefined &&
+                  (await organizationAutoPolicyFingerprint(lockedOrganization, tx)) !==
+                    policyFingerprint
+                ) {
+                  throw new RetryModeMutationError();
+                }
+
+                const lockedMode = await getOrganizationModeById(organizationId, modeId, tx, true);
+                if (!lockedMode) {
+                  throw new TRPCError({
+                    code: 'NOT_FOUND',
+                    message: 'Mode not found',
+                  });
+                }
+
+                const orgAutoModel = getOrganizationAutoSettings(lockedOrganization.settings);
+                let nextSettings = lockedOrganization.settings;
+
+                const preserveBuiltInRoute =
+                  preserve_route && BUILT_IN_MODE_SLUGS.has(lockedMode.slug);
+                const hasExistingRoute = hasOrganizationAutoRoute(
+                  orgAutoModel.routes,
+                  lockedMode.slug
+                );
+
+                if (route_model !== undefined && !preserveBuiltInRoute) {
+                  throw new TRPCError({
+                    code: 'BAD_REQUEST',
+                    message: 'Route updates can only be preserved when reverting a built-in mode.',
+                  });
+                }
+
+                const ensureRouteAccess = async () => {
+                  if (!prefetchedRouteAccessRequested) {
+                    throw new RetryModeMutationError();
+                  }
+                  if (pendingManageAccessError) {
+                    throw pendingManageAccessError;
+                  }
+                  if (!manageAccess) {
+                    throw new RetryModeMutationError();
+                  }
+                  const currentAccess = await revalidateOrganizationManageAccess(
+                    ctx,
+                    organizationId,
+                    manageAccess,
+                    tx
+                  );
+                  if (currentAccess.kind !== 'member') elevated = true;
+                };
+
+                if (route_model !== undefined) {
+                  await ensureRouteAccess();
+                  const previousRoute =
+                    lockedOrganization.settings.org_auto_model?.routes[lockedMode.slug];
+                  nextSettings = applyOrganizationAutoRouteChange(
+                    lockedOrganization,
+                    lockedMode.slug,
+                    validatedRouteModel
+                  );
+                  const nextRoute = nextSettings.org_auto_model?.routes[lockedMode.slug];
+                  if (previousRoute !== nextRoute) {
+                    routeAuditChanges.push(
+                      nextRoute
+                        ? `Organization Auto route: "${lockedMode.slug}" ${previousRoute ? `"${previousRoute}" → ` : 'set to '}"${nextRoute}"`
+                        : `Organization Auto route cleared: "${lockedMode.slug}"${previousRoute ? ` (was "${previousRoute}")` : ''}`
+                    );
+                  }
+                } else if (hasExistingRoute) {
+                  await ensureRouteAccess();
+
+                  if (!preserveBuiltInRoute) {
+                    routeAuditChanges.push(
+                      `Organization Auto route removed: "${lockedMode.slug}" (was "${orgAutoModel.routes[lockedMode.slug]}")`
+                    );
+                    const routes = { ...orgAutoModel.routes };
+                    delete routes[lockedMode.slug];
+                    nextSettings = {
+                      ...lockedOrganization.settings,
+                      org_auto_model: {
+                        ...orgAutoModel,
+                        routes,
+                      },
+                    };
+                  } else {
+                    routeAuditChanges.push(
+                      `Organization Auto route preserved: "${lockedMode.slug}" (${orgAutoModel.routes[lockedMode.slug]})`
+                    );
+                  }
+                }
+
+                await deleteOrganizationMode(modeId, tx);
+                await createAuditLog({
+                  action: 'organization.mode.delete',
+                  actor_email: ctx.user.google_user_email,
+                  actor_id: ctx.user.id,
+                  actor_name: ctx.user.google_user_name,
+                  details: { id: 'mode.identity', name: lockedMode.name, slug: lockedMode.slug },
+                  message: `Deleted mode "${lockedMode.name}" (slug: "${lockedMode.slug}")${routeAuditChanges.length > 0 ? `, ${routeAuditChanges.join(', ')}` : ''}`,
+
+                  organization_id: lockedMode.organization_id,
+                  tx,
+                });
+                return nextSettings;
+              },
+              tx
+            );
+          });
+        } catch (error) {
+          if (error instanceof RetryModeMutationError) {
+            if (attempt + 1 >= MAX_MODE_MUTATION_ATTEMPTS) {
+              const conflictError = modeMutationConflictError();
+              await recordElevatedModeWrite(
+                ctx,
+                organizationId,
+                'organizations.modes.delete',
+                elevated,
+                { modeId },
+                conflictError
+              );
+              throw conflictError;
+            }
+            continue;
+          }
           await recordElevatedModeWrite(
             ctx,
             organizationId,
@@ -773,7 +1269,9 @@ export const organizationModesRouter = createTRPCRouter({
             error
           );
           throw error;
-        });
+        }
+        break;
+      }
 
       await recordElevatedModeWrite(ctx, organizationId, 'organizations.modes.delete', elevated, {
         modeId,

@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
+import { captureException } from '@sentry/nextjs';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { consumeGitHubConnectionOAuthState } from '@/lib/integrations/github/connection-state';
 import {
@@ -16,14 +18,14 @@ import {
 } from '@/lib/integrations/platforms/github/listing-budget';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/integrations/github/connection-state');
 jest.mock('@/lib/integrations/github/connection-service');
 jest.mock('@/lib/integrations/platforms/github/adapter');
 jest.mock('@/lib/integrations/github/installation-authorization');
-jest.mock('@kilocode/web-shared/routers/organizations/utils');
-jest.mock('@/lib/integrations/github/multiple-installations', () => ({
-  isGitHubConnectionManagementEnabled: () => true,
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
   getGitHubAppCredentials: () => ({ appId: '7' }),
@@ -71,15 +73,22 @@ const mockedVerify = jest.mocked(verifyGitHubInstallationAuthorization);
 const mockedRecordDiscovery = jest.mocked(recordGitHubConnectionDiscovery);
 const mockedComplete = jest.mocked(completeGitHubConnectionAttempt);
 const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
+const mockedCaptureException = jest.mocked(captureException);
+let consoleErrorSpy: jest.SpyInstance;
 
 beforeEach(() => {
   jest.resetAllMocks();
+  consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
   mockedGetUser.mockResolvedValue({
     user: { id: 'oauth/user' },
     authFailedResponse: null,
   } as never);
   mockedExchange.mockResolvedValue({ id: '12', login: 'owner', accessToken: 'token' });
   mockedEnsureMemberOrganizationAccess.mockResolvedValue('admin');
+});
+
+afterEach(() => {
+  consoleErrorSpy.mockRestore();
 });
 
 test('records only server-authorized discovery candidates', async () => {
@@ -96,7 +105,7 @@ test('records only server-authorized discovery candidates', async () => {
   });
   const { GET } = await import('./route');
   const response = await GET(
-    new NextRequest(`http://localhost/callback?state=state&code=code`) as never
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
   );
   expect(mockedRecordDiscovery).toHaveBeenCalledWith({
     attemptId,
@@ -122,10 +131,151 @@ test('rechecks GitHub and Kilo authority before completing confirmation', async 
   });
   const { GET } = await import('./route');
   const response = await GET(
-    new NextRequest(`http://localhost/callback?state=state&code=code`) as never
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
   );
   expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledTimes(2);
   expect(response.headers.get('location')).toContain('github_connection=success');
+  expect(consoleErrorSpy).not.toHaveBeenCalled();
+  expect(mockedCaptureException).not.toHaveBeenCalled();
+});
+
+test('logs and captures a sanitized authorization failure', async () => {
+  const rawState = 'raw-sensitive-state';
+  const rawCode = 'secret-oauth-code';
+  mockedConsumeState.mockResolvedValue({
+    attemptId,
+    stage: 'discover',
+    verifierRef: 'ref',
+    codeVerifier: 'secret-verifier',
+  });
+  mockedEnsureMemberOrganizationAccess.mockRejectedValue(new Error('revoked internal detail'));
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest(`https://example.test/callback?state=${rawState}&code=${rawCode}`) as never
+  );
+
+  expect(response.headers.get('location')).toContain(
+    'github_connection_error=authorization_revoked'
+  );
+  const stateHash = createHash('sha256').update(rawState).digest('hex').slice(0, 8);
+  const tags = {
+    endpoint: 'github/connection/callback',
+    stage: 'authorize_owner',
+    reason: 'authorization_revoked',
+    flowStage: 'discover',
+    ownerType: 'org',
+    githubAppType: 'standard',
+  };
+  const extra = {
+    hasCode: true,
+    hasState: true,
+    stateHash,
+    hasProviderError: false,
+    attemptId,
+    errorName: 'Error',
+  };
+  expect(consoleErrorSpy).toHaveBeenCalledWith('GitHub connection callback failed', {
+    ...tags,
+    ...extra,
+  });
+  expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+  const [capturedError, captureOptions] = mockedCaptureException.mock.calls[0];
+  expect(capturedError).toBeInstanceOf(Error);
+  expect((capturedError as Error).message).toBe('GitHub connection callback failed');
+  expect(captureOptions).toEqual({ tags, extra });
+  const captured = JSON.stringify({
+    console: consoleErrorSpy.mock.calls,
+    sentry: [captureOptions],
+  });
+  for (const secret of [rawState, rawCode, 'secret-verifier', 'revoked internal detail']) {
+    expect(captured).not.toContain(secret);
+  }
+});
+
+test('captures sanitized OAuth exchange failures', async () => {
+  const rawState = 'raw-sensitive-state';
+  const rawCode = 'secret-oauth-code';
+  mockedConsumeState.mockResolvedValue({
+    attemptId,
+    stage: 'discover',
+    verifierRef: 'ref',
+    codeVerifier: 'secret-verifier',
+  });
+  mockedExchange.mockRejectedValue(new Error('upstream token failure'));
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest(`https://example.test/callback?state=${rawState}&code=${rawCode}`) as never
+  );
+
+  expect(response.headers.get('location')).toContain('github_connection_error=connection_failed');
+  expect(consoleErrorSpy).toHaveBeenCalledWith(
+    'GitHub connection callback failed',
+    expect.objectContaining({
+      endpoint: 'github/connection/callback',
+      stage: 'exchange_oauth_code',
+      reason: 'connection_failed',
+      flowStage: 'discover',
+      ownerType: 'org',
+      githubAppType: 'standard',
+      attemptId,
+      errorName: 'Error',
+    })
+  );
+  expect(mockedCaptureException).toHaveBeenCalledWith(
+    expect.objectContaining({ message: 'GitHub connection callback failed' }),
+    {
+      tags: {
+        endpoint: 'github/connection/callback',
+        stage: 'exchange_oauth_code',
+        reason: 'connection_failed',
+        flowStage: 'discover',
+        ownerType: 'org',
+        githubAppType: 'standard',
+      },
+      extra: expect.objectContaining({ attemptId, errorName: 'Error' }),
+    }
+  );
+  expect(JSON.stringify(consoleErrorSpy.mock.calls)).not.toContain('upstream token failure');
+});
+
+test('captures database failures while recording discovery', async () => {
+  mockedConsumeState.mockResolvedValue({
+    attemptId,
+    stage: 'discover',
+    verifierRef: 'ref',
+    codeVerifier: 'verifier',
+    selectedInstallationId: candidate.installationId,
+  });
+  mockedDiscover.mockResolvedValue({
+    identity: { id: '12', login: 'owner' },
+    candidates: [candidate],
+  });
+  mockedRecordDiscovery.mockRejectedValue(new Error('database unavailable'));
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
+  );
+
+  expect(response.headers.get('location')).toContain('github_connection_error=connection_failed');
+  expect(consoleErrorSpy).toHaveBeenCalledWith(
+    'GitHub connection callback failed',
+    expect.objectContaining({
+      stage: 'record_discovery',
+      reason: 'connection_failed',
+      flowStage: 'discover',
+    })
+  );
+  expect(mockedCaptureException).toHaveBeenCalledWith(
+    expect.any(Error),
+    expect.objectContaining({
+      tags: expect.objectContaining({
+        endpoint: 'github/connection/callback',
+        stage: 'record_discovery',
+        reason: 'connection_failed',
+      }),
+      extra: expect.objectContaining({ attemptId, errorName: 'Error' }),
+    })
+  );
 });
 
 test('fails closed when destination administration was revoked', async () => {
@@ -138,7 +288,7 @@ test('fails closed when destination administration was revoked', async () => {
   mockedEnsureMemberOrganizationAccess.mockRejectedValue(new Error('revoked'));
   const { GET } = await import('./route');
   const response = await GET(
-    new NextRequest(`http://localhost/callback?state=state&code=code`) as never
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
   );
   expect(mockedExchange).not.toHaveBeenCalled();
   expect(response.headers.get('location')).toContain(
@@ -159,7 +309,7 @@ test('redirects a known organization attempt failure to its integration page', a
   mockedExchange.mockRejectedValue(new Error('transport failure'));
   const { GET } = await import('./route');
   const response = await GET(
-    new NextRequest(`http://localhost/callback?state=state&code=code`) as never
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
   );
   expect(response.headers.get('location')).toContain(
     `/organizations/${organizationId}/integrations/github`
@@ -183,7 +333,7 @@ test('reports the discovery listing outcome at the page bound', async () => {
   );
   const { GET } = await import('./route');
   const response = await GET(
-    new NextRequest(`http://localhost/callback?state=state&code=code`) as never
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
   );
   expect(mockedRecordDiscovery).not.toHaveBeenCalled();
   expect(response.headers.get('location')).toContain(
@@ -191,6 +341,26 @@ test('reports the discovery listing outcome at the page bound', async () => {
   );
   expect(response.headers.get('location')).toContain(
     'github_connection_error=installation_listing_too_large'
+  );
+  expect(consoleErrorSpy).toHaveBeenCalledWith(
+    'GitHub connection callback failed',
+    expect.objectContaining({
+      endpoint: 'github/connection/callback',
+      stage: 'discover_installations',
+      reason: 'installation_listing_too_large',
+      flowStage: 'discover',
+      ownerType: 'org',
+      githubAppType: 'standard',
+    })
+  );
+  expect(mockedCaptureException).toHaveBeenCalledWith(
+    expect.any(Error),
+    expect.objectContaining({
+      tags: expect.objectContaining({
+        stage: 'discover_installations',
+        reason: 'installation_listing_too_large',
+      }),
+    })
   );
 });
 
@@ -210,7 +380,7 @@ test('reports the confirmation listing outcome at the page bound', async () => {
   );
   const { GET } = await import('./route');
   const response = await GET(
-    new NextRequest(`http://localhost/callback?state=state&code=code`) as never
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
   );
   expect(mockedComplete).not.toHaveBeenCalled();
   expect(response.headers.get('location')).toContain(
@@ -237,7 +407,7 @@ test('reports a membership read at the bound as a generic connection failure', a
   );
   const { GET } = await import('./route');
   const response = await GET(
-    new NextRequest(`http://localhost/callback?state=state&code=code`) as never
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
   );
   expect(mockedRecordDiscovery).not.toHaveBeenCalled();
   expect(response.headers.get('location')).toContain(
@@ -257,7 +427,7 @@ test.each([
     codeVerifier: 'verifier',
   });
   const { GET } = await import('./route');
-  const response = await GET(new NextRequest(`http://localhost/callback${query}`) as never);
+  const response = await GET(new NextRequest(`https://example.test/callback${query}`) as never);
   expect(response.headers.get('location')).toContain(
     `/organizations/${organizationId}/integrations/github`
   );

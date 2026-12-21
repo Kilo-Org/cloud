@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal, cronUnauthorizedResponse } from '@/lib/cron-auth';
 import { drainPendingReadProxyRevocations } from '@/lib/internal-read-proxy/revocation-outbox';
 
 const DRAIN_LIMIT = 50;
@@ -24,14 +23,12 @@ export async function GET(request: Request) {
   // rejection quietly: per-request Sentry warnings here are unauthenticated log spam. Authorized
   // drain failures below keep their alerts.
   if (authHeader === null || !/^Bearer \S+$/.test(authHeader)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    return cronUnauthorizedResponse();
   }
   const secretStartedAt = Date.now();
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+  const refusal = await cronAuthorizationRefusal(request);
   const secretMs = Date.now() - secretStartedAt;
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  if (refusal) return refusal;
   // Stop claiming new outbox rows at route start + 45s, leaving 15s of this route's 60s
   // `maxDuration` for persisting outcomes and teardown so it always finishes and reports cleanly.
   const deadlineMs = routeStartedAt + 45_000;

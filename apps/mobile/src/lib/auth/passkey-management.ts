@@ -2,6 +2,7 @@ import * as z from 'zod';
 
 import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { postAuth } from '@/lib/auth/auth-fetch';
+import { ADMISSION_RECOVERY_FAILED } from '@/lib/auth/auth-error-messages';
 import { parseEmailCodeResponse } from '@/lib/auth/native-auth-contract';
 import { resolveAdmission } from '@/lib/auth/resolve-admission';
 import { kiloApiAccessToken } from '@/lib/auth/uts-api';
@@ -77,7 +78,12 @@ export type ManagementAuthorizationResult =
 
 export type ManagementCodeRequestResult =
   | { status: 'sent'; challengeId: string }
-  | { status: 'error'; failure: ManagementProofFailure };
+  | {
+      status: 'error';
+      failure: ManagementProofFailure;
+      /** The failure already showed its own message; the panel must not repeat it. */
+      reported?: boolean;
+    };
 
 function proofFailure(
   errorCode: string | undefined,
@@ -107,6 +113,11 @@ function proofFailure(
     }
     case 'ADMISSION_REQUIRED': {
       return 'admission-required';
+    }
+    case ADMISSION_RECOVERY_FAILED: {
+      // A fresh proof could not be rebuilt after an unknown-key refusal. The
+      // refusal itself was retryable, so asking again is the retry.
+      return 'retryable';
     }
     case 'SSO_ERROR': {
       // The account's domain refused this proof. Only a 403 that names the
@@ -168,17 +179,36 @@ async function mintAuthorization(
  * one attempt budget for both signing in and managing passkeys.
  */
 export async function requestManagementCode(email: string): Promise<ManagementCodeRequestResult> {
-  const result = await postAuth('/api/auth/native/otp', { email });
+  const admissionBody = await resolveAdmission().catch(() => null);
+  if (!admissionBody) {
+    // resolveAdmission has already shown the retryable admission message.
+    return { status: 'error', failure: 'retryable', reported: true };
+  }
+  if (!admissionBody.admission) {
+    // The OTP route still accepts a proofless legacy request during the
+    // admission rollout, so an incapable device must stop here with the
+    // terminal admission refusal instead of silently sending one.
+    return { status: 'error', failure: 'admission-required' };
+  }
+  const result = await postAuth('/api/auth/native/otp', {
+    email,
+    admission: admissionBody.admission,
+  });
   if (!result.ok) {
     if (result.errorCode === 'TOO_MANY_ATTEMPTS' || result.errorCode === 'RATE_LIMITED') {
       return { status: 'error', failure: 'too-many-attempts' };
     }
-    // A send failure has two answers the panel acts on: the domain needs the
-    // browser approval, or nothing changed and the same choice can be repeated.
+    // A send failure has three answers the panel acts on: the domain needs the
+    // browser approval, the device proof was refused (retrying the same proof
+    // cannot succeed, so the admission copy must stop and explain), or nothing
+    // changed and the same choice can be repeated.
     const failure = proofFailure(result.errorCode, result.httpStatus, result.ssoOrganizationId);
     return {
       status: 'error',
-      failure: failure === 'sso-required' || failure === 'failed' ? failure : 'retryable',
+      failure:
+        failure === 'sso-required' || failure === 'failed' || failure === 'admission-required'
+          ? failure
+          : 'retryable',
     };
   }
   const parsed = parseEmailCodeResponse(result.data);

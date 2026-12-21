@@ -5,10 +5,10 @@ import {
   BROWSER_TOOL_MESSAGE,
   DISPOSE_BROWSER_CALLER_MESSAGE,
   RELEASE_BROWSER_CALLER_MESSAGE,
-  isTabDebuggerResponse,
 } from '@/src/shared/tab-debugger';
 import type { BrowserTabTakeOverRequest, EvalTabResult } from '@/src/shared/tab-debugger';
 import { requestTabTakeOver } from './browser-tab-takeover';
+import { sendTabDebuggerMessage } from './tab-debugger-transport';
 
 type BrowserToolCallOutcome =
   | { readonly kind: 'result'; readonly result: EvalTabResult }
@@ -32,33 +32,27 @@ const sendBrowserToolCall = async (
   { caller, safeMode }: BrowserToolCallTarget,
   takeOver: boolean
 ): Promise<BrowserToolCallOutcome> => {
-  const response: unknown = await browser.runtime.sendMessage({
-    arguments: event.arguments,
-    caller,
-    safeMode,
-    tabId: event.tabId,
-    takeOver,
-    tool: event.name,
-    type: BROWSER_TOOL_MESSAGE,
-  });
-
-  if (!isTabDebuggerResponse(response)) {
-    throw new Error('Extension background returned an invalid response.');
+  const parsedResponse = await sendTabDebuggerMessage(
+    {
+      arguments: event.arguments,
+      caller,
+      safeMode,
+      tabId: event.tabId,
+      takeOver,
+      tool: event.name,
+      type: BROWSER_TOOL_MESSAGE,
+    },
+    'Failed to run the browser tool.'
+  );
+  if (!parsedResponse.ok) {
+    throw new Error(parsedResponse.error);
   }
 
-  if (!response.ok) {
-    throw new Error(response.error);
+  if ('takeOver' in parsedResponse.response) {
+    return { kind: 'takeOver', request: parsedResponse.response.takeOver };
   }
 
-  if (response.type !== BROWSER_TOOL_MESSAGE) {
-    throw new Error('Extension background returned the wrong response.');
-  }
-
-  if ('takeOver' in response) {
-    return { kind: 'takeOver', request: response.takeOver };
-  }
-
-  return { kind: 'result', result: response.result };
+  return { kind: 'result', result: parsedResponse.response.result };
 };
 
 /** The caller's identity and mode: the panel's conversation, and whether its tool set is read-only. */

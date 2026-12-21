@@ -111,6 +111,8 @@
     // One-time ten-minute browser render links for agents (`set_view` preview
     // URLs and `read_page` `render: "link"`).
     "PAGES_RENDER_LINKS": "true",
+    // Up to two HTTPS links placed at the top of the signed-in account menu.
+    "PAGES_ACCOUNT_LINKS": [{ "label": "Profile", "href": "https://app.kilo.ai/profile" }],
     // Public Anaconda Slack workspace ID for optional Slack Work Objects link previews.
     "PAGES_SLACK_TEAM_ID": "TB84ZLMDM",
   },

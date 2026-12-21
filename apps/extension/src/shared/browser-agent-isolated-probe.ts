@@ -14,7 +14,7 @@ import type { EvalTabResult } from './tab-debugger';
 
 /** What one probe run asks the page; `selector` names a `target` probe's element. */
 export interface IsolatedProbeRequest {
-  readonly kind: 'boxes' | 'focused' | 'frame' | 'hosted' | 'presence' | 'target';
+  readonly kind: 'boxes' | 'focused' | 'frame' | 'presence' | 'target';
   readonly selector?: string;
 }
 
@@ -44,6 +44,17 @@ export interface IsolatedTargetProbe {
   readonly paymentFormSubmit: boolean;
 }
 
+/**
+ * One `target` probe's answer: the single matched element's classification,
+ * and, for an `<iframe>`/`<frame>`, the frame it hosts. A frame the browser
+ * cannot name stays distinct from a non-frame element by keeping the key with
+ * an undefined `frameId`.
+ */
+export interface IsolatedTargetProbeAnswer {
+  readonly probe?: IsolatedTargetProbe | undefined;
+  readonly hostedFrame?: { readonly frameId: string | undefined } | undefined;
+}
+
 /** The WebExtension frame id of a tab's top-level document. */
 export const MAIN_FRAME_ID = 0;
 
@@ -58,7 +69,10 @@ const targetProbeSchema = z.object({
   fields: z.array(z.object({ kind: z.string() })),
   paymentFormSubmit: z.boolean(),
 });
-const targetPayloadSchema = z.object({ probe: targetProbeSchema.optional() });
+const targetPayloadSchema = z.object({
+  frameId: z.number().nullable().optional(),
+  probe: targetProbeSchema.optional(),
+});
 const focusedPayloadSchema = z.object({
   frameId: z.number().nullable().optional(),
   probe: targetProbeSchema.optional(),
@@ -72,7 +86,14 @@ const boxSchema = z.object({
 });
 const boxesPayloadSchema = z.object({
   fields: z.array(boxSchema),
-  owners: z.array(z.object({ box: boxSchema, frameId: z.number().nullable() })),
+  owners: z.array(
+    z.object({
+      box: boxSchema,
+      contentBox: boxSchema,
+      frameId: z.number().nullable(),
+      transformed: z.boolean(),
+    })
+  ),
 });
 const capturedScreenshotSchema = z.object({ dataUrl: z.string() }).loose();
 
@@ -150,37 +171,30 @@ export const readIsolatedFrames = async (probe: IsolatedAgentProbe): Promise<Iso
   return { complete: main.length > 0, frames: [...main, ...children], owners };
 };
 
-/** The classification of the one element a selector names in frame `frameId`, or nothing when it names none or several. */
+/**
+ * The combined answer for the one element a selector names in frame
+ * `frameId`: its classification and, when it is an `<iframe>`/`<frame>`, its
+ * hosted frame. Nothing when the selector names none or several, or the
+ * payload is malformed.
+ */
 export const readIsolatedTargetProbe = async (
   probe: IsolatedAgentProbe,
   selector: string,
   frameId: number = MAIN_FRAME_ID
-): Promise<IsolatedTargetProbe | undefined> => {
+): Promise<IsolatedTargetProbeAnswer | undefined> => {
   const [answer] = await runProbe(probe, { kind: 'target', selector }, [frameId]);
+  const payload = parsePayload(answer?.result, targetPayloadSchema);
 
-  return parsePayload(answer?.result, targetPayloadSchema)?.probe;
-};
-
-const hostedPayloadSchema = z.object({ frameId: z.number().nullable().optional() });
-
-/**
- * Whether a selector names one `<iframe>`/`<frame>` of frame `frameId`'s
- * document, and the frame it hosts: `undefined` for any other element,
- * `{ frameId: undefined }` for a frame element whose frame the browser cannot name.
- */
-export const readIsolatedHostedFrame = async (
-  probe: IsolatedAgentProbe,
-  selector: string,
-  frameId: number = MAIN_FRAME_ID
-): Promise<{ readonly frameId: string | undefined } | undefined> => {
-  const [answer] = await runProbe(probe, { kind: 'hosted', selector }, [frameId]);
-  const payload = parsePayload(answer?.result, hostedPayloadSchema);
-
-  if (payload === undefined || !('frameId' in payload)) {
+  if (payload === undefined) {
     return undefined;
   }
 
-  return { frameId: payload.frameId === null ? undefined : String(payload.frameId) };
+  return {
+    ...(payload.probe === undefined ? {} : { probe: payload.probe }),
+    ...('frameId' in payload
+      ? { hostedFrame: { frameId: payload.frameId === null ? undefined : String(payload.frameId) } }
+      : {}),
+  };
 };
 
 /**
@@ -230,20 +244,91 @@ const translate = (box: ScreenshotBox, offset: { left: number; top: number }): S
   width: box.width,
 });
 
+const MASK_GEOMETRY_ERROR =
+  'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.';
+
+interface MaskRect {
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+}
+
+const rectOfBox = (box: ScreenshotBox): MaskRect => ({
+  bottom: box.top + box.height,
+  left: box.left,
+  right: box.left + box.width,
+  top: box.top,
+});
+
+const intersectRect = (outer: MaskRect | undefined, inner: MaskRect): MaskRect =>
+  outer === undefined
+    ? inner
+    : {
+        bottom: Math.min(outer.bottom, inner.bottom),
+        left: Math.max(outer.left, inner.left),
+        right: Math.min(outer.right, inner.right),
+        top: Math.max(outer.top, inner.top),
+      };
+
+const clipBox = (box: ScreenshotBox, clip: MaskRect | undefined): ScreenshotBox | undefined => {
+  if (clip === undefined) {
+    return box;
+  }
+
+  const left = Math.max(box.left, clip.left);
+  const top = Math.max(box.top, clip.top);
+  const right = Math.min(box.left + box.width, clip.right);
+  const bottom = Math.min(box.top + box.height, clip.bottom);
+  const width = right - left;
+  const height = bottom - top;
+
+  return width > 0 && height > 0 ? { height, left, top, width } : undefined;
+};
+
+interface FrameMask {
+  readonly boxes: readonly ScreenshotBox[];
+  readonly hasHidden: boolean;
+}
+
 /**
  * The viewport regions an agent's screenshot must black out: every frame
  * element whose document is not readable (or was never seen), and every
- * sensitive field in a readable frame. A readable frame that answered no
- * geometry fails the whole capture closed.
+ * sensitive field in a readable frame. Child-frame geometry is translated by
+ * the enclosing content boxes and clipped to them; a transformed readable
+ * owner whose subtree hides anything is masked whole. The main frame must be
+ * present and readable, and a readable frame that answered no geometry fails
+ * the whole capture closed.
  */
 export const readIsolatedScreenshotMask = async (
   probe: IsolatedAgentProbe,
   frames: readonly IsolatedAgentFrame[],
   readableOrigins: readonly string[]
 ): Promise<{ readonly boxes: readonly ScreenshotBox[] } | { readonly error: string }> => {
+  const mainFrame = frames.find(frame => frame.parentId === undefined);
+  const isReadableOrigin = (origin: string): boolean =>
+    readableOrigins.some(pattern => originPatternMatches(pattern, origin));
+
+  if (mainFrame === undefined || !isReadableOrigin(mainFrame.origin)) {
+    return { error: MASK_GEOMETRY_ERROR };
+  }
+
+  const readable = new Set(
+    frames.filter(frame => isReadableOrigin(frame.origin)).map(frame => frame.id)
+  );
+  const frameIds = new Set<number>([MAIN_FRAME_ID]);
+
+  for (const id of readable) {
+    const frameId = Number(id);
+
+    if (Number.isInteger(frameId) && frameId >= 0 && String(frameId) === id) {
+      frameIds.add(frameId);
+    }
+  }
+
   const reports = new Map<string, z.infer<typeof boxesPayloadSchema>>();
 
-  for (const { frameId, result } of await runProbe(probe, { kind: 'boxes' })) {
+  for (const { frameId, result } of await runProbe(probe, { kind: 'boxes' }, [...frameIds])) {
     const payload = parsePayload(result, boxesPayloadSchema);
 
     if (payload !== undefined) {
@@ -251,47 +336,71 @@ export const readIsolatedScreenshotMask = async (
     }
   }
 
-  const readable = new Set(
-    frames
-      .filter(
-        frame =>
-          frame.parentId === undefined ||
-          readableOrigins.some(pattern => originPatternMatches(pattern, frame.origin))
-      )
-      .map(frame => frame.id)
-  );
-  const boxes: ScreenshotBox[] = [];
-  const pending = [{ id: String(MAIN_FRAME_ID), offset: { left: 0, top: 0 } }];
-
-  for (let next = pending.shift(); next !== undefined; next = pending.shift()) {
-    const report = reports.get(next.id);
+  const walk = (
+    id: string,
+    offset: { readonly left: number; readonly top: number },
+    clip?: MaskRect
+  ): FrameMask | { readonly error: string } => {
+    const report = reports.get(id);
 
     if (report === undefined) {
-      return {
-        error:
-          'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.',
-      };
+      return { error: MASK_GEOMETRY_ERROR };
     }
 
-    const { offset } = next;
+    const fieldBoxes: ScreenshotBox[] = [];
+    const directBoxes: ScreenshotBox[] = [];
+    const childBoxes: ScreenshotBox[] = [];
+    let hasHidden = report.fields.length > 0;
+    const pushClipped = (box: ScreenshotBox, target: ScreenshotBox[]): void => {
+      const clipped = clipBox(box, clip);
 
-    boxes.push(...report.fields.map(box => translate(box, offset)));
+      if (clipped !== undefined) {
+        target.push(clipped);
+      }
+    };
+
+    for (const field of report.fields) {
+      pushClipped(translate(field, offset), fieldBoxes);
+    }
 
     for (const owner of report.owners) {
       const childId = owner.frameId === null ? undefined : String(owner.frameId);
+      const ownerBox = translate(owner.box, offset);
 
-      if (childId !== undefined && readable.has(childId)) {
-        pending.push({
-          id: childId,
-          offset: { left: offset.left + owner.box.left, top: offset.top + owner.box.top },
-        });
+      if (childId === undefined || !readable.has(childId)) {
+        hasHidden = true;
+        pushClipped(ownerBox, directBoxes);
       } else {
-        boxes.push(translate(owner.box, offset));
+        const contentBox = translate(owner.contentBox, offset);
+        const child = walk(
+          childId,
+          {
+            left: offset.left + owner.contentBox.left,
+            top: offset.top + owner.contentBox.top,
+          },
+          intersectRect(clip, rectOfBox(contentBox))
+        );
+
+        if ('error' in child) {
+          return child;
+        }
+
+        hasHidden ||= child.hasHidden;
+
+        if (!owner.transformed) {
+          childBoxes.push(...child.boxes);
+        } else if (child.hasHidden) {
+          pushClipped(ownerBox, directBoxes);
+        }
       }
     }
-  }
 
-  return { boxes };
+    return { boxes: [...fieldBoxes, ...directBoxes, ...childBoxes], hasHidden };
+  };
+
+  const masked = walk(String(MAIN_FRAME_ID), { left: 0, top: 0 });
+
+  return 'error' in masked ? masked : { boxes: masked.boxes };
 };
 
 /**

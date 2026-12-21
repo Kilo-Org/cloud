@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { z } from 'zod';
 import {
   classifyWorkspace,
   readWorkspaceStamp,
@@ -85,15 +86,86 @@ describe('workspace stamp', () => {
     const file = workspaceStampPath(directory, true);
     await fs.writeFile(file, 'not json');
     expect(await readWorkspaceStamp(directory)).toBeNull();
-    await fs.writeFile(
-      file,
-      JSON.stringify({ ...LINEAGE, allocationId: 'a', commit: 'c', extra: 1 })
-    );
-    expect(await readWorkspaceStamp(directory)).toBeNull();
     await fs.writeFile(file, JSON.stringify({ allocationId: 'a' }));
     expect(await readWorkspaceStamp(directory)).toBeNull();
     await fs.writeFile(file, 'ready\n');
     expect(await readWorkspaceStamp(directory)).toBeNull();
+  });
+
+  it('replays N-1 and forward-compatible stamps through HEAD readers', async () => {
+    const file = workspaceStampPath(directory, true);
+    const fixtures = [
+      { allocationId: 'legacy', commit: 'c0' },
+      { ...LINEAGE, allocationId: 'lineage', commit: 'c1' },
+      { allocationId: 'prepared', commit: 'c2', workspacePrepared: false },
+      {
+        allocationId: 'provenance',
+        commit: 'c3',
+        workspaceId: 'worktree-1',
+        directory: '/workspace/a',
+      },
+    ] as const;
+    for (const fixture of fixtures) {
+      await fs.writeFile(file, JSON.stringify(fixture));
+      expect(await readWorkspaceStamp(directory)).toEqual(fixture);
+    }
+    const forward = {
+      allocationId: 'newer',
+      commit: 'c4',
+      workspaceId: 'worktree-1',
+      directory: '/workspace/a',
+      additiveField: 'from-newer-builder',
+      nested: { version: 2 },
+    };
+    await fs.writeFile(file, JSON.stringify(forward));
+    const stamp = await readWorkspaceStamp(directory);
+    expect(stamp).toEqual({
+      allocationId: 'newer',
+      commit: 'c4',
+      workspaceId: 'worktree-1',
+      directory: '/workspace/a',
+    });
+    expect(classifyWorkspace({ hasGit: true, stamp, allocationId: 'newer' })).toBe('same');
+    expect(
+      snapshotProvenanceMismatch({
+        stamp,
+        snapshot: {
+          sourceAllocationId: 'newer',
+          workspaceId: 'worktree-1',
+          directory: '/workspace/a',
+        },
+        directory: '/workspace/a',
+        scopeId: 'worktree-1',
+        allocationId: 'alloc-current',
+      })
+    ).toBeNull();
+  });
+
+  it('writes stamps that an N-1 strict reader accepts', async () => {
+    const nMinusOneSchema = z
+      .object({
+        allocationId: z.string().min(1),
+        commit: z.string(),
+        workspaceId: z.string().min(1).optional(),
+        directory: z.string().min(1).optional(),
+        workspacePrepared: z.literal(false).optional(),
+        capturedAt: z.number().int().nonnegative().optional(),
+        generation: z.number().int().nonnegative().optional(),
+      })
+      .strict();
+    const stamp = {
+      allocationId: 'builder',
+      commit: 'c1',
+      workspaceId: 'worktree-1',
+      directory: '/workspace/a',
+    };
+    await writeWorkspaceStamp(directory, true, stamp);
+    const onDisk: unknown = JSON.parse(
+      await fs.readFile(workspaceStampPath(directory, true), 'utf8')
+    );
+    const parsed = nMinusOneSchema.safeParse(onDisk);
+    expect(parsed.success).toBe(true);
+    expect(parsed.success && parsed.data).toEqual(stamp);
   });
 
   it('rejects an oversized stamp even when the prefix is valid JSON', async () => {

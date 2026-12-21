@@ -1,7 +1,21 @@
 import { testSts } from './sts-test-fixture';
+import { RPC_TEST_PROPS, RPC_TEST_STS_ENV, withCloudAgentRpcTokens } from './rpc-test-auth';
 import { createAppAuth } from '@octokit/auth-app';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as GitHubEgressModule from './github-egress.js';
 import type * as InstallationLookupServiceModule from './installation-lookup-service.js';
+
+vi.mock('./github-egress.js', async importOriginal => {
+  const actual = await importOriginal<typeof GitHubEgressModule>();
+  const directRoutes = { forInstallation: async () => null };
+  return {
+    ...actual,
+    createGitHubEgressRoutes: ((env, ctx, options) => {
+      if (options === undefined && env.HYPERDRIVE === undefined) return directRoutes;
+      return actual.createGitHubEgressRoutes(env, ctx, options);
+    }) satisfies typeof actual.createGitHubEgressRoutes,
+  };
+});
 
 const mocks = vi.hoisted(() => ({
   findManagedInstallationForRepo: vi.fn(),
@@ -78,21 +92,25 @@ describe('kgh2 user-source scoping, GraphQL filtering, and repository-only insta
   let tokenCache: SyntheticTokenCache;
 
   function createService(overrides: Record<string, unknown> = {}) {
-    return new GitTokenRPCEntrypoint(
-      {} as ExecutionContext,
-      {
-        GITHUB_APP_ID: '12345',
-        GITHUB_APP_CLIENT_ID: 'synthetic-client',
-        GITHUB_APP_SLUG: 'kilo-code-bot',
-        GITHUB_APP_BOT_USER_ID: '240665456',
-        TOKEN_CACHE: tokenCache,
-        STS: testSts({
-          GITHUB_APP_PRIVATE_KEY: 'synthetic-private-key',
-          GITHUB_APP_CLIENT_SECRET: 'synthetic-client-secret',
-          SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: CAPABILITY_KEY,
-        }),
-        ...overrides,
-      } as unknown as CloudflareEnv
+    return withCloudAgentRpcTokens(
+      new GitTokenRPCEntrypoint(
+        { props: RPC_TEST_PROPS } as unknown as ExecutionContext,
+        {
+          ...RPC_TEST_STS_ENV,
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          GITHUB_APP_ID: '12345',
+          GITHUB_APP_CLIENT_ID: 'synthetic-client',
+          GITHUB_APP_SLUG: 'kilo-code-bot',
+          GITHUB_APP_BOT_USER_ID: '240665456',
+          TOKEN_CACHE: tokenCache,
+          STS: testSts({
+            GITHUB_APP_PRIVATE_KEY: 'synthetic-private-key',
+            GITHUB_APP_CLIENT_SECRET: 'synthetic-client-secret',
+            SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: CAPABILITY_KEY,
+          }),
+          ...overrides,
+        } as unknown as CloudflareEnv
+      )
     );
   }
 
@@ -352,6 +370,53 @@ describe('kgh2 user-source scoping, GraphQL filtering, and repository-only insta
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('(c2) confines provided_token REST reads to the session permission ceiling', async () => {
+    mocks.selectUserAuthorization.mockResolvedValue({
+      selected: true,
+      token: 'synthetic-provided-personal-token',
+      credentialSource: 'provided_token',
+      gitAuthor: { name: 'octocat', email: '1+octocat@users.noreply.github.com' },
+    });
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: OUTBOUND_CONTAINER_ID,
+      allowUserAuthorization: true,
+    });
+    if (!issued.success) throw new Error('Expected capability');
+
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId: OUTBOUND_CONTAINER_ID,
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repos/acme/repo',
+      })
+    ).resolves.toMatchObject({
+      success: true,
+      source: 'user',
+      authorization: 'Bearer synthetic-provided-personal-token',
+    });
+
+    for (const requestUrl of [
+      'https://api.github.com/repos/acme/repo/actions/secrets',
+      'https://api.github.com/repos/acme/repo/environments/production',
+      'https://api.github.com/repos/acme/repo/hooks',
+      'https://api.github.com/repos/acme/repo/branches/main/protection',
+      'https://uploads.github.com/repos/acme/repo/hooks',
+    ]) {
+      await expect(
+        service.redeemGitHubSessionCapability({
+          capability: issued.capability,
+          outboundContainerId: OUTBOUND_CONTAINER_ID,
+          requestMethod: 'GET',
+          requestUrl,
+        })
+      ).resolves.toEqual({ success: false, reason: 'invalid_upstream_request' });
+    }
+  });
+
   it('(d) denies REST, git, and GraphQL when user-token scoping fails, with no unscoped fallback', async () => {
     const service = createService();
     const issued = await service.issueGitHubSessionCapability({
@@ -401,6 +466,41 @@ describe('kgh2 user-source scoping, GraphQL filtering, and repository-only insta
       expect(result).toEqual({ success: false, reason: 'source_unavailable' });
       expect(JSON.stringify(result)).not.toContain('synthetic-unscoped-user-token');
     }
+  });
+
+  it('denies a numeric /repositories/<id> path for another repository before scoping a token', async () => {
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: OUTBOUND_CONTAINER_ID,
+      allowUserAuthorization: true,
+    });
+    if (!issued.success) throw new Error('Expected capability');
+
+    fetchMock.mockImplementation(async (input: string) => {
+      const url = new URL(input);
+      if (url.pathname === '/repos/acme/repo') {
+        return Response.json({
+          id: 101,
+          node_id: 'R_session_repo',
+          name: 'repo',
+          owner: { login: 'acme' },
+        });
+      }
+      throw new Error(`Unexpected synthetic fetch: ${url.toString()}`);
+    });
+
+    const result = await service.redeemGitHubSessionCapability({
+      capability: issued.capability,
+      outboundContainerId: OUTBOUND_CONTAINER_ID,
+      requestMethod: 'GET',
+      requestUrl: 'https://api.github.com/repositories/202/pulls',
+    });
+    expect(result).toEqual({ success: false, reason: 'repository_mismatch' });
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/token/scoped'))).toBe(
+      false
+    );
   });
 
   it('(e) mints session installation tokens with repository-only narrowed permissions and no members:read', async () => {

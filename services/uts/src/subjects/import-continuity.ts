@@ -10,6 +10,7 @@ import {
   importContinuityProvider,
   isGitLabRestSubject,
   sameImportRegistration,
+  type WebMirrorImportRequest,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { Env, UtsConfig } from '../env';
@@ -67,9 +68,13 @@ function validPair(provider: ImportContinuityProvider, pair: ImportContinuityAtt
 
 export type ImportContinuityAdmission = 'admitted' | 'refused' | 'unavailable';
 
+type LiveImportRequest =
+  | AccountImportRequest
+  | Exclude<WebMirrorImportRequest, { status: 'deleted' }>;
+
 export type ImportContinuity = {
   read: () => Promise<AccountImportContinuity>;
-  admits: (request: AccountImportRequest) => Promise<ImportContinuityAdmission>;
+  admits: (request: LiveImportRequest) => Promise<ImportContinuityAdmission>;
 };
 
 /** Both the authenticated readback and the actual write read the mint Worker's sign-in settings. */
@@ -139,7 +144,7 @@ export function importContinuityFor(
     return statuses;
   }
 
-  async function admits(request: AccountImportRequest): Promise<ImportContinuityAdmission> {
+  async function admits(request: LiveImportRequest): Promise<ImportContinuityAdmission> {
     let registrations: AccountImportContinuity | undefined;
     let scoped = false;
     for (const identity of request.verified_identities) {

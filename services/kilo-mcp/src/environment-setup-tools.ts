@@ -9,7 +9,16 @@ import {
 } from '../../../packages/worker-utils/src/environment-setup-authority';
 import { SETUP_SCRIPT_LIMITS } from '../../../packages/worker-utils/src/setup-script';
 import { assertInputMatchesSchema, callCatalogEndpoint, MAX_RESULT_BYTES } from './call';
-import { JsonRpcFailure, type Catalog, type ForwardedAuth } from './types';
+import {
+  JsonRpcFailure,
+  ProtocolAuthorityFailure,
+  UnknownToolFailure,
+  type Catalog,
+  type ForwardedAuth,
+} from './types';
+import type { TraceContext } from './trace';
+import { isCloudAgentAuthorityBound } from './auth';
+import { createToolSchemaCache } from './tool-schema-cache';
 
 const ENVIRONMENT_SETUP_MUTATION_RESULT_BYTES =
   MAX_RESULT_BYTES + 3 * SETUP_SCRIPT_LIMITS.MAX_LENGTH;
@@ -66,15 +75,38 @@ export const ENVIRONMENT_SETUP_TOOL_NAMES = new Set<string>(
   environmentSetupOperations.map(operation => operation.name)
 );
 
+const environmentSetupOperationByName = new Map<
+  string,
+  (typeof environmentSetupOperations)[number]
+>(environmentSetupOperations.map(operation => [operation.name, operation]));
+
+const environmentSetupUpdateDraftToolSchema =
+  environmentSetupAgentOperations.updateDraft.schema.omit({
+    runId: true,
+    requiredHosts: true,
+  });
+
+const environmentSetupToolSchemaCache = createToolSchemaCache({
+  maxEntries: 32,
+  ttlMs: 5 * 60 * 1000,
+});
+
+/** Drop every cached environment setup tool schema; used by tests and scope invalidation. */
+export function clearEnvironmentSetupToolSchemaCache(): void {
+  environmentSetupToolSchemaCache.clear();
+}
+
 function setupToolInputSchema(
   authority: CloudAgentAuthority,
   procedure: (typeof environmentSetupOperations)[number]['procedure']
-) {
-  const schema = cloudAgentAuthorityInputSchema(authority, environmentSetupProcedure(procedure));
-  if (procedure !== 'updateDraft') return schema;
-  return z.toJSONSchema(
-    environmentSetupAgentOperations.updateDraft.schema.omit({ runId: true, requiredHosts: true }),
-    { io: 'input' }
+): Record<string, unknown> {
+  if (!authority.environmentSetup) {
+    throw new Error('Cloud Agent authority does not permit this procedure');
+  }
+  return environmentSetupToolSchemaCache.getOrBuild(procedure, () =>
+    procedure === 'updateDraft'
+      ? z.toJSONSchema(environmentSetupUpdateDraftToolSchema, { io: 'input' })
+      : cloudAgentAuthorityInputSchema(authority, environmentSetupProcedure(procedure))
   );
 }
 
@@ -100,21 +132,19 @@ export async function runEnvironmentSetupTool(options: {
   catalog: Catalog;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  trace?: TraceContext;
 }): Promise<{ text: string; truncated: boolean }> {
   const { name, args, auth, catalog } = options;
-  const operation = environmentSetupOperations.find(operation => operation.name === name);
-  if (!operation) throw new JsonRpcFailure(-32602, 'Unknown environment setup tool.');
+  const operation = environmentSetupOperationByName.get(name);
+  if (!operation) throw new UnknownToolFailure('Unknown environment setup tool.');
   const authority = auth.cloudAgentAuthority;
-  if (
-    !authority?.environmentSetup ||
-    authority.ownerId !== auth.kiloUserId ||
-    authority.organizationId !== (auth.organizationId ?? null) ||
-    authority.expiresAt <= Math.floor(Date.now() / 1000)
-  ) {
-    throw new JsonRpcFailure(-32602, 'Environment setup authority required.');
+  if (!authority?.environmentSetup) {
+    throw new UnknownToolFailure(`Unknown tool "${name}".`);
   }
-  const tool = environmentSetupTools(authority).find(tool => tool.name === name);
-  if (!tool) throw new JsonRpcFailure(-32602, 'Unknown environment setup tool.');
+  if (!isCloudAgentAuthorityBound(authority, auth)) {
+    throw new ProtocolAuthorityFailure('Environment setup authority required.');
+  }
+  const inputSchema = setupToolInputSchema(authority, operation.procedure);
   const path = environmentSetupProcedure(operation.procedure);
   const row = catalog[path];
   if (!row)
@@ -122,7 +152,7 @@ export async function runEnvironmentSetupTool(options: {
       -32000,
       'Environment setup operation is unavailable in the Kilo catalog.'
     );
-  assertInputMatchesSchema({ ...row, inputSchema: tool.inputSchema }, name, args);
+  assertInputMatchesSchema({ ...row, inputSchema }, name, args);
   return callCatalogEndpoint({
     ...options,
     path,

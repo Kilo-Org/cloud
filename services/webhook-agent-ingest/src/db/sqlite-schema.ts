@@ -32,12 +32,19 @@ export const requests = sqliteTable(
     /** When the callback capability stops admitting, in Unix milliseconds. */
     callback_capability_expires_at: integer('callback_capability_expires_at'),
     uts_work_grant_id: text('uts_work_grant_id'),
+    idempotency_key: text('idempotency_key'),
   },
   table => [
     index('idx_requests_timestamp').on(sql`${table.timestamp} desc`),
     index('idx_requests_status').on(table.process_status),
     index('idx_requests_session').on(table.cloud_agent_session_id),
     index('idx_requests_created_at').on(table.created_at),
+    index('idx_requests_status_created_at_id').on(
+      table.process_status,
+      sql`${table.created_at} desc`,
+      table.id
+    ),
+    index('idx_requests_idempotency_key_status').on(table.idempotency_key, table.process_status),
     check(
       'process_status_check',
       sql`process_status in ('captured', 'inprogress', 'success', 'failed')`

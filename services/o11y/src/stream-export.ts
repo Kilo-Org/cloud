@@ -25,50 +25,57 @@ function logSlowSend(stream: MetricsStream, durationMs: number): void {
 }
 
 /**
- * Schedule a Pipelines stream write in the invocation context. The caller never awaits it,
- * because a stalled Pipelines stream must not become the caller's latency or error. A send
- * that is still pending at the threshold, finishes slowly, or rejects is logged once with
- * its duration and, for a rejection, its error class. The log carries no session, user or
- * organization identifiers.
+ * Schedule a Pipelines stream write in the invocation context. The send is registered with
+ * the originating invocation's `waitUntil`, so its promise, timer and I/O stay owned by that
+ * invocation and are never shared with another request in the isolate. The caller never
+ * awaits the send, because a stalled Pipelines stream must not become the caller's latency
+ * or error. A send that is still pending at the threshold, finishes slowly, or rejects is
+ * logged once with its duration and, for a rejection, its error class. The log carries no
+ * session, user or organization identifiers.
  */
-export function scheduleStreamSend(
+export function scheduleStreamSend<RecordType>(
+  pipeline: { send(records: RecordType[]): Promise<unknown> },
   stream: MetricsStream,
-  send: () => Promise<void>,
+  record: RecordType,
   waitUntil: (promise: Promise<unknown>) => void
 ): void {
+  waitUntil(sendBatch(pipeline, stream, [record]));
+}
+
+async function sendBatch<RecordType>(
+  sender: { send(records: RecordType[]): Promise<unknown> },
+  stream: MetricsStream,
+  records: RecordType[]
+): Promise<void> {
   const startedAt = Date.now();
-  waitUntil(
-    (async () => {
-      let slowLogged = false;
-      // A send cancelled by the platform never settles, so the threshold reports it rather
-      // than waiting for a completion that cannot arrive.
-      const slowTimer = setTimeout(() => {
-        slowLogged = true;
-        logSlowSend(stream, Date.now() - startedAt);
-      }, SLOW_SEND_MS);
+  let slowLogged = false;
+  // A send cancelled by the platform never settles, so the threshold reports it rather
+  // than waiting for a completion that cannot arrive.
+  const slowTimer = setTimeout(() => {
+    slowLogged = true;
+    logSlowSend(stream, Date.now() - startedAt);
+  }, SLOW_SEND_MS);
 
-      try {
-        await send();
-      } catch (error) {
-        clearTimeout(slowTimer);
-        console.error(
-          JSON.stringify({
-            event: 'o11y_metrics_export_failed',
-            stream,
-            durationMs: Date.now() - startedAt,
-            errorClass: errorClassName(error),
-          })
-        );
-        return;
-      }
+  try {
+    await sender.send(records);
+  } catch (error) {
+    clearTimeout(slowTimer);
+    console.error(
+      JSON.stringify({
+        event: 'o11y_metrics_export_failed',
+        stream,
+        durationMs: Date.now() - startedAt,
+        errorClass: errorClassName(error),
+      })
+    );
+    return;
+  }
 
-      clearTimeout(slowTimer);
-      const durationMs = Date.now() - startedAt;
-      if (!slowLogged && durationMs >= SLOW_SEND_MS) {
-        logSlowSend(stream, durationMs);
-      }
-    })()
-  );
+  clearTimeout(slowTimer);
+  const durationMs = Date.now() - startedAt;
+  if (!slowLogged && durationMs >= SLOW_SEND_MS) {
+    logSlowSend(stream, durationMs);
+  }
 }
 
 /** A fixed label for a caught value; a message, stack or name can quote request data. */

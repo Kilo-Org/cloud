@@ -1,14 +1,27 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import {
+  CLOUD_AGENT_FAILURE_CODES,
+  CloudAgentSafeFailureSchema,
+} from '@kilocode/worker-utils/cloud-agent-failure';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
-import type { AssistantAnswer } from '../../callbacks/assistant-answer.js';
+import type { AssistantAnswer, TurnAssistantAnswers } from '../../callbacks/assistant-answer.js';
 import type { SessionMessage } from './messages.js';
 import { CALLBACK_QUEUE_MAX_SERIALIZED_BYTES } from '../../callbacks/queue-payload.js';
 import {
+  CALLBACK_ENQUEUE_RETRY_MS,
+  CALLBACK_OUTBOX_CACHE_MAX_ENTRIES,
+  CALLBACK_OUTBOX_CACHE_TTL_MS,
   CALLBACK_OUTBOX_PREFIX,
+  QUESTION_CALLBACK_MAX_ID_LENGTH,
+  QUESTION_CALLBACK_STATE_KEY,
+  QUESTION_CALLBACK_WINDOW_MS,
   createMessageCallbacks,
+  lastSeenBranch,
   parseCallbackOutboxValue,
   type PendingCallbackJob,
 } from './callbacks.js';
+import { messageFailureText } from './failure-messages.js';
 
 const metadata = {
   metadataSchemaVersion: 2,
@@ -19,6 +32,29 @@ const metadata = {
 } satisfies SessionMetadata;
 
 describe('control-plane callback recent activity', () => {
+  it('reports the observed branch before the requested upstream branch', () => {
+    expect(
+      lastSeenBranch({
+        ...metadata,
+        repository: { type: 'github', repo: 'acme/repo', upstreamBranch: 'main' },
+        workspace: { branchName: 'kilo/generated', observedBranchName: 'feature/switched' },
+      })
+    ).toBe('feature/switched');
+    expect(
+      lastSeenBranch({
+        ...metadata,
+        repository: { type: 'github', repo: 'acme/repo', upstreamBranch: 'main' },
+        workspace: { branchName: 'kilo/generated' },
+      })
+    ).toBe('kilo/generated');
+    expect(
+      lastSeenBranch({
+        ...metadata,
+        repository: { type: 'github', repo: 'acme/repo', upstreamBranch: 'main' },
+      })
+    ).toBe('main');
+  });
+
   it('persists one question callback at the SDK limits, directed to the launching chat', () => {
     const stored = new Map<string, PendingCallbackJob>();
     const launchingSessionId = 'workspace_22345678-1234-4234-8234-123456789abc';
@@ -37,8 +73,7 @@ describe('control-plane callback recent activity', () => {
         callback: { target: { url: 'workspace:new-chat', launchingSessionId } },
       }),
       getCallbackQueue: () => undefined,
-      getAssistantAnswerForUserMessage: () => null,
-      getRecentAssistantAnswersForUserMessage: () => [],
+      getTurnAssistantAnswersForUserMessage: () => ({ finalAnswer: null, recentAnswers: [] }),
     });
     const question = {
       id: 'question-1',
@@ -85,8 +120,7 @@ describe('control-plane callback recent activity', () => {
             return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
           },
         }),
-        getAssistantAnswerForUserMessage: () => null,
-        getRecentAssistantAnswersForUserMessage: () => [],
+        getTurnAssistantAnswersForUserMessage: () => ({ finalAnswer: null, recentAnswers: [] }),
       };
       const message = {
         messageId: 'original_user',
@@ -133,7 +167,10 @@ describe('control-plane callback recent activity', () => {
         { text: 'Checking the build', tools: [{ name: 'bash', status: 'completed' }] },
         { text: finalText, tools: [] },
       ];
-      const getRecentAssistantAnswersForUserMessage = vi.fn(() => recentMessages);
+      const getTurnAssistantAnswersForUserMessage = vi.fn((): TurnAssistantAnswers => ({
+        finalAnswer: recentMessages[1] ?? null,
+        recentAnswers: recentMessages,
+      }));
       const callbacks = createMessageCallbacks({
         storage: {
           kv: {
@@ -147,8 +184,7 @@ describe('control-plane callback recent activity', () => {
         },
         getMetadata: () => metadata,
         getCallbackQueue: () => undefined,
-        getAssistantAnswerForUserMessage: () => recentMessages[1],
-        getRecentAssistantAnswersForUserMessage,
+        getTurnAssistantAnswersForUserMessage,
       });
       const message = {
         messageId: 'original_user',
@@ -168,7 +204,7 @@ describe('control-plane callback recent activity', () => {
         finalText && finalText.length < CALLBACK_QUEUE_MAX_SERIALIZED_BYTES ? finalText : undefined
       );
       if (state === 'completed') {
-        expect(getRecentAssistantAnswersForUserMessage).toHaveBeenCalledWith(
+        expect(getTurnAssistantAnswersForUserMessage).toHaveBeenCalledWith(
           'workspace_activity',
           'ses_root',
           'original_user'
@@ -181,9 +217,554 @@ describe('control-plane callback recent activity', () => {
         });
         expect(activity.messages).toHaveLength(finalText ? 2 : 1);
       } else {
-        expect(getRecentAssistantAnswersForUserMessage).not.toHaveBeenCalled();
+        expect(getTurnAssistantAnswersForUserMessage).not.toHaveBeenCalled();
         expect(payload?.recentActivity).toBeUndefined();
       }
     }
   );
+});
+
+describe('control-plane callback outbox cache', () => {
+  afterEach(() => vi.useRealTimers());
+
+  function useFakeClock(start = 1_000_000) {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+    return start;
+  }
+
+  function pendingJob(dueAt: number, messageId = 'msg_cached'): PendingCallbackJob {
+    return {
+      job: {
+        target: { url: 'https://example.com/callback' },
+        payload: {
+          sessionId: metadata.identity.sessionId,
+          cloudAgentSessionId: metadata.identity.sessionId,
+          messageId,
+          status: 'completed',
+        },
+      },
+      attempts: 0,
+      dueAt,
+    };
+  }
+
+  function completedMessage(messageId = 'msg_new'): SessionMessage {
+    return {
+      messageId,
+      intent: { agent: {} },
+      state: 'completed',
+      createdAt: 1,
+      acceptedAt: 2,
+      settledAt: 3,
+      reason: null,
+    } as SessionMessage;
+  }
+
+  function createHarness(options?: {
+    metadata?: SessionMetadata;
+    send?: (job: PendingCallbackJob['job']) => Promise<unknown>;
+  }) {
+    const stored = new Map<string, unknown>();
+    const list = vi.fn(() => stored);
+    const sent: PendingCallbackJob['job'][] = [];
+    const callbacks = createMessageCallbacks({
+      storage: {
+        kv: {
+          get: <T>(key: string) => stored.get(key) as T | undefined,
+          put: (key: string, value: unknown) => {
+            stored.set(key, value);
+          },
+          delete: (key: string) => stored.delete(key),
+          list,
+        } as unknown as DurableObjectStorage['kv'],
+      },
+      getMetadata: () => options?.metadata ?? metadata,
+      getCallbackQueue: () => ({
+        send: async (job: PendingCallbackJob['job']) => {
+          sent.push(structuredClone(job));
+          if (options?.send) await options.send(job);
+          return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
+        },
+      }),
+      getTurnAssistantAnswersForUserMessage: () => ({ finalAnswer: null, recentAnswers: [] }),
+    });
+    return { stored, list, sent, callbacks };
+  }
+
+  it('serves repeated outbox reads from the cache without rescanning storage', () => {
+    const start = useFakeClock();
+    const { callbacks, list, stored } = createHarness();
+    stored.set(`${CALLBACK_OUTBOX_PREFIX}msg_cached`, pendingJob(start + 100));
+
+    expect(callbacks.nextCallbackDueAt()).toBe(start + 100);
+    expect(callbacks.pendingCallbackCount()).toBe(1);
+    expect(callbacks.nextCallbackDueAt()).toBe(start + 100);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads after TTL expiry or when the clock moves backward', () => {
+    const start = useFakeClock();
+    const { callbacks, list, stored } = createHarness();
+    stored.set(`${CALLBACK_OUTBOX_PREFIX}msg_cached`, pendingJob(start + 100));
+
+    expect(callbacks.nextCallbackDueAt()).toBe(start + 100);
+    expect(list).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(start + CALLBACK_OUTBOX_CACHE_TTL_MS);
+    expect(callbacks.nextCallbackDueAt()).toBe(start + 100);
+    expect(list).toHaveBeenCalledTimes(2);
+
+    vi.setSystemTime(start + CALLBACK_OUTBOX_CACHE_TTL_MS - 1);
+    expect(callbacks.nextCallbackDueAt()).toBe(start + 100);
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it('reloads from storage after explicit invalidation', () => {
+    useFakeClock();
+    const { callbacks, list, stored } = createHarness();
+    expect(callbacks.pendingCallbackCount()).toBe(0);
+    expect(list).toHaveBeenCalledTimes(1);
+
+    stored.set(`${CALLBACK_OUTBOX_PREFIX}msg_cached`, pendingJob(Date.now() + 100));
+    expect(callbacks.pendingCallbackCount()).toBe(0);
+    expect(list).toHaveBeenCalledTimes(1);
+
+    callbacks.invalidate();
+    expect(callbacks.pendingCallbackCount()).toBe(1);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the cache synchronized across terminal persistence and repair', async () => {
+    useFakeClock();
+    const { callbacks, list, sent } = createHarness();
+    expect(callbacks.pendingCallbackCount()).toBe(0);
+    expect(list).toHaveBeenCalledTimes(1);
+
+    const message = completedMessage();
+    expect(callbacks.persistDrainedBatchCallback([message], new Set([message.messageId]))).toBe(
+      true
+    );
+    expect(callbacks.pendingCallbackCount()).toBe(1);
+    expect(callbacks.nextCallbackDueAt()).toBeTypeOf('number');
+    expect(list).toHaveBeenCalledTimes(1);
+
+    await callbacks.repair();
+    expect(sent).toHaveLength(1);
+    expect(callbacks.pendingCallbackCount()).toBe(0);
+    expect(callbacks.nextCallbackDueAt()).toBeUndefined();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads storage fresh before repair despite the cached outbox', async () => {
+    const start = useFakeClock();
+    const { callbacks, sent, stored } = createHarness();
+    const key = `${CALLBACK_OUTBOX_PREFIX}msg_cached`;
+    stored.set(key, pendingJob(start + 60_000));
+    expect(callbacks.pendingCallbackCount()).toBe(1);
+
+    stored.set(key, pendingJob(start));
+    await callbacks.repair(start);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('keeps reserved retry state cached when repair cannot send', async () => {
+    const start = useFakeClock();
+    let failSend = true;
+    const { callbacks, list, stored } = createHarness({
+      send: async () => {
+        if (failSend) throw new Error('send failed');
+        return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
+      },
+    });
+    const key = `${CALLBACK_OUTBOX_PREFIX}msg_cached`;
+    stored.set(key, pendingJob(start));
+    expect(callbacks.pendingCallbackCount()).toBe(1);
+    expect(list).toHaveBeenCalledTimes(1);
+
+    await callbacks.repair(start);
+    expect(stored.get(key)).toMatchObject({
+      attempts: 1,
+      dueAt: start + CALLBACK_ENQUEUE_RETRY_MS,
+    });
+    expect(callbacks.nextCallbackDueAt()).toBe(start + CALLBACK_ENQUEUE_RETRY_MS);
+    expect(list).toHaveBeenCalledTimes(2);
+
+    failSend = false;
+    await callbacks.repair(start + CALLBACK_ENQUEUE_RETRY_MS);
+    expect(callbacks.pendingCallbackCount()).toBe(0);
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps question callback counts cached and synchronized', () => {
+    useFakeClock();
+    const { callbacks, list } = createHarness({
+      metadata: {
+        ...metadata,
+        parentCloudAgentSessionId: 'workspace_parent',
+        callback: { target: { url: 'workspace:new-chat', launchingSessionId: 'workspace_parent' } },
+      },
+    });
+    const question = (id: string) => ({
+      id,
+      questions: [
+        {
+          question: 'Continue?',
+          header: 'Continue',
+          options: [{ label: 'Yes', description: 'Go' }],
+        },
+      ],
+    });
+    expect(callbacks.pendingCallbackCount()).toBe(0);
+    expect(list).toHaveBeenCalledTimes(1);
+
+    for (let index = 0; index < 4; index++) {
+      expect(callbacks.persistQuestionCallback(question(`q-cached-${index}`))).toBe(true);
+    }
+    expect(callbacks.pendingCallbackCount()).toBe(4);
+    expect(callbacks.persistQuestionCallback(question('q-cached-overflow'))).toBe(false);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('bypasses the cache when the outbox exceeds the bounded entry cap', () => {
+    const start = useFakeClock();
+    const { callbacks, list, stored } = createHarness();
+    for (let index = 0; index <= CALLBACK_OUTBOX_CACHE_MAX_ENTRIES; index++) {
+      stored.set(`${CALLBACK_OUTBOX_PREFIX}msg_${index}`, pendingJob(start + index));
+    }
+
+    expect(callbacks.pendingCallbackCount()).toBe(CALLBACK_OUTBOX_CACHE_MAX_ENTRIES + 1);
+    expect(callbacks.pendingCallbackCount()).toBe(CALLBACK_OUTBOX_CACHE_MAX_ENTRIES + 1);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops a populated cache when a new entry exceeds the cap', () => {
+    const start = useFakeClock();
+    const { callbacks, list, stored } = createHarness();
+    for (let index = 0; index < CALLBACK_OUTBOX_CACHE_MAX_ENTRIES; index++) {
+      stored.set(`${CALLBACK_OUTBOX_PREFIX}msg_${index}`, pendingJob(start + index));
+    }
+    expect(callbacks.pendingCallbackCount()).toBe(CALLBACK_OUTBOX_CACHE_MAX_ENTRIES);
+    expect(list).toHaveBeenCalledTimes(1);
+
+    const message = completedMessage();
+    expect(callbacks.persistDrainedBatchCallback([message], new Set([message.messageId]))).toBe(
+      true
+    );
+    expect(callbacks.pendingCallbackCount()).toBe(CALLBACK_OUTBOX_CACHE_MAX_ENTRIES + 1);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(callbacks.pendingCallbackCount()).toBe(CALLBACK_OUTBOX_CACHE_MAX_ENTRIES + 1);
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it('derives final assistant text and recent activity from one turn-answer query', () => {
+    useFakeClock();
+    const recentAnswers: AssistantAnswer[] = [
+      { text: 'Checking the build', tools: [{ name: 'bash', status: 'completed' }] },
+      { text: '  Final answer  ', tools: [] },
+    ];
+    const getTurnAssistantAnswersForUserMessage = vi.fn((): TurnAssistantAnswers => ({
+      finalAnswer: { text: '  Removed final message  ', tools: [] },
+      recentAnswers,
+    }));
+    const stored = new Map<string, PendingCallbackJob>();
+    const callbacks = createMessageCallbacks({
+      storage: {
+        kv: {
+          get: <T>(key: string) => stored.get(key) as T | undefined,
+          put: (key: string, value: PendingCallbackJob) => {
+            stored.set(key, value);
+          },
+          delete: (key: string) => stored.delete(key),
+          list: () => stored,
+        } as unknown as DurableObjectStorage['kv'],
+      },
+      getMetadata: () => metadata,
+      getCallbackQueue: () => undefined,
+      getTurnAssistantAnswersForUserMessage,
+    });
+    const message = completedMessage();
+
+    expect(callbacks.persistDrainedBatchCallback([message], new Set([message.messageId]))).toBe(
+      true
+    );
+    expect(getTurnAssistantAnswersForUserMessage).toHaveBeenCalledTimes(1);
+    const job = stored.get(`${CALLBACK_OUTBOX_PREFIX}${message.messageId}`);
+    const payload = job && !('type' in job.job) ? job.job.payload : undefined;
+    expect(payload?.lastAssistantMessageText).toBe('Removed final message');
+    const activity = JSON.parse(payload?.recentActivity ?? 'null');
+    expect(activity.messages).toHaveLength(2);
+    expect(activity.messages[1].text).toBe('Final answer');
+  });
+});
+
+describe('control-plane child question callback bounds', () => {
+  afterEach(() => vi.useRealTimers());
+
+  function question(id: string, text = 'Continue?') {
+    return {
+      id,
+      questions: [
+        {
+          question: text,
+          header: 'Continue',
+          options: [{ label: 'Yes', description: 'Go' }],
+        },
+      ],
+    };
+  }
+
+  function createHarness() {
+    const stored = new Map<string, unknown>();
+    const sent: PendingCallbackJob['job'][] = [];
+    const callbacks = createMessageCallbacks({
+      storage: {
+        kv: {
+          get: <T>(key: string) => stored.get(key) as T | undefined,
+          put: (key: string, value: unknown) => {
+            stored.set(key, value);
+          },
+          delete: (key: string) => stored.delete(key),
+          list: () => stored,
+        } as DurableObjectStorage['kv'],
+      },
+      getMetadata: () => ({
+        ...metadata,
+        parentCloudAgentSessionId: 'workspace_parent',
+        callback: { target: { url: 'workspace:new-chat', launchingSessionId: 'workspace_parent' } },
+      }),
+      getCallbackQueue: () => ({
+        send: async (job: PendingCallbackJob['job']) => {
+          sent.push(job);
+          return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
+        },
+      }),
+      getTurnAssistantAnswersForUserMessage: () => ({ finalAnswer: null, recentAnswers: [] }),
+    });
+    return { stored, sent, callbacks };
+  }
+
+  function useFakeClock(start = 1_000_000) {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+    return start;
+  }
+
+  it('caps pending question callbacks even when the rate window has rolled', () => {
+    const start = useFakeClock();
+    const { callbacks } = createHarness();
+    for (let index = 0; index < 4; index++) {
+      vi.setSystemTime(start + index * (QUESTION_CALLBACK_WINDOW_MS + 1));
+      expect(callbacks.persistQuestionCallback(question(`q-${index}`))).toBe(true);
+    }
+    vi.setSystemTime(start + 5 * (QUESTION_CALLBACK_WINDOW_MS + 1));
+    expect(callbacks.persistQuestionCallback(question('q-overflow'))).toBe(false);
+  });
+
+  it('enforces the sliding window across outbox drains', async () => {
+    const start = useFakeClock();
+    const { callbacks, stored } = createHarness();
+    for (let index = 0; index < 4; index++) {
+      expect(callbacks.persistQuestionCallback(question(`q-${index}`))).toBe(true);
+    }
+    await callbacks.repair();
+    expect(
+      Array.from(stored.keys()).filter(key => key.startsWith(CALLBACK_OUTBOX_PREFIX))
+    ).toHaveLength(0);
+    expect(callbacks.persistQuestionCallback(question('q-after-drain'))).toBe(false);
+    vi.setSystemTime(start + QUESTION_CALLBACK_WINDOW_MS + 1);
+    expect(callbacks.persistQuestionCallback(question('q-after-drain'))).toBe(true);
+  });
+
+  it('caps total question callbacks over the session lifetime', async () => {
+    let now = useFakeClock();
+    const { callbacks } = createHarness();
+    for (let round = 0; round < 5; round++) {
+      vi.setSystemTime(now);
+      for (let index = 0; index < 4; index++) {
+        expect(callbacks.persistQuestionCallback(question(`q-${round}-${index}`))).toBe(true);
+      }
+      await callbacks.repair();
+      now += QUESTION_CALLBACK_WINDOW_MS + 1;
+    }
+    vi.setSystemTime(now);
+    expect(callbacks.persistQuestionCallback(question('q-session-overflow'))).toBe(false);
+  });
+
+  it('deduplicates question IDs across repairs without spending budget', async () => {
+    const start = useFakeClock();
+    const { callbacks } = createHarness();
+    expect(callbacks.persistQuestionCallback(question('q-duplicate'))).toBe(true);
+    await callbacks.repair();
+    vi.setSystemTime(start + QUESTION_CALLBACK_WINDOW_MS + 1);
+    expect(callbacks.persistQuestionCallback(question('q-duplicate'))).toBe(false);
+    for (let index = 0; index < 4; index++) {
+      expect(callbacks.persistQuestionCallback(question(`q-fresh-${index}`))).toBe(true);
+    }
+  });
+
+  it('rejects oversized question IDs without consuming budget', () => {
+    useFakeClock();
+    const { callbacks } = createHarness();
+    expect(
+      callbacks.persistQuestionCallback(question('x'.repeat(QUESTION_CALLBACK_MAX_ID_LENGTH + 1)))
+    ).toBe(false);
+    for (let index = 0; index < 4; index++) {
+      expect(callbacks.persistQuestionCallback(question(`q-${index}`))).toBe(true);
+    }
+  });
+
+  it('does not spend budget on invalid or oversized question payloads', () => {
+    useFakeClock();
+    const { callbacks } = createHarness();
+    expect(callbacks.persistQuestionCallback({ id: 'missing-questions' })).toBe(false);
+    expect(
+      callbacks.persistQuestionCallback(
+        question('q-huge', 'x'.repeat(CALLBACK_QUEUE_MAX_SERIALIZED_BYTES))
+      )
+    ).toBe(false);
+    for (let index = 0; index < 4; index++) {
+      expect(callbacks.persistQuestionCallback(question(`q-${index}`))).toBe(true);
+    }
+  });
+
+  it('does not block terminal batch callbacks when question limits are exhausted', () => {
+    useFakeClock();
+    const { callbacks } = createHarness();
+    for (let index = 0; index < 4; index++) {
+      expect(callbacks.persistQuestionCallback(question(`q-${index}`))).toBe(true);
+    }
+    const message = {
+      messageId: 'original_user',
+      intent: { agent: {} },
+      state: 'completed',
+      createdAt: 1,
+      acceptedAt: 2,
+      settledAt: 3,
+      reason: null,
+    } as SessionMessage;
+    expect(callbacks.persistDrainedBatchCallback([message], new Set([message.messageId]))).toBe(
+      true
+    );
+  });
+
+  it('ignores non-outbox KV keys when enumerating pending callbacks', () => {
+    useFakeClock();
+    const { callbacks, stored } = createHarness();
+    stored.set(QUESTION_CALLBACK_STATE_KEY, { corrupted: true });
+    expect(callbacks.pendingCallbackCount()).toBe(0);
+    expect(callbacks.persistQuestionCallback(question('q-1'))).toBe(true);
+    expect(callbacks.pendingCallbackCount()).toBe(1);
+  });
+});
+
+describe('control-plane callback compute account limit', () => {
+  function callbackPayloadFor(message: SessionMessage, computeAccountLimitCode = true) {
+    const stored = new Map<string, PendingCallbackJob>();
+    const callbacks = createMessageCallbacks({
+      storage: {
+        kv: {
+          get: <T>(key: string) => stored.get(key) as T | undefined,
+          put: (key: string, value: PendingCallbackJob) => {
+            stored.set(key, value);
+          },
+          delete: (key: string) => stored.delete(key),
+          list: () => stored,
+        } as DurableObjectStorage['kv'],
+      },
+      getMetadata: () => metadata,
+      getCallbackQueue: () => undefined,
+      computeAccountLimitCodeEnabled: () => computeAccountLimitCode,
+      getTurnAssistantAnswersForUserMessage: () => ({ finalAnswer: null, recentAnswers: [] }),
+    });
+    expect(callbacks.persistDrainedBatchCallback([message], new Set([message.messageId]))).toBe(
+      true
+    );
+    const job = stored.get(`${CALLBACK_OUTBOX_PREFIX}${message.messageId}`)?.job;
+    return job && !('type' in job) ? job.payload : undefined;
+  }
+
+  const quotaMessage = {
+    messageId: 'msg_quota',
+    intent: { agent: {} },
+    state: 'failed',
+    createdAt: 1,
+    acceptedAt: null,
+    settledAt: 2,
+    reason: 'byoc_aws_quota_exceeded',
+  } as SessionMessage;
+
+  it('keeps the legacy callback failure before activation', () => {
+    const payload = callbackPayloadFor(quotaMessage, false);
+
+    expect(payload).toMatchObject({
+      status: 'failed',
+      errorMessage: messageFailureText('byoc_aws_quota_exceeded'),
+      failure: {
+        stage: 'pre_dispatch',
+        code: 'container_limit_reached',
+        message:
+          'Concurrent container limit reached. Stop an existing container before starting another.',
+      },
+      clientError: {
+        code: 'CONTAINER_LIMIT_REACHED',
+        retryable: false,
+      },
+    });
+  });
+
+  it('carries the compute account limit code, quota guidance and a non-retryable client error', () => {
+    const payload = callbackPayloadFor(quotaMessage);
+    const awsMessage = messageFailureText('byoc_aws_quota_exceeded');
+
+    expect(payload).toMatchObject({
+      status: 'failed',
+      errorMessage: awsMessage,
+      failure: {
+        stage: 'pre_dispatch',
+        code: 'compute_account_limit_reached',
+        message:
+          'The compute account reached its quota limit. Free unused resources or request a quota increase in the compute account, then try again.',
+      },
+      clientError: {
+        code: 'COMPUTE_ACCOUNT_LIMIT_REACHED',
+        message: awsMessage,
+        retryable: false,
+      },
+    });
+    expect(payload?.failure?.message).not.toContain('container');
+    expect(awsMessage).toContain('AWS account');
+  });
+
+  it('lets a reader that predates the new code keep the failed outcome and AWS message', () => {
+    const payload = callbackPayloadFor(quotaMessage);
+    if (payload === undefined) throw new Error('missing quota callback payload');
+
+    // The callback readers deployed before this change have a strict failure
+    // contract that does not know the new code, so the whole failure object is
+    // dropped. The top-level status and errorMessage still carry the failed
+    // outcome and the actionable AWS message.
+    const frozenLegacyFailureCodeSchema = z
+      .enum(CLOUD_AGENT_FAILURE_CODES)
+      .refine(code => code !== 'compute_account_limit_reached');
+    const FrozenLegacySafeFailureSchema = CloudAgentSafeFailureSchema.safeExtend({
+      code: frozenLegacyFailureCodeSchema.optional(),
+    });
+    const FrozenLegacyCallbackFailureSchema = z.preprocess(failure => {
+      const parsed = FrozenLegacySafeFailureSchema.safeParse(failure);
+      return parsed.success ? parsed.data : undefined;
+    }, FrozenLegacySafeFailureSchema.optional());
+    const LegacyCallbackPayloadSchema = z.object({
+      status: z.enum(['completed', 'failed', 'interrupted']),
+      errorMessage: z.string().optional(),
+      failure: FrozenLegacyCallbackFailureSchema,
+    });
+
+    const legacy = LegacyCallbackPayloadSchema.parse(payload);
+    expect(legacy.failure).toBeUndefined();
+    expect(legacy.status).toBe('failed');
+    expect(legacy.failure?.message ?? legacy.errorMessage).toBe(
+      messageFailureText('byoc_aws_quota_exceeded')
+    );
+  });
 });

@@ -4,7 +4,12 @@ import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, deviceSessions, refreshGrants } from '../db/schema';
 import type { OrgAuthority } from '../sso-authority/ports';
 import { originalConnectionLive } from '../subjects/selected-sso';
-import { byteaParameter } from './session-queries';
+import {
+  browserAccountActiveSql,
+  browserAccountHeldSql,
+  browserSessionLiveSql,
+  byteaParameter,
+} from './session-queries';
 import type { DeviceListResult, HandleInput } from './store';
 
 /** The stored timestamps are text; the contract answers Unix seconds. */
@@ -49,23 +54,9 @@ export async function listWebDevices(
         bs.account_id,
         bs.sso_connection_id,
         bs.sso_organization_id,
-        (bs.status = 'active'
-          AND bs.idle_expires_at > now()
-          AND bs.expires_at > now()
-          AND (a.revoked_before IS NULL OR a.revoked_before < bs.handle_issued_at)
-          AND NOT EXISTS (
-            SELECT 1 FROM uts.revocations AS r
-            WHERE r.kind = 'subject'
-              AND r.subject_id = bs.account_id
-              AND r.revoked_before >= bs.handle_issued_at
-          )) AS session_live,
-        (a.status = 'active') AS account_active,
-        (a.status = 'blocked' AND EXISTS (
-          SELECT 1 FROM uts.authority_holds AS h
-          WHERE h.subject = a.id
-            AND h.state = 'prepared'
-            AND h.saved_status = 'active'
-        )) AS account_held
+        ${browserSessionLiveSql} AS session_live,
+        ${browserAccountActiveSql} AS account_active,
+        ${browserAccountHeldSql} AS account_held
       FROM ${browserSessions} AS bs
       INNER JOIN ${accounts} AS a ON a.id = bs.account_id
       WHERE bs.handle_hash = ${byteaParameter(input.handleHash)}

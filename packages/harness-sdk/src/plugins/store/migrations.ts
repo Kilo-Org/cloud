@@ -30,6 +30,8 @@ const migrations: readonly (readonly string[])[] = [
     'ALTER TABLE `parts` ADD `failed` integer;',
     'ALTER TABLE `sessions` ADD `tools` text;',
   ],
+  /* 0005_parts_turn_id */
+  ['CREATE INDEX `parts_turn_id` ON `parts` (`turn_id`);'],
 ];
 
 export { migrations };

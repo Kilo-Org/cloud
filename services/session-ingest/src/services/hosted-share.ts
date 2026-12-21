@@ -1,10 +1,14 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { STS_SESSION_SYNC_SUMMARIES_READ } from '@kilocode/sts-contracts';
 import {
-  SESSION_TRANSCRIPT_TOKEN_AUDIENCE,
-  SESSION_TRANSCRIPT_TOKEN_ISSUER,
+  STS_SESSION_SYNC_SUMMARIES_READ,
+  STS_SESSION_SYNC_TRANSCRIPT_READ,
+} from '@kilocode/sts-contracts';
+import {
+  createSessionTranscriptClaims,
+  encodeSessionTranscriptClaims,
+  SESSION_TRANSCRIPT_CLAIMS_HEADER,
   SESSION_TRANSCRIPT_TOKEN_SCHEME,
-  SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS,
+  signSessionTranscriptToken,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { createSessionSyncInternalClient } from '@kilocode/worker-utils/session-sync-internal-client';
 import { readStsToken, type StsBinding } from '@kilocode/worker-utils/sts-sender';
@@ -16,8 +20,7 @@ import {
   type NativeSnapshotSession,
 } from '@kilocode/cloud-agent-sdk/native-sync-snapshot';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
-import { SignJWT } from 'jose';
-import { readSessionIngestSecret, type SessionIngestSecretsEnv } from '../secrets';
+import { stsBrokerProof, readSessionIngestSecret, type SessionIngestSecretsEnv } from '../secrets';
 
 /**
  * The hosted half of a public Cloud Agent share: metadata from Session Sync's summary index and the
@@ -59,16 +62,41 @@ function mintsTokens(sts: HostedShareEnv['STS']): sts is StsBinding {
   return sts !== undefined && typeof (sts as { mintTokens?: unknown }).mintTokens === 'function';
 }
 
-function sessionSyncEnvironment(env: Pick<HostedShareEnv, 'WORKER_ENV'>): string {
-  return env.WORKER_ENV === 'development' ? 'development' : 'production';
-}
-
 /** The header-only credential Session Sync admits on its transcript read routes. */
+type TranscriptCredential =
+  | { kind: 'legacy'; token: string }
+  | { kind: 'sts'; token: string; claimsHeader: string };
+
 async function transcriptToken(
   env: HostedShareEnv,
   identity: HostedShareIdentity,
   ctx?: SecretsExecutionContext
-): Promise<string | null> {
+): Promise<TranscriptCredential | null> {
+  if (env.WORKER_ENV === 'production') {
+    if (!mintsTokens(env.STS)) return null;
+    const read = await readStsToken(
+      env.STS,
+      {
+        audience: STS_SESSION_SYNC_TRANSCRIPT_READ.audience,
+        scope: STS_SESSION_SYNC_TRANSCRIPT_READ.scope,
+      },
+      ctx,
+      { brokerProof: stsBrokerProof(env) }
+    );
+    // A retryable STS outage and a denied mint both leave no credential: the caller answers its
+    // existing `unavailable` share result and never falls back to the shared secret.
+    if (read.kind !== 'token') return null;
+    const claims = createSessionTranscriptClaims({
+      ...identity,
+      environment: env.WORKER_ENV,
+      now: Math.floor(Date.now() / 1000),
+    });
+    return {
+      kind: 'sts',
+      token: read.token,
+      claimsHeader: encodeSessionTranscriptClaims(claims),
+    };
+  }
   let secret: string;
   try {
     secret = await readSessionIngestSecret(env, 'NEXTAUTH_SECRET', ctx);
@@ -76,25 +104,21 @@ async function transcriptToken(
     return null;
   }
   if (!secret) return null;
-  const now = Math.floor(Date.now() / 1000);
-  return new SignJWT({
-    sessionID: identity.sessionId,
-    ...(identity.organizationId ? { organizationID: identity.organizationId } : {}),
-    env: sessionSyncEnvironment(env),
-  })
-    .setProtectedHeader({ alg: 'HS256' })
-    .setIssuer(SESSION_TRANSCRIPT_TOKEN_ISSUER)
-    .setAudience(SESSION_TRANSCRIPT_TOKEN_AUDIENCE)
-    .setSubject(identity.userId)
-    .setIssuedAt(now)
-    .setExpirationTime(now + SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS)
-    .sign(new TextEncoder().encode(secret));
+  const token = await signSessionTranscriptToken(
+    createSessionTranscriptClaims({
+      ...identity,
+      environment: env.WORKER_ENV,
+      now: Math.floor(Date.now() / 1000),
+    }),
+    secret
+  );
+  return { kind: 'legacy', token };
 }
 
 type TranscriptFetch = (path: string, init?: RequestInit) => Promise<Response>;
 type TranscriptRequest = <T>(path: string, init?: RequestInit) => Promise<T>;
 
-function transcriptFetch(binding: Fetcher, token: string): TranscriptFetch {
+function transcriptFetch(binding: Fetcher, credential: TranscriptCredential): TranscriptFetch {
   return async (path, init) => {
     if (!SESSION_SYNC_TRANSCRIPT_PATH.test(path.split('?')[0] ?? '')) {
       throw new Error('Unexpected Session Sync transcript path');
@@ -105,7 +129,12 @@ function transcriptFetch(binding: Fetcher, token: string): TranscriptFetch {
       redirect: 'manual',
       headers: {
         ...(init?.headers ?? {}),
-        authorization: `${SESSION_TRANSCRIPT_TOKEN_SCHEME} ${token}`,
+        ...(credential.kind === 'legacy'
+          ? { authorization: `${SESSION_TRANSCRIPT_TOKEN_SCHEME} ${credential.token}` }
+          : {
+              authorization: `Bearer ${credential.token}`,
+              [SESSION_TRANSCRIPT_CLAIMS_HEADER]: credential.claimsHeader,
+            }),
       },
     });
     const responseType: string = response.type;
@@ -301,7 +330,8 @@ export async function readHostedShareTitle(
         audience: STS_SESSION_SYNC_SUMMARIES_READ.audience,
         scope: STS_SESSION_SYNC_SUMMARIES_READ.scope,
       },
-      ctx
+      ctx,
+      { brokerProof: stsBrokerProof(env) }
     );
     if (read.kind !== 'token') return null;
     const client = createSessionSyncInternalClient({

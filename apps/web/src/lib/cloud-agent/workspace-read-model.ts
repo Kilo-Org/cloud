@@ -17,14 +17,22 @@ import {
   workspaceDestination,
   type WorkspaceDestination,
 } from './workspace-activity';
+import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
+import type { WorkspaceRegistryRow } from './worktree-session-manifest';
 import { DEFAULT_WORKSPACE_ORDER, type WorkspaceOrder } from './workspace-folders';
 import {
+  createWorkspaceReadContext,
   hydrateWorkspaceSummaries,
+  readLegacyWorkspaceDirectory,
+  readManifestWorkspaceDirectory,
+  readRegistryStackRows,
   readWorkspaceDirectory,
+  readWorkspaceRegistry,
   readWorkspaceStackDirectory,
   readWorkspaceChatPage,
   type WorkspaceDirectoryRow,
   type WorkspaceStackDirectoryRow,
+  type WorkspaceReadContext,
   type WorkspaceReadScope,
 } from './workspace-read-model-queries';
 
@@ -197,8 +205,13 @@ function compareText(a: string, b: string) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+type WorkspaceSortRow = Pick<
+  ClassifiedWorkspace,
+  'worktreeId' | 'sidebarPosition' | 'createdAt' | 'lastActivityAt'
+>;
+
 function workspaceComparator(order: WorkspaceOrder) {
-  return (a: ClassifiedWorkspace, b: ClassifiedWorkspace) => {
+  return (a: WorkspaceSortRow, b: WorkspaceSortRow) => {
     if (order === 'manual') {
       const positions =
         Number(a.sidebarPosition !== null) - Number(b.sidebarPosition !== null) ||
@@ -215,12 +228,17 @@ function workspaceComparator(order: WorkspaceOrder) {
   };
 }
 
-async function hydrateWorkspaces(scope: WorkspaceReadScope, rows: ClassifiedWorkspace[]) {
+async function hydrateWorkspaces(
+  scope: WorkspaceReadScope,
+  rows: ClassifiedWorkspace[],
+  context: WorkspaceReadContext
+) {
   const hydration = new Map(
     (
       await hydrateWorkspaceSummaries(
         scope,
-        rows.map(row => row.worktreeId)
+        rows.map(row => row.worktreeId),
+        context
       )
     ).map(row => [row.worktreeId, row])
   );
@@ -288,6 +306,51 @@ function normalizeWorkspaceSearch(search?: string) {
   return value.startsWith('#') ? value.slice(1) : value;
 }
 
+function registryGitUrlMatches(
+  row: Pick<WorkspaceRegistryRow, 'gitUrl'>,
+  gitUrl: string | string[] | undefined
+): boolean {
+  if (gitUrl === undefined) return true;
+  const urls = (Array.isArray(gitUrl) ? gitUrl : [gitUrl]).map(normalizeGitUrl);
+  return row.gitUrl !== null && urls.includes(normalizeGitUrl(row.gitUrl));
+}
+
+function manualFolderIds(folders: Awaited<ReturnType<typeof readWorkspaceFolders>>): Set<string> {
+  return new Set(folders.filter(folder => folder.kind === 'manual').map(folder => folder.id));
+}
+
+function stackDestinationKey(
+  stack: ReturnType<typeof workspaceStacks>[number],
+  registryById: ReadonlyMap<string, WorkspaceRegistryRow>,
+  manualFolders: ReadonlySet<string>
+): string {
+  const folderId = registryById.get(stack.rootWorktreeId)?.folderId ?? null;
+  return folderId !== null && manualFolders.has(folderId) ? folderId : 'ungrouped';
+}
+
+function stackDestinationTotals(
+  stacks: ReturnType<typeof workspaceStacks>,
+  registryById: ReadonlyMap<string, WorkspaceRegistryRow>,
+  manualFolders: ReadonlySet<string>
+): Record<string, number> {
+  const totals: Record<string, number> = {};
+  for (const stack of stacks) {
+    const key = stackDestinationKey(stack, registryById, manualFolders);
+    totals[key] = (totals[key] ?? 0) + 1;
+  }
+  return totals;
+}
+
+function stackByWorktree(
+  stacks: ReturnType<typeof workspaceStacks>
+): Map<string, ReturnType<typeof workspaceStacks>[number]> {
+  const byWorktree = new Map<string, ReturnType<typeof workspaceStacks>[number]>();
+  for (const stack of stacks) {
+    for (const entry of stack.entries) byWorktree.set(entry.node.worktreeId, stack);
+  }
+  return byWorktree;
+}
+
 export async function listWorkspaceSummaries(
   scope: WorkspaceReadScope,
   input: {
@@ -300,33 +363,173 @@ export async function listWorkspaceSummaries(
   }
 ) {
   const search = normalizeWorkspaceSearch(input.search);
-  const [rows, folders, workspaceOrder] = await Promise.all([
-    readWorkspaceDirectory(scope, { ...input, search }),
+  const context = createWorkspaceReadContext();
+  const [registry, folders, workspaceOrder] = await Promise.all([
+    readWorkspaceRegistry(scope, context),
     readWorkspaceFolders(scope),
     resolveWorkspaceOrder(scope.userId, input.sortMode),
   ]);
-  const groups = classifyWorkspaces(rows, folders);
-  const visible = selectVisibleWorkspaceGroups(groups);
   const compare = workspaceComparator(workspaceOrder);
   const offset = input.cursor ?? 0;
   const limit = input.limit ?? 100;
-  const matching = search
-    ? groups
-        .flatMap(group => [group.root, ...group.layers])
-        .filter(row => row.searchMatch)
-        .sort(compare)
-    : [];
-  const selected = search
-    ? matching.slice(offset, offset + limit)
-    : [...visible.groups]
-        .sort((a, b) => compare(a.root, b.root))
-        .flatMap(group => [group.root, ...group.layers]);
+  // Smart folders and platform filters need hydrated chat status and PR state for every group.
+  // Non-search listing also selects the newest stacks by hydrated activity, so only search
+  // pagination in a pre-hydration order can rank candidates from the unhydrated registry before
+  // hydrating them. Activity order ranks by hydrated Session Sync data and cannot stop a batched
+  // scan early, so hydrate it in one pass instead of ruling out batches sequentially.
+  const canComputeDestinationsWithoutHydration =
+    input.createdOnPlatform === undefined && folders.every(folder => folder.kind !== 'smart');
+
+  if (!search || !canComputeDestinationsWithoutHydration || workspaceOrder === 'activity') {
+    const rows = await readWorkspaceDirectory(scope, { ...input, search }, context);
+    const groups = classifyWorkspaces(rows, folders);
+    const visible = selectVisibleWorkspaceGroups(groups);
+    const matching = search
+      ? groups
+          .flatMap(group => [group.root, ...group.layers])
+          .filter(row => row.searchMatch)
+          .sort(compare)
+      : [];
+    const selected = search
+      ? matching.slice(offset, offset + limit)
+      : [...visible.groups]
+          .sort((a, b) => compare(a.root, b.root))
+          .flatMap(group => [group.root, ...group.layers]);
+    return {
+      workspaces: await hydrateWorkspaces(scope, selected, context),
+      workspaceOrder,
+      destinationTotals: visible.totals,
+      truncated: !search && visible.groups.length < groups.length,
+      nextCursor: search && matching.length > offset + limit ? offset + limit : null,
+    };
+  }
+
+  const legacyIds = registry.filter(row => row.manifest.length === 0).map(row => row.worktreeId);
+  const legacyIdSet = new Set(legacyIds);
+  const manifestRegistry = registry.filter(
+    row => row.manifest.length > 0 && registryGitUrlMatches(row, input.gitUrl)
+  );
+  const [legacyResult, manifestStackRows] = await Promise.all([
+    legacyIds.length === 0
+      ? Promise.resolve([])
+      : readLegacyWorkspaceDirectory(scope, {
+          createdOnPlatform: input.createdOnPlatform,
+          gitUrl: input.gitUrl,
+          search,
+          directoryIds: legacyIds,
+        }),
+    readRegistryStackRows(scope, manifestRegistry),
+  ]);
+  // The stack query expands repository and PR families, so it can also return a manifest workspace
+  // that shares a family with a legacy seed. Manifest workspaces are hydrated by their own path;
+  // keeping them in the legacy set would duplicate their stack entries and destination totals.
+  const legacyRows = legacyResult.filter(row => legacyIdSet.has(row.worktreeId));
+  const registryById = new Map(registry.map(row => [row.worktreeId, row]));
+  const manualFolders = manualFolderIds(folders);
+  const stacks = workspaceStacks(
+    [...legacyRows, ...manifestStackRows].sort((left, right) =>
+      left.worktreeId.localeCompare(right.worktreeId)
+    )
+  );
+  const destinationTotals = stackDestinationTotals(stacks, registryById, manualFolders);
+  const legacyById = new Map(legacyRows.map(row => [row.worktreeId, row]));
+
+  type SearchCandidate = WorkspaceSortRow & { isManifest: boolean };
+  const candidates: SearchCandidate[] = [
+    ...legacyRows.map(row => ({
+      worktreeId: row.worktreeId,
+      sidebarPosition: row.sidebarPosition,
+      createdAt: row.createdAt,
+      lastActivityAt: row.lastActivityAt,
+      isManifest: false,
+    })),
+    ...manifestRegistry.map(row => ({
+      worktreeId: row.worktreeId,
+      sidebarPosition: row.sidebarPosition,
+      createdAt: row.createdAt,
+      lastActivityAt: row.lastActivityAt ?? row.createdAt,
+      isManifest: true,
+    })),
+  ].sort(compare);
+  const byWorktree = stackByWorktree(stacks);
+  const descriptorById = new Map(candidates.map(row => [row.worktreeId, row]));
+  const seenStacks = new Set<ReturnType<typeof workspaceStacks>[number]>();
+  const units: { members: SearchCandidate[]; min: SearchCandidate }[] = [];
+  for (const candidate of candidates) {
+    const stack = byWorktree.get(candidate.worktreeId);
+    if (!stack || seenStacks.has(stack)) continue;
+    seenStacks.add(stack);
+    const members = stack.entries.flatMap(entry => {
+      const descriptor = descriptorById.get(entry.node.worktreeId);
+      return descriptor ? [descriptor] : [];
+    });
+    units.push({ members, min: candidate });
+  }
+  const batchSize = Math.max(offset + limit + 1, 1);
+  const manifestById = new Map<string, WorkspaceDirectoryRow>();
+  const requestedManifestIds = new Set<string>();
+  const processedRows: WorkspaceDirectoryRow[] = [];
+  let matching: ClassifiedWorkspace[] = [];
+  let index = 0;
+  while (index < units.length) {
+    const batch: typeof units = [];
+    let memberCount = 0;
+    while (index < units.length && (batch.length === 0 || memberCount < batchSize)) {
+      const unit = units[index];
+      if (!unit) break;
+      batch.push(unit);
+      memberCount += unit.members.length;
+      index += 1;
+    }
+    const hydrateIds = [
+      ...new Set(
+        batch.flatMap(unit =>
+          unit.members.filter(member => member.isManifest).map(member => member.worktreeId)
+        )
+      ),
+    ].filter(id => !requestedManifestIds.has(id));
+    if (hydrateIds.length > 0) {
+      for (const id of hydrateIds) requestedManifestIds.add(id);
+      const rows = await readManifestWorkspaceDirectory(
+        scope,
+        {
+          createdOnPlatform: input.createdOnPlatform,
+          gitUrl: input.gitUrl,
+          search,
+        },
+        context,
+        hydrateIds
+      );
+      for (const row of rows) manifestById.set(row.worktreeId, row);
+    }
+    for (const unit of batch) {
+      for (const member of unit.members) {
+        const row = member.isManifest
+          ? manifestById.get(member.worktreeId)
+          : legacyById.get(member.worktreeId);
+        if (row) processedRows.push(row);
+      }
+    }
+    const groups = classifyWorkspaces(processedRows, folders);
+    matching = groups
+      .flatMap(group => [group.root, ...group.layers])
+      .filter(row => row.searchMatch)
+      .sort(compare);
+    // This branch only handles orders whose comparator uses pre-hydration fields, so a full page
+    // entirely ahead of the next unit's minimum candidate can stop the batched scan early.
+    if (matching.length >= offset + limit + 1 && index < units.length) {
+      const boundary = matching[offset + limit - 1];
+      const nextMin = units[index]?.min;
+      if (boundary && nextMin && compare(boundary, nextMin) <= 0) break;
+    }
+  }
+  const selected = matching.slice(offset, offset + limit);
   return {
-    workspaces: await hydrateWorkspaces(scope, selected),
+    workspaces: await hydrateWorkspaces(scope, selected, context),
     workspaceOrder,
-    destinationTotals: visible.totals,
-    truncated: !search && visible.groups.length < groups.length,
-    nextCursor: search && matching.length > offset + limit ? offset + limit : null,
+    destinationTotals,
+    truncated: false,
+    nextCursor: matching.length > offset + limit ? offset + limit : null,
   };
 }
 
@@ -341,8 +544,9 @@ export async function readWorkspaceSummaries(
   }
 ) {
   if (input.worktreeIds.length === 0) return { workspaces: [] };
+  const context = createWorkspaceReadContext();
   const [directory, folders] = await Promise.all([
-    readWorkspaceStackDirectory(scope, input.worktreeIds, input),
+    readWorkspaceStackDirectory(scope, input.worktreeIds, input, context),
     readWorkspaceFolders(scope),
   ]);
   const requested = new Set(input.worktreeIds);
@@ -355,12 +559,16 @@ export async function readWorkspaceSummaries(
         : []
     );
   if (directoryIds.length === 0) return { workspaces: [] };
-  const rows = await readWorkspaceDirectory(scope, {
-    directoryIds,
-    createdOnPlatform: input.createdOnPlatform,
-    gitUrl: input.gitUrl,
-    search: normalizeWorkspaceSearch(input.search),
-  });
+  const rows = await readWorkspaceDirectory(
+    scope,
+    {
+      directoryIds,
+      createdOnPlatform: input.createdOnPlatform,
+      gitUrl: input.gitUrl,
+      search: normalizeWorkspaceSearch(input.search),
+    },
+    context
+  );
   const groups = classifyWorkspaces(rows, folders);
   const selected = groups.flatMap(group => {
     const members = [group.root, ...group.layers];
@@ -369,5 +577,5 @@ export async function readWorkspaceSummaries(
       input.includeAncestors ? members : members.filter(row => requested.has(row.worktreeId))
     ).filter(row => row.searchMatch);
   });
-  return { workspaces: await hydrateWorkspaces(scope, selected) };
+  return { workspaces: await hydrateWorkspaces(scope, selected, context) };
 }

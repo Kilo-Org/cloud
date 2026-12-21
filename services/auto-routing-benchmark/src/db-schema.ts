@@ -113,7 +113,7 @@ export const benchmarkRuns = sqliteTable(
     classifier_max_p95_latency_ms: integer('classifier_max_p95_latency_ms'),
     // Benchmark-identity snapshot: dataset content hash + engine version. A prior
     // model's summaries may only be carried into a new run when this matches (and
-    // repetitions + the model's reasoning_effort match), so changes to the
+    // repetitions + the model's variant match), so changes to the
     // dataset, grading, or CLI/image pinning re-benchmark instead of pairing
     // current serving config with measurements taken under different conditions.
     engine_identity: text('engine_identity').notNull().default(''),
@@ -144,6 +144,24 @@ export const benchmarkRuns = sqliteTable(
       .where(sql`${table.status} = 'running'`),
     // The admin run list pages one router's runs newest-first.
     index('IX_benchmark_runs_router_started').on(table.router, table.started_at),
+    // Latest completed summaries per router/kind: drive the ordered completed-run scan.
+    index('IX_benchmark_runs_router_kind_status_started').on(
+      table.router,
+      table.kind,
+      table.status,
+      table.started_at
+    ),
+    // Classifier winner lookup: ordered seek over one engine's completed classifier runs.
+    index('IX_benchmark_runs_kind_status_engine_completed').on(
+      table.kind,
+      table.status,
+      table.engine_identity,
+      table.completed_at
+    ),
+    // Decider copy detection seeks settled prior runs of one engine by (started_at, id).
+    index('IX_benchmark_runs_decider_settled_engine_started')
+      .on(table.router, table.engine_identity, table.started_at, table.id, table.kind, table.status)
+      .where(sql`${table.kind} = 'decider' AND ${table.status} IN ('completed', 'failed')`),
   ]
 );
 
@@ -157,7 +175,8 @@ export const runModels = sqliteTable(
     variant: text('variant').notNull().default(''),
     // enqueued=false means the model was skipped (had prior results).
     enqueued: integer('enqueued', { mode: 'boolean' }).notNull(),
-    // Legacy mirror of the platform effort key; kept for rollback/provenance.
+    // Retired legacy effort column: nullable for zero-downtime compatibility with
+    // older workers, always written as null, and never read. `variant` is canonical.
     reasoning_effort: text('reasoning_effort'),
   },
   table => [primaryKey({ columns: [table.run_id, table.model, table.variant] })]
@@ -241,6 +260,11 @@ export const caseResults = sqliteTable(
   // (count/fetch by run); no separate run_id index is needed.
   table => [
     primaryKey({ columns: [table.run_id, table.model, table.variant, table.case_id, table.rep] }),
+    // Slot-keyed reuse/adoption: seek compatible draws for one exact pair directly
+    // instead of scanning historical runs. Partial so tiny/errored rows stay out.
+    index('IX_case_results_slot')
+      .on(table.model, table.variant, table.rep, table.case_id, table.run_id)
+      .where(sql`${table.error} IS NULL AND ${table.timed_out} = 0 AND ${table.exit_code} = 0`),
   ]
 );
 
@@ -261,6 +285,14 @@ export const pendingDeciderOutputs = sqliteTable(
   },
   table => [
     primaryKey({ columns: [table.run_id, table.model, table.variant, table.case_id, table.rep] }),
+    // Slot-keyed pending-output reuse/adoption, the twin of IX_case_results_slot.
+    index('IX_pending_decider_outputs_slot').on(
+      table.model,
+      table.variant,
+      table.rep,
+      table.case_id,
+      table.run_id
+    ),
   ]
 );
 
@@ -322,6 +354,20 @@ export const schedulerChunks = sqliteTable(
     index('IX_scheduler_chunks_pending_attempts')
       .on(table.status, table.attempts)
       .where(sql`${table.status} = 'pending'`),
+    // Live-chunk pair guard: `noLiveBenchmarkChunks` seeks the small live-only B-tree by
+    // `(model, variant)` and probes the run by primary key only when a live chunk matches.
+    index('IX_scheduler_chunks_live_pair')
+      .on(table.model, table.variant, table.run_id, table.status)
+      .where(sql`${table.status} IN ('queued', 'active')`),
+    // Covers the initializer's per-lane aggregation: filters by run, groups by lane, and
+    // reads only narrow index entries instead of wide chunk rows.
+    index('IX_scheduler_chunks_run_lane').on(
+      table.run_id,
+      table.model,
+      table.variant,
+      table.rep,
+      table.chunk
+    ),
   ]
 );
 
@@ -400,26 +446,32 @@ export const schedulerSettings = sqliteTable('scheduler_settings', {
   updated_by: text('updated_by'),
 });
 
-export const routingTables = sqliteTable('routing_tables', {
-  run_id: text('run_id').primaryKey(),
-  router: text('router').$type<AutoRouter>().notNull().default('efficient'),
-  published_at: text('published_at').notNull(),
-  generated_at: text('generated_at').notNull(),
-  min_accuracy: real('min_accuracy').notNull(),
-  accuracy_noise_band: real('accuracy_noise_band'),
-  switch_cost_factor: real('switch_cost_factor').notNull(),
-  best_accuracy_switch_threshold: real('best_accuracy_switch_threshold').notNull().default(0.05),
-  production_token_profile: text('production_token_profile', {
-    mode: 'json',
-  }).$type<ProductionTokenProfile>(),
-  switch_horizon_turns: integer('switch_horizon_turns'),
-  low_confidence_threshold: real('low_confidence_threshold'),
-  effort_by_complexity: text('effort_by_complexity', { mode: 'json' }).$type<EffortByComplexity>(),
-  source: text('source').notNull(),
-  // Exact published platform membership, so a republish is gated on a real desired-set
-  // change rather than on ranked routes (a configured-but-ineligible pair is absent).
-  desired_pairs: text('desired_pairs', { mode: 'json' }).$type<string[]>(),
-});
+export const routingTables = sqliteTable(
+  'routing_tables',
+  {
+    run_id: text('run_id').primaryKey(),
+    router: text('router').$type<AutoRouter>().notNull().default('efficient'),
+    published_at: text('published_at').notNull(),
+    generated_at: text('generated_at').notNull(),
+    min_accuracy: real('min_accuracy').notNull(),
+    accuracy_noise_band: real('accuracy_noise_band'),
+    switch_cost_factor: real('switch_cost_factor').notNull(),
+    best_accuracy_switch_threshold: real('best_accuracy_switch_threshold').notNull().default(0.05),
+    production_token_profile: text('production_token_profile', {
+      mode: 'json',
+    }).$type<ProductionTokenProfile>(),
+    switch_horizon_turns: integer('switch_horizon_turns'),
+    low_confidence_threshold: real('low_confidence_threshold'),
+    effort_by_complexity: text('effort_by_complexity', {
+      mode: 'json',
+    }).$type<EffortByComplexity>(),
+    source: text('source').notNull(),
+    // Exact published platform membership, so a republish is gated on a real desired-set
+    // change rather than on ranked routes (a configured-but-ineligible pair is absent).
+    desired_pairs: text('desired_pairs', { mode: 'json' }).$type<string[]>(),
+  },
+  table => [index('IX_routing_tables_router_published_at').on(table.router, table.published_at)]
+);
 
 /**
  * Single row (id = 1) marking the first scheduler pass after the paid cutover. Pending
@@ -429,6 +481,38 @@ export const benchmarkCutover = sqliteTable('benchmark_cutover', {
   id: integer('id').primaryKey(),
   cutover_at: text('cutover_at').notNull(),
 });
+
+/**
+ * `requested_at` of work that is parked: earlier than any cutover, so the drain's
+ * `requested_at >= cutover` filter never picks it up. An explicit admin requeue or a new
+ * membership commit re-stamps it.
+ */
+export const PARKED_REQUESTED_AT = '1970-01-01T00:00:00.000Z';
+
+/**
+ * SQL predicate for a live platform-requested registry row under `alias`: not parked by
+ * quarantine, and requested at or after the paid cutover when one exists. A ready row always
+ * counts when it names a measuring run; a ready-but-unranked row is excluded only when a
+ * cutover exists and the row predates it. A post-cutover row (or any row when no cutover
+ * exists) is active regardless of status, so a ready row claimed after the cutover is still
+ * platform work before it ranks, while a pre-cutover ready-but-unranked row is not serving
+ * evidence and is quoted or reopened as user-funded work.
+ */
+export function activePlatformRequestedProfileSql(alias: string): string {
+  return `${alias}.platform_requested = 1
+    AND ${alias}.requested_at > '${PARKED_REQUESTED_AT}'
+    AND (
+      (
+        ${alias}.status = 'ready'
+        AND ${alias}.run_id IS NOT NULL
+        AND ${alias}.run_id <> ''
+      )
+      OR COALESCE(
+        ${alias}.requested_at >= (SELECT cutover_at FROM benchmark_cutover WHERE id = 1),
+        1
+      ) = 1
+    )`;
+}
 
 /**
  * One row per base router: a monotonic counter bumped by the `benchmark_profiles` triggers in the
@@ -456,9 +540,10 @@ export const routingTableCandidates = sqliteTable(
     // cost signal, so every published candidate has one).
     avg_cost_usd: real('avg_cost_usd').notNull(),
     meets_threshold: integer('meets_threshold', { mode: 'boolean' }).notNull(),
-    // Legacy effort key; platform table JSON still reads this column.
+    // Retired legacy effort column: nullable for zero-downtime compatibility with
+    // older workers, always written as null, and never read.
     reasoning_effort: text('reasoning_effort'),
-    // Exact-pair identity mirror ('' = null). Keeps rows self-describing; no PK change.
+    // Canonical exact-pair identity ('' = null). Sole source of truth for the variant.
     variant: text('variant').notNull().default(''),
     pricing: text('pricing', { mode: 'json' }).$type<CandidatePricing>(),
     estimated_request_cost_usd: real('estimated_request_cost_usd'),
@@ -510,6 +595,36 @@ export const benchmarkProfiles = sqliteTable(
     primaryKey({
       columns: [table.router, table.model, table.variant, table.engine_identity, table.repetitions],
     }),
+    index('IX_benchmark_profiles_current_status').on(
+      table.router,
+      table.engine_identity,
+      table.repetitions,
+      table.status,
+      table.requested_at,
+      table.model,
+      table.variant
+    ),
+    // Alias-promotion readiness asks for exact live (router, identity, repetitions,
+    // model) points among ready rows with measuring-run provenance.
+    index('IX_benchmark_profiles_ready_lookup')
+      .on(table.router, table.engine_identity, table.repetitions, table.model)
+      .where(
+        sql`${table.status} = 'ready' AND ${table.run_id} IS NOT NULL AND ${table.run_id} <> ''`
+      ),
+    // Ready platform listing reads distinct (model, variant) pairs per router without
+    // table lookups. run_id is included so SQLite treats matching partial-index rows
+    // as covering the `run_id IS NOT NULL` predicate too.
+    index('IX_benchmark_profiles_ready_pairs')
+      .on(table.router, table.model, table.variant, table.run_id)
+      .where(sql`${table.status} = 'ready' AND ${table.run_id} IS NOT NULL`),
+    // Run claim/release transitions look up live running profiles by their run id.
+    index('IX_benchmark_profiles_running_run')
+      .on(table.run_id)
+      .where(sql`${table.status} = 'running'`),
+    // Run finalization reads the permanently-unavailable rows for one run.
+    index('IX_benchmark_profiles_unavailable_run')
+      .on(table.run_id, table.model, table.variant)
+      .where(sql`${table.status} = 'unavailable'`),
   ]
 );
 
@@ -529,8 +644,9 @@ export const benchmarkSubscriptions = sqliteTable(
 /**
  * Progress of one day's alias sync, per router. The daily cron starts it and the minute
  * cron resumes it while the row says work is left: whether the platform aliases were
- * re-resolved, and a keyset cursor over owner subscriptions. `attempts` bounds how much
- * the day may repeat after a failure.
+ * re-resolved. `attempts` bounds how much the day may repeat after a failure. The legacy
+ * owner cursor columns are unused; `owner_done` stays set to 1 once the platform step
+ * settles so older workers do not keep paging legacy owner subscriptions during rollout.
  */
 export const benchmarkDailyAliasSync = sqliteTable('benchmark_daily_alias_sync', {
   router: text('router').$type<AutoRouter>().primaryKey(),
@@ -653,7 +769,8 @@ export const profileRequestEvents = sqliteTable(
  * Owner-scoped measurements uploaded by the owner's CLI (ADR 0005). Never shared
  * with another owner, never read by the platform table, never promoted to
  * `benchmark_profiles`. The rollup columns summarize `client_case_results`;
- * `results` guards concurrent rollups so the most complete view wins.
+ * concurrent rollup updates are guarded by `upload_seq` plus the stored case
+ * count, revision sum, and revision max fingerprint.
  */
 export const clientProfiles = sqliteTable(
   'client_profiles',
@@ -747,6 +864,8 @@ export const clientCaseGradingClaims = sqliteTable(
     token: text('token').notNull(),
     // Epoch milliseconds after which a vanished holder's claim no longer blocks a retry.
     lease_until: integer('lease_until').notNull(),
+    // Judged grading attempts used in this claim's attempt window; retained across failures.
+    attempts: integer('attempts').notNull().default(1),
     created_at: text('created_at').notNull(),
   },
   table => [primaryKey({ columns: [table.profile_id, table.case_id, table.rep] })]
@@ -828,7 +947,11 @@ export type PaidCaseCancellationStatus = 'pending' | 'delivered';
 /** The only billing-adjacent effect D1 still writes: post-completion pin bookkeeping. */
 export type PaidBillingOutboxKind = 'pins';
 
-/** No automatic terminal status: a monetary intent retries until it is delivered. */
+/**
+ * Zero-amount post-completion pin bookkeeping. The drain automatically closes
+ * impossible or bounded-wait intents as `abandoned`; no automatic monetary
+ * retry is implied.
+ */
 export type PaidBillingOutboxStatus = 'pending' | 'delivered' | 'abandoned';
 
 /**
@@ -884,6 +1007,15 @@ export const paidBenchmarkRequests = sqliteTable(
       table.created_at
     ),
     index('IX_paid_benchmark_requests_status').on(table.status, table.updated_at),
+    // Live requested pairs for one owner/router/engine: seek requests before joining cases.
+    index('IX_paid_benchmark_requests_owner_router_engine_status').on(
+      table.owner_type,
+      table.owner_id,
+      table.router,
+      table.engine_identity,
+      table.status,
+      table.id
+    ),
     // One live request per saved pool: a hidden second start would keep spending after
     // the visible request is paused. Completed/failed rows do not block a fresh start.
     uniqueIndex('UQ_paid_benchmark_requests_live_router')
@@ -923,6 +1055,11 @@ export const paidBenchmarkQuotes = sqliteTable(
   },
   table => [
     index('IX_paid_benchmark_quotes_owner').on(table.owner_type, table.owner_id, table.expires_at),
+    // Scheduled expiry reaps unstarted quotes across all owners by expires_at; started quotes
+    // are never deleted and would otherwise grow the scan without bound.
+    index('IX_paid_benchmark_quotes_expires_unstarted')
+      .on(table.expires_at)
+      .where(sql`${table.started_request_id} IS NULL`),
   ]
 );
 
@@ -968,6 +1105,11 @@ export const paidBenchmarkRequestCases = sqliteTable(
     index('IX_paid_benchmark_request_cases_case')
       .on(table.engine_identity, table.model, table.variant, table.rep, table.case_id)
       .where(sql`${table.status} IN ('queued', 'running')`),
+    // Late-usable promotion: find the exact failed display rows for a canonical slot
+    // without scanning a whole request.
+    index('IX_paid_benchmark_request_cases_failed_case')
+      .on(table.engine_identity, table.model, table.variant, table.rep, table.case_id)
+      .where(sql`${table.status} = 'failed'`),
     // Pair-scoped reconciliation: request, pair, then the status/reason columns the
     // EXISTS/NOT EXISTS pair probes read. Covering, so each probe stops at one row.
     index('IX_paid_benchmark_request_cases_pair').on(
@@ -979,6 +1121,15 @@ export const paidBenchmarkRequestCases = sqliteTable(
     ),
   ]
 );
+
+/**
+ * One-time queue of requests whose historical display rows may predate incremental terminal
+ * propagation. Migration 0046 stages the request ids; the scheduled reconcile drains a
+ * bounded page per tick with each request's own display sync batch.
+ */
+export const paidBenchmarkDisplayBackfill = sqliteTable('paid_benchmark_display_backfill', {
+  request_id: text('request_id').primaryKey(),
+});
 
 /**
  * The cross-run case-key claim fence: one row per (engine identity, model, variant,
@@ -1020,7 +1171,27 @@ export const benchmarkCaseRuns = sqliteTable(
       columns: [table.engine_identity, table.model, table.variant, table.rep, table.case_id],
     }),
     index('IX_benchmark_case_runs_executor').on(table.executor_run_id),
+    // Paid admission checks look up a live generation by its full claim key; the
+    // partial index keeps only running rows and covers the check's projected columns.
+    index('IX_benchmark_case_runs_executor_running')
+      .on(
+        table.executor_run_id,
+        table.model,
+        table.variant,
+        table.rep,
+        table.case_id,
+        table.executor_token,
+        table.started_at,
+        table.generation,
+        table.engine_identity
+      )
+      .where(sql`${table.status} = 'running'`),
     index('IX_benchmark_case_runs_status').on(table.status, table.updated_at),
+    // Request-close cancellation intents look up a case run by its settlement id, so a
+    // partial index keeps settled/generated rows out of the historical status scan.
+    index('IX_benchmark_case_runs_settlement')
+      .on(table.settlement_id)
+      .where(sql`${table.settlement_id} IS NOT NULL`),
     // The sticky coverage latch: find a pair's still-uncovered live slots without
     // scanning every terminal row of the table.
     index('IX_benchmark_case_runs_uncovered')
@@ -1282,7 +1453,14 @@ export const paidBillingOutbox = sqliteTable(
     delivered_at: integer('delivered_at'),
     last_error: text('last_error'),
   },
-  table => [index('IX_paid_benchmark_billing_outbox_pending').on(table.status, table.available_at)]
+  table => [
+    index('IX_paid_benchmark_billing_outbox_pending').on(table.status, table.available_at),
+    // Claim predecessor probe: find an earlier pending intent for the same request without
+    // scanning every pending or historical row of the outbox.
+    index('IX_paid_benchmark_billing_outbox_request_pending')
+      .on(table.request_id, table.seq)
+      .where(sql`${table.status} = 'pending'`),
+  ]
 );
 
 /**
@@ -1316,6 +1494,17 @@ export const profileAttemptHistory = sqliteTable(
       table.variant,
       table.engine_identity,
       table.attempted_at
+    ),
+    // Failure streaks count failed attempts after the newest marker by
+    // (attempted_at, run_id) for one pair, covering every referenced column.
+    index('IX_profile_attempt_history_pair_outcome_time').on(
+      table.router,
+      table.model,
+      table.variant,
+      table.engine_identity,
+      table.outcome,
+      table.attempted_at,
+      table.run_id
     ),
   ]
 );

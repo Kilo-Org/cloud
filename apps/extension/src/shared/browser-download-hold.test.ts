@@ -21,6 +21,7 @@ import type {
 } from './browser-download-hold';
 import { DOWNLOAD_HOLD_STATE_KEY, startDownloadHold } from './browser-download-hold-host';
 import { installDownloadHoldOnGrant } from './browser-download-hold-listener';
+import { readState } from './browser-download-hold-record';
 
 const page = 'https://app.example/reports';
 
@@ -191,6 +192,8 @@ interface FakeStorage {
   readonly release: () => void;
   readonly setItem: (key: string, value: unknown) => Promise<void>;
   readonly store: () => unknown;
+  /** How many times the record was written: the deterministic measure of storage work. */
+  readonly writeCount: () => number;
 }
 
 /** A `storage.session` stand-in: one value per key, and optionally a deferred read for the hydration race. */
@@ -204,6 +207,7 @@ const makeStorage = ({
   const keys: string[] = [];
   const values = new Map<string, unknown>();
   const { promise, resolve } = Promise.withResolvers<void>();
+  let writes = 0;
 
   if (initial !== undefined) {
     values.set(DOWNLOAD_HOLD_STATE_KEY, initial);
@@ -233,9 +237,11 @@ const makeStorage = ({
       resolve();
     },
     setItem: async (key: string, value: unknown): Promise<void> => {
+      writes += 1;
       values.set(key, value);
     },
     store: (): unknown => values.get(DOWNLOAD_HOLD_STATE_KEY),
+    writeCount: (): number => writes,
   };
 };
 
@@ -813,6 +819,35 @@ describe('a download announced after its own item', () => {
     expect(hold.drain('session-1')).toEqual([]);
   });
 
+  it('is that settled file’s own event when Chrome announces it while the cancel is still in flight', async () => {
+    const downloads = makeDownloads();
+    const { hold, reports } = makeHold(downloads);
+
+    hold.tab(agentTab());
+
+    // The item is decided and its cancel is still pending when Chrome names the very same download.
+    hold.handle({ id: 1, referrer: page, url: 'https://app.example/reports/q4.pdf' }, () => {
+      downloads.order.push('suggest');
+    });
+    hold.announce({
+      guid: 'during-cancel',
+      suggestedFilename: 'q4.pdf',
+      tabId: 7,
+      url: 'https://app.example/reports/q4.pdf',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.drain('session-1').map(one => `${String(one.kept)}:${one.filename}`)).toEqual([
+      'false:q4.pdf',
+    ]);
+
+    await vi.advanceTimersByTimeAsync(TRIPWIRE_MS + 20);
+
+    // The announcement was the in-flight item's own event: no second, "may have been saved" report is owed.
+    expect(hold.drain('session-1')).toEqual([]);
+    expect(reports).toEqual(['stopped:q4.pdf']);
+  });
+
   it('is that settled file’s own event even when the browser stamped it before the settle', async () => {
     const downloads = makeDownloads();
     const { hold, reports } = makeHold(downloads);
@@ -989,6 +1024,62 @@ describe('the recorded state', () => {
       secondHold.drain('session-1').map(report => `${String(report.kept)}:${report.filename}`)
     ).toEqual(['false:other.pdf']);
     expect(secondHold.drain('session-1')).toEqual([]);
+  });
+
+  it('preserves optional step, target, and report fields in a JSON-serialized record', async () => {
+    const storedStep = {
+      ...step,
+      boundOrigin: 'https://pay.example',
+      element: 'button#download',
+    };
+    // `JSON.stringify` mirrors `storage.session`: optional `undefined` step and url keys are omitted.
+    const serialized = JSON.stringify({
+      'session-1': {
+        need: {
+          expiresAt: 123,
+          kind: 'armed',
+          session: 'session-1',
+          step: storedStep,
+          tabId: 7,
+          target: {
+            kind: 'url',
+            page: 'https://app.example/reports',
+            url: 'https://app.example/reports/q4.pdf',
+          },
+        },
+        owed: [
+          {
+            filename: 'q4.pdf',
+            kept: false,
+            since: 5,
+            step: storedStep,
+            tabId: 7,
+          },
+        ],
+        tabs: [{ page, session: 'session-1', step: storedStep, tabId: 7 }],
+      },
+    });
+    const persisted = JSON.parse(serialized) as unknown;
+    const restored = await readState(makeStorage({ initial: persisted }));
+    const record = restored['session-1'];
+
+    expect(record?.need).toMatchObject({
+      kind: 'armed',
+      step: {
+        boundOrigin: 'https://pay.example',
+        element: 'button#download',
+      },
+      target: { kind: 'url', page: 'https://app.example/reports' },
+    });
+    expect(record?.owed[0]).toMatchObject({
+      filename: 'q4.pdf',
+      kept: false,
+      step: { boundOrigin: 'https://pay.example', element: 'button#download' },
+      tabId: 7,
+    });
+    expect(record?.owed[0]?.url).toBeUndefined();
+    expect(record?.tabs[0]?.step?.boundOrigin).toBe('https://pay.example');
+    expect(record?.tabs[0]?.step?.element).toBe('button#download');
   });
 
   it('keeps the origin a step approval is bound to across a worker restart', async () => {
@@ -1407,6 +1498,112 @@ describe('the recorded state', () => {
     expect(hold.drain('session-1')).toEqual([]);
   });
 
+  it('writes nothing for an empty drain so routine tool calls do not rewrite the hold state', async () => {
+    const storage = makeStorage({});
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+    hold.tab(agentTab());
+    await vi.advanceTimersByTimeAsync(0);
+
+    const writes = storage.writeCount();
+
+    expect(hold.drain('session-1')).toEqual([]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(writes);
+  });
+
+  it('persists a drain that clears owed reports so a restarted worker does not replay them', async () => {
+    const storage = makeStorage({});
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: 'https://app.example/reports/q4.pdf' }));
+    hold.handle({ id: 1, referrer: page, url: 'https://app.example/reports/other.pdf' }, () => {
+      downloads.order.push('suggest');
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    const writes = storage.writeCount();
+
+    expect(hold.drain('session-1').map(report => report.filename)).toStrictEqual(['other.pdf']);
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Draining cleared the stored report: the write landed.
+    expect(storage.writeCount()).toBe(writes + 1);
+
+    // A worker restarted after the drain does not replay the report it already handed back.
+    const second = startChrome(makeDownloads(), storage);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(second.drain('session-1')).toStrictEqual([]);
+  });
+
+  it('skips no-op writes for unchanged tabs, unknown detaches and unknown closes', async () => {
+    const storage = makeStorage({});
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+    hold.tab(agentTab());
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The post-hydration registration itself is a real change and lands in storage once.
+    expect(storage.writeCount()).toBe(1);
+
+    const writes = storage.writeCount();
+
+    hold.tab(agentTab());
+    hold.tab({ detach: 99 });
+    hold.closeSession('unknown-session');
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(writes);
+
+    hold.tab({ detach: 7 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(writes + 1);
+  });
+
+  it('skips a write for an identical approval re-armed after hydration', async () => {
+    const storage = makeStorage({});
+    const hold = startChrome(makeDownloads(), storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    const need = armedNeed({ url: 'https://app.example/reports/q4.pdf' });
+    hold.arm(need);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(1);
+
+    hold.arm(need);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(1);
+  });
+
+  it('does not rewrite an unchanged record after hydration', async () => {
+    const storage = makeStorage({
+      initial: {
+        'session-1': {
+          owed: [],
+          tabs: [{ page, session: 'session-1', step, tabId: 7 }],
+        },
+      },
+    });
+
+    startChrome(makeDownloads(), storage);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(0);
+  });
+
   /**
    * The same rule for the writer a stop runs: a stopped file reports when its cancel and its look-up have answered, and
    * a session that had closed by then keeps no report.
@@ -1662,5 +1859,64 @@ describe('a sign-gated settle', () => {
 
     expect(outcome).toBe('decided');
     expect(reports).toStrictEqual(['stopped:report.txt', 'stopped:second.txt']);
+  });
+
+  it('does not poll or call sign while a decided item waits out the quiet window', async () => {
+    const downloads = makeDownloads();
+    let nowCalls = 0;
+    let signCalls = 0;
+    const hold = createDownloadHold({
+      cancel: downloads.api.cancel,
+      now: (): number => {
+        nowCalls += 1;
+
+        return Date.now();
+      },
+    });
+
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: attachment }));
+    hold.handle({ id: 1, referrer: page, url: attachment }, () => {
+      downloads.order.push('suggest');
+    });
+
+    nowCalls = 0;
+    const settled = hold.settle('session-1', {
+      graceMs: 40,
+      sign: () => {
+        signCalls += 1;
+
+        return 'none';
+      },
+      since: Date.now(),
+      timeoutMs: 1500,
+    });
+
+    await vi.advanceTimersByTimeAsync(SETTLE_QUIET_MS + 20);
+    await expect(settled).resolves.toBe('decided');
+    expect(signCalls).toBe(0);
+    expect(nowCalls).toBeLessThan(10);
+  });
+
+  it('wakes an attribution wait as soon as the announcement names the item', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: attachment }));
+
+    const suggested: string[] = [];
+
+    expect(
+      hold.handle({ id: 1, url: attachment }, () => {
+        suggested.push('suggest');
+      })
+    ).toBe(true);
+
+    hold.announce({ tabId: 7, url: attachment });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(suggested).toEqual(['suggest']);
+    expect(hold.tracked(1)?.kind).toBe('allowed');
   });
 });

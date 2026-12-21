@@ -145,16 +145,14 @@ export function OrganizationProvidersAndModelsConfigurationCard({
         )}
       </CardDescription>
       <CardContent className="flex-1 overflow-hidden">
-        <div className="max-h-72 overflow-y-auto">
-          <CondensedProviderAndModelsList
-            selections={providerSelections}
-            defaultModel={organizationData.settings?.default_model}
-            onDefaultModelClick={() => {
-              setIsDefaultModelDialogOpen(true);
-            }}
-            readonly={readonly}
-          />
-        </div>
+        <CondensedProviderAndModelsList
+          selections={providerSelections}
+          defaultModel={organizationData.settings?.default_model}
+          onDefaultModelClick={() => {
+            setIsDefaultModelDialogOpen(true);
+          }}
+          readonly={readonly}
+        />
         <CardLinkFooter
           href={`/organizations/${organizationId}/providers-and-models`}
           className="flex items-center gap-2"

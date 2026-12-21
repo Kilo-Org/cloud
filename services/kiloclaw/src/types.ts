@@ -4,6 +4,8 @@ import type { KiloClawRegistry } from './durable-objects/kiloclaw-registry';
 import type { SnapshotRestoreMessage } from './schemas/snapshot-restore';
 import type { KiloClawBillingBinding } from './kiloclaw-billing-binding';
 import type { KiloChatBinding } from './kilo-chat-binding';
+import type { StsBinding } from '@kilocode/worker-utils/sts-sender';
+import type { GcpFederatedBinding } from '@kilocode/encryption';
 
 /**
  * Environment bindings for the KiloClaw Worker
@@ -22,9 +24,16 @@ export type KiloClawEnv = {
   // Backend app origin for internal API calls (e.g. instance-ready email)
   BACKEND_API_URL?: string;
 
+  // STS SecretsBroker binding (caller `kiloclaw`): mints scoped tokens for web internal calls.
+  STS_BROKER_CALLER_HMAC_KEY?: string;
+  STS?: StsBinding;
+
   // Auth secrets
   NEXTAUTH_SECRET?: string;
   INTERNAL_API_SECRET?: string;
+  STS_ENVIRONMENT?: string;
+  STS_ISSUER?: string;
+  STS_RESOURCE_ORIGIN?: string;
   GATEWAY_TOKEN_SECRET?: string;
   GOOGLE_WORKSPACE_OAUTH_CLIENT_ID?: string;
   GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET?: string;
@@ -40,8 +49,10 @@ export type KiloClawEnv = {
   DISCORD_DM_POLICY?: string;
   SLACK_BOT_TOKEN?: string;
   SLACK_APP_TOKEN?: string;
-  // Encryption (for user secrets)
+  // Local dev only (ignored when production `KMS_GCP` is bound).
   AGENT_ENV_VARS_PRIVATE_KEY?: string;
+  // Production-only federated GCP credential for the `kiloclaw-env` Cloud KMS key.
+  KMS_GCP?: GcpFederatedBinding;
 
   // Fly.io configuration
   FLY_API_TOKEN?: string;

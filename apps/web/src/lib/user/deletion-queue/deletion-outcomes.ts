@@ -22,6 +22,10 @@ import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-se
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { anonymizeCloudUserData } from '@/lib/user';
 import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
+import {
+  prepareOpenAiIdentityHasher,
+  type PreparedOpenAiIdentityHasher,
+} from '../blocked-openai-identities';
 import { disableUserAccessForDeletion } from '@/lib/user/deletion-queue/deletion-access';
 import { catalogEntryFor, teardownStepKeys } from '@/lib/user/deletion-queue/deletion-catalog';
 import { deletionRequestAuditHmac } from '@/lib/user/deletion-queue/deletion-hmac';
@@ -112,6 +116,7 @@ async function persistAnonymizeSuccessTx(params: {
   outcome: DeletionHandlerOutcome;
   handlerDeadlineAt?: number;
 }): Promise<PersistTaskOutcomeResult> {
+  const hashOpenAiIdentity = await prepareOpenAiIdentityHasher();
   const persist = async (
     tx: DrizzleTransaction,
     fenceWaitExpired = false
@@ -192,7 +197,7 @@ async function persistAnonymizeSuccessTx(params: {
       return { kind: 'applied', effectiveOutcome: outcome };
     }
 
-    const anonymized = await anonymizeCloudUserData(tx, userId);
+    const anonymized = await anonymizeCloudUserData(tx, userId, true, hashOpenAiIdentity);
     const deletedDeviceSessionIds = anonymized?.deletedDeviceSessionIds ?? [];
     await tx
       .update(user_deletion_requests)
@@ -227,7 +232,10 @@ async function persistAnonymizeSuccessTx(params: {
       for (const sessionId of deletedDeviceSessionIds ?? []) {
         invalidateDeviceSession(sessionId);
       }
-      void scheduleDeviceSessionRealtimeClose({ kiloUserId: rest.anonymizedUserId });
+      void scheduleDeviceSessionRealtimeClose(
+        { kiloUserId: rest.anonymizedUserId },
+        { persist: false }
+      );
     }
     return rest;
   };
@@ -647,6 +655,7 @@ export type PersistPreflightOutcomeResult =
       kind: 'applied';
       outcome: DeletionPreflightOutcome;
       accessDisabledUserId?: string;
+      postCommitInvalidation?: () => void;
     }
   | { kind: 'skipped'; reason: 'not_found' | 'not_pending' | 'already_blocked' };
 
@@ -654,7 +663,13 @@ export async function persistPreflightOutcomeTx(
   tx: DrizzleTransaction,
   request: UserDeletionRequest,
   outcome: DeletionPreflightOutcome,
-  preparedAccess: { subject: string; nowIso: string } | null = null
+  {
+    preparedAccess,
+    hashOpenAiIdentity = null,
+  }: {
+    preparedAccess?: { subject: string; nowIso: string };
+    hashOpenAiIdentity?: PreparedOpenAiIdentityHasher | null;
+  } = {}
 ): Promise<PersistPreflightOutcomeResult> {
   if (outcome.kind === 'skipped') {
     return { kind: 'skipped', reason: outcome.reason };
@@ -685,14 +700,16 @@ export async function persistPreflightOutcomeTx(
   }
 
   const adoptedUserId = outcome.adoptedUserId;
+  let postCommitInvalidation: (() => void) | undefined;
   if (adoptedUserId) {
     if (preparedAccess && preparedAccess.subject !== adoptedUserId)
       throw new Error('Deletion authority target changed');
-    await disableUserAccessForDeletion(tx, {
+    postCommitInvalidation = await disableUserAccessForDeletion(tx, {
       userId: adoptedUserId,
       requestedByKiloUserId: request.requested_by_kilo_user_id,
       nowIso: preparedAccess?.nowIso ?? new Date().toISOString(),
-      prepared: preparedAccess !== null,
+      prepared: preparedAccess !== undefined,
+      hashOpenAiIdentity,
     });
   }
 
@@ -725,7 +742,7 @@ export async function persistPreflightOutcomeTx(
   return {
     kind: 'applied',
     outcome,
-    ...(adoptedUserId ? { accessDisabledUserId: adoptedUserId } : {}),
+    ...(adoptedUserId ? { accessDisabledUserId: adoptedUserId, postCommitInvalidation } : {}),
   };
 }
 

@@ -27,13 +27,13 @@ import * as Notifications from 'expo-notifications';
 import {
   androidChannelIdForPushData,
   ANSWER_DRAFT_MAX_LENGTH,
-  genericPushContentForPushData,
   NEEDS_INPUT_ACTION_IDS,
   type NeedsInputActionId,
   needsInputCategoryDescriptors,
   type PushData,
   pushDataSchema,
 } from '@kilocode/notifications';
+import { genericPushContentForPushData } from '@kilocode/notifications/i18n';
 
 import * as Sentry from '@sentry/react-native';
 

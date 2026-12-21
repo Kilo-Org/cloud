@@ -309,6 +309,7 @@ describe('the Gateway runtime delegation decision', () => {
       subject,
       boundOrganizationId: organization,
       requireOrganizationHeader: true,
+      runtimeDelegated: true,
     });
   });
 
@@ -319,7 +320,12 @@ describe('the Gateway runtime delegation decision', () => {
       act: { sub: 'cloud-agent-next' },
     });
 
-    expect(decision).toEqual({ kind: 'uts', subject, boundOrganizationId: null });
+    expect(decision).toEqual({
+      kind: 'uts',
+      subject,
+      boundOrganizationId: null,
+      runtimeDelegated: true,
+    });
   });
 
   test('admits the session-bound kilo-web organization inference token', async () => {
@@ -434,9 +440,14 @@ describe('the Gateway org bot key decision', () => {
     });
   });
 
-  test.each(['kwf-scanner', 'kwf-fixer', 'kwf-publisher'])(
+  test.each([
+    ['kwf-e2e-runner', 'bot-internal-kwf-scanner'],
+    ['kwf-scanner', 'bot-internal-kwf-scanner'],
+    ['kwf-fixer', 'bot-internal-kwf-fixer'],
+    ['kwf-publisher', 'bot-internal-kwf-publisher'],
+  ] as const)(
     'admits %s as a UTS internal bot only on routes allowing internal bots',
-    async workload => {
+    async (workload, subject) => {
       const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
       expect(config.status).toBe('configured');
       if (config.status !== 'configured') return;
@@ -455,7 +466,6 @@ describe('the Gateway org bot key decision', () => {
           scopeRegistry: config.transport.scopeRegistry,
         },
       });
-      const subject = `bot-internal-${workload}`;
       const issuedAt = Math.floor(Date.now() / 1000);
       const token = await fixture.token({
         sub: subject,
@@ -513,5 +523,84 @@ describe('the Gateway org bot key decision', () => {
         KILO_GATEWAY_INFERENCE_SCOPE
       )
     ).toMatchObject({ kind: 'refused', status: 401, error: 'invalid_token' });
+  });
+});
+
+describe('the Gateway PAT decision', () => {
+  const ORG = '11111111-1111-4111-8111-111111111111';
+  const SUBJECT = 'pat-user-subject';
+
+  test('binds an organization PAT to its payer and forwards its WorkOS SSO provenance', async () => {
+    const result = {
+      ok: true as const,
+      credential: 'pat' as const,
+      issuerKind: 'uts' as const,
+      pat: {
+        patId: '33333333-3333-4333-8333-333333333333',
+        subject: SUBJECT,
+        audience: KILO_GATEWAY_AUDIENCE,
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+        org: ORG,
+        ssoOrg: 'org_workos_acme',
+        expiresAt: 2_000_000_000,
+      },
+      caller: {
+        kind: 'pat' as const,
+        patId: '33333333-3333-4333-8333-333333333333',
+        subject: SUBJECT,
+        org: ORG,
+        scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+        ssoOrg: 'org_workos_acme',
+      },
+    };
+
+    await expect(decideGatewayUtsAccess(result, KILO_GATEWAY_INFERENCE_SCOPE)).resolves.toEqual({
+      kind: 'uts',
+      subject: SUBJECT,
+      boundOrganizationId: ORG,
+      interactiveSso: {
+        kind: 'pat',
+        tokenOrganizationId: ORG,
+        ssoOrganizationId: 'org_workos_acme',
+      },
+    });
+  });
+
+  test('pins a personal PAT to personal context (boundOrganizationId: null)', async () => {
+    const result = {
+      ok: true as const,
+      credential: 'pat' as const,
+      issuerKind: 'uts' as const,
+      pat: {
+        patId: '44444444-4444-4444-8444-444444444444',
+        subject: SUBJECT,
+        audience: KILO_GATEWAY_AUDIENCE,
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+        org: null,
+        ssoOrg: null,
+        expiresAt: 2_000_000_000,
+      },
+      caller: {
+        kind: 'pat' as const,
+        patId: '44444444-4444-4444-8444-444444444444',
+        subject: SUBJECT,
+        org: null,
+        scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+        ssoOrg: null,
+      },
+    };
+
+    await expect(decideGatewayUtsAccess(result, KILO_GATEWAY_INFERENCE_SCOPE)).resolves.toEqual({
+      kind: 'uts',
+      subject: SUBJECT,
+      boundOrganizationId: null,
+      interactiveSso: {
+        kind: 'pat',
+        tokenOrganizationId: null,
+        ssoOrganizationId: null,
+      },
+    });
   });
 });

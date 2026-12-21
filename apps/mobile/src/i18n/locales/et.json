@@ -4,7 +4,7 @@
     "sessionsEmpty": "Natiivseid seansse veel pole",
     "hosts": "Võrgus olevad hostid",
     "hostsEmpty": "Võrgus olevaid hoste pole",
-    "directory": "Töökataloog",
+    "directory": "Käivitamiskataloog",
     "createSession": "Loo natiivne seanss",
     "queueIfOffline": "Pane viip järjekorda, kui host pole võrgus",
     "prompt": "Viip või /command",
@@ -101,7 +101,7 @@
     "organization": "Organisatsioon",
     "platform": "Platvorm",
     "prReview": "PR-i ülevaatus",
-    "prReviewSubtitle": "Vaata liitmistaotlused mobiilis üle",
+    "prReviewSubtitle": "Vaata tõmbetaotlused mobiilis üle",
     "queued": "Järjekorras",
     "remove": "Eemalda",
     "repository": "Hoidla",
@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Tere tulemast",
+    "subtitle": "Kiloga jätkamiseks logi sisse.",
     "logo": "Kilo logomärk",
-    "openSignInPageInBrowser": "Ava sisselogimisleht brauseris",
     "organizationUsesSso": "Sinu organisatsioon kasutab ühtset sisselogimist.",
     "continueWithSso": "Jätka SSO-ga",
     "useDifferentEmail": "Kasuta teist e-posti aadressi",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Kui see aadress vastab tingimustele, saabub kood minuti jooksul.",
     "verifyCode": "Kinnita kood",
     "resendCode": "Saada kood uuesti",
-    "termsPrefix": "Jätkates kehtivad sulle meie ",
-    "termsInSentence": "Teenusetingimused",
-    "terms": "Kasutustingimused",
-    "termsConnector": " ja ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Rohkem sisselogimisvalikuid",
     "passkeyCancelled": "Pääsuvõtmega sisselogimine tühistati. Proovi uuesti.",
     "passkeyNotFound": "Selle seadme jaoks ei ole salvestatud ühtegi pääsuvõtit. Logi selle asemel sisse Apple'i, Google'i või oma e-postiga.",
@@ -258,7 +253,8 @@
     "codeSent": "Kood saadetud",
     "pleaseEnterEmail": "Sisesta oma e-posti aadress.",
     "signInCodeField": "Sisselogimiskood",
-    "or": "või"
+    "or": "või",
+    "termsLeadIn": "Jätkates nõustud järgmisega:"
   },
   "pendingLink": {
     "description": "Aadressi {{email}} kasutab juba üks konto. {{provider}} lisamiseks logi sisse mõne selle konto meetodiga.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Sisselogimisviisid",
-      "unlink": "Eemalda sidumine",
-      "unlinkProvider": "Tühista sidumine teenusega {{provider}}",
-      "unlinkTitle": "Kas tühistada sidumine teenusega {{provider}}?",
-      "unlinkMessage": "Sa ei saa enam teenusega {{provider}} sisse logida. Sinu teised sisselogimisviisid jäävad alles.",
-      "unlinked": "Sidumine teenusega {{provider}} on tühistatud",
-      "lastMethod": "Sa ei saa tühistada oma ainsa sisselogimisviisi sidumist. Seo esmalt veel üks sisselogimisviis.",
-      "notLinked": "{{provider}} ei ole enam sinu kontoga seotud.",
       "linkAnother": "Seo veel üks teenusepakkuja",
       "linkAnotherSubtitle": "Avab kilo.ai-s ühendatud kontode lehe",
       "emptyTitle": "Sisselogimisviise pole",
@@ -431,7 +420,6 @@
       "testIncomplete": "Teenusepakkuja lõpetas testi enne, kui see valmis. Proovi uuesti.",
       "testUnsupportedProvider": "Seda teenusepakkujat ei toetata enam. Eemalda võti.",
       "testUnreadableKey": "Salvestatud võtit ei saanud lugeda. Proovi hiljem uuesti.",
-      "testDeprecatedProvider": "See teenusepakkuja on vananenud, seega ei saa selle võtit testida.",
       "keyManagedByCodingPlan": "Kodeerimispakett haldab selle teenusepakkuja võtit ja võti on ainult lugemiseks. Oma võtme lisamiseks tühista kodeerimispakett.",
       "providerUnavailable": "See teenusepakkuja pole veel saadaval, seega ei saa sellele võtit lisada.",
       "testFailed": "Võtme test ebaõnnestus. Proovi uuesti.",
@@ -448,7 +436,6 @@
       "privateKeyBlockRequired": "Kleebi terve võtmeplokk, alates BEGIN-reast kuni END-reani.",
       "privateKeyEncrypted": "See võtmeplokk on paroolifraasiga kaitstud. Kleebi teenusekonto võti, millel paroolifraas puudub.",
       "names": {
-        "codestral": "Ainult vana Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Logi sisse ChatGPT-ga)",
         "xiaomi": "Xiaomi (kasutuspõhine tasu)",
@@ -774,7 +761,7 @@
       "restrictions": {
         "title": "Ühendamise tingimused",
         "approvalsRequired_one": "Vajalik on {{displayCount}} heakskiit",
-        "approvalsRequired_other": "Vajalikud on {{displayCount}} heakskiitu",
+        "approvalsRequired_other": "Vajalik on {{displayCount}} heakskiitu",
         "pipelineMustSucceed": "Enne ühendamist peab pipeline õnnestuma."
       },
       "providerBlocked": {
@@ -809,7 +796,7 @@
       "retryLoadingMore": "Proovi lisakommentaare uuesti laadida",
       "loadMoreComments": "Laadi rohkem kommentaare",
       "conversationTruncated": "Kuvatakse ainult esimesed {{displayCount}} kommentaari.",
-      "conversationTruncated_one": "Kuvatakse ainult esimesed {{displayCount}} kommentaari.",
+      "conversationTruncated_one": "Kuvatakse ainult esimene {{displayCount}} kommentaar.",
       "conversationTruncated_other": "Kuvatakse ainult esimesed {{displayCount}} kommentaari.",
       "addReaction": "Lisa reaktsioon",
       "reactionPill": "{{emoji}} reaktsioon, {{displayCount}} {{countLabel}}",
@@ -930,7 +917,7 @@
       "urlPlaceholder": "Tõmbetaotluse või liitmistaotluse URL",
       "openAccessibility": "Ava tõmbetaotlus või liitmistaotlus",
       "clearLink": "Eemalda link",
-      "pasteLink": "Kleibi tõmbetaotluse või liitmistaotluse link",
+      "pasteLink": "Kleebi tõmbetaotluse või liitmistaotluse link",
       "open": "Ava"
     },
     "checks": {
@@ -1207,20 +1194,20 @@
       "balanceAlertsSubtitle": "Organisatsiooni madala saldo hoiatused",
       "balanceAlertsUnavailable": "Liitu organisatsiooniga, et saada saldo hoiatusi.",
       "securityFindingsSubtitle": "Uued leiud ja SLA meeldetuletused",
-      "securityFindingsUnavailable": "Luba Kilo turvaagent ühes ulatuses, et saada turvalisuse leide.",
+      "securityFindingsUnavailable": "Lülita Kilo turvaagent ühes ulatuses sisse, et saada turvaleide.",
       "spendAlertsSubtitle": "Lävendi ületamised ja tunnipõhised tõusud",
       "spendAlertsToggle": "Kulutushoiatuste kategooria"
     },
     "history": {
       "title": "Teavituste ajalugu",
-      "subtitle": "Teavitused, mille see konto sai",
+      "subtitle": "Teavitused, mis see konto sai",
       "bannerBody": "Tõuketeavitused on selle seadme jaoks välja lülitatud, seega uued siia ei jõua.",
       "bannerAction": "Teavituste seaded",
       "emptyTitle": "Teavitusi veel pole",
       "emptyCategoryTitle": "Selles kategoorias pole teavitusi",
-      "emptyBody": "Teavitused, mille see konto saab, kuvatakse siin. Neid säilitatakse {{days}} päeva.",
-      "emptyBody_one": "Teavitused, mille see konto saab, kuvatakse siin. Neid säilitatakse {{days}} päeva.",
-      "emptyBody_other": "Teavitused, mille see konto saab, kuvatakse siin. Neid säilitatakse {{days}} päeva.",
+      "emptyBody": "Teavitused, mis see konto saab, kuvatakse siin. Neid säilitatakse {{days}} päeva.",
+      "emptyBody_one": "Teavitused, mis see konto saab, kuvatakse siin. Neid säilitatakse {{days}} päev.",
+      "emptyBody_other": "Teavitused, mis see konto saab, kuvatakse siin. Neid säilitatakse {{days}} päeva.",
       "capped": "Kuvatakse kõige hiljutisemad teavitused.",
       "loadError": "Teavituste ajaloo laadimine ebaõnnestus.",
       "openFailed": "See teavitus ei avane enam kuskil."
@@ -1296,7 +1283,7 @@
       "deprecation": "Kohandatud juhiste funktsioon eemaldatakse. Tõsta need juhised oma hoidla faili REVIEW.md.",
       "placeholder": "nt meie veakäsitluse reeglite järgimine…",
       "clearTitle": "Kas eemaldada kohandatud juhised?",
-      "clearMessage": "Tühja välja salvestamine kustutab sellele retsensendile salvestatud kohandatud juhised."
+      "clearMessage": "Tühja välja salvestamine kustutab sellele ülevaatajale salvestatud kohandatud juhised."
     },
     "repos": {
       "manageAccess": "Halda juurdepääsu",
@@ -1368,8 +1355,8 @@
       "toolNameError": "Tööriistaga {{name}} tekkis viga.",
       "cancelReasonSuperseded": "Lükati sisse uuem commit, seega see ülevaatus asendati.",
       "cancelReasonIntegrationDisconnected": "{{platform}} on lahti ühendatud, seega see ülevaatus tühistati. Ühenda see uuesti ja seejärel käivita ülevaatus uuesti.",
-      "cancelReasonBitbucketReviewerDisabled": "Code Reviewer oli Bitbucketi jaoks välja lülitatud, seega see ülevaatus tühistati. Lülita see uuesti sisse ja seejärel käivita ülevaatus uuesti.",
-      "cancelReasonBitbucketPullRequestChanged": "Bitbucketi pull request muutus, seega see ülevaatus asendati.",
+      "cancelReasonBitbucketReviewerDisabled": "Koodiülevaataja oli Bitbucketi jaoks välja lülitatud, seega see ülevaatus tühistati. Lülita see uuesti sisse ja seejärel käivita ülevaatus uuesti.",
+      "cancelReasonBitbucketPullRequestChanged": "Bitbucketi tõmbetaotlus muutus, seega see ülevaatus asendati.",
       "cancelReasonCancelled": "See ülevaatus tühistati.",
       "cancelReasonInterrupted": "See ülevaatus katkestati."
     },
@@ -1608,7 +1595,7 @@
       "specialists": "Spetsialistid",
       "labels": "Nõukogu ülevaatuse käivitavad sildid",
       "labelsPlaceholder": "nt nõukogu, põhjalik ülevaatus",
-      "labelsDescription": "Eralda sildid komadega. Siis käivitab nõukoguga hoidla nõukogu ainult tõmbetaotlustel, millel on vähemalt üks neist siltidest. Jäta tühjaks, et hõlmata kõik sobivad tõmbetaotlused.",
+      "labelsDescription": "Eralda sildid komadega. Nõukogu ülevaatusega hoidla käivitab seejärel nõukogu ainult tõmbetaotlustel, millel on vähemalt üks neist siltidest. Jäta tühjaks, et hõlmata kõiki sobivaid tõmbetaotlusi.",
       "tooManyLabels": "Nõukogu ülevaatuse silte on liiga palju. Kasuta kuni {{maximum}} silti.",
       "labelTooLong": "Nõukogu ülevaatuse silt on liiga pikk. Iga silt võib olla kuni {{maximum}} märki pikk.",
       "minSpecialists": "Vali vähemalt {{minimum}} spetsialisti. Valitud: {{selected}}.",
@@ -1764,7 +1751,7 @@
       "syncNow": "Sünkrooni nüüd",
       "syncQueued": "Sünkroonimine on järjekorras",
       "syncStatusUnavailable": "Sünkroonimise olek pole saadaval",
-      "daysOverdue_one": "Tähtaeg ületatud {{displayCount}} päeva",
+      "daysOverdue_one": "Tähtaeg ületatud {{displayCount}} päev",
       "daysOverdue_other": "Tähtaeg ületatud {{displayCount}} päeva",
       "findingsCount_one": "{{displayCount}} leid",
       "findingsCount_other": "{{displayCount}} leidu"
@@ -2072,7 +2059,7 @@
     "deadline": {
       "fixedBeforeDeadline": "Parandatud enne tähtaega",
       "fixedOn": "Parandatud {{date}}",
-      "resolutionRecorded": "Lahendamine on registreeritud",
+      "resolutionRecorded": "Lahendus on registreeritud",
       "superseded": "Asendatud",
       "closedOn": "{{status}} {{date}}",
       "deadlineNotSet": "Tähtaega pole määratud",
@@ -2246,9 +2233,9 @@
       "emptyReadOnlyTitle": "Selles seansis pole sõnumeid",
       "cloningSession": "Seanssi kloonitakse",
       "couldNotLoadThisSession": "Seda seanssi ei õnnestunud laadida.",
-      "historyTooLarge": "Selle seansi üleskirjutus on laadimiseks liiga suur.",
-      "historyUnavailable": "Selle seansi üleskirjutust ei saa lugeda.",
-      "historyTemporarilyUnavailable": "Selle seansi üleskirjutus pole ajutiselt saadaval.",
+      "historyTooLarge": "Selle seansi vestlusajalugu on laadimiseks liiga suur.",
+      "historyUnavailable": "Selle seansi vestlusajalugu ei saa lugeda.",
+      "historyTemporarilyUnavailable": "Selle seansi vestlusajalugu pole ajutiselt saadaval.",
       "cloneFailedRetry": "Seda seanssi ei õnnestunud kloonida. Proovi uuesti.",
       "notEnoughCredits": "Selle päringu jaoks ei jätku krediiti. Lisa krediiti ja proovi uuesti.",
       "previousTaskFinishing": "Eelmine ülesanne pole veel lõppenud. Oota hetk.",
@@ -2756,10 +2743,10 @@
     "permissionCard": {
       "title": "Vaja on luba",
       "allowQuestion": "Kas lubada {{permission}}?",
-      "subjectExternalDirectory": "projektiväline kataloog",
-      "subjectDoomLoop": "korduv tööriistakutse",
-      "subjectAgentManager": "alamagentide haldamine",
-      "subjectSandboxEscalation": "käsu käivitamine väljaspool liivakasti",
+      "subjectExternalDirectory": "juurdepääsu projektivälisele kataloogile",
+      "subjectDoomLoop": "korduvaid tööriistakutseid",
+      "subjectAgentManager": "alamagentide haldamist",
+      "subjectSandboxEscalation": "käsu käivitamist väljaspool liivakasti",
       "appliesTo": "Kehtib järgmiste kohta:",
       "denyPermission": "Keeldu loa andmisest",
       "deny": "Keela",
@@ -3337,11 +3324,9 @@
     "aiProvidersTitle": "AI-mudelite pakkujad",
     "gatewayTitle": "Kilo Gateway (meie taustsüsteem)",
     "crashReportingTitle": "Krahhiaruanded",
-    "crashReportingNote": "Krahhiaruanded ei sisalda ekraanipilti, kui valikuline jagamine pole sisse lülitatud (vt allpool). Me ei jäädvusta kunagi sinu ekraani vaatehierarhiat.",
+    "crashReportingNote": "Krahhiaruanded ei sisalda kunagi ekraanipilte ega sinu ekraani vaatehierarhiat.",
     "productAnalyticsTitle": "Tooteanalüütika",
     "productAnalyticsNote": "Tooteanalüütikasse ei saadeta viipade ega vestluste sisu.",
-    "errorScreenshotsTitle": "Vigade ekraanipildid ja seansside taasesitus",
-    "errorScreenshotsNote": "Tekst ja pildid peidetakse sinu seadmes enne andmete saatmist.",
     "installAttributionTitle": "Paigaldusallika tuvastamine",
     "voiceTranscriptionTitle": "Kõnetuvastus",
     "retentionPrefix": "Kõik säilitustähtajad, sinu õigused ja kontaktandmed on kirjas",
@@ -3379,12 +3364,6 @@
     "productAnalyticsWhat": "Rakenduse sündmused (avamised, vaadatud ekraanid, funktsioonide kasutus), seadme tüüp, rakenduse versioon.",
     "productAnalyticsWhy": "Rakenduse jõudluse mõõtmiseks ja funktsioonide kasutuse mõistmiseks.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Peidetud sisuga ekraanipildid vigade korral ja peidetud sisuga salvestised väikesest osast seanssidest.",
-    "errorScreenshotsWhy": "Et näha, mida rakendus vea tekkimisel kuvas.",
-    "performanceProfilingTitle": "Jõudluse profileerimine",
-    "performanceProfilingWhat": "CPU-profiilid väikesest osast seanssidest, sealhulgas funktsioonide nimed ja kutsete pinud.",
-    "performanceProfilingWhy": "Leida ja parandada koodi, mis teeb rakenduse aeglaseks.",
-    "performanceProfilingNote": "Profiilid sisaldavad funktsioonide nimesid ja kutsete pinusid, mitte kunagi viipasid ega vestluste sisu.",
     "installAttributionWhat": "Paigaldusallikas ja kampaaniate tunnused.",
     "installAttributionWhy": "Et mõista, millistest kanalitest uued kasutajad tulevad.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3876,8 @@
     "signInTimedOut": "Sisselogimine aegus. Proovi uuesti.",
     "tooManySignInAttempts": "Liiga palju sisselogimiskatseid. Oota hetk ja proovi uuesti.",
     "emailLinkSent": "Saatsime sinu e-postile sisselogimislingi. Ava see, et sisse logida, või kasuta valikut „$t(login.moreSignInOptions)“.",
-    "emailCodesStopped": "Sisselogimiskoodid pole sellele e-postile ajutiselt saadaval. Kasuta oma postkastis olevat sisselogimislinki või valikut „$t(login.moreSignInOptions)“."
+    "emailCodesStopped": "Sisselogimiskoodid pole sellele e-postile ajutiselt saadaval. Kasuta oma postkastis olevat sisselogimislinki või valikut „$t(login.moreSignInOptions)“.",
+    "grantLimit": "Liiga palju aktiivseid sisselogimisi. Logi ühest seadmest välja aadressil app.kilo.ai/account/sessions ja proovi umbes 20 minuti pärast uuesti."
   },
   "models": {
     "auto": {
@@ -3945,14 +3925,14 @@
     "newestSession": "Uusim: {{title}}",
     "noneWaiting": "Ükski agent ei oota",
     "newAgent": "Uus agent",
-    "approving": "Kinnitamisel…",
-    "couldNotApprove": "Kinnitamine ebaõnnestus",
+    "approving": "Heakskiitmisel…",
+    "couldNotApprove": "Heakskiitmine ebaõnnestus",
     "channelName": "Aktiivsed agendid",
     "activityKitDisabledBody": "Lülita seadetes reaalajas tegevused sisse, et näha lukustuskuval aktiivseid agente.",
     "openSession": "Ava",
     "finished": "Lõpetatud",
     "followFailed": "Seda seanssi ei õnnestunud jälgida.",
-    "approveFailed": "Kinnitamine ebaõnnestus. Uuesti proovimiseks puuduta $t(common.approve).",
+    "approveFailed": "Heakskiitmine ebaõnnestus. Uuesti proovimiseks puuduta valikut „$t(common.approve)“.",
     "checked": "Kontrollitud",
     "lastKnown": "Viimane teadaolev",
     "awaitingUpdate": "Ootab uuendust",
@@ -4001,7 +3981,7 @@
     "filesChanged": "muudetud faili",
     "finishedIn": "Kestis {{duration}}",
     "noActivityFor": "Tegevuseta",
-    "prOpened": "Pull request avatud",
+    "prOpened": "Tõmbetaotlus avatud",
     "permissionWants": "Soovib käivitada",
     "failure": {
       "provider": "Peatatud: teenusepakkuja viga",
@@ -4037,7 +4017,7 @@
     "tutorialLabel": "Õpetus"
   },
   "modelChat": {
-    "offlineFailure": "See mudel vajab internetiühendust. Loo ühendus ja proovi uuesti või lülitu selle seadme mudelile.",
+    "offlineFailure": "See mudel vajab internetiühendust. Loo ühendus ja proovi uuesti või lülitu seadmesisesele mudelile.",
     "connectionLost": "Ühendus mudeliga katkes. Kontrolli ühendust ja proovi uuesti.",
     "empty": {
       "title": "Alusta vestlust",
@@ -4116,7 +4096,7 @@
       "serversEmptyTitle": "Kaugservereid veel pole",
       "serversEmptyDescription": "Lisa üks, et pakkuda selle tööriistu oma vestlustes.",
       "settingsToolsTitle": "Luba Kilol rakenduse sätteid muuta",
-      "settingsToolsSubtitle": "Kehtib teema, keele, märguannete, mudelite ja ülejäänud eelistuste kohta.",
+      "settingsToolsSubtitle": "Kehtib teema, keele, teavituste, mudelite ja ülejäänud eelistuste kohta.",
       "settingsToolsOn": "Sees — sätete tööriistad saadetakse mudelile",
       "settingsToolsOff": "Väljas — mudelile ei saadeta ühtegi sätete tööriista",
       "serverChecking": "Selle serveri kontrollimine…",
@@ -4353,9 +4333,9 @@
   "settingsTools": {
     "confirmTitle": "Kas kinnitada see muudatus?",
     "guarded": {
-      "spendAlertsOff": "Kas lülitada kulutusteated välja? Te ei saaks enam teavitusi kulutuste lävendi ületamiste ja tunniste kulutippude kohta.",
-      "balanceAlertsOff": "Kas lülitada saldoteated välja? Te ei saaks enam teavitusi, kui teie krediit hakkab otsa saama.",
-      "securityFindingsOff": "Kas lülitada turvaprobleemid välja? Te ei saaks enam teavitusi uute turvaprobleemide kohta.",
+      "spendAlertsOff": "Kas lülitada kulutushoiatused välja? Sa ei saaks enam teavitusi kulutuste lävendi ületamiste ja tunniste kulutippude kohta.",
+      "balanceAlertsOff": "Kas lülitada saldohoiatused välja? Sa ei saaks enam teavitusi, kui sinu krediit hakkab otsa saama.",
+      "securityFindingsOff": "Kas lülitada turvaleiud välja? Sa ei saaks enam teavitusi uute turvaleidude kohta.",
       "hideBalanceOn": "Kas peita oma saldod? Krediidisaldod ei ilmuks enam profiilivaadetes ja organisatsiooni keskuses."
     }
   },
@@ -4403,7 +4383,7 @@
     "newProfile": "Uus profiil",
     "openHint": "Avab profiili",
     "emptyTitle": "Profiilid veel puuduvad",
-    "emptyDescription": "Loo profiil keskkonnamuutujate, häälestuskäskude ja oskuste taaskasutamiseks seansside jooksul.",
+    "emptyDescription": "Loo profiil keskkonnamuutujate, seadistuskäskude ja oskuste taaskasutamiseks seansside jooksul.",
     "loadFailed": "Profiilide laadimine nurjus",
     "counts": {
       "vars_one": "{{count}} muutuja",
@@ -4438,7 +4418,7 @@
     "deleteMessage": "See eemaldab jäädavalt profiili ja selle seaded. Seda ei saa tagasi võtta.",
     "deleteConfirm": "Kustuta see profiil",
     "deleteFailed": "Profiili ei saanud kustutada",
-    "deleteBlocked": "Seda profiili kasutab veebihaagi päästik. Esmalt eemalda see nendelt päästikutelt.",
+    "deleteBlocked": "Seda profiili kasutavad veebihaagi päästikud. Esmalt eemalda see nendelt päästikutelt.",
     "deletedToast": "Profiil \"{{name}}\" on kustutatud",
     "variablesTitle": "Keskkonnamuutujad",
     "addVariable": "Lisa muutuja",
@@ -4550,7 +4530,7 @@
       "urlTooLong": "URL võib olla kuni 2048 tähemärki",
       "jsonInvalid": "Sisesta kehtiv JSON – stringiväärtuste objekt",
       "jsonTooLarge": "Kasuta kõige rohkem 50 kirjet, võtmed kuni 128 ja väärtused kuni 4096 tähemärki",
-      "timeoutInvalid": "Aegumine peab olema täisarv millisekundeid",
+      "timeoutInvalid": "Aegumine peab olema täisarv millisekundites",
       "edit": "Muuda MCP-serverit {{name}}",
       "delete": "Kustuta MCP-server {{name}}",
       "deleteTitle": "Kustuta MCP-server {{name}}?",
@@ -4625,9 +4605,9 @@
       "limitReached": "Profiil mahutab kuni {{max}} kaldkriipsukäsku. Teise lisamiseks kustuta üks.",
       "deleteFailed": "Käsku ei õnnestunud kustutada",
       "nameRequired": "Sisesta käsu nimi",
-      "nameInvalid": "Nimi peab algama väiketähtedega ja kasutama ainult väiketähti, numbreid ja sidekriipse",
+      "nameInvalid": "Nimi peab algama väiketähega ja kasutama ainult väiketähti, numbreid ja sidekriipse",
       "templateRequired": "Sisesta käsumall",
-      "nameConflict": "See nimi on reserveeritud sisseehitatud käsuga",
+      "nameConflict": "Selle nime on reserveerinud sisseehitatud käsk",
       "duplicateName": "Selle nimega käsk on selles profiilis juba olemas"
     },
     "repoBindings": {
@@ -4978,7 +4958,23 @@
     "historyPartialNotice": "Kasutus enne kuupäeva {{date}} pole veel saadaval, seega võivad need kogusummad olla puudulikud.",
     "historyNotBuiltNotice": "Kasutusajalugu pole veel saadaval.",
     "viewDetails": "Vaata kasutuse üksikasju",
-    "orgSelfEntryTitle": "Sinu kasutus"
+    "orgSelfEntryTitle": "Sinu kasutus",
+    "viewPicker": "Kasutusvaade",
+    "compute": {
+      "title": "Arvutuskulud",
+      "groupPicker": "Rühmita arvutuskulud",
+      "byDay": "Päeva järgi",
+      "bySession": "Sessiooni järgi",
+      "payerPersonal": "Isiklik konto",
+      "payerNotice": "Maksja: {{payer}}. Mudelikulud on loetletud eraldi. Kuupäevad on UTC järgi.",
+      "emptyTitle": "Sellel perioodil arvutuskulusid pole.",
+      "truncated": "Rohkem kulusid on saadaval. Nende vaatamiseks vali lühem ajavahemik.",
+      "sharedSession": "Jagatud või määramata arvutusressursid",
+      "unassignedMember": "Määramata",
+      "page": "Leht {{page}} · Kuni 100 rida",
+      "previous": "Eelmine",
+      "next": "Järgmine"
+    }
   },
   "integrations": {
     "title": "Integratsioonid",
@@ -5153,7 +5149,7 @@
   "organizationGuardrails": {
     "title": "AI kaitsepiirangud",
     "permissionDenied": "AI kaitsepiiranguid saavad hallata ainult organisatsiooni omanikud ja administraatorid. $t(organization.boundary.accessDeniedDescription)",
-    "unavailableTitle": "AI kaitsepiirangud pole lubatud",
+    "unavailableTitle": "AI kaitsepiirangud pole sisse lülitatud",
     "unavailable": "Kilo lubab organisatsioonile AI kaitsepiirangud soovi korral. Võta ühendust aadressil {{supportEmail}} ja Kilo meeskond lülitab need teie organisatsiooni jaoks sisse.",
     "contactSupport": "Võta ühendust toega",
     "loadError": "AI kaitsepiiranguid ei õnnestunud laadida",
@@ -5178,17 +5174,20 @@
         "description": "Tuvastab katseid juhiseid üle kirjutada või mudeli piiranguid murda."
       },
       "pii": {
-        "label": "Isikuandmed ja saladused"
+        "label": "Isikuandmed ja saladused",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-võtmed",
+      "contactInformation": "Kontaktandmed",
       "personalData": {
         "label": "Isikuandmed",
         "description": "Nimed, e-posti aadressid, telefoninumbrid."
       },
       "secrets": {
         "label": "Saladused",
-        "description": "API-võtmed, tokenid, paroolid."
+        "description": "API-võtmed, tokenid."
       }
     }
   },
@@ -5200,7 +5199,7 @@
     "tabModels": "Mudelid",
     "tabProviders": "Teenusepakkujad",
     "tabGateways": "Lüüsid",
-    "modelsDescription": "Lülita mudel välja, et blokeerida see kõigi liikmete jaoks. Lubatud teenusepakkujate mudelid on algselt sisse lülitatud.",
+    "modelsDescription": "Lülita mudel välja, et see oleks kõigile liikmetele blokeeritud. Lubatud teenusepakkujate mudelid on algselt sisse lülitatud.",
     "modelsDeniedOnly": "Ainult keelatud",
     "modelsEmpty": "Sellele otsingule ei vasta ükski mudel.",
     "modelsDeniedEmpty": "Ükski mudel pole keelatud.",
@@ -5243,5 +5242,24 @@
       "notifications": "märguanded|tõuketeavitused",
       "privacy": "analüütika|jälgimine"
     }
+  },
+  "codingPlans": {
+    "title": "Koodimisplaanid",
+    "profileSubtitle": "Vaata oma koodimisplaanide tellimusi",
+    "intro": "Pakkuja plaanid, mille eest tasutakse Kilo krediitidega.",
+    "emptyTitle": "Koodimisplaane pole",
+    "emptyDescription": "Teie tellitud koodimisplaanid kuvatakse siin.",
+    "sectionLive": "Aktiivsed plaanid",
+    "sectionEnded": "Lõppenud plaanid",
+    "statusCanceled": "Tühistatud",
+    "priceMonthly": "{{amount}} kuus",
+    "priceForDays": "{{amount}} iga {{days}} päeva järel",
+    "billingDateEndedAt": "Lõppes",
+    "billingDateGraceExpires": "Armuaeg lõpeb",
+    "billingDateAccessEnds": "Juurdepääs lõpeb",
+    "billingDateRenewsAt": "Uueneb",
+    "attentionPastDue": "Makse tuleb taastada enne {{date}}.",
+    "attentionPendingCancellation": "Juurdepääs jääb aktiivseks kuni {{date}}.",
+    "staleRefresh": "Koodimisplaane ei õnnestunud värskendada."
   }
 }

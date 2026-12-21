@@ -47,8 +47,8 @@
     // Public WorkOS client ID of the production environment. The Events API authorizes on the API
     // key, so this identifier names the environment without being a credential.
     "WORKOS_CLIENT_ID": "client_01K1V7KF5MXBPGS665QA5JRXSX",
-    // Production pins the app credential to STS (`ENVIRONMENT=production`); WEB_INTERNAL_AUTH
-    // governs non-production deployments only.
+    // Production pins the app credential to STS (`ENVIRONMENT=production`); a development
+    // deployment without the loopback STS sends the internal secret (`webInternalSender`).
 
     // Seconds between polls. Read on every alarm, so a change takes effect on
     // the first tick after deploy. Clamped in code to 10..3600: a sub-second

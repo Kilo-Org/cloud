@@ -1,4 +1,5 @@
 import {
+  checkoutLockPool,
   cleanupDbForTest,
   pool,
   db,
@@ -43,6 +44,20 @@ describe('drizzle', () => {
       expect(res.rows[0].current_setting).toBe('kilocode-web');
       client.release();
     });
+
+    it('uses a dedicated checkout-lock pool with its own application name', async () => {
+      expect(checkoutLockPool).not.toBe(pool);
+      expect(checkoutLockPool.options.application_name).toBe('kilocode-web-checkout-lock');
+      // Bounded auxiliary pool: the primary pool keeps its own connection envelope.
+      expect(checkoutLockPool.options.max).toBe(2);
+      const client = await checkoutLockPool.connect();
+      try {
+        const res = await client.query("SELECT current_setting('application_name') AS name");
+        expect(res.rows[0]?.name).toBe('kilocode-web-checkout-lock');
+      } finally {
+        client.release();
+      }
+    });
   });
 
   it('should use application name', async () => {
@@ -58,14 +73,30 @@ describe('drizzle', () => {
       expect(pool.listenerCount('error')).toBeGreaterThan(0);
     });
 
-    it('does not throw on an idle-client error in test mode', () => {
-      // The test-mode handler catches errors without exit.
-      // Verifying the emit does not throw proves the listener works.
-      const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    it('does not throw on an idle-client error and logs only safe fields', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
       try {
-        expect(() => pool.emit('error', new Error('idle client disconnect'))).not.toThrow();
+        // On the lazy STS path the proxy builds the real pool on first query.
+        await pool.query('SELECT 1');
+        const fatal = Object.assign(
+          new Error(
+            'terminating connection due to conflict with recovery ' +
+              ['postgres:', '//', 'user', ':', 'secret', '@db.example/db'].join('')
+          ),
+          { name: 'error', code: '40001' }
+        );
+        expect(() => pool.emit('error', fatal)).not.toThrow();
+        expect(warn).toHaveBeenCalledWith('Unexpected error on idle database client (primary)', {
+          error_name: 'error',
+          sqlstate: '40001',
+        });
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('terminating connection');
+
+        const result = await pool.query('SELECT 1 AS ok');
+        expect(result.rows[0]).toEqual({ ok: 1 });
       } finally {
-        consoleSpy.mockRestore();
+        warn.mockRestore();
       }
     });
 
@@ -87,10 +118,16 @@ describe('drizzle', () => {
       expect(shouldExitOnPoolError('tagged-writer', 'production')).toBe(false);
     });
 
+    it('does not exit on a checkout-lock pool error outside test mode', () => {
+      // A checkout fails per request while the primary pool keeps serving the instance.
+      expect(shouldExitOnPoolError('checkout-lock', 'production')).toBe(false);
+    });
+
     it('never exits in test mode, so pool.end() cleanup cannot kill the runner', () => {
       expect(shouldExitOnPoolError('primary', 'test')).toBe(false);
       expect(shouldExitOnPoolError('replica', 'test')).toBe(false);
       expect(shouldExitOnPoolError('tagged-writer', 'test')).toBe(false);
+      expect(shouldExitOnPoolError('checkout-lock', 'test')).toBe(false);
     });
   });
 
@@ -235,6 +272,22 @@ describe('drizzle', () => {
       );
     });
 
+    it('reports the TLS policy when skipping an unverified environment replica', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await expect(
+        readHostAtStartup('sfo1', 'eu-central-1,eu-central-2', {
+          USE_PRODUCTION_DB: 'true',
+          DATABASE_CA: '',
+          POSTGRES_URL_PRODUCTION: 'postgres://primary.example/db?sslmode=verify-full',
+        })
+      ).resolves.toBe('primary.example');
+
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringMatching(/^Skipping read replica us-west: .*requires verified TLS/)
+      );
+    });
+
     it('skips a replica whose URL does not parse, without logging the URL', async () => {
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
       const invalidUrl = 'postgres://user:secret@eu-2.example:notaport/db';
@@ -283,6 +336,51 @@ describe('drizzle', () => {
         ...overrides,
       });
     }
+
+    it('preserves the TLS policy error for an unverified primary', async () => {
+      stsEnv({ NODE_ENV: 'production', DATABASE_CA: '' });
+      installStsRead(async () => 'postgres://primary.example/db?sslmode=require');
+
+      await jest.isolateModulesAsync(async () => {
+        // The class and the pool must come from the same isolated module registry.
+        const { DatabaseTlsPolicyError } = await import('@kilocode/db');
+        const { pool, closeAllDrizzleConnections } =
+          await import('@kilocode/web-shared/lib/drizzle');
+        await expect(pool.query('select 1')).rejects.toBeInstanceOf(DatabaseTlsPolicyError);
+        await closeAllDrizzleConnections();
+      });
+    });
+
+    it.each([
+      ['sfo1', 'us-west'],
+      ['fra1', 'eu-central-1'],
+    ])('distinguishes TLS and malformed URL errors in %s', async (region, name) => {
+      stsEnv({
+        NODE_ENV: 'production',
+        DATABASE_CA: '',
+        VERCEL_REGION: region,
+        POSTGRES_REPLICAS_DISABLED: 'eu-central-2',
+      });
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      installStsRead(async key =>
+        key === 'POSTGRES_URL'
+          ? 'postgres://primary.example:notaport/db'
+          : 'postgres://replica.example/db?sslmode=disable'
+      );
+
+      await jest.isolateModulesAsync(async () => {
+        // Replica routing captures the region at import time.
+        const { readDb, closeAllDrizzleConnections } =
+          await import('@kilocode/web-shared/lib/drizzle');
+        await expect(readDb.$client.query('select 1')).rejects.toThrow(
+          /^The primary database URL is invalid$/
+        );
+        expect(warn).toHaveBeenCalledWith(
+          `Skipping read replica ${name}: Remote production PostgreSQL requires verified TLS: set DATABASE_CA or sslmode=verify-full`
+        );
+        await closeAllDrizzleConnections();
+      });
+    });
 
     it('reads nothing at load, then fails the first use closed when STS fails', async () => {
       stsEnv();

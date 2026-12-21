@@ -17,6 +17,9 @@ import type { findUserById as findUserByIdType } from '@kilocode/web-shared/lib/
  * `processUsage.test.ts`. The capture spy is created inside the factory because
  * the factory runs before this module's own top-level bindings exist.
  */
+jest.mock('@kilocode/web-shared/lib/admin-utils-serverside', () => ({
+  hasPaymentMethod: jest.fn(async () => true),
+}));
 jest.mock('@kilocode/web-shared/lib/posthog', () => {
   const capture = jest.fn();
   return {
@@ -36,6 +39,9 @@ jest.mock('@kilocode/web-shared/lib/posthog', () => {
 const { __capture: posthogCapture } = jest.requireMock<{
   __capture: jest.Mock<(payload: { event: string }) => void>;
 }>('@kilocode/web-shared/lib/posthog');
+const hasPaymentMethod = jest.requireMock<{ hasPaymentMethod: jest.Mock }>(
+  '@kilocode/web-shared/lib/admin-utils-serverside'
+).hasPaymentMethod;
 
 function capturedEventCount(event: string): number {
   return posthogCapture.mock.calls.filter(([payload]) => payload?.event === event).length;
@@ -108,6 +114,24 @@ describe('first-usage analytics for a redelivered usage write', () => {
     expect(outcome).toMatchObject({ usageId: usage.id, wasRedelivery: false, isFirstUsage: true });
     expect(capturedEventCount('first_usage')).toBe(1);
     expect(capturedEventCount('first_microdollar_usage')).toBe(1);
+  });
+
+  test('queries hasPaymentMethod once when both first-usage events fire', async () => {
+    posthogCapture.mockClear();
+    hasPaymentMethod.mockClear();
+    const user = await insertTestUser({
+      id: 'test-first-usage-payment-method-user',
+      microdollars_used: 0,
+      google_user_email: 'first-usage-payment-method@example.com',
+    });
+    const { core, metadata } = await defineMicrodollarUsage();
+    const usage = { ...core, kilo_user_id: user.id, cost: 600 };
+
+    await saveUsageRelatedDataLocally(usage, metadata, 0, user.google_user_email!);
+
+    expect(capturedEventCount('first_usage')).toBe(1);
+    expect(capturedEventCount('first_microdollar_usage')).toBe(1);
+    expect(hasPaymentMethod).toHaveBeenCalledTimes(1);
   });
 });
 

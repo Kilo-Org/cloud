@@ -4,6 +4,7 @@ import '../lib/load-env';
 // get all folders in the src/scripts directory excluding './lib'
 import { readdirSync } from 'fs';
 import { join } from 'path';
+import { exitCodeForOutcome } from './lib/script-outcome';
 
 // set this to true so other files can look & see if different config is needed
 // primarily used in the database file to configure database connections
@@ -73,12 +74,15 @@ if (folders.includes(scriptFolder)) {
           process.exitCode = 1;
           return;
         }
-        await res;
+        const outcome: unknown = await res;
         // Close database pool after successful script completion
         await closeAllDrizzleConnectionsIfConfigured();
         // Set the code instead of calling process.exit: stdout to a pipe is asynchronous, and an
-        // immediate exit truncates the result the operator runner parses.
-        process.exitCode = 0;
+        // immediate exit truncates the result the operator runner parses. A script can resolve
+        // `{ exitCode }` (a ScriptOutcome) to report a non-failure outcome, such as an incomplete
+        // run. The code must be an integer from 0 to 255; any other resolved value is reported as
+        // an error and exits 1, and resolving nothing exits 0. A throw still exits 1.
+        process.exitCode = exitCodeForOutcome(outcome);
       } else {
         console.error(`No run function found in ${scriptFile}`);
         process.exitCode = 1;

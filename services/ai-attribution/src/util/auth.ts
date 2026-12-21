@@ -1,6 +1,7 @@
 import { createMiddleware } from 'hono/factory';
 import type { MiddlewareHandler } from 'hono';
-import { getWorkerDb } from '@kilocode/db/client';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { AI_ATTRIBUTION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
@@ -9,6 +10,8 @@ import {
   createUtsUserGate,
   mergeProtectedResourceMetadata,
   type UtsFeedBinding,
+  stsFeedAuthFromEnv,
+  type StsFeedEnv,
   type UserBearerEnv,
   type UtsUserGate,
 } from '@kilocode/worker-uts-auth';
@@ -40,7 +43,22 @@ const checkIdentityInDatabase: AttributionIdentityCheck = async (env, claims) =>
     connectionTimeoutMillis: ACCOUNT_CHECK_TIMEOUT_MS,
     statement_timeout: ACCOUNT_CHECK_TIMEOUT_MS,
   });
-  return findAttributionIdentityVerdict(db, claims);
+  // A follow-up domain-authority read reuses this connection instead of letting the pool's
+  // `maxUses: 1` teardown close it and acquire a fresh one for the second statement.
+  const client = await db.$client.connect();
+  let failed = false;
+  let failure: unknown;
+  try {
+    const scopedDb = drizzle(client) as unknown as Pick<WorkerDb, 'select'>;
+    return await findAttributionIdentityVerdict(scopedDb, claims);
+  } catch (error) {
+    failed = true;
+    failure = error;
+    throw error;
+  } finally {
+    if (!failed) client.release();
+    else client.release(failure instanceof Error ? failure : true);
+  }
 };
 
 /**
@@ -69,10 +87,17 @@ export const attributionUserGate = createUtsUserGate({
  * The UTS settings of the user routes. A deployment without the feed binding answers 500 rather
  * than admitting a token it cannot verify (the gate fails closed).
  */
-export type AttributionUserBearerEnv = Pick<Env, 'ENVIRONMENT'> & { UTS_FEED?: UtsFeedBinding };
+export type AttributionUserBearerEnv = Pick<Env, 'ENVIRONMENT'> &
+  StsFeedEnv & {
+    UTS_FEED?: UtsFeedBinding;
+  };
 
 function userBearerEnv(env: AttributionUserBearerEnv): UserBearerEnv {
-  return { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
+  return {
+    environment: env.ENVIRONMENT,
+    feed: env.UTS_FEED,
+    feedAuth: stsFeedAuthFromEnv(env, env.ENVIRONMENT, 'kilo-ai-attribution'),
+  };
 }
 
 /**

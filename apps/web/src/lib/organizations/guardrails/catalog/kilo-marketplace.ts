@@ -92,7 +92,13 @@ function dedupeVariants(variants: McpCatalogVariant[]): McpCatalogVariant[] {
 }
 
 export function adaptKiloMarketplaceYaml(yamlText: string): McpCatalogItem[] {
-  const file = MarketplaceFileSchema.safeParse(load(yamlText));
+  let parsed: unknown;
+  try {
+    parsed = load(yamlText);
+  } catch {
+    throw new Error('The Kilo marketplace file has an unexpected shape.');
+  }
+  const file = MarketplaceFileSchema.safeParse(parsed);
   if (!file.success) throw new Error('The Kilo marketplace file has an unexpected shape.');
   const items: McpCatalogItem[] = [];
   for (const rawItem of file.data.items) {

@@ -55,7 +55,7 @@ describe('unified start handler', () => {
     expect(createSessionWithLedger).not.toHaveBeenCalled();
   });
 
-  it.each(['desktop', 'cloud-agent-web', 'slack', undefined])(
+  it.each(['cloud-agent', 'cloud-agent-web', 'desktop', 'cli', 'vscode', undefined])(
     'uses the ledger without changing origin %s when a key is supplied',
     async createdOnPlatform => {
       await expect(
@@ -81,6 +81,28 @@ describe('unified start handler', () => {
         })
       );
       expect(startNewSession).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['code-review', 'security-remediation', 'slack', 'arbitrary-origin'])(
+    'strips forged origin %s before preflight and registration',
+    async createdOnPlatform => {
+      await startRouter.createCaller(context).start({
+        ...input,
+        operationKey,
+        options: { createdOnPlatform },
+      });
+
+      expect(preflight).toHaveBeenCalledWith(
+        expect.objectContaining({ options: { createdOnPlatform: undefined } }),
+        context,
+        'start'
+      );
+      expect(createSessionWithLedger).toHaveBeenCalledWith(
+        expect.objectContaining({ options: { createdOnPlatform: undefined } }),
+        expect.anything(),
+        expect.anything()
+      );
     }
   );
 

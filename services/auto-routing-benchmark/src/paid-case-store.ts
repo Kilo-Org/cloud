@@ -25,15 +25,16 @@
  */
 import type { PaidBenchmarkProgress } from '@kilocode/auto-routing-contracts';
 import { BENCHMARK_PLATFORM_PROJECT_ID } from '@kilocode/auto-routing-contracts';
-import type {
-  PaidBenchmarkRequestCaseRowStatus,
-  PaidBenchmarkRequestRowStatus,
-  PaidBillingOutboxKind,
-  PaidBillingOutboxStatus,
-  PaidCaseCancellationStatus,
-  PaidCasePayerStatus,
-  PaidCaseRunRowStatus,
-  PaidModelRequestState,
+import {
+  activePlatformRequestedProfileSql,
+  type PaidBenchmarkRequestCaseRowStatus,
+  type PaidBenchmarkRequestRowStatus,
+  type PaidBillingOutboxKind,
+  type PaidBillingOutboxStatus,
+  type PaidCaseCancellationStatus,
+  type PaidCasePayerStatus,
+  type PaidCaseRunRowStatus,
+  type PaidModelRequestState,
 } from './db-schema';
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
 import {
@@ -318,6 +319,309 @@ function caseKeyPredicate(prefix = ''): string {
 }
 
 /**
+ * A request-facing reason for a case that finished without a usable result, when its own
+ * canonical run recorded no controlled reason. Deliberately fixed copy: the raw scored error
+ * of a shared execution can carry another payer's or provider's details, and the display row
+ * is user-facing, so it never copies it.
+ */
+export const PAID_CASE_UNUSABLE_REASON = 'The measurement finished without a usable result.';
+
+const PAID_CASE_UNUSABLE_REASON_SQL = `'${PAID_CASE_UNUSABLE_REASON.replaceAll("'", "''")}'`;
+
+const LIVE_REQUEST_CASE_STATUSES_SQL = `('preparing', 'active', 'paused')`;
+const RECORDED_REQUEST_CASE_STATUSES_SQL = `('reused', 'done', 'paused')`;
+
+/**
+ * Canonical display state for a live request's row that is not already recorded terminal.
+ * Mirrors the display writers: a terminal settled/failed run with a usable result maps to
+ * done, otherwise to failed with the run's controlled reason or the fixed unusable reason;
+ * a recorded failed row is only ever promoted to done by a late usable result, never
+ * rewritten by a non-terminal run; a cancelled/paused run leaves a recorded failure failed
+ * and pauses any other still-live row.
+ */
+function canonicalRequestCaseStatusSql(rc: string, run: string): string {
+  return `CASE
+    WHEN ${rc}.status = 'failed' THEN
+      CASE WHEN ${run}.status IN ('settled', 'failed') AND ${run}.result_usable = 1
+        THEN 'done' ELSE 'failed' END
+    WHEN ${run}.status IS NULL THEN ${rc}.status
+    WHEN ${run}.status = 'running' THEN 'running'
+    WHEN ${run}.status = 'queued' THEN 'queued'
+    WHEN ${run}.status IN ('settled', 'failed') THEN
+      CASE WHEN ${run}.result_usable = 1 THEN 'done' ELSE 'failed' END
+    ELSE 'paused'
+  END`;
+}
+
+function canonicalRequestCaseReasonSql(rc: string, run: string): string {
+  return `CASE
+    WHEN ${run}.status IN ('settled', 'failed') AND ${run}.result_usable = 1 THEN NULL
+    WHEN ${run}.status IN ('settled', 'failed') THEN
+      COALESCE(${run}.failure_reason, ${PAID_CASE_UNUSABLE_REASON_SQL})
+    WHEN ${run}.status IS NULL THEN ${rc}.reason
+    WHEN ${run}.status IN ('paused', 'cancelled') THEN
+      COALESCE(${rc}.reason, ${run}.failure_reason)
+    ELSE ${rc}.reason
+  END`;
+}
+
+/**
+ * Live display status derived from the canonical `benchmark_case_runs` row joined on the
+ * five-column case key and the canonical generation. Request-scoped `reused`/`done`/`paused`
+ * rows and every row of a closed request keep their recorded status; a live request's stale
+ * `queued`/`running` row reflecting a running, settled or failed canonical run reports the
+ * run's state instead, matching the canonical display writers. A missing run leaves the
+ * recorded status untouched.
+ */
+export function liveRequestCaseStatusSql(
+  requestCaseAlias: string,
+  requestAlias: string,
+  runAlias: string
+): string {
+  const rc = requestCaseAlias;
+  const req = requestAlias;
+  return `CASE
+    WHEN ${rc}.status IN ${RECORDED_REQUEST_CASE_STATUSES_SQL} THEN ${rc}.status
+    WHEN ${req}.status NOT IN ${LIVE_REQUEST_CASE_STATUSES_SQL} THEN ${rc}.status
+    ELSE ${canonicalRequestCaseStatusSql(rc, runAlias)}
+  END`;
+}
+
+/**
+ * Companion reason for {@link liveRequestCaseStatusSql}: canonical terminal run reasons
+ * surface for a live request, completed runs clear the reason, and everything else keeps
+ * the recorded request-case reason.
+ */
+export function liveRequestCaseReasonSql(
+  requestCaseAlias: string,
+  requestAlias: string,
+  runAlias: string
+): string {
+  const rc = requestCaseAlias;
+  const req = requestAlias;
+  return `CASE
+    WHEN ${rc}.status IN ${RECORDED_REQUEST_CASE_STATUSES_SQL} THEN ${rc}.reason
+    WHEN ${req}.status NOT IN ${LIVE_REQUEST_CASE_STATUSES_SQL} THEN ${rc}.reason
+    ELSE ${canonicalRequestCaseReasonSql(rc, runAlias)}
+  END`;
+}
+
+/**
+ * Joins the canonical case run by the five-column case key and canonical generation. Matches
+ * the canonical display writers: a legacy null or older-generation row follows the current
+ * canonical slot, while a row from a newer generation stays untouched.
+ */
+export function liveRequestCaseRunJoinSql(requestCaseAlias: string, runAlias: string): string {
+  const rc = requestCaseAlias;
+  const run = runAlias;
+  return `${run}.engine_identity = ${rc}.engine_identity
+    AND ${run}.model = ${rc}.model
+    AND ${run}.variant = ${rc}.variant
+    AND ${run}.rep = ${rc}.rep
+    AND ${run}.case_id = ${rc}.case_id
+    AND (${rc}.generation IS NULL OR ${rc}.generation <= ${run}.generation)`;
+}
+
+/**
+ * Grouped status counts for a request-case selection. Rows whose displayed status is the
+ * recorded one (request-closed rows and recorded `reused`/`done`/`paused` rows) stay on the
+ * covering request/status index with no case-run join; only a live request's remaining rows
+ * join the canonical run to derive their current status. Returns one row per branch/status
+ * so callers sum duplicate statuses across branches. `requestFilterSql` must use numbered
+ * placeholders when it is repeated by both branches.
+ */
+export function requestCaseStatusCountsSql(input: {
+  requestFilterSql: string;
+  /** True when `requestFilterSql` already selects only live (`preparing`/`active`/`paused`) requests. */
+  requestsKnownLive?: boolean;
+}): string {
+  const filter = input.requestFilterSql;
+  const runJoin = liveRequestCaseRunJoinSql('rc', 'run');
+  const canonicalStatus = canonicalRequestCaseStatusSql('rc', 'run');
+  const recorded = `rc.status IN ${RECORDED_REQUEST_CASE_STATUSES_SQL}`;
+  if (input.requestsKnownLive) {
+    return `SELECT rc.request_id AS request_id, rc.status AS status, COUNT(*) AS count
+      FROM paid_benchmark_request_cases AS rc
+      WHERE ${filter} AND ${recorded}
+      GROUP BY 1, 2
+      UNION ALL
+      SELECT rc.request_id AS request_id, ${canonicalStatus} AS status, COUNT(*) AS count
+      FROM paid_benchmark_request_cases AS rc
+      LEFT JOIN benchmark_case_runs AS run ON ${runJoin}
+      WHERE ${filter} AND NOT (${recorded})
+      GROUP BY 1, 2`;
+  }
+  const liveRequest = `req.status IN ${LIVE_REQUEST_CASE_STATUSES_SQL}`;
+  return `SELECT rc.request_id AS request_id, rc.status AS status, COUNT(*) AS count
+    FROM paid_benchmark_request_cases AS rc
+    JOIN paid_benchmark_requests AS req ON req.id = rc.request_id
+    WHERE ${filter} AND (${recorded} OR NOT (${liveRequest}))
+    GROUP BY 1, 2
+    UNION ALL
+    SELECT rc.request_id AS request_id, ${canonicalStatus} AS status, COUNT(*) AS count
+    FROM paid_benchmark_request_cases AS rc
+    JOIN paid_benchmark_requests AS req ON req.id = rc.request_id
+    LEFT JOIN benchmark_case_runs AS run ON ${runJoin}
+    WHERE ${filter} AND NOT (${recorded}) AND ${liveRequest}
+    GROUP BY 1, 2`;
+}
+
+/** Executed model requests one case generation may admit. */
+export const CASE_INFERENCE_MAX_REQUESTS = 50;
+
+/** Cumulative recorded spend one case generation may incur, in microdollars ($10.00). */
+export const CASE_INFERENCE_MAX_SPEND_MICRODOLLARS = 10_000_000;
+
+/**
+ * Estimated cost reserved for each admitted model request whose receipt has not booked
+ * yet. The reservation is counted against the generation's spend cap so concurrent
+ * requests cannot all read an unchanged spend total and each open a provider call.
+ */
+export const CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS = 2_000_000;
+
+/** Prior executed requests of the same case generation, excluding the request being selected. */
+function caseRequestCountSql(alias: string): string {
+  return `(SELECT COUNT(*) FROM paid_model_requests AS prior
+    WHERE prior.engine_identity = ${alias}.engine_identity
+      AND prior.model = ${alias}.model
+      AND prior.variant = ${alias}.variant
+      AND prior.rep = ${alias}.rep
+      AND prior.case_id = ${alias}.case_id
+      AND prior.generation = ${alias}.generation
+      AND prior.state IN ('admitted', 'used', 'completed')
+      AND prior.id <> ${alias}.id)`;
+}
+
+/** Recorded usage of the same case generation across all its model requests. */
+function caseSpendSql(alias: string): string {
+  return `(SELECT COALESCE(SUM(usage.microdollars), 0)
+    FROM paid_model_requests AS prior
+    JOIN paid_attempt_usage AS usage ON usage.model_request_id = prior.id
+    WHERE prior.engine_identity = ${alias}.engine_identity
+      AND prior.model = ${alias}.model
+      AND prior.variant = ${alias}.variant
+      AND prior.rep = ${alias}.rep
+      AND prior.case_id = ${alias}.case_id
+      AND prior.generation = ${alias}.generation)`;
+}
+
+/** Admitted-and-unbooked request predicate over the `prior` alias. */
+function isUnbookedCaseRequest(): string {
+  return `(prior.state = 'admitted'
+    AND NOT EXISTS (
+      SELECT 1 FROM paid_attempt_usage AS booked
+      WHERE booked.model_request_id = prior.id
+    ))`;
+}
+
+/** Spend already committed or reserved by admitted-but-unbooked requests of this generation. */
+function caseReservedSpendSql(alias: string): string {
+  return `((SELECT COUNT(*) FROM paid_model_requests AS prior
+    WHERE prior.engine_identity = ${alias}.engine_identity
+      AND prior.model = ${alias}.model
+      AND prior.variant = ${alias}.variant
+      AND prior.rep = ${alias}.rep
+      AND prior.case_id = ${alias}.case_id
+      AND prior.generation = ${alias}.generation
+      AND prior.id <> ${alias}.id
+      AND ${isUnbookedCaseRequest()}) * ${CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS})`;
+}
+
+/** Whether this exact case generation is inside both request and effective spend caps. */
+function withinCaseBudgetSql(alias: string): string {
+  return `(${caseRequestCountSql(alias)} < ${CASE_INFERENCE_MAX_REQUESTS}
+    AND ${caseSpendSql(alias)} + ${caseReservedSpendSql(alias)}
+      + ${CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS} < ${CASE_INFERENCE_MAX_SPEND_MICRODOLLARS})`;
+}
+
+export type PaidCaseBudget = {
+  executedRequests: number;
+  spendMicrodollars: number;
+  reservedMicrodollars: number;
+};
+
+type PaidCaseBudgetRowLike = {
+  executed_requests?: number | null;
+  spend_microdollars?: number | null;
+  reserved_microdollars?: number | null;
+};
+
+function isPaidCaseBudgetRowLike(value: unknown): value is PaidCaseBudgetRowLike {
+  return typeof value === 'object' && value !== null;
+}
+
+/** Read a stored request/spend budget row shape into numbers. */
+export function paidCaseBudgetFromRow(row: unknown): PaidCaseBudget {
+  const value = isPaidCaseBudgetRowLike(row) ? row : null;
+  return {
+    executedRequests: Number(value?.executed_requests ?? 0),
+    spendMicrodollars: Number(value?.spend_microdollars ?? 0),
+    reservedMicrodollars: Number(value?.reserved_microdollars ?? 0),
+  };
+}
+
+/** Whether the generation has no headroom left for another estimated request. */
+export function paidCaseBudgetExhausted(budget: PaidCaseBudget): boolean {
+  if (budget.executedRequests >= CASE_INFERENCE_MAX_REQUESTS) return true;
+  const committed =
+    budget.spendMicrodollars +
+    budget.reservedMicrodollars +
+    CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS;
+  return committed >= CASE_INFERENCE_MAX_SPEND_MICRODOLLARS;
+}
+
+/** One statement reading the request and spend budget a case generation has consumed. */
+export function paidCaseBudgetStatement(
+  db: D1Database,
+  input: { key: PaidCaseKey; generation: number; excludeModelRequestId?: string }
+): D1PreparedStatement {
+  const key = keyParams(input.key);
+  return db
+    .prepare(
+      `SELECT
+        (SELECT COUNT(*) FROM paid_model_requests AS model
+          WHERE ${caseKeyPredicate('model')} AND model.generation = ?
+            AND model.state IN ('admitted', 'used', 'completed')
+            AND model.id <> ?) AS executed_requests,
+        (SELECT COALESCE(SUM(usage.microdollars), 0)
+          FROM paid_model_requests AS model
+          JOIN paid_attempt_usage AS usage ON usage.model_request_id = model.id
+          WHERE ${caseKeyPredicate('model')} AND model.generation = ?) AS spend_microdollars,
+        (SELECT COUNT(*) * ${CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS}
+          FROM paid_model_requests AS model
+          WHERE ${caseKeyPredicate('model')} AND model.generation = ?
+            AND model.id <> ?
+            AND model.state = 'admitted'
+            AND NOT EXISTS (
+              SELECT 1 FROM paid_attempt_usage AS booked
+              WHERE booked.model_request_id = model.id
+            )) AS reserved_microdollars`
+    )
+    .bind(
+      ...key,
+      input.generation,
+      input.excludeModelRequestId ?? '',
+      ...key,
+      input.generation,
+      ...key,
+      input.generation,
+      input.excludeModelRequestId ?? ''
+    );
+}
+
+/** Read the request and spend budget a case generation has already consumed. */
+export async function readPaidCaseBudget(
+  db: D1Database,
+  input: { key: PaidCaseKey; generation: number; excludeModelRequestId?: string }
+): Promise<PaidCaseBudget> {
+  const row = await paidCaseBudgetStatement(db, input).first<{
+    executed_requests: number;
+    spend_microdollars: number;
+  }>();
+  return paidCaseBudgetFromRow(row);
+}
+
+/**
  * The scheduler guard a paid call must still satisfy: the chunk that owns this case is
  * the caller's, it is active with an unexpired lease, it lists this case, its run is
  * still running, and its lane has not dead-lettered. Same predicates as the per-run
@@ -412,6 +716,66 @@ export function recountStagedSlotsStatement(
     .bind(input.requestId, at, at, input.requestId);
 }
 
+/**
+ * Advance one staging slice's shallow staged count without recounting the whole request.
+ *
+ * The cursor moves from `start` to `start + slice.length` only once every key of this
+ * slice is present in `paid_benchmark_request_cases`. A partial write therefore leaves the
+ * cursor in place so the same slice is retried instead of shifting the window onto already
+ * staged keys and double-counting them; `MAX(staged_cases, candidate)` keeps a concurrent
+ * pass from moving it backwards. Only the slice's keys are probed by primary key, so a wide
+ * plan's per-slice cost is O(slice), not O(request rows). Returns the new `staged_cases`
+ * through `RETURNING`.
+ */
+export function advanceStagedSlotsStatement(
+  db: D1Database,
+  input: {
+    requestId: string;
+    /** Exact keys staged by this slice (measurable, covered, or reused). */
+    cases: readonly PaidCaseKey[];
+    /** Cursor (`staged_cases`) before this slice. */
+    start: number;
+    now?: number;
+  }
+): D1PreparedStatement {
+  const at = iso(input.now ?? Date.now());
+  const plan = JSON.stringify(
+    input.cases.map(caseKey => ({
+      engineIdentity: caseKey.engineIdentity,
+      model: caseKey.model,
+      variant: caseKey.variant,
+      rep: caseKey.rep,
+      caseId: caseKey.caseId,
+    }))
+  );
+  const column = (name: string) => `json_extract(selected.value, '$.${name}')`;
+  return db
+    .prepare(
+      `WITH staged AS (
+        SELECT COUNT(*) AS n
+        FROM json_each(?3) AS selected
+        CROSS JOIN paid_benchmark_request_cases AS rc
+        WHERE rc.request_id = ?1
+          AND rc.engine_identity = ${column('engineIdentity')}
+          AND rc.model = ${column('model')}
+          AND rc.variant = ${column('variant')}
+          AND rc.rep = ${column('rep')}
+          AND rc.case_id = ${column('caseId')}
+      )
+      UPDATE paid_benchmark_requests
+      SET last_staged_at = CASE
+          WHEN (SELECT n FROM staged) = ?5 AND staged_cases < ?4 + ?5
+          THEN ?2 ELSE last_staged_at END,
+        staged_cases = CASE
+          WHEN (SELECT n FROM staged) = ?5 THEN MAX(staged_cases, ?4 + ?5)
+          ELSE staged_cases END,
+        updated_at = ?2
+      WHERE id = ?1 AND status = 'preparing'
+      RETURNING staged_cases`
+    )
+    .bind(input.requestId, at, plan, input.start, input.cases.length);
+}
+
 export function enqueuePaidCaseBatchStatements(
   db: D1Database,
   input: {
@@ -472,8 +836,9 @@ export function enqueuePaidCaseBatchStatements(
     AND run.status IN ('settled', 'cancelled', 'failed')
     AND EXISTS (
       SELECT 1 FROM case_results AS stored
-      JOIN benchmark_runs AS source ON source.id = stored.run_id
-      WHERE source.engine_identity = run.engine_identity
+      CROSS JOIN benchmark_runs AS source
+      WHERE source.id = stored.run_id
+        AND source.engine_identity = run.engine_identity
         AND source.kind = 'decider' AND source.status IN ('completed', 'failed')
         AND stored.model = run.model AND stored.variant = run.variant
         AND stored.case_id = run.case_id AND stored.rep = run.rep
@@ -575,6 +940,9 @@ export function enqueuePaidCaseBatchStatements(
           CASE
             WHEN ${reused} THEN 'reused'
             WHEN run.status = 'failed' THEN 'failed'
+            -- A settled canonical run without a usable result is already terminal: write
+            -- its display state now instead of relying on a later full-request sync.
+            WHEN run.status = 'settled' AND run.result_usable = 0 THEN 'failed'
             -- A paused slot shows 'paused' unless this batch reopened it: the reclaim
             -- statement above turns it back into 'queued', so the CASE sees that state
             -- and the row becomes fresh work only after the guards passed.
@@ -589,7 +957,15 @@ export function enqueuePaidCaseBatchStatements(
           MAX(
             COALESCE(json_extract(selected.value, '$.coveredByKilo'), 0),
             COALESCE(run.platform_covered, 0)
-          ), 0, NULL, ?
+          ), 0,
+          CASE
+            WHEN ${reused} THEN NULL
+            WHEN run.status = 'failed'
+              OR (run.status = 'settled' AND run.result_usable = 0)
+            THEN COALESCE(run.failure_reason, ?)
+            ELSE NULL
+          END,
+          ?
         FROM json_each(?) AS selected
         JOIN benchmark_case_runs AS run ON ${runJoin}
         WHERE true
@@ -606,7 +982,18 @@ export function enqueuePaidCaseBatchStatements(
         WHERE paid_benchmark_request_cases.status = 'paused'
           AND excluded.status IN ('queued', 'running', 'reused')`
       )
-      .bind(input.requestId, minimumRevisions, input.eligibility?.router ?? '', at, plan),
+      .bind(
+        input.requestId,
+        minimumRevisions,
+        input.eligibility?.router ?? '',
+        // The reused predicate is evaluated in both the status and reason CASEs, so its
+        // two placeholders bind twice in the same left-to-right order.
+        minimumRevisions,
+        input.eligibility?.router ?? '',
+        PAID_CASE_UNUSABLE_REASON,
+        at,
+        plan
+      ),
     ...(input.recount === false
       ? []
       : [recountStagedSlotsStatement(db, { requestId: input.requestId, now: input.now })]),
@@ -631,12 +1018,29 @@ export function enqueuePaidCaseStatements(
  * `INSERT … SELECT FROM json_each(?)` for a whole staging slice: reuse slots are written but
  * never measured, so a slice that reuses a thousand draws must not cost a thousand D1
  * statements.
+ *
+ * Slots flagged `requireEvidence` (staged from a stored draw or recoverable pending output
+ * read earlier in the pass) are inserted only while that evidence is still eligible in the
+ * same statement: an invalidation fence, revision floor, deleted pending output or later
+ * graded result between slices therefore suppresses the row instead of writing a stale
+ * `reused` state. The predicates mirror `paidReuseDrawsSql` / `paidPendingOutputsSql`.
  */
 export function markPaidCasesReusedBatchStatements(
   db: D1Database,
   input: {
     requestId: string;
-    cases: ReadonlyArray<{ key: PaidCaseKey; coveredByKilo: boolean }>;
+    cases: ReadonlyArray<{
+      key: PaidCaseKey;
+      coveredByKilo: boolean;
+      /** Revalidate a stored draw / pending output in this statement. */
+      requireEvidence?: boolean;
+    }>;
+    evidence?: {
+      router: string;
+      engineIdentity: string;
+      repetitions: number;
+      minimumRevisions: Readonly<Record<string, number>>;
+    };
     recount?: boolean;
     now?: number;
   }
@@ -644,8 +1048,9 @@ export function markPaidCasesReusedBatchStatements(
   if (input.cases.length === 0) return [];
   if (input.cases.length > PAID_CASE_BATCH_LIMIT)
     throw new Error(`stage at most ${PAID_CASE_BATCH_LIMIT} cases per batch`);
+  if (input.cases.some(item => item.requireEvidence === true) && !input.evidence)
+    throw new Error('reuse evidence revalidation requires evidence parameters');
   const at = iso(input.now ?? Date.now());
-  const column = (name: string) => `json_extract(selected.value, '$.${name}')`;
   const plan = JSON.stringify(
     input.cases.map(item => ({
       engineIdentity: item.key.engineIdentity,
@@ -654,23 +1059,123 @@ export function markPaidCasesReusedBatchStatements(
       rep: item.key.rep,
       caseId: item.key.caseId,
       coveredByKilo: item.coveredByKilo,
+      requireEvidence: item.requireEvidence === true,
     }))
   );
+  const evidence = input.evidence ?? {
+    router: '',
+    engineIdentity: '',
+    repetitions: 0,
+    minimumRevisions: {},
+  };
   return [
     db
       .prepare(
-        `INSERT INTO paid_benchmark_request_cases (
+        `WITH evidence_scope(router, engine_identity, repetitions, minimum_revisions) AS (
+          SELECT ?, ?, ?, ?
+        ),
+        selected_cases AS (
+          SELECT
+            json_extract(selected.value, '$.engineIdentity') AS engine_identity,
+            json_extract(selected.value, '$.model') AS model,
+            json_extract(selected.value, '$.variant') AS variant,
+            json_extract(selected.value, '$.rep') AS rep,
+            json_extract(selected.value, '$.caseId') AS case_id,
+            json_extract(selected.value, '$.coveredByKilo') AS covered_by_kilo,
+            COALESCE(json_extract(selected.value, '$.requireEvidence'), 0) AS require_evidence
+          FROM json_each(?) AS selected
+        )
+        INSERT INTO paid_benchmark_request_cases (
           request_id, engine_identity, model, variant, rep, case_id, status,
           covered_by_kilo, charged_microdollars, reason, updated_at
         )
-        SELECT ?, ${column('engineIdentity')}, ${column('model')}, ${column('variant')},
-          ${column('rep')}, ${column('caseId')}, 'reused',
-          ${column('coveredByKilo')}, 0, NULL, ?
-        FROM json_each(?) AS selected
+        SELECT ?, selected.engine_identity, selected.model, selected.variant,
+          selected.rep, selected.case_id, 'reused',
+          selected.covered_by_kilo, 0, NULL, ?
+        FROM selected_cases AS selected
         WHERE EXISTS (SELECT 1 FROM paid_benchmark_requests WHERE id = ?)
+          AND (
+            selected.require_evidence = 0
+            OR EXISTS (
+              SELECT 1 FROM case_results AS source
+              JOIN benchmark_runs AS run ON run.id = source.run_id
+              WHERE source.model = selected.model AND source.variant = selected.variant
+                AND source.rep = selected.rep AND source.case_id = selected.case_id
+                AND source.rep < (SELECT repetitions FROM evidence_scope)
+                AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
+                AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
+                AND run.router = (SELECT router FROM evidence_scope)
+                AND run.engine_identity = (SELECT engine_identity FROM evidence_scope)
+                AND NOT EXISTS (
+                  SELECT 1 FROM benchmark_profiles AS profile
+                  WHERE profile.router = run.router
+                    AND profile.engine_identity = run.engine_identity
+                    AND profile.repetitions = run.repetitions
+                    AND profile.model = source.model
+                    AND profile.variant = source.variant
+                    AND profile.invalidated_at IS NOT NULL
+                    AND run.started_at < profile.invalidated_at
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM json_each(
+                    (SELECT minimum_revisions FROM evidence_scope)
+                  ) AS minimum
+                  WHERE minimum.key = source.case_id
+                    AND source.prompt_revision < minimum.value
+                )
+            )
+            OR EXISTS (
+              SELECT 1 FROM pending_decider_outputs AS source
+              JOIN benchmark_runs AS run ON run.id = source.run_id
+              WHERE source.model = selected.model AND source.variant = selected.variant
+                AND source.rep = selected.rep AND source.case_id = selected.case_id
+                AND source.rep < (SELECT repetitions FROM evidence_scope)
+                AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
+                AND run.router = (SELECT router FROM evidence_scope)
+                AND run.engine_identity = (SELECT engine_identity FROM evidence_scope)
+                AND NOT EXISTS (
+                  SELECT 1 FROM benchmark_profiles AS profile
+                  WHERE profile.router = run.router
+                    AND profile.engine_identity = run.engine_identity
+                    AND profile.repetitions = run.repetitions
+                    AND profile.model = source.model
+                    AND profile.variant = source.variant
+                    AND profile.invalidated_at IS NOT NULL
+                    AND run.started_at < profile.invalidated_at
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM json_each(
+                    (SELECT minimum_revisions FROM evidence_scope)
+                  ) AS minimum
+                  WHERE minimum.key = source.case_id
+                    AND source.prompt_revision < minimum.value
+                )
+                AND CASE WHEN json_valid(source.payload) THEN
+                  json_type(source.payload, '$.result.exitCode') = 'integer'
+                  AND json_extract(source.payload, '$.result.exitCode') = 0
+                  AND json_type(source.payload, '$.result.timedOut') = 'false'
+                  AND json_extract(source.payload, '$.result.unavailableModelId') IS NULL
+                ELSE 0 END
+                AND NOT EXISTS (
+                  SELECT 1 FROM case_results AS graded
+                  WHERE graded.run_id = source.run_id AND graded.model = source.model
+                    AND graded.variant = source.variant AND graded.case_id = source.case_id
+                    AND graded.rep = source.rep
+                )
+            )
+          )
         ON CONFLICT DO NOTHING`
       )
-      .bind(input.requestId, at, plan, input.requestId),
+      .bind(
+        evidence.router,
+        evidence.engineIdentity,
+        evidence.repetitions,
+        JSON.stringify(evidence.minimumRevisions),
+        plan,
+        input.requestId,
+        at,
+        input.requestId
+      ),
     ...(input.recount === false
       ? []
       : [recountStagedSlotsStatement(db, { requestId: input.requestId, now: input.now })]),
@@ -822,10 +1327,6 @@ export function failUnreconciledServingPairStatements(
     now?: number;
   }
 ): D1PreparedStatement[] {
-  const nowMs = input.now ?? Date.now();
-  const at = iso(nowMs);
-  const closeId = `close:${input.requestId}`;
-  const reason = SERVING_RECONCILE_INCOMPLETE_REASON;
   const pairJson = pairPlan(input.pairs);
   // Still unproven: an attempted pair still has a live display row and no serving profile.
   // Each probe is a covering pair-index seek plus one profile primary-key probe.
@@ -847,106 +1348,13 @@ export function failUnreconciledServingPairStatements(
         AND serving.status = 'ready' AND serving.run_id IS NOT NULL AND serving.run_id <> ''
     )
   )`;
-  // Every other statement only fires for the close this function wrote.
-  const closedHere = `EXISTS (
-    SELECT 1 FROM paid_benchmark_requests AS closed
-    WHERE closed.id = ? AND closed.status = 'failed' AND closed.failure_reason = ?
-  )`;
-  return [
-    db
-      .prepare(
-        `UPDATE paid_benchmark_requests
-        SET status = 'failed', failure_reason = ?, failure_retryable = 1, updated_at = ?
-        WHERE id = ? AND status IN ('preparing', 'active') AND ${unproven}`
-      )
-      .bind(
-        reason,
-        at,
-        input.requestId,
-        pairJson,
-        input.requestId,
-        input.router,
-        input.engineIdentity,
-        input.repetitions
-      ),
-    db
-      .prepare(
-        `UPDATE benchmark_case_payers SET status = 'detached', reason = ?, updated_at = ?
-        WHERE request_id = ? AND status = 'eligible' AND ${closedHere}`
-      )
-      .bind(reason, at, input.requestId, input.requestId, reason),
-    db
-      .prepare(
-        `UPDATE benchmark_case_runs
-        SET status = 'cancelled', failure_reason = ?, settled_at = ?, settlement_id = ?,
-          updated_at = ?
-        WHERE status IN ('queued', 'running') AND platform_covered = 0
-          AND EXISTS (
-            SELECT 1 FROM paid_benchmark_request_cases AS mine
-            WHERE mine.engine_identity = benchmark_case_runs.engine_identity
-              AND mine.model = benchmark_case_runs.model
-              AND mine.variant = benchmark_case_runs.variant
-              AND mine.rep = benchmark_case_runs.rep
-              AND mine.case_id = benchmark_case_runs.case_id
-              AND mine.request_id = ?
-          )
-          -- Another live payer or an eligible other payer keeps the generation.
-          AND NOT EXISTS (
-            SELECT 1 FROM paid_benchmark_request_cases AS other
-            JOIN paid_benchmark_requests AS other_request ON other_request.id = other.request_id
-            WHERE other.engine_identity = benchmark_case_runs.engine_identity
-              AND other.model = benchmark_case_runs.model
-              AND other.variant = benchmark_case_runs.variant
-              AND other.rep = benchmark_case_runs.rep
-              AND other.case_id = benchmark_case_runs.case_id
-              AND other.status IN ('queued', 'running')
-              AND other_request.status = 'active' AND other.request_id <> ?
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM benchmark_case_payers AS payer
-            WHERE payer.engine_identity = benchmark_case_runs.engine_identity
-              AND payer.model = benchmark_case_runs.model
-              AND payer.variant = benchmark_case_runs.variant
-              AND payer.rep = benchmark_case_runs.rep
-              AND payer.case_id = benchmark_case_runs.case_id
-              AND payer.generation = benchmark_case_runs.generation
-              AND payer.status = 'eligible' AND payer.request_id <> ?
-          )
-          AND ${closedHere}`
-      )
-      .bind(
-        reason,
-        at,
-        closeId,
-        at,
-        input.requestId,
-        input.requestId,
-        input.requestId,
-        input.requestId,
-        reason
-      ),
-    db
-      .prepare(
-        `INSERT INTO paid_benchmark_cancellations (
-          engine_identity, model, variant, rep, case_id, generation, executor_run_id,
-          executor_token, status, attempts, available_at, created_at, updated_at
-        )
-        SELECT engine_identity, model, variant, rep, case_id, generation, executor_run_id,
-          executor_token, 'pending', 0, ?, ?, ?
-        FROM benchmark_case_runs
-        WHERE status = 'cancelled' AND settlement_id = ?
-          AND executor_run_id IS NOT NULL AND executor_token IS NOT NULL
-          AND ${closedHere}
-        ON CONFLICT DO NOTHING`
-      )
-      .bind(nowMs, nowMs, nowMs, closeId, input.requestId, reason),
-    db
-      .prepare(
-        `UPDATE paid_benchmark_request_cases SET status = 'failed', reason = ?, updated_at = ?
-        WHERE request_id = ? AND status IN ('queued', 'running') AND ${closedHere}`
-      )
-      .bind(reason, at, input.requestId, input.requestId, reason),
-  ];
+  return guardedPaidRequestFailStatements(db, {
+    requestId: input.requestId,
+    reason: SERVING_RECONCILE_INCOMPLETE_REASON,
+    guardSql: unproven,
+    guardParams: [pairJson, input.requestId, input.router, input.engineIdentity, input.repetitions],
+    now: input.now,
+  });
 }
 
 /**
@@ -959,7 +1367,7 @@ export function failUnreconciledServingPairStatements(
 export const SERVING_REUSE_CASE_MARKER = 'serving_reuse';
 
 /** Map a stored case reason to the wire form: the internal serving marker is never exposed. */
-function wireCaseReason(reason: string | null): string | null {
+export function wireCaseReason(reason: string | null): string | null {
   return reason === SERVING_REUSE_CASE_MARKER ? null : reason;
 }
 
@@ -1280,7 +1688,7 @@ export function selectPaidModelRequestPayerStatements(
           pool_request_id = NULL, platform_covered = 0, platform_organization_id = NULL,
           api = ?, executor_user_id = ?, project_id = NULL, usage_id = ?, reason = NULL,
           updated_at = ?
-        WHERE id = ? AND state = 'refused'`
+        WHERE id = ? AND state = 'refused' AND ${runGuard}`
       )
       .bind(
         input.assignmentId,
@@ -1288,7 +1696,9 @@ export function selectPaidModelRequestPayerStatements(
         input.executorUserId,
         input.usageId,
         at,
-        input.modelRequestId
+        input.modelRequestId,
+        ...key,
+        input.generation
       ),
     db
       .prepare(
@@ -1298,10 +1708,11 @@ export function selectPaidModelRequestPayerStatements(
           api, executor_user_id, project_id, usage_id, platform_organization_id,
           created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'selecting', ?, NULL, NULL,
+        SELECT ?, ?, ?, ?, ?, ?, ?, NULL, 'selecting', ?, NULL, NULL,
           COALESCE((SELECT platform_covered FROM benchmark_case_runs
             WHERE ${caseKeyPredicate()}), 0), NULL,
-          ?, ?, ?, ?, ?, ?, ?)
+          ?, ?, ?, ?, ?, ?, ?
+        WHERE ${runGuard}
         ON CONFLICT (id) DO NOTHING`
       )
       .bind(
@@ -1316,7 +1727,9 @@ export function selectPaidModelRequestPayerStatements(
         input.usageId,
         input.platformOrganizationId ?? null,
         at,
-        at
+        at,
+        ...key,
+        input.generation
       ),
     // Platform path: the latch is authoritative; keep the row selecting for the callback.
     db
@@ -1326,6 +1739,7 @@ export function selectPaidModelRequestPayerStatements(
           owner_type = NULL, owner_id = NULL, project_id = ?, updated_at = ?
         WHERE id = ? AND state = 'selecting'
           AND ${runGuard} AND ${platformCovered}
+          AND ${withinCaseBudgetSql('paid_model_requests')}
           -- A platform-covered call is only signable with the paying organization:
           -- emitting a half-built platform assignment makes the gateway throw before
           -- it can post the admit request. Refuse the selection instead.
@@ -1374,7 +1788,8 @@ export function selectPaidModelRequestPayerStatements(
           ORDER BY candidate.load, candidate.rank
           LIMIT 1
         ) AS chosen
-        WHERE id = ? AND state = 'selecting'`
+        WHERE id = ? AND state = 'selecting'
+          AND ${withinCaseBudgetSql('paid_model_requests')}`
       )
       .bind(
         at,
@@ -1404,10 +1819,30 @@ export function selectPaidModelRequestPayerStatements(
           (SELECT COUNT(*) FROM paid_model_request_attempts AS prior
            WHERE prior.model_request_id = model.id), ?, ?
         FROM paid_model_requests AS model
-        WHERE model.id = ? AND model.state = 'selecting'
+        WHERE model.id = ? AND model.state = 'selecting' AND ${runGuard}
+          AND ${withinCaseBudgetSql('model')}
         ON CONFLICT DO NOTHING`
       )
-      .bind(input.assignmentId, at, at, input.modelRequestId),
+      .bind(input.assignmentId, at, at, input.modelRequestId, ...key, input.generation),
+    // The case generation exhausted its request or spend cap: refuse this selection with
+    // the exact cap named, instead of signing an assignment the admit guard would refuse.
+    db
+      .prepare(
+        `UPDATE paid_model_requests
+        SET state = 'refused',
+          reason = CASE
+            WHEN ${caseRequestCountSql('paid_model_requests')} >= ${CASE_INFERENCE_MAX_REQUESTS}
+              THEN 'case_request_limit_exceeded'
+            ELSE 'case_spend_limit_exceeded'
+          END,
+          owner_type = NULL, owner_id = NULL, pool_request_id = NULL,
+          platform_covered = 0, platform_organization_id = NULL, project_id = NULL,
+          updated_at = ?
+        WHERE id = ? AND state = 'selecting'
+          AND NOT ${withinCaseBudgetSql('paid_model_requests')}
+          AND ${runGuard}`
+      )
+      .bind(at, input.modelRequestId, ...key, input.generation),
     // No eligible candidate: answer as refused, keeping the gateway assignment so the
     // caller can report "no funded payer" rather than sign a stale selection.
     db
@@ -1415,9 +1850,9 @@ export function selectPaidModelRequestPayerStatements(
         `UPDATE paid_model_requests
         SET state = 'refused', reason = 'no_funded_payer', updated_at = ?
         WHERE id = ? AND state = 'selecting' AND owner_type IS NULL
-          AND pool_request_id IS NULL AND platform_covered = 0`
+          AND pool_request_id IS NULL AND platform_covered = 0 AND ${runGuard}`
       )
-      .bind(at, input.modelRequestId),
+      .bind(at, input.modelRequestId, ...key, input.generation),
     db.prepare(`SELECT * FROM paid_model_requests WHERE id = ?`).bind(input.modelRequestId),
   ];
 }
@@ -1556,6 +1991,7 @@ export function admitPaidModelRequestStatements(
               AND run.executor_run_id = ? AND run.status = 'running'
               AND run.platform_covered = paid_model_requests.platform_covered
           )
+          AND ${withinCaseBudgetSql('paid_model_requests')}
           AND (
             (
               paid_model_requests.platform_covered = 1
@@ -1715,19 +2151,6 @@ export function acceptPaidAttemptUsageStatements(
             SELECT model_request_id FROM paid_attempt_usage WHERE usage_id = ?
           )
           AND state = 'admitted'`
-      )
-      .bind(at, input.usageId),
-    db
-      .prepare(
-        `UPDATE paid_benchmark_requests
-        SET charged_microdollars = COALESCE((
-              SELECT SUM(usage.microdollars) FROM paid_attempt_usage AS usage
-              WHERE usage.request_id = paid_benchmark_requests.id
-            ), 0),
-          updated_at = ?
-        WHERE id = (
-          SELECT NULLIF(request_id, '') FROM paid_attempt_usage WHERE usage_id = ?
-        )`
       )
       .bind(at, input.usageId),
   ];
@@ -2172,7 +2595,8 @@ export function platformCoverageStatements(
          * current membership row of the same (router, engine identity, model, variant,
          * repetitions) that the sync just wrote, so a stale snapshot at another
          * repetition count or another router can never latch Kilo onto a removed pair.
-         * Pool membership is authoritative: no status filter narrows it.
+         * The membership row must also be live: not parked, and post-cutover unless its
+         * ready measurement names a real provenance run.
          */
         membership: {
           router: string;
@@ -2214,7 +2638,7 @@ export function platformCoverageStatements(
               AND profile.variant = ?
               AND profile.engine_identity = ?
               AND profile.repetitions = ?
-              AND profile.platform_requested = 1
+              AND ${activePlatformRequestedProfileSql('profile')}
           )`
       )
       .bind(
@@ -2257,14 +2681,94 @@ export async function readPoolRequestActorUserId(
   return row?.actor_user_id ?? null;
 }
 
+export function readPaidCaseRunStatement(db: D1Database, key: PaidCaseKey): D1PreparedStatement {
+  return db
+    .prepare(`SELECT * FROM benchmark_case_runs WHERE ${caseKeyPredicate()}`)
+    .bind(...keyParams(key));
+}
+
 export async function readPaidCaseRun(
   db: D1Database,
   key: PaidCaseKey
 ): Promise<PaidCaseRunRow | null> {
-  return db
-    .prepare(`SELECT * FROM benchmark_case_runs WHERE ${caseKeyPredicate()}`)
-    .bind(...keyParams(key))
-    .first<PaidCaseRunRow>();
+  return readPaidCaseRunStatement(db, key).first<PaidCaseRunRow>();
+}
+
+/** Read the live-run fence and this generation's consumed budget in one round trip. */
+export async function readPaidCaseRunWithBudget(
+  db: D1Database,
+  input: { key: PaidCaseKey; generation: number; excludeModelRequestId?: string }
+): Promise<{ run: PaidCaseRunRow | null; budget: PaidCaseBudget }> {
+  const results = await db.batch([
+    readPaidCaseRunStatement(db, input.key),
+    paidCaseBudgetStatement(db, input),
+  ]);
+  const run = (results[0]?.results?.[0] as PaidCaseRunRow | undefined) ?? null;
+  return { run, budget: paidCaseBudgetFromRow(results[1]?.results?.[0]) };
+}
+
+/**
+ * End one exact running generation because its per-case request or spend cap was reached.
+ * The case run closes as `cancelled` (not `paused`, so it is never read as an unfunded
+ * request) and the staged request rows show a terminal failure. This is fenced on the
+ * caller's run, token and generation: a stale caller can never close another attempt.
+ */
+export function terminalizeCaseGenerationStatements(
+  db: D1Database,
+  input: {
+    key: PaidCaseKey;
+    generation: PaidCaseGeneration;
+    reason: string;
+    transitionId: string;
+    now?: number;
+  }
+): D1PreparedStatement[] {
+  const at = iso(input.now ?? Date.now());
+  const key = keyParams(input.key);
+  const stopped = `EXISTS (
+    SELECT 1 FROM benchmark_case_runs AS stopped
+    WHERE stopped.engine_identity = ? AND stopped.model = ? AND stopped.variant = ?
+      AND stopped.rep = ? AND stopped.case_id = ?
+      AND stopped.status = 'cancelled' AND stopped.settlement_id = ?
+  )`;
+  return [
+    db
+      .prepare(
+        `UPDATE benchmark_case_runs
+        SET status = 'cancelled', failure_reason = ?, settled_at = ?, settlement_id = ?,
+          updated_at = ?
+        WHERE ${caseKeyPredicate()} AND status = 'running'
+          AND executor_run_id = ? AND executor_token = ? AND generation = ?
+          AND result_usable = 0`
+      )
+      .bind(
+        input.reason,
+        at,
+        input.transitionId,
+        at,
+        ...key,
+        input.generation.runId,
+        input.generation.token,
+        input.generation.generation
+      ),
+    db
+      .prepare(
+        `UPDATE benchmark_case_payers SET status = 'closed', updated_at = ?
+        WHERE ${caseKeyPredicate()} AND generation = ?
+          AND status IN ('eligible', 'accepted')
+          AND ${stopped}`
+      )
+      .bind(at, ...key, input.generation.generation, ...key, input.transitionId),
+    db
+      .prepare(
+        `UPDATE paid_benchmark_request_cases
+        SET status = 'failed', reason = ?, updated_at = ?
+        WHERE engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?
+          AND status IN ('queued', 'running')
+          AND ${stopped}`
+      )
+      .bind(input.reason, at, ...key, ...key, input.transitionId),
+  ];
 }
 
 export async function readPaidCasePayers(
@@ -2757,34 +3261,92 @@ export async function createPaidBenchmarkQuote(
   }
 ): Promise<void> {
   const at = iso(input.now ?? Date.now());
-  await db
-    .prepare(
-      `INSERT INTO paid_benchmark_quotes (
-        id, owner_type, owner_id, organization_id, router, router_id, pool_version,
-        engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
-        plan_cases, expires_at, created_at, updated_at
+  // Bound unstarted quote retention in the same D1 transaction as the insert: expired
+  // unstarted quotes for this owner can never be started, and a burst of quotes must not
+  // grow the shared database without bound. Started quotes are never touched, and the new
+  // quote is preserved explicitly so identical timestamps cannot evict it.
+  await db.batch([
+    db
+      .prepare(
+        `DELETE FROM paid_benchmark_quotes
+        WHERE owner_type = ? AND owner_id = ?
+          AND started_request_id IS NULL AND expires_at <= ?`
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .bind(
-      input.id,
-      input.owner.ownerType,
-      input.owner.ownerId,
-      input.organizationId ?? null,
-      input.router,
-      input.routerId,
-      input.poolVersion,
-      input.engineIdentity,
-      input.context,
-      input.plan,
-      input.estimateMicrodollars,
-      input.maximumMicrodollars,
-      input.planCases,
-      input.expiresAt,
-      at,
-      at
-    )
-    .run();
+      .bind(input.owner.ownerType, input.owner.ownerId, at),
+    db
+      .prepare(
+        `INSERT INTO paid_benchmark_quotes (
+          id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+          engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+          plan_cases, expires_at, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        input.id,
+        input.owner.ownerType,
+        input.owner.ownerId,
+        input.organizationId ?? null,
+        input.router,
+        input.routerId,
+        input.poolVersion,
+        input.engineIdentity,
+        input.context,
+        input.plan,
+        input.estimateMicrodollars,
+        input.maximumMicrodollars,
+        input.planCases,
+        input.expiresAt,
+        at,
+        at
+      ),
+    // Keep the new quote plus the newest other unstarted quote for this owner's pool.
+    db
+      .prepare(
+        `DELETE FROM paid_benchmark_quotes
+        WHERE owner_type = ? AND owner_id = ? AND router_id = ?
+          AND started_request_id IS NULL AND id != ?
+          AND id NOT IN (
+            SELECT id FROM paid_benchmark_quotes
+            WHERE owner_type = ? AND owner_id = ? AND router_id = ?
+              AND started_request_id IS NULL AND id != ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+          )`
+      )
+      .bind(
+        input.owner.ownerType,
+        input.owner.ownerId,
+        input.routerId,
+        input.id,
+        input.owner.ownerType,
+        input.owner.ownerId,
+        input.routerId,
+        input.id
+      ),
+    // Keep the new quote plus the nine newest other unstarted quotes for this owner.
+    db
+      .prepare(
+        `DELETE FROM paid_benchmark_quotes
+        WHERE owner_type = ? AND owner_id = ?
+          AND started_request_id IS NULL AND id != ?
+          AND id NOT IN (
+            SELECT id FROM paid_benchmark_quotes
+            WHERE owner_type = ? AND owner_id = ?
+              AND started_request_id IS NULL AND id != ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 9
+          )`
+      )
+      .bind(
+        input.owner.ownerType,
+        input.owner.ownerId,
+        input.id,
+        input.owner.ownerType,
+        input.owner.ownerId,
+        input.id
+      ),
+  ]);
 }
 
 export async function readPaidBenchmarkQuote(
@@ -2807,7 +3369,7 @@ export async function deleteExpiredPaidBenchmarkQuotes(
       `DELETE FROM paid_benchmark_quotes
       WHERE id IN (
         SELECT id FROM paid_benchmark_quotes
-        WHERE expires_at < ? AND started_request_id IS NULL LIMIT ?
+        WHERE expires_at <= ? AND started_request_id IS NULL LIMIT ?
       )`
     )
     .bind(iso(input.before), Math.min(Math.max(input.limit ?? 100, 1), 500))
@@ -2873,9 +3435,92 @@ export async function readPaidBenchmarkRequest(
   requestId: string
 ): Promise<PaidBenchmarkRequestRow | null> {
   return db
-    .prepare(`SELECT * FROM paid_benchmark_requests WHERE id = ?`)
+    .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
     .bind(requestId)
     .first<PaidBenchmarkRequestRow>();
+}
+
+export type ActiveRequestLiveness = {
+  /** Any display row still queued or running. */
+  live: boolean;
+  /** Any display row already done or reused (a usable result exists). */
+  usable: boolean;
+  /** Still waiting in migration 0046's one-time display backfill queue. */
+  backfillQueued: boolean;
+};
+
+/**
+ * O(1) status existence probes for an active request: whether any display row is still
+ * live, and whether any usable display row exists. Each probe is an indexed seek on
+ * `IX_paid_benchmark_request_cases_status`, so active settlement no longer groups every
+ * staged row on every cron tick.
+ */
+export async function readActiveRequestLiveness(
+  db: D1Database,
+  requestId: string
+): Promise<ActiveRequestLiveness> {
+  const row = await db
+    .prepare(
+      `SELECT
+        EXISTS (SELECT 1 FROM paid_benchmark_request_cases
+          WHERE request_id = ?1 AND status IN ('queued', 'running')) AS live,
+        EXISTS (SELECT 1 FROM paid_benchmark_request_cases
+          WHERE request_id = ?1 AND status IN ('done', 'reused')) AS usable,
+        EXISTS (SELECT 1 FROM paid_benchmark_display_backfill
+          WHERE request_id = ?1) AS backfill_queued`
+    )
+    .bind(requestId)
+    .first<{
+      live: number | null;
+      usable: number | null;
+      backfill_queued: number | null;
+    }>();
+  return {
+    live: Number(row?.live ?? 0) > 0,
+    usable: Number(row?.usable ?? 0) > 0,
+    backfillQueued: Number(row?.backfill_queued ?? 0) > 0,
+  };
+}
+
+/**
+ * Batched {@link readActiveRequestLiveness}: one query returns each request's O(1) status
+ * existence probes, keyed by request id. Requests with no rows default to all-false.
+ */
+export async function readActiveRequestLivenessBatch(
+  db: D1Database,
+  requestIds: readonly string[]
+): Promise<Map<string, ActiveRequestLiveness>> {
+  const liveness = new Map<string, ActiveRequestLiveness>();
+  const ids = [...new Set(requestIds)];
+  if (ids.length === 0) return liveness;
+  const rows = await db
+    .prepare(
+      `SELECT
+        ids.value AS request_id,
+        EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS cases
+          WHERE cases.request_id = ids.value AND cases.status IN ('queued', 'running')) AS live,
+        EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS cases
+          WHERE cases.request_id = ids.value AND cases.status IN ('done', 'reused')) AS usable,
+        EXISTS (SELECT 1 FROM paid_benchmark_display_backfill AS backfill
+          WHERE backfill.request_id = ids.value) AS backfill_queued
+      FROM json_each(?) AS ids`
+    )
+    .bind(JSON.stringify(ids))
+    .all<{
+      request_id: string;
+      live: number | null;
+      usable: number | null;
+      backfill_queued: number | null;
+    }>();
+  for (const row of rows.results)
+    liveness.set(row.request_id, {
+      live: Number(row.live ?? 0) > 0,
+      usable: Number(row.usable ?? 0) > 0,
+      backfillQueued: Number(row.backfill_queued ?? 0) > 0,
+    });
+  for (const id of ids)
+    if (!liveness.has(id)) liveness.set(id, { live: false, usable: false, backfillQueued: false });
+  return liveness;
 }
 
 /**
@@ -2948,16 +3593,16 @@ function closeRequestStatements(
         `UPDATE benchmark_case_runs
         SET status = ?, failure_reason = ?, settled_at = ?, settlement_id = ?,
           updated_at = ?
-        WHERE status IN ('queued', 'running') AND platform_covered = 0
-          AND EXISTS (
-            SELECT 1 FROM paid_benchmark_request_cases AS mine
-            WHERE mine.engine_identity = benchmark_case_runs.engine_identity
-              AND mine.model = benchmark_case_runs.model
-              AND mine.variant = benchmark_case_runs.variant
-              AND mine.rep = benchmark_case_runs.rep
-              AND mine.case_id = benchmark_case_runs.case_id
-              AND mine.request_id = ?
+        -- Drive from the closing request's staged rows by primary key instead of scanning
+        -- every globally live uncovered case run.
+        WHERE (engine_identity, model, variant, rep, case_id) IN (
+            SELECT mine.engine_identity, mine.model, mine.variant, mine.rep, mine.case_id
+            FROM paid_benchmark_request_cases AS mine
+            WHERE mine.request_id = ?
           )
+          -- Unary + keeps the planner on the driving primary-key seek instead of a
+          -- status-index scan across every live uncovered run.
+          AND +status IN ('queued', 'running') AND platform_covered = 0
           -- No other live payer and no platform cover: this request owned the slot. A
           -- preparing sibling already staged this slot and counts it in staged_cases, so
           -- closing one request must never cancel work its sibling is about to activate.
@@ -3015,10 +3660,47 @@ function closeRequestStatements(
       ),
     db
       .prepare(
-        `UPDATE paid_benchmark_request_cases SET status = ?, reason = ?, updated_at = ?
-        WHERE request_id = ? AND status IN ('queued', 'running')`
+        `WITH derived AS (
+          SELECT rc.request_id AS request_id, rc.engine_identity AS engine_identity,
+            rc.model AS model, rc.variant AS variant, rc.rep AS rep, rc.case_id AS case_id,
+            CASE WHEN run.status IN ('settled', 'failed') THEN
+              CASE WHEN run.result_usable = 1 THEN 'done' ELSE 'failed' END
+            END AS derived_status,
+            CASE WHEN run.status IN ('settled', 'failed') THEN
+              CASE WHEN run.result_usable = 1 THEN NULL
+                ELSE COALESCE(run.failure_reason, ${PAID_CASE_UNUSABLE_REASON_SQL}) END
+            END AS derived_reason
+          FROM paid_benchmark_request_cases AS rc
+          LEFT JOIN benchmark_case_runs AS run ON ${liveRequestCaseRunJoinSql('rc', 'run')}
+          WHERE rc.request_id = ?1 AND rc.status IN ('queued', 'running')
+        )
+        UPDATE paid_benchmark_request_cases AS rc
+        SET status = COALESCE(derived.derived_status, ?2),
+          reason = CASE WHEN derived.derived_status IS NOT NULL THEN derived.derived_reason
+            ELSE ?3 END,
+          updated_at = ?4
+        FROM derived
+        WHERE derived.request_id = rc.request_id
+          AND derived.engine_identity = rc.engine_identity
+          AND derived.model = rc.model AND derived.variant = rc.variant
+          AND derived.rep = rc.rep AND derived.case_id = rc.case_id`
       )
-      .bind(input.requestCaseStatus, input.reason ?? null, at, input.requestId),
+      .bind(input.requestId, input.requestCaseStatus, input.reason ?? null, at),
+    // A recorded failed display row is promoted only when its canonical run later proves
+    // usable, matching the incremental display writers; the close must preserve that too.
+    db
+      .prepare(
+        `UPDATE paid_benchmark_request_cases AS rc
+        SET status = 'done', reason = NULL, updated_at = ?
+        FROM benchmark_case_runs AS run
+        WHERE rc.request_id = ? AND rc.status = 'failed'
+          AND run.engine_identity = rc.engine_identity
+          AND run.model = rc.model AND run.variant = rc.variant
+          AND run.rep = rc.rep AND run.case_id = rc.case_id
+          AND (rc.generation IS NULL OR rc.generation <= run.generation)
+          AND run.status IN ('settled', 'failed') AND run.result_usable = 1`
+      )
+      .bind(at, input.requestId),
   ];
 }
 
@@ -3063,14 +3745,6 @@ export function failPaidBenchmarkRequestStatements(
 }
 
 /**
- * A request-facing reason for a case that finished without a usable result, when its own
- * canonical run recorded no controlled reason. Deliberately fixed copy: the raw scored error
- * of a shared execution can carry another payer's or provider's details, and the display row
- * is user-facing, so it never copies it.
- */
-export const PAID_CASE_UNUSABLE_REASON = 'The measurement finished without a usable result.';
-
-/**
  * Bring one request's **display** rows in line with the canonical case runs.
  *
  * `paid_benchmark_request_cases` is the console and aggregation view; `benchmark_case_runs`
@@ -3099,7 +3773,12 @@ export function syncPaidRequestCaseDisplayStatements(
   const at = iso(input.now ?? Date.now());
   const caseKeyJoin = `run.engine_identity = rc.engine_identity
     AND run.model = rc.model AND run.variant = rc.variant
-    AND run.rep = rc.rep AND run.case_id = rc.case_id`;
+    AND run.rep = rc.rep AND run.case_id = rc.case_id
+    AND (rc.generation IS NULL OR rc.generation <= run.generation)
+    AND EXISTS (
+      SELECT 1 FROM paid_benchmark_requests AS req
+      WHERE req.id = rc.request_id AND req.status IN ('preparing', 'active', 'paused')
+    )`;
   return [
     // A terminal row whose measurement later proves usable. Only `failed` is a candidate, and
     // only a usable run matches, so a settled row is never touched again.
@@ -3128,6 +3807,88 @@ export function syncPaidRequestCaseDisplayStatements(
       )
       .bind(PAID_CASE_UNUSABLE_REASON, at, input.requestId),
   ];
+}
+
+/**
+ * Drain one bounded page of the migration one-time display-backfill queue. Each queued
+ * request is reconciled in its own small batch and removed only after that batch commits, so
+ * a populated database is repaired a request at a time across scheduled ticks instead of one
+ * migration-wide display-table scan. Terminal requests keep their frozen rows and only leave
+ * the queue.
+ */
+export const PAID_DISPLAY_BACKFILL_BATCH = 10;
+function queuedDisplayBackfillStatements(
+  db: D1Database,
+  row: { request_id: string; status: string | null },
+  now?: number
+): D1PreparedStatement[] {
+  const live = row.status === 'preparing' || row.status === 'active' || row.status === 'paused';
+  return [
+    ...(live
+      ? syncPaidRequestCaseDisplayStatements(db, {
+          requestId: row.request_id,
+          now,
+        })
+      : []),
+    db
+      .prepare('DELETE FROM paid_benchmark_display_backfill WHERE request_id = ?')
+      .bind(row.request_id),
+  ];
+}
+export async function drainPaidDisplayBackfill(
+  db: D1Database,
+  options: { limit?: number; now?: number } = {}
+): Promise<number> {
+  const rows = await db
+    .prepare(
+      `SELECT backfill.request_id, request.status
+      FROM paid_benchmark_display_backfill AS backfill
+      LEFT JOIN paid_benchmark_requests AS request ON request.id = backfill.request_id
+      ORDER BY backfill.request_id
+      LIMIT ?`
+    )
+    .bind(options.limit ?? PAID_DISPLAY_BACKFILL_BATCH)
+    .all<{ request_id: string; status: string | null }>();
+  for (const row of rows.results) {
+    // One queue row's failure must not abort the page or the reconcile tick that called it:
+    // log and leave that row queued for the next pass while the rest still drain.
+    try {
+      await db.batch(queuedDisplayBackfillStatements(db, row, options.now));
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'benchmark_paid_display_backfill_row_failed',
+          requestId: row.request_id,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      );
+    }
+  }
+  return rows.results.length;
+}
+
+/**
+ * Repair one request's display rows immediately when it is still queued by migration 0046,
+ * then remove it from the queue. Settlement calls this before reading liveness so a request
+ * beyond the bounded drain page (or settled from a progress poll) can never make its
+ * complete/fail decision from pre-migration display rows.
+ */
+export async function backfillPaidRequestDisplaysIfQueued(
+  db: D1Database,
+  input: { requestId: string; now?: number }
+): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT backfill.request_id, request.status
+      FROM paid_benchmark_display_backfill AS backfill
+      LEFT JOIN paid_benchmark_requests AS request ON request.id = backfill.request_id
+      WHERE backfill.request_id = ?`
+    )
+    .bind(input.requestId)
+    .first<{ request_id: string; status: string | null }>();
+  if (!row) return false;
+  await db.batch(queuedDisplayBackfillStatements(db, row, input.now));
+  return true;
 }
 
 /**
@@ -3480,6 +4241,145 @@ export function failUnavailablePaidRequestStatements(
   });
 }
 
+/**
+ * Covered pairs of one request whose live slots still lack a latched platform case run.
+ *
+ * A paired quote can promise Kilo coverage either because the platform owns the registry row
+ * at launch or because the case runs were already latched. If ownership disappeared and a
+ * live covered slot was never latched, the launch cannot cover that slot and must ask the
+ * owner for a fresh estimate instead of leaving the staged work without a run.
+ */
+export async function readCoveredPairsNeedingOwnership(
+  db: D1Database,
+  input: {
+    requestId: string;
+    engineIdentity: string;
+    /** Storage-form variant keys ('' = default). */
+    pairs: readonly { model: string; variant: string }[];
+  }
+): Promise<Array<{ model: string; variant: string }>> {
+  if (input.pairs.length === 0) return [];
+  const rows = await db
+    .prepare(
+      `SELECT json_extract(wanted.value, '$.model') AS model,
+        json_extract(wanted.value, '$.variant') AS variant
+      FROM json_each(?) AS wanted
+      WHERE EXISTS (
+        SELECT 1 FROM paid_benchmark_request_cases AS rc
+        WHERE rc.request_id = ? AND rc.engine_identity = ?
+          AND rc.model = json_extract(wanted.value, '$.model')
+          AND rc.variant = json_extract(wanted.value, '$.variant')
+          AND rc.covered_by_kilo = 1
+          AND rc.status IN ('queued', 'running')
+          AND NOT EXISTS (
+            SELECT 1 FROM benchmark_case_runs AS run
+            WHERE run.engine_identity = rc.engine_identity
+              AND run.model = rc.model AND run.variant = rc.variant
+              AND run.rep = rc.rep AND run.case_id = rc.case_id
+              AND run.platform_covered = 1
+          )
+      )`
+    )
+    .bind(
+      JSON.stringify(input.pairs.map(pair => ({ model: pair.model, variant: pair.variant }))),
+      input.requestId,
+      input.engineIdentity
+    )
+    .all<{ model: string; variant: string }>();
+  return rows.results;
+}
+
+/**
+ * Fail a confirmed request whose covered slots lost platform ownership before launch.
+ *
+ * The close is retryable and asks for a fresh estimate: a new quote re-prices the affected
+ * pairs as user-paid work. The guard keeps a concurrent launcher that committed the run row
+ * authoritative and re-proves in the same write that at least one named covered slot still
+ * lacks both platform ownership and a latched platform case run, so restored coverage or a
+ * fresh latch defers the refusal instead of failing live work. The same batch releases any
+ * uncommitted profile claims for this run id once the close commits, so a concurrent launcher
+ * can neither commit a run for the failed request nor leave its claims stuck.
+ */
+export function failCoverageLostPaidRequestStatements(
+  db: D1Database,
+  input: {
+    requestId: string;
+    runId: string;
+    router: string;
+    engineIdentity: string;
+    repetitions: number;
+    /** Storage-form variant keys ('' = default). */
+    pairs: readonly { model: string; variant: string }[];
+    reason: string;
+    now?: number;
+  }
+): D1PreparedStatement[] {
+  const nowMs = input.now ?? Date.now();
+  const at = iso(nowMs);
+  const stillLost = `EXISTS (
+    SELECT 1 FROM paid_benchmark_request_cases AS lost_case
+    WHERE lost_case.request_id = ? AND lost_case.engine_identity = ?
+      AND lost_case.covered_by_kilo = 1
+      AND lost_case.status IN ('queued', 'running')
+      AND (lost_case.model || char(31) || lost_case.variant)
+        IN (SELECT value FROM json_each(?))
+      AND NOT EXISTS (
+        SELECT 1 FROM benchmark_case_runs AS latched_run
+        WHERE latched_run.engine_identity = lost_case.engine_identity
+          AND latched_run.model = lost_case.model
+          AND latched_run.variant = lost_case.variant
+          AND latched_run.rep = lost_case.rep
+          AND latched_run.case_id = lost_case.case_id
+          AND latched_run.platform_covered = 1
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM benchmark_profiles AS active_profile
+        WHERE active_profile.router = ?
+          AND active_profile.engine_identity = ?
+          AND active_profile.repetitions = ?
+          AND active_profile.model = lost_case.model
+          AND active_profile.variant = lost_case.variant
+          AND ${activePlatformRequestedProfileSql('active_profile')}
+      )
+  )`;
+  const statements = guardedPaidRequestFailStatements(db, {
+    requestId: input.requestId,
+    reason: input.reason,
+    retryable: true,
+    guardSql: `NOT EXISTS (
+        SELECT 1 FROM benchmark_runs AS committed_run WHERE committed_run.id = ?
+      )
+      AND ${stillLost}`,
+    guardParams: [
+      input.runId,
+      input.requestId,
+      input.engineIdentity,
+      JSON.stringify(input.pairs.map(pair => `${pair.model}\u001f${pair.variant}`)),
+      input.router,
+      input.engineIdentity,
+      input.repetitions,
+    ],
+    now: nowMs,
+  });
+  statements.push(
+    db
+      .prepare(
+        // Only after this exact close committed, and only while this run id has no committed
+        // run row, so a concurrent launcher's uncommitted claims go back to the queue.
+        `UPDATE benchmark_profiles
+        SET status = 'pending', run_id = NULL, updated_at = ?
+        WHERE run_id = ? AND status = 'running'
+          AND NOT EXISTS (SELECT 1 FROM benchmark_runs WHERE id = ?)
+          AND EXISTS (
+            SELECT 1 FROM paid_benchmark_requests AS closed
+            WHERE closed.id = ? AND closed.status = 'failed' AND closed.failure_reason = ?
+          )`
+      )
+      .bind(at, input.runId, input.runId, input.requestId, input.reason)
+  );
+  return statements;
+}
+
 const PROGRESS_CASE_STATUSES = ['queued', 'running', 'reused', 'done', 'failed', 'paused'] as const;
 type ProgressUsageRow = {
   engine_identity: string;
@@ -3504,13 +4404,21 @@ type ProgressCaseRow = {
   reason: string | null;
 };
 
-function encodeCursor(row: ProgressCaseRow): string {
+export type PaidProgressCursorRow = {
+  engine_identity: string;
+  model: string;
+  variant: string;
+  rep: number;
+  case_id: string;
+};
+
+export function encodeProgressCursor(row: PaidProgressCursorRow): string {
   return encodeURIComponent(
     JSON.stringify([row.engine_identity, row.model, row.variant, row.rep, row.case_id])
   );
 }
 
-function decodeCursor(cursor: string): [string, string, string, number, string] {
+export function decodeProgressCursor(cursor: string): [string, string, string, number, string] {
   const parsed: unknown = JSON.parse(decodeURIComponent(cursor));
   if (
     !Array.isArray(parsed) ||
@@ -3526,6 +4434,115 @@ function decodeCursor(cursor: string): [string, string, string, number, string] 
 }
 
 /**
+ * Shared recursive pair skip-scan over the requested rows' staged cases. Materializes only
+ * `(request_id, engine_identity, model, variant)` pairs that have both a live staged row
+ * and at least one covered receipt, so unrelated historical receipts are never scanned.
+ * Both the request progress reader and the admin coverage query use this exact CTE.
+ */
+export function paidCoveragePairsCteSql(requestFilterSql: string): string {
+  return `WITH RECURSIVE req_pairs(request_id, engine_identity, model, variant) AS (
+    SELECT r.id, first_rc.engine_identity, first_rc.model, first_rc.variant
+    FROM paid_benchmark_requests AS r
+    JOIN paid_benchmark_request_cases AS first_rc ON first_rc.rowid = (
+      SELECT rc0.rowid FROM paid_benchmark_request_cases AS rc0
+      WHERE rc0.request_id = r.id
+      ORDER BY rc0.engine_identity, rc0.model, rc0.variant
+      LIMIT 1
+    )
+    WHERE ${requestFilterSql}
+    UNION ALL
+    SELECT next_rc.request_id, next_rc.engine_identity, next_rc.model, next_rc.variant
+    FROM req_pairs AS p
+    JOIN paid_benchmark_request_cases AS next_rc ON next_rc.rowid = COALESCE(
+      (SELECT rc2.rowid FROM paid_benchmark_request_cases AS rc2
+       WHERE rc2.request_id = p.request_id
+         AND rc2.engine_identity = p.engine_identity
+         AND rc2.model = p.model
+         AND rc2.variant > p.variant
+       ORDER BY rc2.variant LIMIT 1),
+      (SELECT rc2.rowid FROM paid_benchmark_request_cases AS rc2
+       WHERE rc2.request_id = p.request_id
+         AND rc2.engine_identity = p.engine_identity
+         AND rc2.model > p.model
+       ORDER BY rc2.model, rc2.variant LIMIT 1),
+      (SELECT rc2.rowid FROM paid_benchmark_request_cases AS rc2
+       WHERE rc2.request_id = p.request_id
+         AND rc2.engine_identity > p.engine_identity
+       ORDER BY rc2.engine_identity, rc2.model, rc2.variant LIMIT 1)
+    )
+  ),
+  covered_pairs(request_id, engine_identity, model, variant) AS MATERIALIZED (
+    SELECT p.request_id, p.engine_identity, p.model, p.variant
+    FROM req_pairs AS p
+    WHERE EXISTS (
+      SELECT 1 FROM paid_benchmark_request_cases AS live
+      WHERE live.request_id = p.request_id
+        AND live.model = p.model
+        AND live.variant = p.variant
+        AND live.status IN ('queued', 'running', 'done', 'failed', 'paused')
+    )
+    AND EXISTS (
+      SELECT 1 FROM paid_attempt_usage AS u0
+      WHERE u0.platform_covered = 1
+        AND u0.engine_identity = p.engine_identity
+        AND u0.model = p.model
+        AND u0.variant = p.variant
+    )
+  )`;
+}
+
+/**
+ * Per-case usage for one request, merging this request's own user receipts and Kilo's
+ * cover of the cases it shares. Covered receipts carry no paying pool request, so shared
+ * coverage is found by case key through a materialized pair skip-scan gated to this
+ * request's genuinely non-reused pairs; unrelated covered receipts are never scanned.
+ */
+export function perCaseUsageCoverageSql(requestFilterSql: string): string {
+  return `${paidCoveragePairsCteSql(requestFilterSql)}
+  SELECT usage.engine_identity, usage.model, usage.variant, usage.rep,
+    usage.case_id, COUNT(*) AS billed,
+    COALESCE(SUM(usage.microdollars), 0) AS billed_microdollars,
+    0 AS covered, 0 AS covered_microdollars
+  FROM paid_attempt_usage AS usage
+  WHERE usage.request_id = ?1 AND usage.platform_covered = 0
+  GROUP BY usage.engine_identity, usage.model, usage.variant, usage.rep, usage.case_id
+  UNION ALL
+  -- Genuine live Kilo coverage for a case this request shares: a covered receipt
+  -- carries no paying pool request, so it is found by the case key. The staged row
+  -- must not be 'reused' (a historical result is not live coverage), and the partial
+  -- index keeps this a seek.
+  SELECT usage.engine_identity, usage.model, usage.variant, usage.rep,
+    usage.case_id, 0, 0, COUNT(*), SUM(usage.microdollars)
+  FROM covered_pairs AS p
+  CROSS JOIN paid_benchmark_request_cases AS rc
+    ON rc.request_id = p.request_id
+    AND rc.engine_identity = p.engine_identity
+    AND rc.model = p.model
+    AND rc.variant = p.variant
+    AND rc.status <> 'reused'
+    AND rc.generation IS NOT NULL
+  CROSS JOIN paid_attempt_usage AS usage
+    ON usage.engine_identity = rc.engine_identity
+    AND usage.model = rc.model
+    AND usage.variant = rc.variant
+    AND usage.rep = rc.rep
+    AND usage.case_id = rc.case_id
+    AND usage.platform_covered = 1
+    -- The generation THIS request's row joined, never the run's current one: a
+    -- reclaimed generation's Kilo receipts are not cover for the newer exclusive user
+    -- generation on the same slot, and an old paused row keeps its own generation.
+    AND usage.generation = rc.generation
+  GROUP BY usage.engine_identity, usage.model, usage.variant, usage.rep, usage.case_id`;
+}
+
+/** The contract progress view plus the one-time display backfill queue state. */
+export type PaidBenchmarkProgressSnapshot = {
+  progress: PaidBenchmarkProgress;
+  /** Still waiting in migration 0046's one-time display backfill queue. */
+  displayBackfillQueued: boolean;
+};
+
+/**
  * The contract progress view: request totals, per-status counts and a page of case
  * rows. `reservedMicrodollars` is 0 under just-in-time billing; `chargedMicrodollars`
  * is the accepted usage the native writer billed.
@@ -3538,27 +4555,38 @@ export async function readPaidBenchmarkProgress(
     limit?: number;
   }
 ): Promise<PaidBenchmarkProgress> {
+  return (await readPaidBenchmarkProgressSnapshot(db, input)).progress;
+}
+
+export async function readPaidBenchmarkProgressSnapshot(
+  db: D1Database,
+  input: {
+    requestId: string;
+    cursor?: string;
+    limit?: number;
+  }
+): Promise<PaidBenchmarkProgressSnapshot> {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
   // A malformed cursor on a missing request must still answer `empty` (a 404), not a 500: the
   // decode error only means something once the request is known to exist.
-  let cursor: ReturnType<typeof decodeCursor> | null = null;
+  let cursor: ReturnType<typeof decodeProgressCursor> | null = null;
   if (input.cursor) {
     try {
-      cursor = decodeCursor(input.cursor);
+      cursor = decodeProgressCursor(input.cursor);
     } catch (error) {
       const exists = await readPaidBenchmarkRequest(db, input.requestId);
-      if (!exists) return { status: 'empty' };
+      if (!exists) return { progress: { status: 'empty' }, displayBackfillQueued: false };
       throw error;
     }
   }
   const cursorPredicate = cursor
     ? `AND (
-        engine_identity > ? OR
-        (engine_identity = ? AND (
-          model > ? OR
-          (model = ? AND (
-            variant > ? OR
-            (variant = ? AND (rep > ? OR (rep = ? AND case_id > ?)))
+        rc.engine_identity > ? OR
+        (rc.engine_identity = ? AND (
+          rc.model > ? OR
+          (rc.model = ? AND (
+            rc.variant > ? OR
+            (rc.variant = ? AND (rc.rep > ? OR (rc.rep = ? AND rc.case_id > ?)))
           ))
         ))
       )`
@@ -3578,56 +4606,40 @@ export async function readPaidBenchmarkProgress(
     : [];
   // One D1 batch runs every read in a single transaction, so the request row, the counts and
   // the case page are one snapshot: no concurrent settle can land between them.
+  const liveStatus = liveRequestCaseStatusSql('rc', 'req', 'run');
+  const liveReason = liveRequestCaseReasonSql('rc', 'req', 'run');
+  const runJoin = liveRequestCaseRunJoinSql('rc', 'run');
+  const countsSql = requestCaseStatusCountsSql({ requestFilterSql: 'rc.request_id = ?1' });
   const batchResults = await db.batch([
-    db.prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?').bind(input.requestId),
     db
       .prepare(
-        `SELECT status, COUNT(*) AS count FROM paid_benchmark_request_cases
-        WHERE request_id = ? GROUP BY status`
+        `SELECT request.*,
+          EXISTS (SELECT 1 FROM paid_benchmark_display_backfill AS backfill
+            WHERE backfill.request_id = request.id) AS display_backfill_queued
+        FROM paid_benchmark_requests AS request WHERE request.id = ?`
       )
       .bind(input.requestId),
+    db.prepare(countsSql).bind(input.requestId),
     db
       .prepare(
-        `SELECT engine_identity, model, variant, rep, case_id, status, covered_by_kilo, reason
-        FROM paid_benchmark_request_cases
-        WHERE request_id = ? ${cursorPredicate}
-        ORDER BY engine_identity, model, variant, rep, case_id LIMIT ?`
+        `SELECT rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id,
+          ${liveStatus} AS status, rc.covered_by_kilo, ${liveReason} AS reason
+        FROM paid_benchmark_request_cases AS rc
+        JOIN paid_benchmark_requests AS req ON req.id = rc.request_id
+        LEFT JOIN benchmark_case_runs AS run ON ${runJoin}
+        WHERE rc.request_id = ? ${cursorPredicate}
+        ORDER BY rc.engine_identity, rc.model, rc.variant, rc.rep, rc.case_id LIMIT ?`
       )
       .bind(input.requestId, ...cursorBindings, limit + 1),
     // Billed and pending are scoped to THIS request only: `usage.request_id` for a pool
     // charge, and `model.pool_request_id` for an in-flight admitted call. A shared case
     // therefore never bills B for A's call, and B's pending never counts A's outstanding
     // admitted request.
-    db
-      .prepare(
-        `SELECT usage.engine_identity, usage.model, usage.variant, usage.rep,
-          usage.case_id, COUNT(*) AS billed,
-          COALESCE(SUM(usage.microdollars), 0) AS billed_microdollars,
-          0 AS covered, 0 AS covered_microdollars
-        FROM paid_attempt_usage AS usage
-        WHERE usage.request_id = ? AND usage.platform_covered = 0
-        GROUP BY usage.engine_identity, usage.model, usage.variant, usage.rep, usage.case_id
-        UNION ALL
-        -- Genuine live Kilo coverage for a case this request shares: a covered receipt
-        -- carries no paying pool request, so it is found by the case key. The staged row
-        -- must not be 'reused' (a historical result is not live coverage), and the partial
-        -- index keeps this a seek.
-        SELECT usage.engine_identity, usage.model, usage.variant, usage.rep,
-          usage.case_id, 0, 0, COUNT(*), SUM(usage.microdollars)
-        FROM paid_benchmark_request_cases AS staged
-        JOIN paid_attempt_usage AS usage
-          ON usage.engine_identity = staged.engine_identity
-          AND usage.model = staged.model AND usage.variant = staged.variant
-          AND usage.rep = staged.rep AND usage.case_id = staged.case_id
-          AND usage.platform_covered = 1
-          -- The generation THIS request's row joined, never the run's current one: a
-          -- reclaimed generation's Kilo receipts are not cover for the newer exclusive user
-          -- generation on the same slot, and an old paused row keeps its own generation.
-          AND usage.generation = staged.generation
-        WHERE staged.request_id = ? AND staged.status <> 'reused'
-        GROUP BY usage.engine_identity, usage.model, usage.variant, usage.rep, usage.case_id`
-      )
-      .bind(input.requestId, input.requestId),
+    // Covered receipts carry no paying pool request, so shared-case coverage is found
+    // by case key. The materialized pair skip-scan gates receipt seeks to this
+    // request's genuinely non-reused pairs, so unrelated covered receipts are never
+    // scanned and non-covered pairs do no work at all.
+    db.prepare(perCaseUsageCoverageSql('r.id = ?1')).bind(input.requestId),
     // Admitted calls this request owns (`model.pool_request_id`), without a native
     // receipt yet. `admitted` is only the small in-flight set, so
     // IX_paid_model_requests_state bounds it. Kilo-covered calls are excluded because
@@ -3639,15 +4651,28 @@ export async function readPaidBenchmarkProgress(
           AND model.pool_request_id = ?`
       )
       .bind(input.requestId),
+    // Paused models belong to the same snapshot as the request status above, so a
+    // request that pauses during this read never misses its affected models.
+    db
+      .prepare(
+        `SELECT DISTINCT model FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'paused'
+        ORDER BY model`
+      )
+      .bind(input.requestId),
   ]);
-  const request = batchResults[0]?.results[0] as PaidBenchmarkRequestRow | undefined;
-  if (!request) return { status: 'empty' };
+  const request = batchResults[0]?.results[0] as
+    | (PaidBenchmarkRequestRow & { display_backfill_queued?: number | null })
+    | undefined;
+  if (!request) return { progress: { status: 'empty' }, displayBackfillQueued: false };
+  const displayBackfillQueued = Number(request.display_backfill_queued ?? 0) > 0;
   const countRows = batchResults[1] as
     | { results: { status: PaidBenchmarkRequestCaseRowStatus; count: number }[] }
     | undefined;
   const cases = batchResults[2] as { results: ProgressCaseRow[] } | undefined;
   const usage = batchResults[3] as { results: ProgressUsageRow[] } | undefined;
   const pending = batchResults[4] as { results: { owner_pending: number | null }[] } | undefined;
+  const pausedModels = batchResults[5] as { results: { model: string }[] } | undefined;
   const usageRows = usage?.results ?? [];
   const caseRows = cases?.results ?? [];
   const pendingRows = pending?.results ?? [];
@@ -3675,20 +4700,21 @@ export async function readPaidBenchmarkProgress(
   const usageTotals = [...usageByCase.values()].reduce(
     (totals, row) => ({
       billed: totals.billed + Number(row.billed),
+      billedMicrodollars: totals.billedMicrodollars + Number(row.billed_microdollars),
       covered: totals.covered + Number(row.covered),
       coveredMicrodollars: totals.coveredMicrodollars + Number(row.covered_microdollars),
     }),
-    { billed: 0, covered: 0, coveredMicrodollars: 0 }
+    { billed: 0, billedMicrodollars: 0, covered: 0, coveredMicrodollars: 0 }
   );
-  const countMap: Partial<Record<string, number>> = Object.fromEntries(
-    (countRows?.results ?? []).map(row => [row.status, Number(row.count)])
-  );
+  const countMap: Partial<Record<string, number>> = {};
+  for (const row of countRows?.results ?? [])
+    countMap[row.status] = (countMap[row.status] ?? 0) + Number(row.count);
   const page = caseRows.slice(0, limit);
   const fields = {
     id: request.id,
     estimateMicrodollars: request.estimate_microdollars,
     maximumMicrodollars: request.maximum_microdollars,
-    chargedMicrodollars: request.charged_microdollars,
+    chargedMicrodollars: usageTotals.billedMicrodollars,
     billedModelRequests: usageTotals.billed,
     kiloCoveredModelRequests: usageTotals.covered,
     kiloCoveredMicrodollars: usageTotals.coveredMicrodollars,
@@ -3725,43 +4751,44 @@ export async function readPaidBenchmarkProgress(
       };
     }),
     nextCursor:
-      caseRows.length > limit && page.length > 0 ? encodeCursor(page[page.length - 1]) : null,
+      caseRows.length > limit && page.length > 0
+        ? encodeProgressCursor(page[page.length - 1])
+        : null,
   };
+  let progress: PaidBenchmarkProgress;
   switch (request.status) {
     case 'preparing':
-      return { status: 'preparing', ...fields };
+      progress = { status: 'preparing', ...fields };
+      break;
     case 'active':
-      return { status: 'active', ...fields };
+      progress = { status: 'active', ...fields };
+      break;
     case 'completed':
-      return { status: 'completed', ...fields };
+      progress = { status: 'completed', ...fields };
+      break;
     case 'paused': {
       // Every affected model, not only the first case page: the UI needs the full set
       // to explain a payment pause. Bounded by the request index, no extra storage.
-      const models = await db
-        .prepare(
-          `SELECT DISTINCT model FROM paid_benchmark_request_cases
-          WHERE request_id = ? AND status = 'paused'
-          ORDER BY model`
-        )
-        .bind(input.requestId)
-        .all<{ model: string }>();
-      return {
+      progress = {
         status: 'paused',
         ...fields,
         reason: request.pause_reason === 'no_funds' ? 'insufficient funds' : null,
-        pausedModels: models.results.map(row => row.model),
+        pausedModels: (pausedModels?.results ?? []).map(row => row.model),
       };
+      break;
     }
     case 'failed':
-      return {
+      progress = {
         status: 'failed',
         ...fields,
         reason: request.failure_reason ?? 'benchmark request failed',
         retryable: request.failure_retryable === 1,
       };
+      break;
     default:
-      return { status: 'preparing', ...fields };
+      progress = { status: 'preparing', ...fields };
   }
+  return { progress, displayBackfillQueued };
 }
 
 // ---------------------------------------------------------------------------

@@ -10,10 +10,7 @@ import {
   getWorkerDb,
   type AutoRoutingCustomRouter,
 } from '@kilocode/db';
-import {
-  GatewayModelListConfigSchema,
-  LatestAliasTargetsConfigSchema,
-} from '@kilocode/db/schema-types';
+import { GatewayModelListConfigSchema, parseLatestAliasTargetMap } from '@kilocode/db/schema-types';
 import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 
@@ -118,8 +115,8 @@ function storeCached(key: string, entry: CacheEntry): void {
 }
 
 /**
- * A read that started before the cached answer must never replace it. An observation stored while a
- * read was in flight takes its sequence when it is stored, so it wins for the same reason.
+ * A read that started before the cached answer must never replace it: every entry carries the
+ * sequence assigned when its read started, so an older in-flight read cannot overwrite a newer one.
  */
 function storeRead(key: string, entry: CacheEntry, started: CacheEntry | undefined): void {
   const existing = cache.get(key);
@@ -164,13 +161,6 @@ type AuthoritativeCustomRouter = {
   observedAtMs: number;
 };
 
-function storedAliasTargets(config: unknown): ReadonlyMap<string, string> {
-  if (config === null || config === undefined) return new Map();
-  const parsed = LatestAliasTargetsConfigSchema.safeParse(config);
-  if (!parsed.success) return new Map();
-  return new Map(parsed.data.aliases.map(alias => [alias.alias, alias.target] as const));
-}
-
 /**
  * The saved pool and the stored alias targets read in one statement, so a caller signs what one
  * database snapshot said: a promotion writes the observed pin and the new target in one
@@ -200,9 +190,10 @@ async function findAuthoritativeCustomRouter(
   if (typeof observedAtMs !== 'number' || !Number.isFinite(observedAtMs)) {
     throw new Error('custom router freshness read returned no database clock');
   }
+  const router = toCustomRouterDefinition(row.router);
   return {
-    router: toCustomRouterDefinition(row.router),
-    aliasTargets: storedAliasTargets(row.aliasTargets),
+    router,
+    aliasTargets: hasGatewayAlias(router) ? parseLatestAliasTargetMap(row.aliasTargets) : new Map(),
     observedAtMs,
   };
 }
@@ -211,17 +202,27 @@ function rememberObservation(
   key: string,
   router: CustomRouterDefinition | null,
   observedAtMs: number,
-  startedAt: number
+  startedAt: number,
+  sequence: number,
+  started: CacheEntry | undefined
 ): void {
   const hit = cache.get(key);
-  if (hit && hit.observedAtMs !== null && hit.observedAtMs > observedAtMs) return;
-  readSequence += 1;
+  if (hit !== undefined) {
+    if (hit.observedAtMs !== null) {
+      // Database time orders non-null observations; equal clock values fall back to start order.
+      if (hit.observedAtMs > observedAtMs) return;
+      if (hit.observedAtMs === observedAtMs && hit.sequence > sequence) return;
+    } else if (hit !== started && hit.sequence > sequence) {
+      // A newer read cached a value without a database clock (a null or a TTL read).
+      return;
+    }
+  }
   storeCached(key, {
     // The TTL runs from the start of the freshness read, not from when the database answered.
     expiresAt: startedAt + CUSTOM_ROUTER_CACHE_TTL_MS,
     value: router,
     observedAtMs,
-    sequence: readSequence,
+    sequence,
   });
 }
 
@@ -249,19 +250,33 @@ export async function findServingCustomRouter(
   owner: CustomRouterOwner,
   slug: string
 ): Promise<ServingCustomRouter | null> {
-  const router = await findCustomRouter(env, owner, slug);
-  if (!router || !hasGatewayAlias(router)) {
-    return router ? { router, aliasTargets: new Map() } : null;
+  const key = `${owner.type}:${owner.id}:${slug}`;
+  const started = cache.get(key);
+  const startedAt = Date.now();
+  if (started && started.expiresAt > startedAt) {
+    if (!started.value) return null;
+    if (!hasGatewayAlias(started.value)) {
+      return { router: started.value, aliasTargets: new Map() };
+    }
   }
-  const freshnessStartedAt = Date.now();
+  readSequence += 1;
+  const sequence = readSequence;
   const observed = await findAuthoritativeCustomRouter(env, owner, slug);
-  if (!observed) return null;
-  rememberObservation(
-    `${owner.type}:${owner.id}:${slug}`,
-    observed.router,
-    observed.observedAtMs,
-    freshnessStartedAt
-  );
+  if (!observed) {
+    storeRead(
+      key,
+      {
+        // The TTL runs from the start of the freshness read, not from when the database answered.
+        expiresAt: startedAt + CUSTOM_ROUTER_CACHE_TTL_MS,
+        value: null,
+        observedAtMs: null,
+        sequence,
+      },
+      started
+    );
+    return null;
+  }
+  rememberObservation(key, observed.router, observed.observedAtMs, startedAt, sequence, started);
   return { router: observed.router, aliasTargets: observed.aliasTargets };
 }
 

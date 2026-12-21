@@ -1,6 +1,6 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { modelStats } from '@kilocode/db/schema';
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import type { OpenRouterModel as OpenRouterApiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
@@ -24,6 +24,107 @@ export type SyncOpenRouterResult = {
   updatedModels: string[];
   totalProcessed: number;
 };
+
+const MODEL_UPDATE_CHUNK_SIZE = 500;
+
+type ModelStatsUpdateData = {
+  isActive: boolean | null;
+  isRecommended: boolean;
+  slug: string;
+  modelCreator: string;
+  creatorSlug: string;
+  name: string;
+  description: string | null;
+  priceInput: string | null;
+  priceOutput: string | null;
+  contextLength: number | null;
+  maxOutputTokens: number | null;
+  inputModalities: string[] | null;
+  openrouterData: OpenRouterApiModel;
+};
+
+function buildModelStatsUpdateData(
+  model: OpenRouterCatalogModel,
+  isActive: boolean | null,
+  isRecommended: boolean
+): ModelStatsUpdateData {
+  return {
+    isActive,
+    isRecommended,
+    ...deriveModelStatsIdentity(model.id),
+    name: modelNameWithRetirement(model),
+    description: model.description,
+    priceInput: toPricePerMillion(model.pricing?.prompt),
+    priceOutput: toPricePerMillion(model.pricing?.completion),
+    contextLength: model.context_length ?? null,
+    maxOutputTokens: model.top_provider?.max_completion_tokens ?? null,
+    inputModalities: model.architecture?.input_modalities ?? null,
+    openrouterData: model as unknown as OpenRouterApiModel,
+  };
+}
+
+function buildModelStatsUpdateStatement(
+  updates: Array<{ id: string; data: ModelStatsUpdateData }>
+) {
+  const rows = updates.map(({ id, data }) => ({
+    id,
+    is_active: data.isActive,
+    is_recommended: data.isRecommended,
+    slug: data.slug,
+    model_creator: data.modelCreator,
+    creator_slug: data.creatorSlug,
+    name: data.name,
+    description: data.description,
+    price_input: data.priceInput,
+    price_output: data.priceOutput,
+    context_length: data.contextLength,
+    max_output_tokens: data.maxOutputTokens,
+    input_modalities: data.inputModalities,
+    openrouter_data: data.openrouterData,
+  }));
+
+  return sql`
+    UPDATE ${modelStats}
+    SET
+      is_active = COALESCE(model_updates.is_active, ${modelStats.isActive}),
+      is_recommended = model_updates.is_recommended,
+      slug = model_updates.slug,
+      model_creator = model_updates.model_creator,
+      creator_slug = model_updates.creator_slug,
+      name = model_updates.name,
+      description = model_updates.description,
+      price_input = model_updates.price_input,
+      price_output = model_updates.price_output,
+      context_length = model_updates.context_length,
+      max_output_tokens = model_updates.max_output_tokens,
+      input_modalities = CASE
+        WHEN model_updates.input_modalities IS NULL
+          OR jsonb_typeof(model_updates.input_modalities) <> 'array'
+        THEN NULL
+        ELSE ARRAY(SELECT jsonb_array_elements_text(model_updates.input_modalities))
+      END,
+      openrouter_data = model_updates.openrouter_data,
+      updated_at = now()
+    FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb)
+      AS model_updates(
+        id uuid,
+        is_active boolean,
+        is_recommended boolean,
+        slug text,
+        model_creator text,
+        creator_slug text,
+        name text,
+        description text,
+        price_input numeric,
+        price_output numeric,
+        context_length integer,
+        max_output_tokens integer,
+        input_modalities jsonb,
+        openrouter_data jsonb
+      )
+    WHERE ${modelStats.id} = model_updates.id
+  `;
+}
 
 /**
  * Sync OpenRouter model data to the model_stats table
@@ -49,14 +150,17 @@ export async function syncOpenRouterModels(
     model => preferredModelIds.includes(model.id) || additionalModelIdSet.has(model.id)
   );
 
-  // Get ALL existing model stats from database (not just preferred ones)
-  const existingStats = await db.select().from(modelStats);
+  // Get ALL existing model stats from database (not just preferred ones).
+  // Only the identifiers are needed; skip the large JSONB payload columns.
+  const existingStats = await db
+    .select({ id: modelStats.id, openrouterId: modelStats.openrouterId })
+    .from(modelStats);
   const existingStatsMap = new Map(existingStats.map(stat => [stat.openrouterId, stat]));
 
   const newModels: string[] = [];
   const updatedModels: string[] = [];
   const modelsToInsert: Array<typeof modelStats.$inferInsert> = [];
-  const modelsToUpdate: Array<{ id: string; data: Partial<typeof modelStats.$inferInsert> }> = [];
+  const modelsToUpdate: Array<{ id: string; data: ModelStatsUpdateData }> = [];
 
   for (const model of targetModelData) {
     const existing = existingStatsMap.get(model.id);
@@ -67,19 +171,7 @@ export async function syncOpenRouterModels(
       // Update existing preferred model - set isActive=true and update data
       modelsToUpdate.push({
         id: existing.id,
-        data: {
-          isActive: true,
-          isRecommended,
-          ...deriveModelStatsIdentity(model.id),
-          name: modelNameWithRetirement(model),
-          description: model.description,
-          priceInput: toPricePerMillion(model.pricing?.prompt),
-          priceOutput: toPricePerMillion(model.pricing?.completion),
-          contextLength: model.context_length ?? null,
-          maxOutputTokens: model.top_provider?.max_completion_tokens ?? null,
-          inputModalities: model.architecture?.input_modalities ?? null,
-          openrouterData: sql`${JSON.stringify(model)}::jsonb` as unknown as OpenRouterApiModel,
-        },
+        data: buildModelStatsUpdateData(model, true, isRecommended),
       });
       updatedModels.push(model.id);
     } else {
@@ -113,20 +205,8 @@ export async function syncOpenRouterModels(
       const isRecommended = preferredModelIds.includes(updatedModelData.id);
       modelsToUpdate.push({
         id: existingStat.id,
-        data: {
-          // Note: NOT updating isActive - preserve user's setting
-          isRecommended,
-          ...deriveModelStatsIdentity(updatedModelData.id),
-          name: modelNameWithRetirement(updatedModelData),
-          description: updatedModelData.description,
-          priceInput: toPricePerMillion(updatedModelData.pricing?.prompt),
-          priceOutput: toPricePerMillion(updatedModelData.pricing?.completion),
-          contextLength: updatedModelData.context_length ?? null,
-          maxOutputTokens: updatedModelData.top_provider?.max_completion_tokens ?? null,
-          inputModalities: updatedModelData.architecture?.input_modalities ?? null,
-          openrouterData:
-            sql`${JSON.stringify(updatedModelData)}::jsonb` as unknown as OpenRouterApiModel,
-        },
+        // Note: NOT updating isActive - preserve user's setting
+        data: buildModelStatsUpdateData(updatedModelData, null, isRecommended),
       });
       updatedModels.push(updatedModelData.id);
     }
@@ -141,12 +221,9 @@ export async function syncOpenRouterModels(
   }
 
   // Batch update existing models
-  if (modelsToUpdate.length > 0) {
-    operations.push(
-      ...modelsToUpdate.map(({ id, data }) =>
-        db.update(modelStats).set(data).where(eq(modelStats.id, id))
-      )
-    );
+  for (let i = 0; i < modelsToUpdate.length; i += MODEL_UPDATE_CHUNK_SIZE) {
+    const chunk = modelsToUpdate.slice(i, i + MODEL_UPDATE_CHUNK_SIZE);
+    operations.push(db.execute(buildModelStatsUpdateStatement(chunk)));
   }
 
   const results = await Promise.allSettled(operations);

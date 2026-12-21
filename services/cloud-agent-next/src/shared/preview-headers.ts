@@ -67,6 +67,12 @@ const DROPPED_RESPONSE_HEADERS = new Set([
   'upgrade',
   'content-length',
   'clear-site-data',
+  'access-control-allow-origin',
+  'access-control-allow-credentials',
+  'access-control-allow-headers',
+  'access-control-allow-methods',
+  'access-control-expose-headers',
+  'access-control-max-age',
 ]);
 
 function isDroppedRequestHeader(name: string): boolean {

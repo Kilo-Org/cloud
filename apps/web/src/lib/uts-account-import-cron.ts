@@ -1,13 +1,11 @@
 import 'server-only';
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import type { UtsImportScope } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
   drainUtsAccounts,
   type SendUtsImport,
 } from '@kilocode/web-shared/lib/uts-bff/account-import-drain';
-import { legacyWebAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   buildScheduledJobFailureEvent,
   buildScheduledJobSuccessEvent,
@@ -33,10 +31,8 @@ export function createUtsAccountImportCron({
     if (drain === null) {
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }
-    const secret = await readServerSecret('CRON_SECRET').catch(() => '');
-    if (!isCronAuthorizationValid(request.headers.get('authorization'), secret)) {
-      return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const refusal = await cronAuthorizationRefusal(request);
+    if (refusal) return refusal;
 
     const run = createScheduledJobRun({
       jobName: 'web.uts_account_import',
@@ -48,9 +44,7 @@ export function createUtsAccountImportCron({
     const deadline = AbortSignal.timeout(WORK_BUDGET_MS);
     try {
       const allowed =
-        drain.mode === 'canary' ||
-        (webAccountCopyEnabled() && !legacyWebAuthorityEnabled()) ||
-        (await authorityReady(deadline));
+        drain.mode === 'canary' || webAccountCopyEnabled() || (await authorityReady(deadline));
       if (drain.mode === 'all') metadata.drain_authority_ready = allowed;
       if (allowed) {
         const { refusals, ...counts } = await drainUtsAccounts(drain, send, deadline);

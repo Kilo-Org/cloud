@@ -8,9 +8,9 @@ The relay copies audit batches from Cloudflare Queues into a locked R2 archive a
 2. Conditionally create `streams/<stream>/batches/<first>-<last>-<sha256>.gz` in R2. The sequence fields are fixed-width decimal; the hash identifies the canonical batch content. A batch that arrives twice has one archive object. Existing objects are not rewritten, and batches do not wait for preceding sequences.
 3. Send each original event to Axiom with its CloudEvent `id` and `_time` from the event timestamp. Normally ack only once Axiom confirms all events in the batch.
 
-There is no Durable Object call on the delivery path. Cloudflare scales queue consumers independently, and each invocation works on at most eight messages concurrently. The dead-letter queue runs the same writer. R2 or Axiom failures leave messages unacked for the queue's normal retry policy. Invalid envelopes or cross-producer messages go to create-only `dead-letter/unknown/` custody instead of either sink; those messages are acked only after custody is confirmed. Legacy messages retain their raw bytes, but C4 refusals retain only metadata. None of these delivery paths pages.
+Delivery does call a Durable Object: before acking, each invocation persists every succeeded batch's ack receipt in one RegistryDO RPC. A final-DLQ delivery whose R2 custody write fails can also admit a durable StreamDO backup row. Cloudflare still scales queue consumers independently, and each invocation works on at most ten messages concurrently. The dead-letter queue runs the same writer. R2 or Axiom failures leave messages unacked for the queue's normal retry policy. Invalid envelopes or cross-producer messages go to create-only `dead-letter/unknown/` custody instead of either sink; those messages are acked only after custody is confirmed. Legacy messages retain their raw bytes, but C4 (credential-issuance) and internal-read-proxy refusals retain only metadata. None of these delivery paths pages.
 
-On the last DLQ delivery, if the R2 write still fails the relay leaves the message unacked and writes no fallback copy. Queues drops it at its retry limit. If R2 retention is confirmed and only Axiom fails, the relay logs `audit_relay.dead_letter_axiom_owed` and acks: R2 is the source of record for any later, separately approved Axiom re-ingest.
+On the last DLQ delivery, if the R2 write still fails the relay preserves the exact bytes before acking: an exact create-only write under the dead-letter key, else a durable StreamDO backup row that the shared alarm later flushes to R2. Only when neither proves custody does it ack with a distinct `audit_relay.batch_delivery_lost` log. If R2 retention is confirmed and only Axiom fails, the relay logs `audit_relay.dead_letter_axiom_owed` and acks: R2 is the source of record for any later, separately approved Axiom re-ingest. A redelivery whose content digest differs from the receipt already acked for its `(stream, fromSeq, toSeq)` range is quarantined as `ack_conflict` without folding the watermark or replacing the original receipt.
 
 **R2 is authoritative.** The EU archive bucket's lock prevents writes from replacing or deleting existing evidence during the retention period. Production retains archive objects for 400 days. Archive identity is per batch, not per sequence: batches that overlap but contain different ranges or content can each have an object. Hourly signed checkpoints and chain verification are retired. Existing archive objects and checkpoints stay untouched. The historical public-key endpoint only reads an already-published key for old checkpoints; it never signs or generates a key.
 
@@ -35,7 +35,7 @@ Once an hour, the relay lists R2 object **keys only**, by stream. It remembers i
 - A late arrival can close or shrink a hole. Recovery is not paged.
 - At 256 tracked ranges the forward scan pauses before the next new range and continues once space opens. Splits keep both fragments at their original age without evicting another range. At 4,096 tracked ranges a split leaves the original range intact until space opens; coverage that shrinks or closes a range is still recorded.
 - A missing tail has no later sequence to establish a hole, so this check cannot detect it.
-- `AUDIT_LEGACY_FLOOR_OVERRIDES` is a JSON map of stream to its last pre-cutover sequence. It only raises that stream's floor, and the raised floor persists in Durable Object storage. Set it once for a stream whose legacy writer never archived its final sequences; never use it to hide a hole after direct writes began.
+- The verifier retains each stream's persisted pre-cutover floor across deploys. Sequences at or below that floor do not count as holes.
 
 <a id="on-call-runbook-gap"></a>
 
@@ -74,50 +74,76 @@ Once direct writes begin, roll forward rather than rollback to the old ordered c
 
 ## Credential issuance receipts
 
-The relay accepts `ai.kilo.user_credential.issued` only from its dedicated C4 queues. It checks the exact producer and deployment, source, stream, system actor, and bounded receipt labels. Web can submit an encoded audit batch to `POST /v1/credential-issuance/batches` using `Content-Type: application/gzip` and a Web STS service token for audience `audit-relay` and scope `audit-relay:credential-issuance.publish`. HTTP 202 proves only queue acceptance. The sender keeps its durable outbox rows pending until acceptance, with the same event UUIDs on retry. Web ingress rebuilds the queue message after validation, and R2 stores only the validated receipts' canonical JSON in gzip. A refused C4 delivery retains only refusal metadata, including when a malformed batch carries a C4 marker on a legacy queue.
+The relay accepts `ai.kilo.user_credential.issued` only from its dedicated C4
+queues. It checks the exact producer and deployment, source, stream, system actor, and bounded
+receipt labels. R2 stores only the validated receipts' canonical JSON in gzip. Refused C4
+deliveries retain only refusal metadata.
+
+Hosted C4 queues are not configured.
 
 | Relay deployment | Queue name stem (append `-web` or `-uts` before the suffix) | Suffix | Receipt environment |
 |---|---|---|---|
 | Production | `kilo-audit-credential-issuance` | — | `production` |
 | Local | `kilo-audit-credential-issuance` | `-local` | `development` |
 
-Each queue has its own `-dlq`. The stream is `credential-issuance:<environment>:<producer>`; the event source is `kilo:credential-issuance:<environment>`. Neither the STS nor the existing UTS audit queue carries these receipts. The relay alone binds `CREDENTIAL_ISSUANCE_WEB_QUEUE`; no UTS sender is enrolled here.
+Each queue has its own `-dlq`. The stream is `credential-issuance:<environment>:<producer>`;
+the event source is `kilo:credential-issuance:<environment>`. Neither the STS nor the existing UTS
+audit queue carries these receipts.
 
-`CREDENTIAL_ISSUANCE_RECEIPTS` defaults to `false` in every manifest environment. Hosted queues and sender grants are not configured by this change. To enroll a producer in a separate reviewed rollout, provision the exact primary queue and DLQ first. Add that pair as consumers to its relay environment, with the same settings as that environment's existing UTS audit queue and DLQ. For Web only, add `CREDENTIAL_ISSUANCE_WEB_QUEUE` pointing to the Web primary and grant the publish scope only to the exact Web workload and attested Vercel environment (not generic preview); verify denial before enabling ingress. For UTS, authorize only its exact named deployment to send to its own primary. Keep the existing archive and hot-copy bindings pinned.
-
-Reconcile the outbox high-water mark and exact sequence coverage in R2, and the event UUID sets after hot-copy deduplication. A replay of the same batch is one immutable archive object; the hot copy is at-least-once and must be deduplicated on the original event `id`. A hole scan alone cannot prove a missing tail. On rollback, pause the affected outbox enrollment and close Web admission if affected; keep the existing consumers, DLQs and archive intact to drain accepted receipts.
+Reconcile the outbox high-water mark and exact sequence coverage in R2, and the event UUID sets
+after hot-copy deduplication. A replay of the same batch is one immutable archive object; the hot
+copy is at-least-once and must be deduplicated on the original event `id`. A hole scan alone cannot
+prove a missing tail. On rollback, pause the affected producer; keep the existing consumers, DLQs
+and archive intact to drain accepted receipts.
 
 ## Production paging rollback
 
 Use the [pinned Worker deployment workflow](../../.github/workflows/worker-version-deploy.yml)
-with `audit-relay` version `20965d66-3279-4c01-82a0-4883ead86290`. It uses `SECRETS_SOURCE=sts`
-and reads the canonical paging name. Current releases do not use a selector. Do not deploy an
+with `audit-relay` version `20965d66-3279-4c01-82a0-4883ead86290`. It reads the canonical paging
+name. Current releases do not use a selector. Do not deploy an
 older version that reads the non-production paging name. This does not replace the archive and
 custody constraints above.
 
 ## Infisical EU audit export (IMP-04)
 
 The `10 * * * *` cron exports the EU Infisical organization audit log into the same WORM bucket and
-the `kilo-audit` dataset. It is off until the read-only token exists:
+the `kilo-audit` dataset. It holds no stored Infisical credential: each run exchanges a Cloudflare
+Workers OIDC token for a short-lived Infisical access token. STS grants no Infisical secret to
+`audit-relay`.
 
-1. In the EU Infisical project create an organization-scoped, read-only token with access to
-   **Audit Logs** only. Do not grant secret or config reads.
-2. Store it as `INFISICAL_EU_AUDIT_READ_TOKEN` in the environment's `/workloads/audit-relay`
-   path. The policy `services/sts/policy/audit-relay.yaml` grants the name; while the value is
-   absent the scheduled run logs `infisical_audit.export_skipped` and writes nothing. Once a run
-   has exported, a missing or empty value fails every run (`token_missing`, `token_empty`), so the
-   cron alert fires instead of the export stopping silently.
-3. Confirm the bucket-lock rule covers the `infisical-audit/` prefix before enabling the
+1. The Worker declares the `oidc_tokens` binding `INFISICAL_AUDIT_OIDC` and the plain var
+   `INFISICAL_AUDIT_IDENTITY_ID` in `wrangler.jsonc`. The token comes from the Cloudflare Workers
+   OIDC issuer of account `<ACCOUNT_ID>` (read the exact issuer and JWKS URL in the Cloudflare
+   dashboard), its subject names Worker `<WORKER_ID>`, and its claims include
+   `execution: "deployed"`.
+2. In the EU Infisical organization the machine identity `audit-relay-infisical-audit-reader`
+   holds the custom org role `audit-log-reader`, which grants `audit-logs: read` only. Do not grant
+   secret, config, or project access.
+3. The identity uses JWT Auth bound to the Workers OIDC issuer and JWKS, the subject
+   `<WORKER_ID>`, the configured audience, and the claim `execution: "deployed"`, with a 15 minute
+   access-token TTL. Preview and local executions therefore cannot log in.
+4. Each run calls `getToken()` once, logs in at `/api/v1/auth/jwt-auth/login`, and uses the
+   access token for every window of that run. Production never falls back to a stored token. A
+   missing binding or identity id, or a failed exchange, fails the run with
+   `infisical_audit.export_failed` and an `oidc_*` detail (`oidc_binding_missing`,
+   `oidc_identity_missing`, `oidc_get_token_failed`, or a login failure), and writes nothing, so
+   the cron alert fires.
+5. Confirm the bucket-lock rule covers the `infisical-audit/` prefix before enabling the
    exporter. The production bucket lock is bucket-wide today; if it is ever narrowed to
    `streams/` and `dead-letter/`, add `infisical-audit/` to the rule in the same change.
-4. No deploy is needed after the value lands: the `*/5` refresher publishes it within 10 minutes
-   and the next `10 * * * *` run starts exporting.
 
-Each run writes the previous complete UTC hour as
-`infisical-audit/hourly/<YYYY-MM-DDTHH>-<sha256>.jsonl.gz`, and reconciles the two most recent
-closed UTC days as 24 exact parts under `infisical-audit/daily/<YYYY-MM-DD>/hour-HH-<sha256>.jsonl.gz`
-plus one `manifest-<sha256>.json` listing each part key, event count and digest. The run holds one
-hour in memory at a time; a day is never merged into a large object. Keys carry the SHA-256 of
+Each run writes the previous complete UTC hour. A normal hour is one object at
+`infisical-audit/hourly/<YYYY-MM-DDTHH>-<sha256>.jsonl.gz`. A dense hour (one whose whole-hour
+fetch fails permanently or exhausts the run budget) switches to 5-minute slices archived at
+`infisical-audit/hourly-slices/<YYYY-MM-DDTHH>/<MM>-<sha256>.jsonl.gz` and finalizes as an hour
+manifest at `infisical-audit/hourly/<YYYY-MM-DDTHH>-manifest-<sha256>.json` listing the slice keys
+and gaps. The exporter also reconciles the two most recent closed UTC days as 24 exact hourly parts
+under `infisical-audit/daily/<YYYY-MM-DD>/hour-HH-<sha256>.jsonl.gz` plus one
+`manifest-<sha256>.json` listing each part key, event count and digest. A dense daily hour uses the
+same slice fallback, archiving 5-minute slices at
+`infisical-audit/daily/<YYYY-MM-DD>/hour-HH-slice-<MM>-<sha256>.jsonl.gz` and an hour manifest at
+`infisical-audit/daily/<YYYY-MM-DD>/hour-HH-manifest-<sha256>.json`. The run holds one hour or
+slice in memory at a time; a day is never merged into a large object. Keys carry the SHA-256 of
 their body (the manifest's own digest) and the write is create-only, so a retry writes nothing and
 can never rewrite an object. The checkpoint lives in the `AUDIT_REGISTRY` Durable Object, records
 each part's exact key/digest and the last Axiom-delivered digest, and advances only after both the
@@ -154,8 +180,9 @@ shape as the drain query above:
 ```
 
 The exported events are in `kilo-audit` as `ai.kilo.infisical.audit_log`. In R2 (dashboard or
-`wrangler r2 object list`), `infisical-audit/hourly/`, `infisical-audit/daily/` and the resumable
-`infisical-audit/daily-parts/` gain objects as windows complete.
+`wrangler r2 object list`), `infisical-audit/hourly/`, `infisical-audit/hourly-slices/` and
+`infisical-audit/daily/` gain objects as windows complete. Resumable progress lives in the
+`AUDIT_REGISTRY` Durable Object cursor, not under an R2 prefix.
 
 ## Configuration and local checks
 

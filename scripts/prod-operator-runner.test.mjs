@@ -28,6 +28,7 @@ import {
   SCRIPT_IDS,
   SCRIPTS,
 } from './prod-operator/registry.mjs';
+import { HTTP_OP_IDS, HTTP_OPS } from './prod-operator/http-ops.mjs';
 
 const runner = fileURLToPath(new URL('./prod-operator/run.mjs', import.meta.url));
 const workflow = load(
@@ -143,9 +144,33 @@ test('the workflow choices are the registry ids, in order', () => {
     'revoke-device-sessions-for-secret-rotation',
     'backfill-free-trial-end-at',
     'cleanup-stale-membership-removals',
+    'bind-directory-root-organization',
   ]);
-  assert.deepEqual(workflow.on.workflow_dispatch.inputs.script_id.options, SCRIPT_IDS);
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs.script_id.options, [
+    ...SCRIPT_IDS,
+    ...HTTP_OP_IDS,
+  ]);
   assert.deepEqual(Object.keys(SCRIPTS), SCRIPT_IDS);
+  const allHttpOpsJson = JSON.stringify(HTTP_OP_IDS);
+  const applyHttpOpsJson = JSON.stringify(HTTP_OP_IDS.filter(id => HTTP_OPS[id].allowApply));
+  for (const jobName of ['run-read-only', 'run-write']) {
+    assert.ok(
+      workflow.jobs[jobName].if.includes(
+        `!contains(fromJSON('${allHttpOpsJson}'), inputs.script_id)`
+      ),
+      jobName
+    );
+  }
+  assert.ok(
+    workflow.jobs['run-http-read'].if.includes(
+      `contains(fromJSON('${allHttpOpsJson}'), inputs.script_id)`
+    )
+  );
+  assert.ok(
+    workflow.jobs['run-http-write'].if.includes(
+      `contains(fromJSON('${applyHttpOpsJson}'), inputs.script_id)`
+    )
+  );
 });
 
 test('the workflow records the deadline first, preflights before the lease, and uploads strictly', () => {
@@ -393,10 +418,29 @@ test('accepts the documented grammar and emits single-token flags', () => {
       'src/scripts/d2026-11-25_revoke-device-sessions-for-secret-rotation.ts',
       '--created-before=2026-01-01T00:00:00Z',
       '--batch-size=250',
+      '--require-realtime-close',
       '--execute',
       '--yes',
     ]
   );
+});
+
+test('apply always forces --require-realtime-close exactly once; dry-run does not', () => {
+  const withoutFlag = buildCommand('revoke-device-sessions-for-secret-rotation', 'apply', [
+    '--created-before=2026-01-01T00:00:00Z',
+  ]);
+  assert.equal(withoutFlag.filter(arg => arg === '--require-realtime-close').length, 1);
+
+  const withFlag = buildCommand('revoke-device-sessions-for-secret-rotation', 'apply', [
+    '--created-before=2026-01-01T00:00:00Z',
+    '--require-realtime-close',
+  ]);
+  assert.equal(withFlag.filter(arg => arg === '--require-realtime-close').length, 1);
+
+  const dryRun = buildCommand('revoke-device-sessions-for-secret-rotation', 'dry-run', [
+    '--created-before=2026-01-01T00:00:00Z',
+  ]);
+  assert.equal(dryRun.filter(arg => arg === '--require-realtime-close').length, 0);
 });
 
 test('refuses mode/lane mismatches and lease values that do not match the lane', () => {
@@ -840,6 +884,10 @@ test('revoke reports only the parsed counts for dry-run and apply', () => {
     liveSessionsRemaining: null,
     totalSecretRotationRevoked: null,
     unconfirmedRealtimeClosures: null,
+    realtimeClosesEnqueued: null,
+    realtimeClosesPending: null,
+    realtimeClosesSending: null,
+    realtimeClosesFailed: null,
   });
   assert.ok(!JSON.stringify(dry.summary).includes(SECRET));
 
@@ -859,7 +907,9 @@ test('revoke reports only the parsed counts for dry-run and apply', () => {
           'Live device sessions to revoke: 7 (app: 5, device-auth: 2)',
           'Batch 1: revoked 7 (total 7)',
           'Revoked: 7 in 1 batches',
-          'Unconfirmed realtime device-session closes: session-ingest 3, event-service 1',
+          'Realtime closes enqueued: 14',
+          'Realtime closes pending: 12, sending: 1, failed: 1',
+          'Unconfirmed realtime device-session closes: session-ingest 0, event-service 0',
           'Live device sessions remaining before cutoff: 0',
           'Sessions with reason secret_rotation: 7',
         ].join('\n'),
@@ -871,11 +921,17 @@ test('revoke reports only the parsed counts for dry-run and apply', () => {
   assert.equal(apply.summary.result.liveSessionsRemaining, 0);
   assert.equal(apply.summary.result.totalSecretRotationRevoked, 7);
   assert.deepEqual(apply.summary.result.unconfirmedRealtimeClosures, {
-    sessionIngest: 3,
-    eventService: 1,
+    sessionIngest: 0,
+    eventService: 0,
   });
+  assert.equal(apply.summary.result.realtimeClosesEnqueued, 14);
+  assert.equal(apply.summary.result.realtimeClosesPending, 12);
+  assert.equal(apply.summary.result.realtimeClosesSending, 1);
+  assert.equal(apply.summary.result.realtimeClosesFailed, 1);
   assert.match(apply.argv, /--execute --yes/);
-  assert.doesNotMatch(apply.argv, /--require-realtime-close/);
+  // Apply forces the realtime-close gate even though the operator did not
+  // pass it, exactly once.
+  assert.equal(apply.argv.split('--require-realtime-close').length - 1, 1);
 
   assert.deepEqual(
     buildCommand('revoke-device-sessions-for-secret-rotation', 'apply', [
@@ -909,15 +965,17 @@ test('revoke with --require-realtime-close exits 1 but still parses unconfirmed 
       env: {
         ...leaseEnv('write'),
         STUB_EXIT: '1',
-        STUB_STDERR: `Unconfirmed realtime device-session closes remain; rerun with --retry-realtime-closes.\nFatal: ${SECRET}\n`,
+        STUB_STDERR: `Realtime closes missing or failed for secret-rotation sessions; rerun with --retry-realtime-closes --require-realtime-close.\nFatal: ${SECRET}\n`,
         STUB_STDOUT: [
           'Mode: execute',
           'Created before: 2026-01-01T00:00:00.000Z',
           'Live device sessions to revoke: 7 (app: 5, device-auth: 2)',
           'Batch 1: revoked 7 (total 7)',
           'Revoked: 7 in 1 batches',
-          'Closed realtime connections for 9 secret-rotation-revoked device sessions in 1 batches',
-          'Unconfirmed realtime device-session closes: session-ingest 3, event-service 1',
+          'Enqueued realtime closes for 9 secret-rotation-revoked device sessions in 1 batches',
+          'Realtime closes pending: 4, sending: 0, failed: 2',
+          'Realtime closes enqueued: 12',
+          'Unconfirmed realtime device-session closes: session-ingest 0, event-service 0',
           'Live device sessions remaining before cutoff: 0',
           'Sessions with reason secret_rotation: 9',
         ].join('\n'),
@@ -930,10 +988,40 @@ test('revoke with --require-realtime-close exits 1 but still parses unconfirmed 
   assert.equal(result.summary.result.revokedTotal, 7);
   assert.equal(result.summary.result.totalSecretRotationRevoked, 9);
   assert.deepEqual(result.summary.result.unconfirmedRealtimeClosures, {
-    sessionIngest: 3,
-    eventService: 1,
+    sessionIngest: 0,
+    eventService: 0,
   });
+  assert.equal(result.summary.result.realtimeClosesEnqueued, 12);
+  assert.equal(result.summary.result.realtimeClosesPending, 4);
+  assert.equal(result.summary.result.realtimeClosesFailed, 2);
   assert.match(result.argv, /--require-realtime-close/);
+  assert.ok(!JSON.stringify(result.summary).includes(SECRET));
+});
+
+test('revoke apply without realtime counters fails the parse instead of reporting nulls', () => {
+  const result = runCli(
+    args(
+      'revoke-device-sessions-for-secret-rotation',
+      'apply',
+      'write',
+      JSON.stringify(['--created-before=2026-01-01T00:00:00Z'])
+    ),
+    {
+      env: {
+        ...leaseEnv('write'),
+        STUB_STDOUT: [
+          'Mode: execute',
+          'Created before: 2026-01-01T00:00:00.000Z',
+          'Live device sessions to revoke: 7 (app: 5, device-auth: 2)',
+          'Revoked: 7 in 1 batches',
+          SECRET,
+        ].join('\n'),
+      },
+    }
+  );
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.summary.parseStatus, 'unparsed');
+  assert.equal(result.summary.result, null);
   assert.ok(!JSON.stringify(result.summary).includes(SECRET));
 });
 
@@ -1028,6 +1116,89 @@ test('cleanup-stale-membership-removals validates cutoff and parses dry-run and 
     affectedOrganizationsBefore: 29,
     deletedTotal: 46,
     staleRemovalsRemaining: 0,
+  });
+});
+
+test('bind-directory-root-organization validates ids and parses dry-run and apply state', () => {
+  const ids = [
+    '--organization-id=0b6c1f43-2d9e-4b7a-9f1e-5a3c2d1e0f9a',
+    '--directory-id=directory_01KTPAFJ8MGCYJ0NET1JE35A4Z',
+    '--workos-organization-id=org_01KTKYYTSMTJFSF4GFPK6A0JKC',
+  ];
+  for (const [replaced, code] of [
+    ['--organization-id=not-a-uuid', 'invalid_organization_id'],
+    ['--directory-id=directory_group_01MA1FTS9T86629QS07F5PRN43', 'invalid_directory_id'],
+    ['--workos-organization-id=org_01KTKYYTSMTJFSF4GFPK6A0JKC;', 'invalid_workos_organization_id'],
+  ]) {
+    const prefix = replaced.slice(0, replaced.indexOf('='));
+    assert.throws(
+      () =>
+        buildCommand(
+          'bind-directory-root-organization',
+          'dry-run',
+          ids.map(arg => (arg.startsWith(`${prefix}=`) ? replaced : arg))
+        ),
+      err => err instanceof OperatorArgumentError && err.code === code
+    );
+  }
+  assert.throws(
+    () => buildCommand('bind-directory-root-organization', 'dry-run', ids.slice(1)),
+    err => err instanceof OperatorArgumentError && err.code === 'missing_required_flag'
+  );
+  assert.throws(
+    () => buildCommand('bind-directory-root-organization', 'apply', [...ids, '--execute']),
+    err => err instanceof OperatorArgumentError && err.code === 'runner_adds_execute'
+  );
+
+  const dryRun = runCli(
+    args('bind-directory-root-organization', 'dry-run', 'read', JSON.stringify(ids)),
+    {
+      env: {
+        ...leaseEnv('read'),
+        STUB_STDOUT: [
+          'Database host: db.example.test',
+          'Mode: dry run',
+          'Target root eligible: yes',
+          'Target root already bound: no',
+          'Other organizations bound to directory: 0',
+        ].join('\n'),
+      },
+    }
+  );
+  assert.equal(dryRun.status, 0, dryRun.stderr);
+  assert.doesNotMatch(dryRun.argv, /--execute/);
+  assert.deepEqual(dryRun.summary.result, {
+    mode: 'dry-run',
+    targetRootEligible: true,
+    targetRootAlreadyBound: false,
+    otherBoundOrganizations: 0,
+    updated: null,
+  });
+
+  const apply = runCli(
+    args('bind-directory-root-organization', 'apply', 'write', JSON.stringify(ids)),
+    {
+      env: {
+        ...leaseEnv('write'),
+        STUB_STDOUT: [
+          'Database host: db.example.test',
+          'Mode: execute',
+          'Target root eligible: yes',
+          'Target root already bound: no',
+          'Other organizations bound to directory: 0',
+          'Updated: 1',
+        ].join('\n'),
+      },
+    }
+  );
+  assert.equal(apply.status, 0, apply.stderr);
+  assert.match(apply.argv, /--execute --yes/);
+  assert.deepEqual(apply.summary.result, {
+    mode: 'apply',
+    targetRootEligible: true,
+    targetRootAlreadyBound: false,
+    otherBoundOrganizations: 0,
+    updated: 1,
   });
 });
 

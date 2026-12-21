@@ -14,6 +14,7 @@ import {
 } from '@kilocode/web-shared/lib/drizzle';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
+  advanceOrganizationAuthorityVersion,
   enqueueUserAuthority,
   membershipRemovedEvent,
   primaryEmailAuthorityEvent,
@@ -37,6 +38,9 @@ import {
 import {
   resolveEffectiveOrganizationSsoPolicy,
   resolveSsoAuthorityForDomain,
+  findIneligibleHumanMembersForSsoDomains,
+  OrganizationSsoDomainMismatchError,
+  OrganizationSsoMisconfiguredError,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   addUserToOrganization,
@@ -45,18 +49,29 @@ import {
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { and, eq, inArray, isNotNull, isNull, ne, type SQL } from 'drizzle-orm';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import { and, eq, inArray, isNotNull, isNull, ne, or, type SQL } from 'drizzle-orm';
 
 import { getWorkOsClient } from '@/lib/workos';
+import { lookupLiveSso } from '@/lib/organizations/workos-authority';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { utsAuthMethodProofSchema } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
+import {
+  deletionFenceVerdict,
+  precomputeDeletionEmailHmac,
+} from '@/lib/user/deletion-queue/deletion-identity-fence';
+import { readMailboxProofQuarantine } from '@/lib/user';
 import { isValidUUID } from '@/lib/utils';
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/review-family-cleanup';
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 import {
+  cleanupRemovedMemberInstances,
   invalidateMemberSessionAccess,
   organizationMembershipRemoval,
   removeUserFromOrganization,
+  type RemovedMemberInstance,
 } from '@/lib/organizations/organization-member-removal';
 import { runAfterResponse } from '@/lib/after-response';
 import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
@@ -289,6 +304,7 @@ async function adoptUnboundRoot(
         directory_adopted_at: new Date().toISOString(),
       })
       .where(eq(organizations.id, candidate.id));
+    await advanceOrganizationAuthorityVersion(tx, candidate.id);
     return { id: candidate.id };
   });
 }
@@ -457,18 +473,22 @@ export async function upsertDirectoryOrganization(
   // before binding so a failure in the binding transaction leaves a live row
   // that a replay can adopt.
   const created = await createOrganization(input.name, null, false);
-  const { rowCount } = await db
-    .update(organizations)
-    .set({ external_org_id: input.workOSOrganizationId })
-    .where(
-      and(
-        eq(organizations.id, created.id),
-        liveOrganization,
-        isNull(organizations.parent_organization_id),
-        isNull(organizations.external_org_id),
-        isNull(organizations.directory_id)
-      )
-    );
+  const { rowCount } = await db.transaction(async tx => {
+    const updated = await tx
+      .update(organizations)
+      .set({ external_org_id: input.workOSOrganizationId })
+      .where(
+        and(
+          eq(organizations.id, created.id),
+          liveOrganization,
+          isNull(organizations.parent_organization_id),
+          isNull(organizations.external_org_id),
+          isNull(organizations.directory_id)
+        )
+      );
+    if (updated.rowCount === 1) await advanceOrganizationAuthorityVersion(tx, created.id);
+    return updated;
+  });
   if (rowCount !== 1) throw directoryNotFound(directoryId);
 
   await captureDirectoryDomain(
@@ -610,10 +630,17 @@ async function captureDirectoryDomain(
     }
     const { capturedDomain } = choice;
     if (!choice.captured || capturedDomain === null) return;
+    const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
+      organizationId,
+      allowedDomains: [capturedDomain],
+      includeDirectChildren: true,
+    });
+    if (ineligible.count > 0) return;
     await tx.insert(organization_sso_domains).values({
       organization_id: organizationId,
       domain: capturedDomain,
     });
+    await advanceOrganizationAuthorityVersion(tx, organizationId);
 
     // The same action a human capture writes, with a null actor, which is how
     // this repo records a system-initiated organization change.
@@ -778,6 +805,20 @@ export async function bindDirectorySubOrganization(
       .where(eq(organizations.id, input.organizationId));
     let leftFamily: BindDirectorySubOrganizationResult['leftFamily'] = null;
     if (rowCount === 1 && child.parent_organization_id !== newParent.id) {
+      // Bump the locked hierarchy, not just the pre-lock candidates: the locked
+      // child's parent and the locked directory root are re-read under the locks,
+      // so a parent or root that moved after the pre-lock read must still advance.
+      const lockedOrganizationIds = [
+        ...new Set(
+          [
+            child.id,
+            child.parent_organization_id,
+            newParent.id,
+            ...lockedRows.map(row => row.id),
+          ].filter((id): id is string => Boolean(id))
+        ),
+      ].sort();
+      for (const id of lockedOrganizationIds) await advanceOrganizationAuthorityVersion(tx, id);
       await deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization(input.organizationId, tx);
       leftFamily = {
         organizationId: input.organizationId,
@@ -1021,6 +1062,7 @@ export async function upsertDirectoryUser(
       id: kilocode_users.id,
       email: kilocode_users.google_user_email,
       name: kilocode_users.google_user_name,
+      displayNameEditedAt: kilocode_users.display_name_edited_at,
     })
     .from(kilocode_users)
     .where(eq(kilocode_users.external_id, externalId))
@@ -1046,7 +1088,8 @@ export async function upsertDirectoryUser(
   // It runs first among the address rules, before the rebind refusal below, as
   // it already did: the domain assertion is the requirement every address must
   // meet, so it answers before any rule that is scoped to one address.
-  await assertDirectoryOwnsEmailDomain(input.directoryId, input.email);
+  const proof = await assertDirectoryOwnsEmailDomain(input.directoryId, input.email);
+  const displayName = [input.firstName, input.lastName].filter(Boolean).join(' ').trim();
 
   if (existing) {
     // One account, one directory user. Overwriting would silently drop the
@@ -1062,7 +1105,113 @@ export async function upsertDirectoryUser(
     if (await requiresWebAuthorityHold(existing.id)) throw new WebAuthorityHoldUnavailable();
   }
 
-  const displayName = [input.firstName, input.lastName].filter(Boolean).join(' ').trim();
+  // Only resolve the live WorkOS SSO connection when UTS account copy is active on an existing
+  // account: with copy off, no `workos-relink` is emitted to UTS and avoiding a network call
+  // prevents a WorkOS outage from stalling the shared SCIM cursor.
+  const copyEnabled = webAccountCopyEnabled();
+  const connectionId =
+    existing && copyEnabled
+      ? await resolveDirectoryWorkosConnectionId(proof.ownerId, proof.emailDomain)
+      : undefined;
+  if (existing && copyEnabled && connectionId === undefined) {
+    throw new DirectorySyncConflictError(
+      'domain_not_captured',
+      `Directory ${input.directoryId} has no single active WorkOS SSO connection verified for ${proof.emailDomain}`
+    );
+  }
+
+  if (existing && proof.externalOrgId !== null) {
+    const precomputedHmac = await precomputeDeletionEmailHmac(existing.google_user_email);
+    const fastBind = await db.transaction(async tx => {
+      const [locked] = await tx
+        .select({
+          id: kilocode_users.id,
+          google_user_email: kilocode_users.google_user_email,
+          external_id: kilocode_users.external_id,
+          blocked_at: kilocode_users.blocked_at,
+          blocked_reason: kilocode_users.blocked_reason,
+          account_deletion_requested_at: kilocode_users.account_deletion_requested_at,
+        })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, existing.id))
+        .for('update');
+      if (!locked) return { kind: 'fallthrough' } as const;
+      if (locked.external_id !== null && locked.external_id !== externalId) {
+        return { kind: 'bound_other', other: locked.external_id } as const;
+      }
+      const existingProviders = await tx
+        .select({
+          provider: user_auth_provider.provider,
+          uts_import_proof: user_auth_provider.uts_import_proof,
+        })
+        .from(user_auth_provider)
+        .where(eq(user_auth_provider.kilo_user_id, locked.id));
+
+      // Only take the fast path when every sign-in method is already a WorkOS SSO credential
+      // proven for THIS organization (and live connection when UTS copy is active). Otherwise
+      // fall through to `createOrUpdateUser` so Rule 13 replaces foreign/non-SSO methods.
+      const verifiedSameTenantWorkos =
+        existingProviders.length > 0 &&
+        existingProviders.every(row => {
+          if (row.provider !== 'workos') return false;
+          const parsed = utsAuthMethodProofSchema.safeParse(row.uts_import_proof);
+          if (!parsed.success || parsed.data.provider !== 'workos') return false;
+          if (parsed.data.workosOrganizationId !== proof.externalOrgId) return false;
+          if (connectionId !== undefined && parsed.data.workosConnectionId !== connectionId) {
+            return false;
+          }
+          return true;
+        });
+      if (!verifiedSameTenantWorkos) return { kind: 'fallthrough' } as const;
+
+      if (isBlockedAccount(locked)) return { kind: 'refused', reason: 'BLOCKED' } as const;
+      const fence = await deletionFenceVerdict({
+        email: locked.google_user_email,
+        userId: locked.id,
+        executor: tx,
+        precomputed: precomputedHmac,
+      });
+      if (fence === 'unavailable')
+        return { kind: 'refused', reason: 'SIGNUP-UNAVAILABLE' } as const;
+      if (fence === 'active') return { kind: 'refused', reason: 'BLOCKED' } as const;
+      const quarantine = await readMailboxProofQuarantine(tx, locked.id);
+      if (quarantine?.quarantined) return { kind: 'refused', reason: 'BLOCKED' } as const;
+
+      await tx
+        .update(kilocode_users)
+        .set({
+          external_id: externalId,
+          ...(displayName !== ''
+            ? {
+                google_user_name: sql`CASE WHEN ${kilocode_users.display_name_edited_at} IS NULL THEN ${displayName} ELSE ${kilocode_users.google_user_name} END`,
+              }
+            : {}),
+        })
+        .where(
+          and(
+            eq(kilocode_users.id, locked.id),
+            or(isNull(kilocode_users.external_id), eq(kilocode_users.external_id, externalId))
+          )
+        );
+      return { kind: 'bound' } as const;
+    });
+
+    if (fastBind.kind === 'bound_other') {
+      throw new DirectorySyncConflictError(
+        'account_bound_to_other_directory_user',
+        `A Kilo account for this address is already bound to directory user ${fastBind.other}`
+      );
+    }
+    if (fastBind.kind === 'refused') {
+      throw new DirectorySyncConflictError(
+        'user_provisioning_failed',
+        `Could not provision directory user: ${fastBind.reason}`
+      );
+    }
+    if (fastBind.kind === 'bound') {
+      return { id: existing.id, created: false };
+    }
+  }
 
   // The address is the one the gate resolved, in the spelling the row stores.
   // `createOrUpdateUser` links an existing WorkOS account only on a match that
@@ -1098,6 +1247,7 @@ export async function upsertDirectoryUser(
       // organization's SSO connection is recreated").
       provider: 'workos',
       provider_account_id: externalId,
+      ...(connectionId !== undefined ? { connection_id: connectionId } : {}),
     },
     undefined,
     // The directory asserted this identity, which is the proof that authorizes
@@ -1110,9 +1260,8 @@ export async function upsertDirectoryUser(
     undefined,
     // No end user and no client IP: Bouncer admission cannot run here and does
     // not apply. In production the caller sends only an STS `web:scim.sync`
-    // token; outside production `SCIM_SYNC_RECEIVER_AUTH` still admits the
-    // shared secret (`apps/web/src/lib/internal-api-auth.ts`). The directory
-    // was connected by an administrator.
+    // token; outside production the receiver also admits the shared secret.
+    // An administrator connected the directory.
     { skipSignupAdmission: true }
   );
 
@@ -1159,19 +1308,24 @@ export async function upsertDirectoryUser(
  * stores — the full host would skew the abuse grouping that reads the column.
  */
 async function applyDirectoryUserChanges(
-  bound: { id: string; email: string; name: string | null },
+  bound: {
+    id: string;
+    email: string;
+    name: string | null;
+    displayNameEditedAt: string | null;
+  },
   externalId: string,
   input: DirectoryUserUpsert
 ): Promise<void> {
   const displayName = [input.firstName, input.lastName].filter(Boolean).join(' ').trim();
-  const changes: Partial<typeof kilocode_users.$inferInsert> = {};
+  const nextDisplayName =
+    bound.displayNameEditedAt === null && displayName !== '' && displayName !== bound.name
+      ? displayName
+      : null;
+  const mailboxChanges: Partial<typeof kilocode_users.$inferInsert> = {};
   let movedMailbox = false;
   let held = false;
   let proof: DirectoryMailboxProof | undefined;
-
-  if (displayName !== '' && displayName !== bound.name) {
-    changes.google_user_name = displayName;
-  }
 
   // Case-insensitive: the stored spelling is authoritative, so a change that
   // only differs in case is not a move to a different mailbox.
@@ -1180,13 +1334,13 @@ async function applyDirectoryUserChanges(
     proof = await assertDirectoryOwnsEmailDomain(input.directoryId, input.email, held);
 
     movedMailbox = true;
-    changes.google_user_email = input.email;
-    changes.normalized_email = normalizeEmail(input.email);
-    changes.email_domain = extractEmailDomain(input.email);
-    changes.web_session_pepper = randomUUID();
+    mailboxChanges.google_user_email = input.email;
+    mailboxChanges.normalized_email = normalizeEmail(input.email);
+    mailboxChanges.email_domain = extractEmailDomain(input.email);
+    mailboxChanges.web_session_pepper = randomUUID();
   }
 
-  if (Object.keys(changes).length === 0) return;
+  if (!movedMailbox && nextDisplayName === null) return;
 
   const effect = movedMailbox
     ? primaryEmailAuthorityEvent(input.email, 'system:scim-mailbox-move')
@@ -1198,10 +1352,30 @@ async function applyDirectoryUserChanges(
           body: { actor: 'system:scim-mailbox-move', reason: 'scim_mailbox_move' },
         } as const)
       : undefined;
-  const apply = async (tx: DrizzleTransaction, capture = true) => {
+  const apply = async (
+    tx: DrizzleTransaction,
+    capture = true,
+    targetDisplayName: string | null = nextDisplayName
+  ) => {
+    if (!movedMailbox) {
+      if (targetDisplayName === null) return false;
+      const updated = await tx
+        .update(kilocode_users)
+        .set({ google_user_name: targetDisplayName })
+        .where(and(eq(kilocode_users.id, bound.id), isNull(kilocode_users.display_name_edited_at)));
+      return updated.rowCount === 1;
+    }
+
     const updated = await tx
       .update(kilocode_users)
-      .set(changes)
+      .set({
+        ...mailboxChanges,
+        ...(targetDisplayName !== null
+          ? {
+              google_user_name: sql<string>`case when ${kilocode_users.display_name_edited_at} is null then ${targetDisplayName} else ${kilocode_users.google_user_name} end`,
+            }
+          : {}),
+      })
       .where(eq(kilocode_users.id, bound.id));
 
     if (effect && updated.rowCount === 1) {
@@ -1231,6 +1405,7 @@ async function applyDirectoryUserChanges(
   }
 
   const effects = endSessions ? [endSessions, effect] : [effect];
+  let heldDisplayName: string | null = null;
   const result = await runHeldWebAuthorityMutation({
     subject: bound.id,
     async plan(tx) {
@@ -1261,11 +1436,20 @@ async function applyDirectoryUserChanges(
       // was accepted cannot authorize this move.
       await assertDirectoryMailboxProof(tx, proof, owner, bound.id, input.email);
       const [current] = await tx
-        .select({ email: kilocode_users.google_user_email })
+        .select({
+          email: kilocode_users.google_user_email,
+          name: kilocode_users.google_user_name,
+          displayNameEditedAt: kilocode_users.display_name_edited_at,
+        })
         .from(kilocode_users)
         .where(and(eq(kilocode_users.id, bound.id), eq(kilocode_users.external_id, externalId)))
         .for('update');
       if (!current || current.email !== bound.email) throw new WebAuthorityHoldUnavailable();
+      const plannedDisplayName =
+        current.displayNameEditedAt === null && displayName !== '' && displayName !== current.name
+          ? displayName
+          : null;
+      heldDisplayName = plannedDisplayName;
       return {
         mutation: [
           'scim-mailbox-move',
@@ -1282,7 +1466,7 @@ async function applyDirectoryUserChanges(
       };
     },
     async apply(tx) {
-      const changed = await apply(tx, false);
+      const changed = await apply(tx, false, heldDisplayName);
       return { value: changed, effects: changed ? effects : [] };
     },
   });
@@ -1325,6 +1509,17 @@ async function applyDirectoryUserChanges(
  * domain is a real refusal only an administrator clears. An unreachable
  * WorkOS is neither, and holds the cursor instead.
  */
+async function resolveDirectoryWorkosConnectionId(
+  ownerId: string,
+  emailDomain: string
+): Promise<string | undefined> {
+  const live = await lookupLiveSso(ownerId, 1);
+  if (live.status !== 'ok') return undefined;
+  if (live.authority.connectionIds.length !== 1) return undefined;
+  if (!live.authority.verifiedDomains.includes(emailDomain)) return undefined;
+  return live.authority.connectionIds[0];
+}
+
 async function assertDirectoryOwnsEmailDomain(
   directoryId: string,
   email: string,
@@ -1575,9 +1770,19 @@ export async function addDirectoryMembership(
     );
 
   let created = false;
-  for (const organizationId of targets) {
-    const added = await addUserToOrganization(organizationId, user.id, 'member');
-    created = created || added;
+  try {
+    for (const organizationId of targets) {
+      const added = await addUserToOrganization(organizationId, user.id, 'member');
+      created = created || added;
+    }
+  } catch (error) {
+    if (
+      error instanceof OrganizationSsoDomainMismatchError ||
+      error instanceof OrganizationSsoMisconfiguredError
+    ) {
+      throw new DirectorySyncConflictError('domain_not_captured', error.message);
+    }
+    throw error;
   }
 
   return {
@@ -1868,6 +2073,10 @@ export async function revokeAllDirectoryMemberships(
     held = false
   ) => {
     const revoked: string[] = [];
+    const removedInstances: Array<{
+      organizationId: string;
+      destroyedInstances: readonly RemovedMemberInstance[];
+    }> = [];
     const effects: UserAuthorityEvent[] = [];
 
     for (const organizationId of [...groups, ...parents]) {
@@ -1878,16 +2087,19 @@ export async function revokeAllDirectoryMemberships(
         txn,
         held
       );
-      if (removal.rowCount > 0) revoked.push(organizationId);
+      if (removal.rowCount > 0) {
+        revoked.push(organizationId);
+        removedInstances.push({ organizationId, destroyedInstances: removal.destroyedInstances });
+      }
       effects.push(...removal.effects);
     }
 
-    return { revoked, effects };
+    return { revoked, removedInstances, effects };
   };
   // An enrolled account's removals commit under one prepared hold: one `membership-removed`
   // effect per membership the plan names, in the order `revoke` deletes them.
   let heldPlan: { groups: readonly string[]; parents: readonly string[] } | undefined;
-  const revokedOrganizationIds = (await requiresWebAuthorityHold(user.id))
+  const revocation = (await requiresWebAuthorityHold(user.id))
     ? ((await runHeldWebAuthorityMutation({
         subject: user.id,
         async plan(tx) {
@@ -1921,17 +2133,22 @@ export async function revokeAllDirectoryMemberships(
         },
         async apply(tx) {
           if (!heldPlan) throw new WebAuthorityHoldUnavailable();
-          const { revoked, effects } = await revoke(tx, heldPlan, true);
-          return { value: revoked, effects };
+          const { revoked, removedInstances, effects } = await revoke(tx, heldPlan, true);
+          return { value: { revoked, removedInstances }, effects };
         },
-      })) ?? [])
-    : (await withWebAuthorityWriter(async tx => revoke(tx, await lockAndRead(tx)))).revoked;
+      })) ?? { revoked: [], removedInstances: [] })
+    : await withWebAuthorityWriter(async tx => {
+        const { revoked, removedInstances } = await revoke(tx, await lockAndRead(tx));
+        return { revoked, removedInstances };
+      });
+  const revokedOrganizationIds = revocation.revoked;
 
   // Best-effort, after commit: a network call must not run inside the
   // transaction, and `removeUserFromOrganization` skipped it for every removal
   // above because a `txn` was passed.
-  for (const organizationId of revokedOrganizationIds) {
+  for (const { organizationId, destroyedInstances } of revocation.removedInstances) {
     await invalidateMemberSessionAccess(organizationId, user.id);
+    await cleanupRemovedMemberInstances(user.id, organizationId, destroyedInstances);
   }
   if (revokedOrganizationIds.length > 0) {
     await runAfterResponse(async () => {
@@ -2084,6 +2301,7 @@ async function retireDirectoryOrganization(
           ...(isRoot ? { external_org_id: null } : {}),
         })
         .where(eq(organizations.id, organizationId));
+      if (isRoot) await advanceOrganizationAuthorityVersion(tx, organizationId);
     };
 
     // Children first, root last: soft-deleting the root while a group is still
@@ -2117,6 +2335,7 @@ async function retireDirectoryOrganization(
   });
   if (result?.deleted) {
     for (const organizationId of retiringOrganizationIds) {
+      invalidateOrganizationEntitlementCache(organizationId);
       await disconnectLeavingFamilyReviewLinks({
         organizationId,
         previousRootOrganizationId: result.id,

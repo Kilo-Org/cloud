@@ -1,5 +1,6 @@
 import {
   webhookBodySchema,
+  invalidateWebhookBodySchemaCache,
   parseStoredWebhookBodySchema,
   validateWebhookBody,
   type WebhookBodySchema,
@@ -57,6 +58,8 @@ import { computeNextCronTime } from '../util/cron';
 export type { ProcessStatus, RequestUpdates } from '../db/types';
 
 const terminalRequestStatuses = ['success', 'failed'] as const;
+// Printable visible ASCII (0x21-0x7e), 1-256 chars; rejects blank, whitespace, and control chars.
+const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7e]{1,256}$/;
 
 export const TriggerConfig = z.object({
   triggerId: z.string(),
@@ -196,6 +199,7 @@ type UpdateConfigInput = {
 
 export class TriggerDO extends DurableObject<Env> {
   private db;
+  private readonly pendingEnqueues = new Map<string, Promise<boolean>>();
 
   /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
   static {
@@ -408,6 +412,7 @@ export class TriggerDO extends DurableObject<Env> {
         set: updateValues,
       })
       .run();
+    invalidateWebhookBodySchemaCache();
 
     if (config.activationMode === 'scheduled' && config.cronExpression) {
       await this.scheduleNextAlarm(config);
@@ -606,6 +611,7 @@ export class TriggerDO extends DurableObject<Env> {
       })
       .where(eq(triggerConfigTable.trigger_id, updatedConfig.triggerId))
       .run();
+    invalidateWebhookBodySchemaCache();
 
     if (updatedConfig.activationMode === 'scheduled') {
       if (!updatedConfig.isActive) {
@@ -742,7 +748,7 @@ export class TriggerDO extends DurableObject<Env> {
     contentType: string | null;
     sourceIp: string | null;
   }): Promise<
-    | { success: true; requestId: string }
+    | { success: true; requestId: string; deduplicated?: boolean }
     | { success: false; error: string; issues?: WebhookBodyIssue[] }
   > {
     const generation = this.generation;
@@ -780,12 +786,24 @@ export class TriggerDO extends DurableObject<Env> {
       }
     }
 
-    if (!config.skipIfRunning && this.hasReachedInflightLimit()) {
-      return { success: false, error: 'Too many in-flight requests' };
-    }
-
     if (request.body.length > MAX_PAYLOAD_SIZE) {
       return { success: false, error: 'Payload too large' };
+    }
+
+    // Never read Idempotency-Key when the trigger configured that same header for webhook auth,
+    // which would otherwise persist the raw shared secret and collapse unrelated deliveries.
+    const authUsesIdempotencyHeader =
+      storedWebhookAuth !== null && storedWebhookAuth.header.toLowerCase() === 'idempotency-key';
+    const rawIdempotencyKey = authUsesIdempotencyHeader
+      ? undefined
+      : (request.headers['idempotency-key'] ?? request.headers['Idempotency-Key']);
+    let idempotencyKey: string | null = null;
+    if (rawIdempotencyKey !== undefined) {
+      const trimmedIdempotencyKey = rawIdempotencyKey.trim();
+      if (!IDEMPOTENCY_KEY_PATTERN.test(trimmedIdempotencyKey)) {
+        return { success: false, error: 'Invalid Idempotency-Key header' };
+      }
+      idempotencyKey = trimmedIdempotencyKey;
     }
 
     if (config.bodySchema) {
@@ -802,6 +820,41 @@ export class TriggerDO extends DurableObject<Env> {
           unsupportedPatterns: validation.unsupportedPatterns.length,
         });
       }
+    }
+
+    if (idempotencyKey !== null) {
+      const existing = this.db
+        .select({ id: requestsTable.id, processStatus: requestsTable.process_status })
+        .from(requestsTable)
+        .where(
+          and(
+            eq(requestsTable.idempotency_key, idempotencyKey),
+            inArray(requestsTable.process_status, ['captured', 'inprogress', 'success'])
+          )
+        )
+        .limit(1)
+        .get();
+      if (existing !== undefined) {
+        const pendingEnqueue = this.pendingEnqueues.get(existing.id);
+        if (pendingEnqueue !== undefined) {
+          const enqueued = await pendingEnqueue;
+          if (this.wasDeletedSince(generation)) {
+            return { success: false, error: 'Trigger not configured or inactive' };
+          }
+          if (!enqueued) {
+            return { success: false, error: 'Failed to queue request for processing' };
+          }
+        }
+        logger.info('Webhook request deduplicated', {
+          requestId: existing.id,
+          existingStatus: existing.processStatus,
+        });
+        return { success: true, requestId: existing.id, deduplicated: true };
+      }
+    }
+
+    if (!config.skipIfRunning && this.hasReachedInflightLimit()) {
+      return { success: false, error: 'Too many in-flight requests' };
     }
 
     if (this.hasActiveRunToSkip(config)) {
@@ -835,6 +888,7 @@ export class TriggerDO extends DurableObject<Env> {
         source_ip: request.sourceIp,
         process_status: 'captured',
         uts_work_grant_id: config.utsWorkGrantId,
+        idempotency_key: idempotencyKey,
       })
       .run();
 
@@ -860,11 +914,15 @@ export class TriggerDO extends DurableObject<Env> {
       requestId,
     };
 
+    const enqueueDeferred = Promise.withResolvers<boolean>();
+    this.pendingEnqueues.set(requestId, enqueueDeferred.promise);
     try {
       await enqueueWebhookDelivery(this.env.WEBHOOK_DELIVERY_QUEUE, message);
+      enqueueDeferred.resolve(true);
     } catch (enqueueError) {
       // A delete during the send wiped the row this branch would mark failed.
       if (this.wasDeletedSince(generation)) {
+        enqueueDeferred.resolve(false);
         return { success: false, error: 'Trigger not configured or inactive' };
       }
       logger.error('Failed to enqueue webhook delivery, marking request as failed', {
@@ -882,7 +940,10 @@ export class TriggerDO extends DurableObject<Env> {
         .where(eq(requestsTable.id, requestId))
         .run();
 
+      enqueueDeferred.resolve(false);
       return { success: false, error: 'Failed to queue request for processing' };
+    } finally {
+      this.pendingEnqueues.delete(requestId);
     }
 
     // The trigger can go away while the delivery is queued; it must not be reported as captured.
@@ -1460,6 +1521,7 @@ export class TriggerDO extends DurableObject<Env> {
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
     });
+    invalidateWebhookBodySchemaCache();
 
     logger.info('Trigger deleted');
 

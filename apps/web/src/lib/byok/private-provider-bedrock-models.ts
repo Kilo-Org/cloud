@@ -3,10 +3,8 @@ import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/ant
 import { isGrokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/xai';
 import {
   isUsableModelsDevModel,
-  toRawModel,
   type ModelsDevModel,
   type ModelsDevProvider,
-  type RawModel,
 } from '@/lib/providers/direct-byok/models-dev';
 
 const BEDROCK_INFERENCE_PROFILE_PREFIX = /^(global|us|us-gov|eu|apac|au|jp|in|ca)\./;
@@ -18,7 +16,11 @@ const BEDROCK_UNSUPPORTED_MODEL_PREFIXES = ['amazon.', 'mistral.pixtral-', 'qwen
 // Verified on 2026-10-26: open-weight models that mantle does not serve.
 const BEDROCK_RUNTIME_ONLY_MODEL_PREFIXES = ['qwen.qwen3-next-', 'qwen.qwen3-vl-'];
 
-type DiscoveredBedrockModel = { raw: RawModel; endpoint: ByokPrivateBedrockEndpoint };
+export type SelectedBedrockModel = {
+  model: ModelsDevModel;
+  id: string;
+  endpoint: ByokPrivateBedrockEndpoint;
+};
 
 /** Mantle drops runtime's version suffix: `qwen.qwen3-32b-v1:0` is `qwen.qwen3-32b`. */
 function toBedrockMantleModelId(id: string) {
@@ -58,20 +60,20 @@ function selectBedrockModel(
 }
 
 /**
- * One entry per Bedrock model, on the endpoint that serves it best; see
- * `selectBedrockModel`. Models that models.dev lists only as `global.`
- * inference profiles are included through that profile.
+ * One entry per Bedrock model, on the endpoint that serves it best; see `selectBedrockModel`.
+ * Models that models.dev lists only as `global.` inference profiles are included through that
+ * profile.
  */
-export function parseAwsBedrockModelsDevModels({
+export function selectAwsBedrockModelsDevModels({
   models,
-}: ModelsDevProvider): DiscoveredBedrockModel[] {
+}: ModelsDevProvider): SelectedBedrockModel[] {
   const usable = Object.values(models).filter(isUsableModelsDevModel);
   const usableIds = new Set(usable.map(model => model.id));
   const baseIds = new Set(
     usable.map(model => model.id.replace(BEDROCK_INFERENCE_PROFILE_PREFIX, ''))
   );
 
-  const selected = new Map<string, DiscoveredBedrockModel>();
+  const selected = new Map<string, SelectedBedrockModel>();
   for (const baseId of baseIds) {
     if (BEDROCK_UNSUPPORTED_MODEL_PREFIXES.some(prefix => baseId.startsWith(prefix))) continue;
     const globalModel = usableIds.has(`global.${baseId}`) ? models[`global.${baseId}`] : null;
@@ -79,7 +81,7 @@ export function parseAwsBedrockModelsDevModels({
     if (!baseModel) continue;
     const { model, id, endpoint } = selectBedrockModel(baseId, baseModel, globalModel);
     if (!selected.has(id)) {
-      selected.set(id, { raw: { ...toRawModel(model), id }, endpoint });
+      selected.set(id, { model, id, endpoint });
     }
   }
   return [...selected.values()];

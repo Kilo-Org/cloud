@@ -1,4 +1,5 @@
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
+import { mintDoCapability } from '../dos/capability-auth';
 import { getSignerStub } from '../dos/stubs';
 import type { Env, ManagerPrincipal, StsConfig } from '../env';
 
@@ -20,6 +21,9 @@ export function signManagerAssertion(
     async () =>
       await getSignerStub(env, config, {
         retry: stubRetryForDeadline(deadlineAt),
-      }).signManagerAssertion(identity)
+      }).signManagerAssertion(
+        identity,
+        await mintDoCapability(env, 'SignerDO', 'signManagerAssertion', config.environment)
+      )
   );
 }

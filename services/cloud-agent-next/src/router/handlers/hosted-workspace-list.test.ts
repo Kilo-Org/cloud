@@ -3,17 +3,24 @@ import {
   encodeCloudAgentWorkspacesCursor,
 } from '@kilocode/session-ingest-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as WorkerUtilsModule from '@kilocode/worker-utils';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
+import type { HostedTenant } from '../../hosted-tenant.js';
 import type { Env, TRPCContext } from '../../types.js';
 import type * as workspacePullRequestModule from '../../session/workspace-pull-request.js';
 import { router } from '../auth.js';
 import { getHostedWorkspace, listHostedWorkspaces } from './hosted-workspace-list.js';
 import { workspacePullRequestKey } from '../../session/workspace-pull-request.js';
+import { withInteractiveSessionSso } from '../../interactive-session-sso.js';
 
 const personalKey = (workspaceId: string) =>
   workspacePullRequestKey({ workspaceId, organizationId: null });
 
 const mocks = vi.hoisted(() => ({
   readWorkspacePullRequestSummaries: vi.fn(async () => new Map()),
+  admitsInteractiveOrganizationCredential: vi.fn(),
+  getPgDb: vi.fn(),
+  hasOrganizationAccess: vi.fn(),
 }));
 vi.mock('../../session/workspace-pull-request.js', async importOriginal => {
   const actual = await importOriginal<typeof workspacePullRequestModule>();
@@ -22,6 +29,15 @@ vi.mock('../../session/workspace-pull-request.js', async importOriginal => {
     readWorkspacePullRequestSummaries: mocks.readWorkspacePullRequestSummaries,
   };
 });
+vi.mock('../../db/pg', () => ({ getPgDb: mocks.getPgDb }));
+vi.mock('@kilocode/worker-utils', async importOriginal => ({
+  ...(await importOriginal<typeof WorkerUtilsModule>()),
+  hasOrganizationAccess: mocks.hasOrganizationAccess,
+}));
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential: mocks.admitsInteractiveOrganizationCredential,
+}));
 
 const userId = 'oauth/google:workspace-owner';
 const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111' as const;
@@ -62,11 +78,11 @@ function pullRequest() {
   };
 }
 
-function workspace(id: string = workspaceId) {
+function workspace(id: string = workspaceId, organizationId: string | null = null) {
   return {
     workspaceId: id,
     userId: 'untrusted-service-owner',
-    organizationId: null,
+    organizationId,
     name: 'Cloud workspace',
     repositoryProvider: 'github' as const,
     gitUrl: 'https://github.com/Kilo-Org/cloud',
@@ -96,8 +112,18 @@ function workspace(id: string = workspaceId) {
   };
 }
 
-function fixture(items = [workspace()]) {
+function fixture(
+  items = [workspace()],
+  options: {
+    legacyTokenOrganizationId?: string;
+    hostedTenant?: HostedTenant;
+  } = {}
+) {
   const listCloudAgentWorkspaces = vi.fn(async () => ({
+    items,
+    nextCursor: workspaceCursor,
+  }));
+  const listTenantCloudAgentWorkspaces = vi.fn(async () => ({
     items,
     nextCursor: workspaceCursor,
   }));
@@ -107,17 +133,26 @@ function fixture(items = [workspace()]) {
   });
   const ctx = {
     env: {
-      SESSION_INGEST: { listCloudAgentWorkspaces, getCloudAgentWorkspace },
+      SESSION_INGEST: {
+        listCloudAgentWorkspaces,
+        listTenantCloudAgentWorkspaces,
+        getCloudAgentWorkspace,
+      },
       CLOUD_AGENT_SESSION: { idFromName: durableObjectAccess, get: durableObjectAccess },
       SANDBOX_SESSION: { idFromName: durableObjectAccess, get: durableObjectAccess },
     } as unknown as Env,
     userId,
     authToken: 'authenticated-user-token',
     request: new Request('https://worker.test/trpc/listHostedWorkspaces'),
+    ...(options.legacyTokenOrganizationId === undefined
+      ? {}
+      : { legacyTokenOrganizationId: options.legacyTokenOrganizationId }),
+    ...(options.hostedTenant === undefined ? {} : { hostedTenant: options.hostedTenant }),
   } satisfies TRPCContext;
   return {
     caller: router({ listHostedWorkspaces, getHostedWorkspace }).createCaller(ctx),
     listCloudAgentWorkspaces,
+    listTenantCloudAgentWorkspaces,
     getCloudAgentWorkspace,
     durableObjectAccess,
   };
@@ -126,6 +161,10 @@ function fixture(items = [workspace()]) {
 beforeEach(() => {
   mocks.readWorkspacePullRequestSummaries.mockReset();
   mocks.readWorkspacePullRequestSummaries.mockResolvedValue(new Map());
+  mocks.admitsInteractiveOrganizationCredential.mockReset();
+  mocks.admitsInteractiveOrganizationCredential.mockResolvedValue(true);
+  mocks.getPgDb.mockReset().mockReturnValue('pg-db');
+  mocks.hasOrganizationAccess.mockReset().mockResolvedValue(true);
 });
 
 describe('hosted workspace discovery', () => {
@@ -201,6 +240,125 @@ describe('hosted workspace discovery', () => {
       items: [{ workspaceId, pullRequest: { number: 142, review: { decision: 'approved' } } }],
     });
     expect(test.durableObjectAccess).not.toHaveBeenCalled();
+  });
+
+  const organizationId = '33333333-3333-4333-8333-333333333333';
+  const boundedTenantCases: Array<
+    [string, { legacyTokenOrganizationId?: string; hostedTenant?: HostedTenant }]
+  > = [
+    ['a legacy organization token', { legacyTokenOrganizationId: organizationId }],
+    ['a hosted CLI tenant', { hostedTenant: { organizationId } }],
+  ];
+
+  it.each(boundedTenantCases)(
+    'refuses an organization-bound listing from %s the live SSO policy denies',
+    async (_name, options) => {
+      const test = fixture([workspace(workspaceId, organizationId)], options);
+      mocks.admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+
+      await expect(
+        withInteractiveSessionSso({ amr: undefined }, () => test.caller.listHostedWorkspaces({}))
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+      expect(mocks.hasOrganizationAccess).toHaveBeenCalledWith('pg-db', {
+        kiloUserId: userId,
+        organizationId,
+      });
+      expect(mocks.hasOrganizationAccess.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.admitsInteractiveOrganizationCredential.mock.invocationCallOrder[0]!
+      );
+      expect(test.listTenantCloudAgentWorkspaces).not.toHaveBeenCalled();
+      expect(mocks.readWorkspacePullRequestSummaries).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(boundedTenantCases)(
+    'rejects an organization-bound listing from %s when membership is missing before any SSO read',
+    async (_name, options) => {
+      const test = fixture([workspace(workspaceId, organizationId)], options);
+      mocks.hasOrganizationAccess.mockResolvedValue(false);
+
+      await expect(
+        withInteractiveSessionSso({ amr: undefined }, () => test.caller.listHostedWorkspaces({}))
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization access denied',
+      });
+      expect(mocks.hasOrganizationAccess).toHaveBeenCalledWith('pg-db', {
+        kiloUserId: userId,
+        organizationId,
+      });
+      expect(mocks.admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+      expect(test.listTenantCloudAgentWorkspaces).not.toHaveBeenCalled();
+    }
+  );
+
+  it('reads exactly the organization of an organization-bound legacy token', async () => {
+    const test = fixture([workspace(workspaceId, organizationId)], {
+      legacyTokenOrganizationId: organizationId,
+    });
+
+    await expect(
+      withInteractiveSessionSso({ amr: undefined }, () =>
+        test.caller.listHostedWorkspaces({ limit: 25 })
+      )
+    ).resolves.toMatchObject({ nextCursor: workspaceCursor });
+    expect(mocks.hasOrganizationAccess).toHaveBeenCalledWith('pg-db', {
+      kiloUserId: userId,
+      organizationId,
+    });
+    expect(test.listTenantCloudAgentWorkspaces).toHaveBeenCalledWith(organizationId, {
+      kiloUserId: userId,
+      limit: 25,
+      sessionLimit: 10,
+    });
+    expect(test.listCloudAgentWorkspaces).not.toHaveBeenCalled();
+  });
+
+  it('rejects a resolved organization workspace for a non-member before reading SSO policy', async () => {
+    const test = fixture([workspace(workspaceId, organizationId)]);
+    mocks.hasOrganizationAccess.mockResolvedValue(false);
+
+    await expect(
+      withInteractiveSessionSso({ amr: undefined }, () =>
+        test.caller.getHostedWorkspace({ workspaceId })
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Workspace access denied' });
+    expect(mocks.hasOrganizationAccess).toHaveBeenCalledWith('pg-db', {
+      kiloUserId: userId,
+      organizationId,
+    });
+    expect(mocks.admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+    expect(mocks.readWorkspacePullRequestSummaries).not.toHaveBeenCalled();
+  });
+
+  it('omits workspaces whose organization policy refuses the interactive credential', async () => {
+    const refusedOrganization = '33333333-3333-4333-8333-333333333333';
+    const openOrganization = '44444444-4444-4444-8444-444444444444';
+    mocks.admitsInteractiveOrganizationCredential.mockImplementation(
+      async (_db: unknown, params: { organizationId: string }) =>
+        params.organizationId !== refusedOrganization
+    );
+    const test = fixture([
+      workspace(workspaceId, refusedOrganization),
+      workspace(secondWorkspaceId, openOrganization),
+    ]);
+
+    const result = await withInteractiveSessionSso({ amr: undefined }, () =>
+      test.caller.listHostedWorkspaces({})
+    );
+
+    expect(result.items.map(item => item.workspaceId)).toEqual([secondWorkspaceId]);
+    expect(mocks.readWorkspacePullRequestSummaries).toHaveBeenCalledWith(expect.anything(), {
+      userId,
+      workspaces: [expect.objectContaining({ workspaceId: secondWorkspaceId })],
+    });
+    expect(mocks.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: refusedOrganization,
+      amr: undefined,
+    });
   });
 
   it('keeps two workspaces for the same repository distinct when they share a PR', async () => {

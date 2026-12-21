@@ -1,9 +1,18 @@
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import {
+  brokerProofFromEnv,
+  verifyBrokerCallerProof,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { honoExecutionCtx, readStsToken, senderAuth } from './sts-sender.js';
 
 const TARGET = { audience: 'web', scope: 'web:glanceable-snapshot.read' } as const;
 const MINTED = 'minted.sender.token';
+const BROKER_KEY = 'uts-broker-key-that-is-long-enough-01234567890';
+const PROOF = {
+  brokerProof: brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY }, 'uts', 'production'),
+};
 
 function binding(answer: (request: MintRequest) => MintResult) {
   return { mintTokens: vi.fn(async (request: MintRequest) => answer(request)) };
@@ -42,16 +51,41 @@ describe('readStsToken', () => {
   it('mints once and serves the held token after that', async () => {
     const sts = binding(issue);
 
-    expect(await readStsToken(sts, TARGET)).toEqual({ kind: 'token', token: MINTED });
-    expect(await readStsToken(sts, TARGET)).toEqual({ kind: 'token', token: MINTED });
+    expect(await readStsToken(sts, TARGET, undefined, PROOF)).toEqual({
+      kind: 'token',
+      token: MINTED,
+    });
+    expect(await readStsToken(sts, TARGET, undefined, PROOF)).toEqual({
+      kind: 'token',
+      token: MINTED,
+    });
     expect(sts.mintTokens).toHaveBeenCalledTimes(1);
-    expect(sts.mintTokens).toHaveBeenCalledWith({ tokens: [TARGET] });
+    expect(sts.mintTokens).toHaveBeenCalledWith({ tokens: [TARGET] }, expect.any(String));
+  });
+
+  it('attaches a verifying broker caller proof', async () => {
+    let presented: string | undefined;
+    const sts = {
+      mintTokens: vi.fn(async (request: MintRequest, proof?: string) => {
+        presented = proof;
+        return issue(request);
+      }),
+    };
+
+    expect(await readStsToken(sts, TARGET, undefined, PROOF)).toEqual({
+      kind: 'token',
+      token: MINTED,
+    });
+    expect(presented).toBeDefined();
+    await expect(
+      verifyBrokerCallerProof(BROKER_KEY, 'mintTokens', 'production', 'uts', presented)
+    ).resolves.toBe(true);
   });
 
   it('hands a renewal to the invocation it is given', async () => {
     const waitUntil = vi.fn();
 
-    expect(await readStsToken(binding(issue), TARGET, { waitUntil })).toEqual({
+    expect(await readStsToken(binding(issue), TARGET, { waitUntil }, PROOF)).toEqual({
       kind: 'token',
       token: MINTED,
     });
@@ -61,7 +95,7 @@ describe('readStsToken', () => {
     const sts = binding(issue);
 
     expect(
-      await readStsToken(sts, TARGET, undefined, { signal: AbortSignal.abort() })
+      await readStsToken(sts, TARGET, undefined, { ...PROOF, signal: AbortSignal.abort() })
     ).toMatchObject({ kind: 'unavailable', reason: 'token_unavailable' });
     expect(sts.mintTokens).not.toHaveBeenCalled();
   });
@@ -70,15 +104,21 @@ describe('readStsToken', () => {
     const first = binding(issue);
     const second = binding(issue);
 
-    expect(await readStsToken(first, TARGET)).toEqual({ kind: 'token', token: MINTED });
-    expect(await readStsToken(second, TARGET)).toEqual({ kind: 'token', token: MINTED });
+    expect(await readStsToken(first, TARGET, undefined, PROOF)).toEqual({
+      kind: 'token',
+      token: MINTED,
+    });
+    expect(await readStsToken(second, TARGET, undefined, PROOF)).toEqual({
+      kind: 'token',
+      token: MINTED,
+    });
 
     expect(first.mintTokens).toHaveBeenCalledTimes(1);
     expect(second.mintTokens).toHaveBeenCalledTimes(1);
   });
 
   it('reports a missing binding, a denial and an unanswered mint without a token', async () => {
-    expect(await readStsToken(undefined, TARGET)).toEqual({
+    expect(await readStsToken(undefined, TARGET, undefined, PROOF)).toEqual({
       kind: 'unavailable',
       reason: 'sts_binding_missing',
     });
@@ -91,7 +131,7 @@ describe('readStsToken', () => {
         reason: 'unknown_scope' as const,
       })),
     }));
-    expect(await readStsToken(denied, TARGET)).toEqual({
+    expect(await readStsToken(denied, TARGET, undefined, PROOF)).toEqual({
       kind: 'unavailable',
       reason: 'token_denied',
       deniedReason: 'unknown_scope',
@@ -99,7 +139,9 @@ describe('readStsToken', () => {
     expect(
       await readStsToken(
         binding(() => ({ status: 'unavailable', retryAfterSeconds: 5 })),
-        TARGET
+        TARGET,
+        undefined,
+        PROOF
       )
     ).toMatchObject({
       kind: 'unavailable',

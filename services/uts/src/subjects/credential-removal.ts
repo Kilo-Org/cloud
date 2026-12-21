@@ -8,12 +8,10 @@ import {
   notices,
   passkeyCredentials,
   signInMethods,
-  subjectOperations,
   subjectTombstones,
 } from '../db/schema';
 import type { FeedMode } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import { lockSubject } from './authority-locks';
 import {
   containCredentialRecovery,
   identityRef,
@@ -26,19 +24,14 @@ import {
   type SsoRequirement,
   type UnmirroredWorkos,
 } from './credential-authority';
-import {
-  beginAuthorityEffect,
-  rejectAuthorityEffect,
-  restoreHeldAccount,
-  settleAuthorityEffect,
-} from './held-effects';
-import { recordOperation, repeatedOperation } from './operation-receipts';
+import { rejectAuthorityEffect, restoreHeldAccount } from './held-effects';
+import { recordOperation } from './operation-receipts';
+import { beginCredentialOperation, settleCredentialResult } from './sync-operation';
 import { revokeEverything } from './revoke-store';
 import type { CredentialRemovalInput, SyncRow } from './store';
 
 const operation = 'credential_removal_sync';
 const effectKind = 'credential-removal';
-const recoveryError = 'credential_recovery_required';
 
 /**
  * `required` is the live policy of the account's mailbox domain the caller resolved before its
@@ -69,13 +62,15 @@ export async function syncCredentialRemoval(
     ref = mirroredLegacyRef ?? identityRef(credential.provider, credential.provider_subject);
   }
   const method = credential.kind === 'identity' ? credential.provider : 'passkey';
-  await lockSubject(tx, subject);
-  const effect = await beginAuthorityEffect(tx, {
+  const { effect, replay } = await beginCredentialOperation(tx, {
     subject,
     operationId,
     workload,
     kind: effectKind,
     mirrorReconciliation: input.mirrorReconciliation,
+    operation,
+    sourceVersion: version,
+    ref,
     body: {
       operation_id: operationId,
       subject,
@@ -85,10 +80,7 @@ export async function syncCredentialRemoval(
       assurance: request.assurance,
     },
   });
-  if (effect.kind === 'replay')
-    return effect.outcome === 'refused'
-      ? { outcome: 'refused', error: recoveryError, feedEntries: effect.feedEntries }
-      : { outcome: effect.outcome, feedEntries: effect.feedEntries };
+  if (replay !== null) return replay;
   const a = accounts;
   const [account] = await tx
     .select({
@@ -100,28 +92,6 @@ export async function syncCredentialRemoval(
     })
     .from(a)
     .where(eq(a.id, subject));
-  const ops = subjectOperations;
-  const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
-  if (repeated !== null) {
-    const [receipt] = await tx
-      .select({
-        ref: ops.credentialTargetRef,
-        recovery: ops.credentialRecoveryRequired,
-      })
-      .from(ops)
-      .where(eq(ops.operationId, operationId));
-    if (!receipt.ref?.equals(ref)) rejectAuthorityEffect('22023');
-    const feedEntries =
-      account?.status === 'active'
-        ? repeated.filter(entry => entry.kind !== 'blocked_account')
-        : repeated;
-    const result = receipt.recovery
-      ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)
-      : ({ outcome: 'already_applied', feedEntries } as const);
-    if (effect.kind === 'held')
-      await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-    return result;
-  }
   if (account) {
     await lockCredentialMailbox(tx, account.email);
     // The pre-lock read may predate a concurrent settle, so the quarantine decision reads the
@@ -145,7 +115,7 @@ export async function syncCredentialRemoval(
   let removed = false;
   let effectiveRef: Buffer | null = null;
   let quarantine = account?.imported != null && account.version === null && !account.recovery;
-  let strongestClassLost: 'passkey' | 'sso' | null = null;
+  let strongestClassLost: 'sso' | null = null;
   if (account?.imported != null) {
     if (account.version === null || BigInt(account.version) <= BigInt(version)) {
       if (credential.kind === 'passkey' && passkey !== null) {
@@ -195,13 +165,10 @@ export async function syncCredentialRemoval(
       )
         throw remainingAuthorityUnavailable();
       const methods = await remainingMethods(tx, subject, account.email, required, unmirrored);
-      if (method === 'passkey' && !methods.passkey) strongestClassLost = 'passkey';
-      else if (method === 'workos' && (methods.ssoRequired || !methods.passkey) && !methods.sso)
-        strongestClassLost = 'sso';
-      // An SSO strength the live read could not prove is unknown, not lost: a transient
-      // WorkOS outage must retry, never quarantine the account into credential recovery.
-      if (methods.ssoUnknown && strongestClassLost === 'sso') throw remainingAuthorityUnavailable();
-      quarantine = strongestClassLost !== null || !methods.usable;
+      // Only a domain that requires SSO makes SSO a strength the account can lose; any other
+      // removal, in any order, needs recovery only when no usable sign-in method remains.
+      if (method === 'workos' && methods.ssoRequired && !methods.sso) strongestClassLost = 'sso';
+      quarantine = !methods.usable;
     }
   }
   if (!deleted) {
@@ -265,13 +232,13 @@ export async function syncCredentialRemoval(
     ref,
     recoveryRequired,
   });
-  const result = recoveryRequired
-    ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)
-    : ({
-        outcome: account ? (removed ? 'applied' : 'already_applied') : 'no_subject',
-        feedEntries,
-      } as const);
-  if (effect.kind === 'held')
-    await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-  return result;
+  return settleCredentialResult(
+    tx,
+    { subject, operationId, effectKind, effect },
+    {
+      recoveryRequired,
+      outcome: account ? (removed ? 'applied' : 'already_applied') : 'no_subject',
+      feedEntries,
+    }
+  );
 }

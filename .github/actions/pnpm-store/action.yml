@@ -22,6 +22,9 @@ runs:
     - name: Reset pnpm installed graph
       uses: ./.github/actions/pnpm-store/cleanup
 
+    - name: Restore Node toolcache
+      uses: ./.github/actions/pnpm-store/node-cache
+
     - name: Configure pnpm store
       shell: bash
       run: |

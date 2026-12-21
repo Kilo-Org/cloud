@@ -9,11 +9,10 @@ jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
   emitScheduledJobEvent: jest.fn(),
 }));
 
-jest.mock('@/lib/device-auth/device-auth', () => ({ cleanupExpiredDeviceAuthRequests: jest.fn() }));
 jest.mock('@/lib/device-auth/desktop-poll-token-provenance', () => ({
-  cleanupExpiredDesktopPollTokenProvenance: jest.fn(),
-  reportDesktopPollProvenanceFailure: jest.fn(),
+  cleanupExpiredDesktopProvenance: jest.fn(),
 }));
+jest.mock('@/lib/device-auth/device-auth', () => ({ cleanupExpiredDeviceAuthRequests: jest.fn() }));
 jest.mock('@/lib/auth/native-admission', () => ({ cleanupExpiredAdmissionChallenges: jest.fn() }));
 jest.mock('@/lib/auth/pending-link', () => ({ cleanupExpiredPendingAuthLinks: jest.fn() }));
 jest.mock('@/lib/auth/device-sessions', () => ({
@@ -32,18 +31,22 @@ jest.mock('@/lib/integrations/github/install-state', () => ({
 jest.mock('@kilocode/web-shared/lib/admin/step-up-store', () => ({
   cleanupExpiredSessionStepUpRows: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
+  cleanupExpiredWebSessionRevocations: jest.fn(),
+  cleanupExpiredWebSessionSignOutAttempts: jest.fn(),
+}));
 jest.mock('@/lib/app-shell/handoff-token', () => ({
   cleanupExpiredAppShellHandoffTokens: jest.fn(),
+}));
+jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
+  pruneProviderOAuthAttempts: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: jest.fn(() => jest.fn()),
 }));
 
+import { cleanupExpiredDesktopProvenance } from '@/lib/device-auth/desktop-poll-token-provenance';
 import { cleanupExpiredDeviceAuthRequests } from '@/lib/device-auth/device-auth';
-import {
-  cleanupExpiredDesktopPollTokenProvenance,
-  reportDesktopPollProvenanceFailure,
-} from '@/lib/device-auth/desktop-poll-token-provenance';
 import { cleanupExpiredBrowserAuthorityRows } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { cleanupExpiredAdmissionChallenges } from '@/lib/auth/native-admission';
 import { cleanupExpiredPendingAuthLinks } from '@/lib/auth/pending-link';
@@ -52,7 +55,12 @@ import { cleanupExpiredPasskeyRows } from '@/lib/auth/passkey';
 import { cleanupExpiredAccessCodes } from '@/lib/kiloclaw/access-codes';
 import { cleanupExpiredInstallStates } from '@/lib/integrations/github/install-state';
 import { cleanupExpiredSessionStepUpRows } from '@kilocode/web-shared/lib/admin/step-up-store';
+import {
+  cleanupExpiredWebSessionRevocations,
+  cleanupExpiredWebSessionSignOutAttempts,
+} from '@kilocode/web-shared/lib/web-session-revocation';
 import { cleanupExpiredAppShellHandoffTokens } from '@/lib/app-shell/handoff-token';
+import { pruneProviderOAuthAttempts } from '@/lib/integrations/provider-oauth-attempts';
 import { emitScheduledJobEvent } from '@kilocode/worker-utils/scheduled-job-observability';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { GET } from './route';
@@ -62,40 +70,38 @@ const mockEmitScheduledJobEvent = jest.mocked(emitScheduledJobEvent);
 describe('GET /api/cron/cleanup-device-auth', () => {
   beforeEach(() => jest.clearAllMocks());
 
-  it.each(['empty', 'denied'])(
-    'refuses a literal empty bearer with an %s selected secret',
-    async failure => {
-      const originalRead = globalThis.__kilocodeServerSecretRead;
-      const request = new Request('http://localhost/api/cron/cleanup-device-auth');
-      // WHATWG Headers trims the trailing space; preserve it here to exercise the comparison.
-      jest.spyOn(request.headers, 'get').mockReturnValue('Bearer ');
-      installServerSecretRead(
-        Object.assign(
-          async () => {
-            if (failure === 'denied') throw new Error('selected read denied');
-            return '';
-          },
-          { fromSts: () => true }
-        )
-      );
-
-      try {
-        expect((await GET(request)).status).toBe(401);
-        expect(cleanupExpiredDeviceAuthRequests).not.toHaveBeenCalled();
-      } finally {
-        globalThis.__kilocodeServerSecretRead = originalRead;
-        jest.restoreAllMocks();
-      }
-    }
-  );
-
+  // An empty selected secret is unreadable (retryable 503); any other read failure is a 401.
   it.each([
-    ['successful', false],
-    ['failed', true],
-  ])('emits all legacy cleanup counts with a %s provenance sweep', async (_label, fails) => {
-    const sweep = jest.mocked(cleanupExpiredDesktopPollTokenProvenance);
-    if (fails) sweep.mockRejectedValueOnce(new Error('provenance sweep fixture'));
-    else sweep.mockResolvedValueOnce(undefined);
+    ['empty', 503],
+    ['denied', 401],
+  ])('refuses a literal empty bearer with an %s selected secret as %i', async (failure, status) => {
+    const originalRead = globalThis.__kilocodeServerSecretRead;
+    const request = new Request('http://localhost/api/cron/cleanup-device-auth');
+    // WHATWG Headers trims the trailing space; preserve it here to exercise the comparison.
+    jest.spyOn(request.headers, 'get').mockReturnValue('Bearer ');
+    installServerSecretRead(
+      Object.assign(
+        async () => {
+          if (failure === 'denied') throw new Error('selected read denied');
+          return '';
+        },
+        { fromSts: () => true }
+      )
+    );
+
+    try {
+      expect((await GET(request)).status).toBe(status);
+      expect(cleanupExpiredDeviceAuthRequests).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalRead;
+      jest.restoreAllMocks();
+    }
+  });
+
+  it.each([false, true])('emits cleanup counts when provenance sweep fails: %s', async fails => {
+    if (fails) {
+      jest.mocked(cleanupExpiredDesktopProvenance).mockRejectedValueOnce(new Error('sweep failed'));
+    }
     jest.mocked(cleanupExpiredDeviceAuthRequests).mockResolvedValue(2);
     jest.mocked(cleanupExpiredDeviceRefreshTokens).mockResolvedValue(7);
     jest.mocked(cleanupExpiredAdmissionChallenges).mockResolvedValue(1);
@@ -106,6 +112,8 @@ describe('GET /api/cron/cleanup-device-auth', () => {
     jest.mocked(cleanupExpiredAccessCodes).mockResolvedValue(3);
     jest.mocked(cleanupExpiredInstallStates).mockResolvedValue(4);
     jest.mocked(cleanupExpiredSessionStepUpRows).mockResolvedValue({ challenges: 8, proofs: 9 });
+    jest.mocked(cleanupExpiredWebSessionRevocations).mockResolvedValue(12);
+    jest.mocked(cleanupExpiredWebSessionSignOutAttempts).mockResolvedValue(13);
     jest.mocked(cleanupExpiredAppShellHandoffTokens).mockResolvedValue(10);
 
     const response = await GET(
@@ -115,11 +123,11 @@ describe('GET /api/cron/cleanup-device-auth', () => {
     );
 
     expect(response.status).toBe(200);
+    expect(cleanupExpiredDesktopProvenance).toHaveBeenCalledTimes(1);
     expect(cleanupExpiredBrowserAuthorityRows).toHaveBeenCalledTimes(1);
-    expect(sweep).toHaveBeenCalledTimes(1);
-    expect(jest.mocked(reportDesktopPollProvenanceFailure).mock.calls).toEqual(
-      fails ? [['sweep']] : []
-    );
+    expect(cleanupExpiredWebSessionRevocations).toHaveBeenCalledTimes(1);
+    expect(cleanupExpiredWebSessionSignOutAttempts).toHaveBeenCalledTimes(1);
+    expect(pruneProviderOAuthAttempts).toHaveBeenCalledTimes(1);
     expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith({
       outcome: 'succeeded',
       deleted_device_auth_request_count: 2,
@@ -134,6 +142,8 @@ describe('GET /api/cron/cleanup-device-auth', () => {
       deleted_app_shell_handoff_token_count: 10,
       deleted_step_up_challenge_count: 8,
       deleted_step_up_proof_count: 9,
+      deleted_revoked_web_session_count: 12,
+      deleted_web_session_signout_attempt_count: 13,
     });
   });
 

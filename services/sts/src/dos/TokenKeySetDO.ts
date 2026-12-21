@@ -1,5 +1,5 @@
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
-import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
+import { ACCESS_TOKEN_ALGORITHM, TOKEN_SIGNER_DEADLINE_MS } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { CompactSign, compactVerify, importJWK, importPKCS8 } from 'jose';
 import { z } from 'zod';
@@ -9,7 +9,6 @@ import {
   TOKEN_JWKS_CACHE_MS,
   TOKEN_KEY_SET_REFRESH_AHEAD_MS,
   TOKEN_KEY_SET_RETRY_MS,
-  TOKEN_SIGNER_DEADLINE_MS,
   TOKEN_SIGNER_SHARDS,
 } from '../constants';
 import {
@@ -21,8 +20,9 @@ import {
 } from '../env';
 import { signJwksSnapshot } from '../jwks-snapshot';
 import { callWithDeadline, deadlineFailureReason } from '../rpc';
-import type { TokenJwk } from '../tokens/key-ring';
-import { getTokenKeySetId, getTokenSignerStub } from './stubs';
+import { PublicTokenJwkSchema, type TokenJwk } from '../tokens/key-ring';
+import { doCapabilityRefused, mintDoCapability } from './capability-auth';
+import { getTokenKeySetId, getTokenSignerStub, tokenSignerObjectName } from './stubs';
 import type { TokenJwks } from './TokenSignerDO';
 
 /** KV storage key prefix of the stored documents: one per revoked-kid list (see `documentName`). */
@@ -56,16 +56,6 @@ type PersistedJwksSnapshot = z.infer<typeof PersistedJwksSnapshotSchema>;
  * for a while, and each keeps its own document instead of rebuilding on every alternating read.
  */
 const KEPT_LISTS = 2;
-
-/** Exactly the public fields of one published key; a stored key with any other field fails. */
-const PublicTokenJwkSchema = z.strictObject({
-  kty: z.literal('OKP'),
-  crv: z.literal('Ed25519'),
-  x: z.string().min(1),
-  kid: z.string().min(1),
-  alg: z.literal(ACCESS_TOKEN_ALGORITHM),
-  use: z.literal('sig'),
-});
 
 const KeySetDocumentSchema = z.strictObject({
   keys: z.array(PublicTokenJwkSchema).max(TOKEN_SIGNER_SHARDS * 16),
@@ -221,7 +211,22 @@ export class TokenKeySetDO extends DurableObject<Env> {
     }
   }
 
-  async read(revokedKidsInput: readonly string[]): Promise<TokenKeySetRead> {
+  async read(revokedKidsInput: readonly string[], capability?: string): Promise<TokenKeySetRead> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'TokenKeySetDO',
+        'read',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return { status: 'unavailable' };
+    }
+    return await this.#read(revokedKidsInput);
+  }
+
+  async #read(revokedKidsInput: readonly string[]): Promise<TokenKeySetRead> {
     const revokedKids = RevokedKidsSchema.parse(revokedKidsInput).join(',');
     let document = this.#documents.get(revokedKids);
     const now = Date.now();
@@ -269,8 +274,20 @@ export class TokenKeySetDO extends DurableObject<Env> {
 
   async signSnapshot(
     versionInput: unknown,
-    revokedKids: readonly string[]
+    revokedKids: readonly string[],
+    capability?: string
   ): Promise<{ jws: string | null; cacheUntil?: number }> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'TokenKeySetDO',
+        'signSnapshot',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return { jws: null };
+    }
     const parsedVersion = JwksSnapshotKeyVersionSchema.safeParse(versionInput);
     if (!parsedVersion.success) return { jws: null };
     const version = parsedVersion.data;
@@ -331,7 +348,12 @@ export class TokenKeySetDO extends DurableObject<Env> {
   ): Promise<{ jws: string | null; cacheUntil?: number }> {
     const key = await this.#loadSnapshotKey(version);
     if (key === null) return { jws: null };
-    const keySet = await this.read(revokedKids);
+    // Through the public `read` (with a freshly minted self-capability), not `#read`:
+    // internal callers and test spies observe the one key-set read a build performs.
+    const keySet = await this.read(
+      revokedKids,
+      await mintDoCapability(this.env, 'TokenKeySetDO', 'read', this.#config.environment)
+    );
     if (
       keySet.status !== 'ok' ||
       keySet.stale ||
@@ -432,7 +454,21 @@ export class TokenKeySetDO extends DurableObject<Env> {
   }
 
   /** Shard `shard` changed its ring: every document stops serving; the alarm rebuilds them now. */
-  async invalidate(shardInput: number): Promise<void> {
+  async invalidate(
+    shardInput: number,
+    capability?: string
+  ): Promise<{ ok: true } | { ok: false; reason: 'capability_refused' }> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'TokenKeySetDO',
+        'invalidate',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return { ok: false, reason: 'capability_refused' };
+    }
     const shard = ShardSchema.parse(shardInput);
     this.#clearSnapshot();
     this.#changes[shard] += 1;
@@ -453,6 +489,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
     for (const next of marked) await this.#update(next);
     // A previous attempt may have marked the lists stale before it set the alarm.
     if (this.#documents.size > 0) await this.#alarm.scheduleAt(Date.now());
+    return { ok: true };
   }
 
   async alarm(): Promise<void> {
@@ -545,7 +582,14 @@ export class TokenKeySetDO extends DurableObject<Env> {
       Array.from({ length: TOKEN_SIGNER_SHARDS }, async (_, shard) => {
         const outcome = await callWithDeadline(
           async (): Promise<TokenJwks> =>
-            await getTokenSignerStub(this.env, this.#config, shard).getJwks(),
+            await getTokenSignerStub(this.env, this.#config, shard).getJwks(
+              await mintDoCapability(
+                this.env,
+                'TokenSignerDO',
+                'getJwks',
+                tokenSignerObjectName(this.#config, shard)
+              )
+            ),
           TOKEN_SIGNER_DEADLINE_MS
         );
         // TokenSignerDO.getJwks() awaits any in-flight invalidate(shard) before returning its keys,
@@ -567,14 +611,11 @@ export class TokenKeySetDO extends DurableObject<Env> {
       // Only the public fields are copied, each checked by the closed schema; a malformed key
       // fails the build like a shard that did not answer.
       for (const key of outcome.value.keys) {
-        const parsed = PublicTokenJwkSchema.safeParse({
-          kty: key.kty,
-          crv: key.crv,
-          x: key.x,
-          kid: key.kid,
-          alg: key.alg,
-          use: key.use,
-        });
+        const parsed = PublicTokenJwkSchema.safeParse(
+          key.kty === 'AKP'
+            ? { kty: key.kty, pub: key.pub, kid: key.kid, alg: key.alg, use: key.use }
+            : { kty: key.kty, crv: key.crv, x: key.x, kid: key.kid, alg: key.alg, use: key.use }
+        );
         if (!parsed.success) {
           console.warn('sts: token key set could not be built', { outcome: 'malformed_key' });
           return null;

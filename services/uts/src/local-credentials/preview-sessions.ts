@@ -14,16 +14,12 @@ import { z } from 'zod';
 import { byteaParameter } from '../bff/session-queries';
 import { withIdentityStore } from '../db/client';
 import { jsonResponse } from '../responses';
-import {
-  previewSessionBinding,
-  previewSessionConnection,
-  ticketBinding,
-  ticketSessionConnection,
-} from '../sso-authority/prefetch';
+import { previewSessionAuthorityTarget, ticketAuthorityTarget } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
   ssoAuthorityForConnection,
   type OrgAuthority,
+  type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import { randomCredential, sha256 } from '../token/credentials';
 import {
@@ -57,18 +53,17 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
       if ('target' in parsed.data) {
         const resource = previewTicketResource(parsed.data.target);
         const owner = await withIdentityStore(connectionString, deps.context, async store => {
-          const binding = await store.drizzle(db => ticketBinding(db, ticketHash));
-          const authority =
-            binding === null
-              ? null
-              : await resolveOrgAuthorityOrNull(deps.ports, binding.accountId, binding.orgId);
-          const target = await store.drizzle(db => ticketSessionConnection(db, ticketHash));
-          const sessionSso: OrgAuthority | null | undefined =
-            target === null
-              ? undefined
-              : target.connection === null
-                ? null
-                : await ssoAuthorityForConnection(deps.ports.sso, target.connection);
+          const target = await store.drizzle(db => ticketAuthorityTarget(db, ticketHash));
+          let authority: OrgAuthorityAnswer | null = null;
+          let sessionSso: OrgAuthority | null | undefined;
+          if (target !== null) {
+            [authority, sessionSso] = await Promise.all([
+              resolveOrgAuthorityOrNull(deps.ports, target.accountId, target.orgId),
+              target.connection === null
+                ? Promise.resolve(null)
+                : ssoAuthorityForConnection(deps.ports.sso, target.connection),
+            ]);
+          }
           return store.transaction(tx =>
             inspectPreviewEntry(tx, ticketHash, resource, authority, sessionSso)
           );
@@ -79,18 +74,17 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
       const credential = UTS_PREVIEW_SESSION_PREFIX + randomCredential();
       const credentialHash = byteaParameter(await sha256(credential));
       const expiresAt = await withIdentityStore(connectionString, deps.context, async store => {
-        const ticket = await store.drizzle(db => ticketBinding(db, ticketHash));
-        const authority =
-          ticket === null
-            ? null
-            : await resolveOrgAuthorityOrNull(deps.ports, ticket.accountId, ticket.orgId);
-        const target = await store.drizzle(db => ticketSessionConnection(db, ticketHash));
-        const sessionSso: OrgAuthority | null | undefined =
-          target === null
-            ? undefined
-            : target.connection === null
-              ? null
-              : await ssoAuthorityForConnection(deps.ports.sso, target.connection);
+        const target = await store.drizzle(db => ticketAuthorityTarget(db, ticketHash));
+        let authority: OrgAuthorityAnswer | null = null;
+        let sessionSso: OrgAuthority | null | undefined;
+        if (target !== null) {
+          [authority, sessionSso] = await Promise.all([
+            resolveOrgAuthorityOrNull(deps.ports, target.accountId, target.orgId),
+            target.connection === null
+              ? Promise.resolve(null)
+              : ssoAuthorityForConnection(deps.ports.sso, target.connection),
+          ]);
+        }
         return store.transaction(tx =>
           issuePreviewSession(
             tx,
@@ -111,18 +105,20 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
     const { credential, host } = parsed.data;
     const hash = byteaParameter(await sha256(credential));
     const claims = await withIdentityStore(connectionString, deps.context, async store => {
-      const binding = await store.drizzle(db => previewSessionBinding(db, hash));
-      const authority =
-        binding === null
-          ? null
-          : await resolveOrgAuthorityOrNull(deps.ports, binding.accountId, binding.orgId);
-      const target = await store.drizzle(db => previewSessionConnection(db, hash));
-      const sessionSso: OrgAuthority | null | undefined =
-        target === null
-          ? undefined
-          : target.connection === null
-            ? null
-            : await ssoAuthorityForConnection(deps.ports.sso, target.connection);
+      const target = await store.drizzle(db => previewSessionAuthorityTarget(db, hash));
+      const binding = target === null ? null : { accountId: target.accountId, orgId: target.orgId };
+      let authority: OrgAuthorityAnswer | null = null;
+      let sessionSso: OrgAuthority | null | undefined;
+      if (target !== null) {
+        [authority, sessionSso] = await Promise.all([
+          resolveOrgAuthorityOrNull(deps.ports, target.accountId, target.orgId),
+          target.sessionId === null
+            ? Promise.resolve(undefined)
+            : target.connection === null
+              ? Promise.resolve(null)
+              : ssoAuthorityForConnection(deps.ports.sso, target.connection),
+        ]);
+      }
       return store.transaction(tx =>
         verifyPreviewSession(tx, hash, host, authority, binding, sessionSso)
       );

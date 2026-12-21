@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { and, asc, eq, gte, lt, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, lt, ne, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import migrations from '../../drizzle.denial/migrations';
@@ -8,7 +8,11 @@ import {
   HIGH_CARDINALITY_DENIAL_REASONS,
   MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE,
   MAX_DISTINCT_PER_ACTOR_PER_MINUTE,
+  OVERFLOW_KEY_GLOB,
+  collapsedOverflowDenial,
   denialKey,
+  isOverflowKey,
+  overflowBucketRange,
   overflowDenial,
   overflowKey,
   utcMinute,
@@ -20,6 +24,7 @@ import { AuditLog, scheduleAlarmAt } from '../audit/log';
 import { DENIAL_FLUSH_PER_ALARM, RELAY_RETRY_MS } from '../constants';
 import * as schema from '../db/denial-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
+import { doCapabilityRefused } from './capability-auth';
 import { ensureSchemaVersion, errorName } from './common';
 
 type DenialDatabase = DrizzleSqliteDODatabase<typeof schema>;
@@ -82,7 +87,21 @@ export class DenialDO extends DurableObject<Env> {
   }
 
   /** Adds counts merged in one isolate; identical denials merge again here per minute. */
-  async record(raw: DenialCount[]): Promise<void> {
+  async record(
+    raw: DenialCount[],
+    capability?: string
+  ): Promise<{ ok: true } | { ok: false; reason: 'capability_refused' }> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'DenialDO',
+        'record',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return { ok: false, reason: 'capability_refused' };
+    }
     const counts = DenialCountsSchema.parse(raw);
     const now = Date.now();
     for (const { denial, count, overflow, minute: claimed } of counts) {
@@ -105,64 +124,53 @@ export class DenialDO extends DurableObject<Env> {
       }
     }
     await this.#scheduleAlarm(now, false);
+    return { ok: true };
   }
 
   #addOverflow(minute: string, denial: Denial, count: number): void {
-    const collapsed = overflowDenial({ ...denial, actor: 'overflow' });
-    const key = this.#overflowRowKey(minute, denial, overflowKey(collapsed));
+    const collapsed = collapsedOverflowDenial(denial);
+    const collapsedKey = overflowKey(collapsed);
+    const actorKey = overflowKey(denial);
+    let key = collapsedKey;
+    if (actorKey !== collapsedKey) {
+      // Exact probe on the (minute, key) primary key: an existing per-actor row needs no count.
+      const exists = this.#db
+        .select({ key: schema.denialWindow.key })
+        .from(schema.denialWindow)
+        .where(and(eq(schema.denialWindow.minute, minute), eq(schema.denialWindow.key, actorKey)))
+        .get();
+      if (exists !== undefined) key = actorKey;
+      else {
+        // Count only this bucket's per-actor rows on the primary key, excluding its collapsed row.
+        const range = overflowBucketRange(denial);
+        const rows =
+          this.#db
+            .select({ count: sql<number>`count(*)` })
+            .from(schema.denialWindow)
+            .where(
+              and(
+                eq(schema.denialWindow.minute, minute),
+                sql`${schema.denialWindow.key} >= ${range.start} AND ${schema.denialWindow.key} < ${range.end}`,
+                ne(schema.denialWindow.key, collapsedKey)
+              )
+            )
+            .get()?.count ?? 0;
+        if (rows < MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE) key = actorKey;
+      }
+    }
     this.#db
       .insert(schema.denialWindow)
       .values({
         minute,
         key,
         count,
-        denial: key === overflowKey(collapsed) ? collapsed : overflowDenial(denial),
+        denial: key === collapsedKey ? collapsed : overflowDenial(denial),
       })
       .onConflictDoUpdate({
         target: [schema.denialWindow.minute, schema.denialWindow.key],
         set: { count: sql`${schema.denialWindow.count} + ${count}` },
       })
       .run();
-  }
-
-  /**
-   * The overflow row `denial` counts into this minute: its own per-actor row while one exists or
-   * the bucket still holds fewer than the actor cap, else the bucket's actor-less row. The
-   * actor-less row (`actor: 'overflow'`) is named by the same key shape with that actor, so the
-   * bucket prefix is the actor key without its trailing actor segment.
-   */
-  #overflowRowKey(minute: string, denial: Denial, collapsedKey: string): string {
-    const actorKey = overflowKey(denial);
-    if (actorKey === collapsedKey) return actorKey;
-    // Exact probe on the (minute, key) primary key: an existing per-actor row needs no count.
-    const exists = this.#db
-      .select({ key: schema.denialWindow.key })
-      .from(schema.denialWindow)
-      .where(and(eq(schema.denialWindow.minute, minute), eq(schema.denialWindow.key, actorKey)))
-      .get();
-    if (exists !== undefined) return actorKey;
-    // Count only this bucket's per-actor rows on the primary key. The bucket prefix ends in
-    // ':'; incrementing that last byte to ';' bounds exactly the strings with the prefix
-    // (`:` is the only byte in [':', ';')), so no other bucket's rows enter the range.
-    const bucketPrefix = actorKey.slice(0, actorKey.length - denial.actor.length - 1) + ':';
-    const bucketUpperBound = `${bucketPrefix.slice(0, -1)};`;
-    const count =
-      this.#db
-        .select({ count: sql<number>`count(*)` })
-        .from(schema.denialWindow)
-        .where(
-          and(
-            eq(schema.denialWindow.minute, minute),
-            gte(schema.denialWindow.key, bucketPrefix),
-            lt(schema.denialWindow.key, bucketUpperBound),
-            ne(schema.denialWindow.key, collapsedKey)
-          )
-        )
-        .get()?.count ?? 0;
-    if (count < MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE) {
-      return actorKey;
-    }
-    return collapsedKey;
   }
 
   async alarm(): Promise<void> {
@@ -200,7 +208,7 @@ export class DenialDO extends DurableObject<Env> {
         environment: this.#config.environment,
         count: row.count,
         windowStart: `${row.minute}:00.000Z`,
-        overflow: row.key.startsWith('overflow:'),
+        overflow: isOverflowKey(row.key),
       };
       const denial = row.denial;
       try {
@@ -255,7 +263,7 @@ export class DenialDO extends DurableObject<Env> {
       .where(
         and(
           eq(schema.denialWindow.minute, minute),
-          sql`${schema.denialWindow.key} NOT GLOB 'overflow:*'`
+          sql`${schema.denialWindow.key} NOT GLOB ${OVERFLOW_KEY_GLOB}`
         )
       )
       .all()
@@ -270,7 +278,7 @@ export class DenialDO extends DurableObject<Env> {
         .where(
           and(
             eq(schema.denialWindow.minute, minute),
-            sql`${schema.denialWindow.key} NOT GLOB 'overflow:*'`
+            sql`${schema.denialWindow.key} NOT GLOB ${OVERFLOW_KEY_GLOB}`
           )
         )
         .get()?.count ?? 0

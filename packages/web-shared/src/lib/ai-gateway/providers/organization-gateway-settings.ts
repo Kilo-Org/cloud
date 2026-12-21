@@ -1,6 +1,4 @@
 import type { OrganizationDataRegion, OrganizationSettings } from '@kilocode/db/schema-types';
-import type { OrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
-import { isOrganizationFeatureEnabled } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { BYOKResult, Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { isDelegatedBillingProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
@@ -11,8 +9,7 @@ export type ManagedGatewayId = 'openrouter';
 /**
  * The organization's advanced gateway policies, as they apply to requests Kilo pays for. A user's
  * own BYOK key (a provider key, or an OpenRouter or Vercel AI Gateway key) is exempt from both, as
- * are a linked ChatGPT subscription or Claude billing connection, and autocomplete (FIM)
- * completions, which go straight to their providers without this policy.
+ * are a linked ChatGPT subscription or Claude billing connection.
  *
  * Organization model lists leave out the models they refuse; see `packages/web-shared/AGENTS.md`.
  */
@@ -35,24 +32,16 @@ export const NO_ORGANIZATION_GATEWAY_SETTINGS: OrganizationGatewaySettings = {
 };
 
 /**
- * The organization's gateway settings that take effect. They are an enterprise feature: an
- * organization on another plan, including one downgraded from enterprise, keeps its stored
- * settings but they do not apply. The `gateway_settings` organization feature gates the rollout.
+ * Personal requests never inherit organization policies. A downgraded organization keeps
+ * its stored settings, but they apply only while it is on the enterprise plan.
  */
-export function getOrganizationGatewaySettings(
-  features: OrganizationFeatures,
-  organization: {
-    id: string;
-    plan: OrganizationPlan | undefined;
-    settings: OrganizationSettings | undefined;
-  }
-): OrganizationGatewaySettings {
+export function getOrganizationGatewaySettings(organization: {
+  id: string | undefined;
+  plan: OrganizationPlan | undefined;
+  settings: OrganizationSettings | undefined;
+}): OrganizationGatewaySettings {
   const { id, plan, settings } = organization;
-  if (
-    !settings ||
-    plan !== 'enterprise' ||
-    !isOrganizationFeatureEnabled(features, 'gateway_settings', id)
-  ) {
+  if (!id || plan !== 'enterprise' || !settings) {
     return NO_ORGANIZATION_GATEWAY_SETTINGS;
   }
   const dataRegion = settings.data_region ?? null;

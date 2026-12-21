@@ -1,0 +1,1 @@
+CREATE INDEX CONCURRENTLY "org_bot_keys_creator_org_idx" ON "uts"."org_bot_keys" USING btree ("created_by","org_id") WHERE (status = ANY (ARRAY['active'::uts.bot_key_status, 'kept'::uts.bot_key_status]));

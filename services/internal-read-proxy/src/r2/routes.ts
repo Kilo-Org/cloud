@@ -43,13 +43,17 @@ function r2Definition<Body extends { bucket: InternalReadProxyR2Bucket }>(
       };
     },
     async connect(env, deps, body, waitUntil, principal) {
+      if (principal.kind !== 'admin-token') {
+        return { status: 'forbidden', reason: 'bucket_not_allowed' };
+      }
       const client = await connectR2(
         env,
         deps.fetch ?? fetch,
         body.bucket,
-        principal.token.allowedBuckets,
+        principal.token.allowedGrants,
         { waitUntil }
       );
+
       if ('status' in client) return client;
       return async ({ hardDeadlineMs }) =>
         encodeRouteOutput(

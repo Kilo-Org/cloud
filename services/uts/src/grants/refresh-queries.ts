@@ -1,4 +1,9 @@
-import { type UtsOrgRole, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  UTS_MAX_TOKENS_PER_CALL,
+  type UtsOrgRole,
+  isOidcScope,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { Buffer } from 'node:buffer';
@@ -14,10 +19,36 @@ import {
   thirdPartyRefreshTokens as thirdPartyRefreshTokensTable,
   thirdPartyRotatedTokens,
 } from '../db/schema';
+import type { JtiUse } from '../bff/client-auth';
 import type { DpopProof } from '../oauth/dpop';
+import { roleAllowsScope } from '../scopes/policy';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
-import { orgAuthorityIsMember, orgAuthorityRole } from '../subjects/selected-sso';
+import {
+  authorityAnswerVersion,
+  authorityVersionFenceSql,
+  orgAuthorityIsMember,
+  orgAuthorityRole,
+  orgAuthorityUnavailable,
+  preparedHoldAccountMaskSql,
+} from '../subjects/selected-sso';
 import { allowsRefreshGrant } from '../third-party/store';
+
+/**
+ * Design 5.3 first-party refresh lifetimes by client class: the idle window a renewal slides
+ * by, and the absolute cap issuance stamps. The `refresh_grants_lifetime` check repeats these
+ * pairs as an independent storage boundary; changing a pair here must move that check too.
+ */
+export const FIRST_PARTY_REFRESH_LIFETIMES = {
+  desktop: { idleDays: 30, absoluteDays: 180 },
+  mobile: { idleDays: 60, absoluteDays: 365 },
+} as const;
+
+/**
+ * How long a first-party refresh or introspection waits for another transaction's row lock on
+ * the grant: long enough for a normal concurrent refresh or revocation (tens of milliseconds) to
+ * commit, short enough that a stalled transaction still fails closed with a retryable `55P03`.
+ */
+export const REFRESH_GRANT_LOCK_TIMEOUT_MS = 500;
 
 const refreshGrants = alias(refreshGrantsTable, 'grant_row');
 const thirdPartyGrantFamilies = alias(thirdPartyGrantFamiliesTable, 'family');
@@ -35,10 +66,16 @@ export async function grantAuthority(
   accountId: string,
   authority: OrgAuthorityAnswer | null
 ) {
+  // Version fence: a subject operation newer than the prefetched answer refuses retryable. The
+  // correlated EXISTS rides the account read, so both run in one round trip.
   const [account] = await tx
-    .select({ status: accounts.status })
+    .select({
+      status: accounts.status,
+      fenced: authorityVersionFenceSql(accountId, authorityAnswerVersion(authority)),
+    })
     .from(accounts)
     .where(eq(accounts.id, accountId));
+  if (account?.fenced === true) orgAuthorityUnavailable();
   return {
     active: account?.status === 'active' && orgAuthorityIsMember(authority),
     role: orgAuthorityRole(authority),
@@ -61,16 +98,27 @@ export function selectTokenScopes(
     scopes === null
       ? resources === null
         ? allowed
-        : allowed.filter(scope => resources.includes(scope.slice(0, scope.indexOf(':'))))
+        : allowed.filter(
+            scope => isOidcScope(scope) || resources.includes(scope.slice(0, scope.indexOf(':')))
+          )
       : [...scopes];
   const audiences = chosen.map(scope => scope.slice(0, scope.indexOf(':')));
+  // An OIDC scope names the issuer's own identity claims, never an RFC 8707 resource: it rides
+  // beside the resources the other scopes name.
+  const targeted = chosen
+    .filter(scope => !isOidcScope(scope))
+    .map(scope => scope.slice(0, scope.indexOf(':')));
   if (
     resources !== null &&
-    (audiences.some(audience => !resources.includes(audience)) ||
-      resources.some(resource => !audiences.includes(resource)))
+    (targeted.some(audience => !resources.includes(audience)) ||
+      resources.some(resource => !targeted.includes(resource)))
   )
     return { outcome: 'invalid_target' };
-  if (chosen.length === 0 || chosen.length > 8 || new Set(chosen).size !== chosen.length) {
+  if (
+    chosen.length === 0 ||
+    chosen.length > UTS_MAX_TOKENS_PER_CALL ||
+    new Set(chosen).size !== chosen.length
+  ) {
     return { outcome: 'invalid_scope' };
   }
   if (
@@ -84,12 +132,8 @@ export function selectTokenScopes(
 
 export function roleAllowsScopes(scopes: readonly string[], role: UtsOrgRole | null): boolean {
   return scopes.every(scope => {
-    const subject = utsScopeEntry(scope)?.subjects;
-    return (
-      subject?.kind !== 'org_member' ||
-      subject.roles === 'any' ||
-      (role !== null && subject.roles.includes(role))
-    );
+    const entry = utsScopeEntry(scope);
+    return entry === null || roleAllowsScope(entry, role);
   });
 }
 
@@ -109,10 +153,24 @@ export async function consumeProof(tx: UtsDb, { jkt, jti, iat }: DpopProof): Pro
   return rows.length !== 0;
 }
 
+/** Records `use` in the single-use ledger; false when its `jti` was recorded under `jkt` before. */
+export async function consumeJtiUse(tx: UtsDb, { jkt, jti, expiresAt }: JtiUse): Promise<boolean> {
+  const rows = await tx
+    .insert(dpopProofs)
+    .values({
+      jkt: Buffer.from(jkt.buffer, jkt.byteOffset, jkt.byteLength),
+      jti,
+      expiresAt: expiresAt.toISOString(),
+    })
+    .onConflictDoNothing({ target: [dpopProofs.jkt, dpopProofs.jti] })
+    .returning({ jti: dpopProofs.jti });
+  return rows.length !== 0;
+}
+
 export async function readFirstPartyRefresh(
   tx: UtsDb,
   tokenHash: Uint8Array,
-  lock: false | 'update' | 'no_wait' | 'share_no_wait' = false,
+  lock: false | 'share' | 'update' = false,
   match?: { clientId: string; jkt: Uint8Array }
 ) {
   const query = tx
@@ -156,12 +214,7 @@ export async function readFirstPartyRefresh(
        * retryable 503 instead of the terminal refusal that would make a client delete its
        * credentials. A hold that began blocked stays terminal.
        */
-      accountHeld: sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
-        SELECT 1 FROM uts.authority_holds AS h
-        WHERE h.subject = ${accounts.id}
-          AND h.state = 'prepared'
-          AND h.saved_status = 'active'
-      ))`,
+      accountHeld: preparedHoldAccountMaskSql(accounts.status, accounts.id),
       due: sql<boolean>`${refreshGrants.lastUsedAt} < now() - interval '1 hour'`,
     })
     .from(refreshGrants)
@@ -176,13 +229,13 @@ export async function readFirstPartyRefresh(
             sql`${refreshGrants.dpopJkt} = ${match.jkt}`
           )
     );
-  const [row] = await (lock === false
-    ? query
-    : lock === 'update'
-      ? query.for('no key update', { of: refreshGrants })
-      : lock === 'share_no_wait'
-        ? query.for('share', { of: refreshGrants, noWait: true })
-        : query.for('no key update', { of: refreshGrants, noWait: true }));
+  if (lock === false) {
+    const [row] = await query;
+    return row;
+  }
+  const [row] = await query.for(lock === 'share' ? 'share' : 'no key update', {
+    of: refreshGrants,
+  });
   return row;
 }
 
@@ -201,6 +254,8 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       organization: thirdPartyGrantFamilies.selectedSsoOrganization,
       /** The organization the approving browser proved through SSO; null for a legacy family. */
       ssoOrganizationId: thirdPartyGrantFamilies.ssoOrganizationId,
+      serviceAccountId: thirdPartyGrantFamilies.serviceAccountId,
+      authorizationDetails: thirdPartyGrantFamilies.authorizationDetails,
       issuedAt: thirdPartyRefreshTokens.issuedAt,
       /**
        * Seconds until a rotated token may rotate again: a family that already rotated waits 30

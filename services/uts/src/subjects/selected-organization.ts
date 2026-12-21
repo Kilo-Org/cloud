@@ -3,7 +3,11 @@ import { and, eq, sql } from 'drizzle-orm';
 import { type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
 import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
-import { selectedOrgAuthorityIsCurrent, subjectAuthorityHeld } from './selected-sso';
+import {
+  authorityAnswerVersion,
+  membershipAuthorityFenced,
+  selectedOrgAuthorityIsCurrent,
+} from './selected-sso';
 
 export function selectedOrganizationMobileCurrent(
   env: { IDENTITY_STORE?: Pick<Hyperdrive, 'connectionString'> },
@@ -21,8 +25,11 @@ export function selectedOrganizationMobileCurrent(
     return withIdentityStore(connectionString, ctx, store =>
       store.transaction(async tx => {
         // The user's own hold and the local account answer first: a prepared credential removal
-        // makes the grant not current at once, and a blocked account never is.
-        if (await subjectAuthorityHeld(tx, subject)) return { current: false };
+        // makes the grant not current at once, and a blocked account never is. The hold and the
+        // authority-version fence run together after the shared subject lock.
+        if (await membershipAuthorityFenced(tx, subject, authorityAnswerVersion(authority))) {
+          return { current: false };
+        }
         const [source] = await tx
           .select({
             connection: refreshGrants.selectedSsoConnection,

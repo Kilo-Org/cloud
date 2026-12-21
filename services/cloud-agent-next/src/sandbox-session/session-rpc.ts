@@ -3,6 +3,7 @@ import type {
   GetWorktreeFileOutput,
   RefreshWorktreeChangesOutput,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import type { BotGrantBinding } from '../bot-work-grant.js';
 import type { WorkspaceAuthoritySeed } from '../cloud-agent-authority.js';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { RuntimeProxyGrantResolution } from '../runtime-credential-proxy-rpc.js';
@@ -25,10 +26,24 @@ export async function readSessionMetadata(stub: SessionStub): Promise<SessionMet
   return await stub.getMetadata();
 }
 
+export async function readBotRuntimeCheck(
+  stub: SessionStub,
+  binding: BotGrantBinding
+): Promise<{ live: boolean; metadata: SessionMetadata | null }> {
+  return await Promise.resolve(stub.checkBotRuntime(binding));
+}
+
 export async function readPendingInteractions(
   stub: SessionStub
 ): Promise<{ questions: unknown[]; permissions: unknown[] }> {
   return await Promise.resolve(stub.getPendingInteractions());
+}
+
+export async function readFactoryQuestions(
+  stub: SessionStub,
+  grantId: string
+): Promise<Array<{ id: string }> | null> {
+  return await stub.getFactoryQuestions(grantId);
 }
 
 export async function readChatEvents(

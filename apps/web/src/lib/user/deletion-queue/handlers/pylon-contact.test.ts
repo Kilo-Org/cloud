@@ -6,10 +6,14 @@ import {
 } from '@kilocode/db/schema';
 import { UserDeletionStepKey, UserDeletionStepStatus } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { enqueueUserDeletionTargets } from '@/lib/user/deletion-queue/deletion-enqueue';
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-types';
-import { handlePylonContact } from '@/lib/user/deletion-queue/handlers/pylon-contact';
+import {
+  handlePylonContact,
+  PYLON_CONTACT_DELETE_CONCURRENCY,
+} from '@/lib/user/deletion-queue/handlers/pylon-contact';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 const TARGET_EMAIL = 'user@example.com';
@@ -97,6 +101,127 @@ describe('handlePylonContact', () => {
       ])
     );
   });
+
+  it('deletes contacts with bounded concurrency', async () => {
+    const { request, step, context } = await setupContactRequest();
+    const contacts = makeContacts(USER_DELETION_RESOURCE_BATCH_SIZE);
+    let active = 0;
+    let maxActive = 0;
+    const pending: Array<() => void> = [];
+    const fetchSpy = mockPylon({
+      contacts,
+      deleteResponse: () =>
+        new Promise<Response>(resolve => {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          pending.push(() => {
+            active -= 1;
+            resolve(new Response(null, { status: 200 }));
+          });
+        }),
+    });
+
+    const handler = handlePylonContact({ request, step, context });
+    let settled = false;
+    void handler.finally(() => {
+      settled = true;
+    });
+    for (let wave = 0; wave < 20 && !settled; wave += 1) {
+      await new Promise(resolve => setImmediate(resolve));
+      for (const release of pending.splice(0)) release();
+    }
+
+    const outcome = await handler;
+    expect(maxActive).toBe(PYLON_CONTACT_DELETE_CONCURRENCY);
+    expect(maxActive).toBeLessThanOrEqual(PYLON_CONTACT_DELETE_CONCURRENCY);
+    expect(maxActive).toBeGreaterThan(1);
+    expect(deletedContacts(fetchSpy)).toHaveLength(USER_DELETION_RESOURCE_BATCH_SIZE);
+    expect(outcome).toEqual({
+      kind: 'continue',
+      progress: { processed_count: USER_DELETION_RESOURCE_BATCH_SIZE, clean_pass: false },
+    });
+  });
+
+  it('counts 404 responses as deleted', async () => {
+    const { request, step, context } = await setupContactRequest();
+    const fetchSpy = mockPylon({
+      contacts: makeContacts(2),
+      deleteResponse: id => new Response(null, { status: id === 'contact-1' ? 404 : 200 }),
+    });
+
+    const outcome = await handlePylonContact({ request, step, context });
+    expect(outcome).toEqual({
+      kind: 'continue',
+      progress: { processed_count: 2, clean_pass: false },
+    });
+    expect(deletedContacts(fetchSpy)).toHaveLength(2);
+  });
+
+  it('stops scheduling after first failure with partial progress', async () => {
+    const { request, step, context } = await setupContactRequest();
+    const fetchSpy = mockPylon({
+      contacts: makeContacts(USER_DELETION_RESOURCE_BATCH_SIZE),
+      deleteResponse: id => {
+        if (id === 'contact-1') return new Response(null, { status: 500 });
+        if (id === 'contact-2') {
+          return new Response(null, { status: 429, headers: { 'retry-after': '5' } });
+        }
+        return new Response(null, { status: 200 });
+      },
+    });
+
+    const outcome = await handlePylonContact({ request, step, context });
+    expect(outcome).toEqual({
+      kind: 'retry',
+      errorCode: 'http_500',
+      httpStatusClass: '5xx',
+      progress: { processed_count: 3 },
+    });
+    const deleted = deletedContacts(fetchSpy);
+    expect(deleted).toHaveLength(PYLON_CONTACT_DELETE_CONCURRENCY);
+    expect(deleted).not.toContain('contact-6');
+  });
+
+  it('stops starting deletions when the time budget is low', async () => {
+    const { request, step, context } = await setupContactRequest();
+    let startedDeletes = 0;
+    const fetchSpy = mockPylon({
+      contacts: makeContacts(7),
+      deleteResponse: () => {
+        startedDeletes += 1;
+        return new Response(null, { status: 200 });
+      },
+    });
+    context.remainingMs = () =>
+      startedDeletes < PYLON_CONTACT_DELETE_CONCURRENCY ? 60_000 : 1_000;
+
+    const outcome = await handlePylonContact({ request, step, context });
+    expect(outcome).toEqual({
+      kind: 'continue',
+      progress: { processed_count: PYLON_CONTACT_DELETE_CONCURRENCY },
+    });
+    expect(deletedContacts(fetchSpy)).toHaveLength(PYLON_CONTACT_DELETE_CONCURRENCY);
+  });
+
+  it('completes the batch when the final deletion crosses the reserve', async () => {
+    const { request, step, context } = await setupContactRequest();
+    let startedDeletes = 0;
+    const fetchSpy = mockPylon({
+      contacts: makeContacts(2),
+      deleteResponse: () => {
+        startedDeletes += 1;
+        return new Response(null, { status: 200 });
+      },
+    });
+    context.remainingMs = () => (startedDeletes < 2 ? 60_000 : 1_000);
+
+    const outcome = await handlePylonContact({ request, step, context });
+    expect(outcome).toEqual({
+      kind: 'continue',
+      progress: { processed_count: 2, clean_pass: false },
+    });
+    expect(deletedContacts(fetchSpy)).toHaveLength(2);
+  });
 });
 
 async function setupContactRequest() {
@@ -160,9 +285,18 @@ async function setupContactRequest() {
   return { request, step: claimed, context };
 }
 
+function makeContacts(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `contact-${index + 1}`,
+    email: TARGET_EMAIL,
+    emails: [TARGET_EMAIL],
+  }));
+}
+
 function mockPylon(params: {
   contacts?: Array<{ id: string; email?: string; emails?: string[] }>;
   searchBody?: unknown;
+  deleteResponse?: (id: string) => Response | Promise<Response>;
 }) {
   return jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input);
@@ -177,6 +311,8 @@ function mockPylon(params: {
     }
     const deleteMatch = url.match(/\/contacts\/([^/?]+)$/);
     if (deleteMatch && method === 'DELETE') {
+      const id = decodeURIComponent(deleteMatch[1] ?? '');
+      if (params.deleteResponse) return params.deleteResponse(id);
       return new Response(null, { status: 200 });
     }
     throw new Error(`unexpected fetch ${method} ${url}`);

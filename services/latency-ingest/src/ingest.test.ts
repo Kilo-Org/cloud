@@ -76,7 +76,9 @@ function makeDeps(overrides: Partial<LatencyIngestDeps> = {}) {
     rateLimiter: {
       limit: async ({ key }) => {
         keys.push(key);
-        return { success: true };
+        return {
+          success: true,
+        };
       },
     },
     minAppVersion: '1.0.12',
@@ -344,6 +346,30 @@ describe('handleLatencyIngest body validation', () => {
     expect(response.status).toBe(413);
     expect(sampleLines(lines)).toHaveLength(0);
     expect(durationLines(lines)).toMatchObject([{ status: 413, outcome: 'payload_too_large' }]);
+  });
+
+  it('releases the body stream lock when the cap is exceeded', async () => {
+    const { deps } = makeDeps();
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(1024));
+      },
+    });
+    const request = new Request(ENDPOINT, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${BEARER}`,
+        'x-kilo-app-version': '1.0.12',
+        'content-type': 'application/json',
+      },
+      body,
+      duplex: 'half',
+    } as RequestInit);
+
+    const response = await handleLatencyIngest(request, deps);
+
+    expect(response.status).toBe(413);
+    expect(body.locked).toBe(false);
   });
 
   it('answers 413 instead of rejecting when cancel rejects over the cap', async () => {
@@ -741,6 +767,7 @@ function stsBinding(reply: BundleBinding['getBundle'] = async () => okBundle({ N
 describe('worker entrypoint', () => {
   function env(overrides: Partial<LatencyIngestEnv> = {}): LatencyIngestEnv {
     return {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       MIN_APP_VERSION: '1.0.12',
       LATENCY_RATE_LIMITER: { limit: async () => ({ success: true }) },
       WORKER_ENV: 'production',
@@ -789,7 +816,7 @@ describe('worker entrypoint', () => {
 
     const response = await worker.fetch(
       post({ samples: [sample()] }),
-      env({ STS: sts.binding }),
+      env({ STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding }),
       TEST_CTX
     );
 
@@ -812,7 +839,7 @@ describe('worker entrypoint', () => {
 
     const response = await worker.fetch(
       post({ samples: [sample()] }),
-      env({ STS: sts.binding }),
+      env({ STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding }),
       TEST_CTX
     );
 
@@ -824,7 +851,7 @@ describe('worker entrypoint', () => {
 
     const response = await worker.fetch(
       post({ samples: [sample()] }),
-      env({ STS: sts.binding }),
+      env({ STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding }),
       TEST_CTX
     );
 
@@ -836,7 +863,7 @@ describe('worker entrypoint', () => {
 
     const response = await worker.fetch(
       post({ samples: [sample()] }),
-      env({ STS: sts.binding }),
+      env({ STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding }),
       TEST_CTX
     );
 
@@ -848,7 +875,12 @@ describe('worker entrypoint', () => {
 
     const response = await worker.fetch(
       post({ samples: [sample()] }),
-      env({ WORKER_ENV: 'development', NEXTAUTH_SECRET, STS: sts.binding }),
+      env({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        WORKER_ENV: 'development',
+        NEXTAUTH_SECRET,
+        STS: sts.binding,
+      }),
       TEST_CTX
     );
 

@@ -39,6 +39,12 @@ function trustedEnv(): Record<string, string> {
   };
 }
 
+function nonReviewEnv(): Record<string, string> {
+  const env = trustedEnv();
+  delete env[BITBUCKET_REVIEW_TARGET_ENV];
+  return env;
+}
+
 function inputStream(value: unknown): ReadableStream<Uint8Array> {
   const body = new Response(JSON.stringify(value)).body;
   if (body === null) throw new Error('expected response body');
@@ -425,6 +431,31 @@ describe('bb', () => {
     });
   });
 
+  it('refuses to create a pull request in a review-target session', async () => {
+    const requests: RecordedRequest[] = [];
+    let branchReads = 0;
+    const result = await execute(
+      ['pr', 'create', '--title', 'Unexpected pull request'],
+      async (url, init) => {
+        requests.push({ url, init });
+        throw new Error(`unexpected request: ${init.method ?? 'GET'} ${url}`);
+      },
+      undefined,
+      trustedEnv(),
+      {
+        currentBranch: async () => {
+          branchReads += 1;
+          return 'feature/widgets';
+        },
+      }
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('bb: review_target_forbidden\n');
+    expect(requests).toHaveLength(0);
+    expect(branchReads).toBe(0);
+  });
+
   it('returns the current branch pull request instead of creating a duplicate', async () => {
     const requests: RecordedRequest[] = [];
     const result = await execute(
@@ -437,7 +468,7 @@ describe('bb', () => {
         return Response.json({ values: [pullRequestResponse()] });
       },
       undefined,
-      trustedEnv(),
+      nonReviewEnv(),
       { currentBranch: async () => 'feature/widgets' }
     );
 
@@ -478,7 +509,7 @@ describe('bb', () => {
         throw new Error(`unexpected request: ${method} ${url}`);
       },
       undefined,
-      trustedEnv(),
+      nonReviewEnv(),
       { currentBranch: async () => 'feature/widgets' }
     );
 

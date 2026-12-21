@@ -1,5 +1,6 @@
 import { SELF, createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import { STS_FETCHED_AT_HEADER, STS_STALE_HEADER } from '@kilocode/sts-contracts';
+import { JWKS_FETCH_TIMEOUT_MS } from '@kilocode/verify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import { serveBundle, serveWorkerCall } from '../../src/broker';
@@ -13,6 +14,7 @@ import {
   mintResponse,
   readCappedText,
 } from '../../src/http';
+import { readConfig } from '../../src/env';
 import { IdentityVerifier } from '../../src/identity/verify';
 import { servedPolicies } from '../fixtures/served-policies';
 import { installManager, stubOfflineNetwork } from './manager';
@@ -33,6 +35,14 @@ afterEach(() => {
 });
 
 const ETAG = `"${'e'.repeat(43)}"`;
+
+describe('token key set deadline', () => {
+  it('answers before a verifier gives up on its key-set fetch', () => {
+    // A verifier that stopped waiting first would turn a slow but successful STS answer into a
+    // failed fetch and a 503 for every token it checks meanwhile.
+    expect(JWKS_FETCH_TIMEOUT_MS).toBeGreaterThan(TOKEN_KEY_SET_DEADLINE_MS);
+  });
+});
 
 describe('manager login key set', () => {
   it('bounds a stuck manager signer request and does not cache the failure', async () => {
@@ -475,6 +485,13 @@ describe('HTTP denials', () => {
     );
     const logged = JSON.stringify(warnings.mock.calls);
     expect(logged).not.toContain(token);
+  });
+});
+
+describe('issuer configuration', () => {
+  it('caches an unchanged env', () => {
+    const primary = readConfig(env);
+    expect(readConfig(env)).toBe(primary);
   });
 });
 

@@ -291,6 +291,162 @@ describe('agent conversation tabs', () => {
     });
   });
 
+  describe('normalizeStoredConversations fallback initialization', () => {
+    it('treats all stored conversations as open when openConversationIds is empty', () => {
+      const store = normalizeStoredConversations({
+        store: {
+          activeConversationId: 'conversation-2',
+          conversations: [
+            {
+              events: [],
+              id: 'conversation-1',
+              title: 'Conversation 1',
+              updatedAt: '2026-06-24T10:00:00.000Z',
+            },
+            {
+              events: [createUserMessage('Second')],
+              id: 'conversation-2',
+              title: 'Conversation 2',
+              updatedAt: '2026-06-24T11:00:00.000Z',
+            },
+          ],
+          openConversationIds: [],
+        },
+      });
+
+      expect(store.activeConversationId).toBe('conversation-2');
+      expect(store.openConversationIds).toStrictEqual(['conversation-1', 'conversation-2']);
+      expect(store.conversations.map(conversation => conversation.id)).toStrictEqual([
+        'conversation-1',
+        'conversation-2',
+      ]);
+    });
+
+    it('selects the first open conversation when activeConversationId is not open', () => {
+      const store = normalizeStoredConversations({
+        store: {
+          activeConversationId: 'conversation-2',
+          conversations: [
+            {
+              events: [createUserMessage('First')],
+              id: 'conversation-1',
+              title: 'Conversation 1',
+              updatedAt: '2026-06-24T10:00:00.000Z',
+            },
+            {
+              events: [],
+              id: 'conversation-3',
+              title: 'Conversation 3',
+              updatedAt: '2026-06-24T11:00:00.000Z',
+            },
+          ],
+          openConversationIds: ['conversation-1', 'conversation-3'],
+        },
+      });
+
+      expect(store.activeConversationId).toBe('conversation-1');
+      expect(store.openConversationIds).toStrictEqual(['conversation-1', 'conversation-3']);
+    });
+
+    it('creates a fallback open conversation when all open ids are dangling', () => {
+      const userMessage = createUserMessage('Kept history');
+      const store = normalizeStoredConversations({
+        store: {
+          activeConversationId: 'conversation-9',
+          conversations: [
+            {
+              events: [userMessage],
+              id: 'conversation-1',
+              title: 'Conversation 1',
+              updatedAt: '2026-06-24T10:00:00.000Z',
+            },
+            {
+              events: [],
+              id: 'conversation-2',
+              title: 'Conversation 2',
+              updatedAt: '2026-06-24T11:00:00.000Z',
+            },
+          ],
+          openConversationIds: ['conversation-9'],
+        },
+      });
+
+      expect(store.conversations.map(conversation => conversation.id)).toStrictEqual([
+        'conversation-1',
+        'conversation-2',
+      ]);
+      expect(store.conversations[0]?.events).toStrictEqual([userMessage]);
+      expect(store.openConversationIds).toStrictEqual(['conversation-2']);
+      expect(store.activeConversationId).toBe('conversation-2');
+    });
+
+    it('reserves skipped conversation ids when allocating fallback and new conversations', () => {
+      const store = normalizeStoredConversations({
+        reservedConversationIds: ['conversation-2'],
+        store: {
+          activeConversationId: 'conversation-2',
+          conversations: [
+            {
+              events: [createUserMessage('Kept history')],
+              id: 'conversation-1',
+              title: 'Conversation 1',
+              updatedAt: '2026-06-24T10:00:00.000Z',
+            },
+          ],
+          openConversationIds: ['conversation-2'],
+        },
+      });
+
+      expect(store.activeConversationId).toBe('conversation-3');
+      expect(store.reservedConversationIds).toStrictEqual(['conversation-2']);
+      expect(createNextStoredConversation(store).activeConversationId).toBe('conversation-4');
+    });
+
+    it('allocates the default conversation past reserved ids when no conversations load', () => {
+      const store = normalizeStoredConversations({
+        reservedConversationIds: ['conversation-1'],
+        store: {
+          activeConversationId: 'conversation-1',
+          conversations: [],
+          openConversationIds: ['conversation-1'],
+        },
+      });
+
+      expect(store.activeConversationId).toBe('conversation-2');
+      expect(createNextStoredConversation(store).activeConversationId).toBe('conversation-3');
+    });
+
+    it('preserves reserved ids when deleting a conversation opens a fallback', () => {
+      const store = normalizeStoredConversations({
+        reservedConversationIds: ['conversation-3'],
+        store: {
+          activeConversationId: 'conversation-1',
+          conversations: [
+            {
+              events: [createUserMessage('Kept history')],
+              id: 'conversation-1',
+              title: 'Conversation 1',
+              updatedAt: '2026-06-24T10:00:00.000Z',
+            },
+            {
+              events: [createUserMessage('Closed history')],
+              id: 'conversation-2',
+              title: 'Conversation 2',
+              updatedAt: '2026-06-24T11:00:00.000Z',
+            },
+          ],
+          openConversationIds: ['conversation-1'],
+        },
+      });
+
+      const deleted = deleteStoredConversation(store, 'conversation-1');
+
+      expect(deleted.reservedConversationIds).toStrictEqual(['conversation-3']);
+      expect(deleted.activeConversationId).toBe('conversation-4');
+      expect(createNextStoredConversation(deleted).activeConversationId).toBe('conversation-5');
+    });
+  });
+
   it('creates new conversations with zero events', () => {
     const store = createDefaultStoredConversations();
 

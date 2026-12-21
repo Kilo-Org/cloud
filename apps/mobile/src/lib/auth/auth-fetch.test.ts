@@ -1,7 +1,8 @@
+/* eslint-disable max-lines -- one auth-fetch suite covers transport, timeout, refusal classification, unknown-key recovery and key persistence */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AUTH_REQUEST_TIMEOUT_MS, postAuth } from '@/lib/auth/auth-fetch';
-import { clearAttestKeyOnRefusal } from '@/lib/auth/admission';
+import { clearAttestKeyOnRefusal, persistAttestKey } from '@/lib/auth/admission';
 import { resetAuthTerminalReports } from '@/lib/auth/auth-response-class';
 import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
 import { createNetworkErrorFetch } from '@/lib/telemetry/network-errors';
@@ -18,6 +19,7 @@ vi.mock('@/lib/config', () => ({
 vi.mock('@/lib/auth/admission', () => ({
   clearAttestKeyOnRefusal: vi.fn(),
   getAdmission: vi.fn(),
+  persistAttestKey: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
@@ -315,6 +317,117 @@ describe('postAuth', () => {
 
       const events = await eventsDuring(() => postAuth('/api/auth/native/otp', appleProofBody));
 
+      expect(events).toEqual([]);
+    });
+  });
+
+  describe('App Attest key persistence', () => {
+    const freshAttestationBody = {
+      provider: 'apple',
+      admission: {
+        platform: 'ios',
+        kind: 'attestation',
+        challenge: 'server-challenge',
+        payload: 'attestation-b64',
+        keyId: 'key-1',
+      },
+    };
+
+    it('persists the attested key id after a successful token response', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        Response.json({ token: 't', refreshToken: 'r' })
+      );
+
+      const result = await postAuth('/api/auth/native/token', freshAttestationBody);
+
+      expect(result).toEqual({ ok: true, data: { token: 't', refreshToken: 'r' } });
+      expect(persistAttestKey).toHaveBeenCalledExactlyOnceWith('key-1');
+    });
+
+    it('does not persist the key id after a failed token response', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        Response.json({ error: 'BLOCKED' }, { status: 400 })
+      );
+
+      await postAuth('/api/auth/native/token', freshAttestationBody);
+
+      expect(persistAttestKey).not.toHaveBeenCalled();
+    });
+
+    it('does not persist the key id when the token request fails in transport', async () => {
+      vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('Network request failed'));
+
+      const result = await postAuth('/api/auth/native/token', freshAttestationBody);
+
+      expect(result).toMatchObject({ ok: false, errorCode: undefined });
+      expect(persistAttestKey).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      '/api/auth/native/otp',
+      '/api/auth/passkey/management/authorize',
+      '/api/auth/passkey/management/sso/start',
+    ] as const)('does not persist the key id after a successful %s response', async path => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ ok: true }));
+
+      await postAuth(path, freshAttestationBody);
+
+      expect(persistAttestKey).not.toHaveBeenCalled();
+    });
+
+    it('does not persist the key id after a successful passkey token response', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ token: 't' }));
+
+      await postAuth('/api/auth/native/token', {
+        provider: 'passkey',
+        ticket: 'ticket-1',
+        admission: freshAttestationBody.admission,
+      });
+
+      expect(persistAttestKey).not.toHaveBeenCalled();
+    });
+
+    it('does not persist an assertion or Android proof', async () => {
+      vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(Response.json({ token: 't' }))
+        .mockResolvedValueOnce(Response.json({ token: 't' }));
+
+      await postAuth('/api/auth/native/token', {
+        provider: 'apple',
+        admission: {
+          platform: 'ios',
+          kind: 'assertion',
+          challenge: 'c',
+          payload: 'p',
+          keyId: 'stored-key-id',
+        },
+      });
+      await postAuth('/api/auth/native/token', {
+        provider: 'email',
+        admission: { platform: 'android', kind: 'assertion' },
+      });
+
+      expect(persistAttestKey).not.toHaveBeenCalled();
+    });
+
+    it('keeps a succeeded token response when local key persistence fails', async () => {
+      const events: TelemetryEvent[] = [];
+      vi.mocked(persistAttestKey).mockRejectedValueOnce(new Error('keychain unavailable'));
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        Response.json({ token: 't', refreshToken: 'r' })
+      );
+      setTelemetrySink(event => {
+        events.push(event);
+      });
+
+      try {
+        const result = await postAuth('/api/auth/native/token', freshAttestationBody);
+
+        expect(result).toEqual({ ok: true, data: { token: 't', refreshToken: 'r' } });
+      } finally {
+        setTelemetrySink(null);
+      }
+      // A local keychain failure is not the POST's transport.
       expect(events).toEqual([]);
     });
   });

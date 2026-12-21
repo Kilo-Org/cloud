@@ -1,7 +1,7 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
-import { readAutoRoutingSecret, type AutoRoutingSecretsEnv } from './secrets';
+import { stsBrokerProof, readAutoRoutingSecret, type AutoRoutingSecretsEnv } from './secrets';
 
 // The lookup sits on the routing decision path, inside the caller's 5s deadline.
 export const INTERNAL_TOKEN_WAIT_MS = 2_000;
@@ -25,7 +25,10 @@ export async function internalAuthorization(
   };
   if (auth !== 'sts') throw refused('auth_misconfigured');
   const signal = AbortSignal.timeout(waitMs);
-  const read = await readStsToken(env.STS, target, ctx, { signal });
+  const read = await readStsToken(env.STS, target, ctx, {
+    signal,
+    brokerProof: stsBrokerProof(env),
+  });
   if (read.kind === 'token') return `Bearer ${read.token}`;
   if (read.reason === 'sts_binding_missing') throw refused('sts_binding_missing');
   if (read.reason === 'token_denied') {

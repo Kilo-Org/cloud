@@ -1,49 +1,80 @@
 import { SecretNameSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import type { ManagerEntry } from '../infisical/client';
+import { RETAINED_LAST_GOOD_MAX_MS } from '../constants';
+import { ManagerEntrySchema, type ManagerEntry } from '../infisical/client';
 import { SHARED_FOLDER_PATH, type SecretAliases } from '../policy/schema';
-import type { BundleSecrets } from '../types';
+import type { BundleSecrets, RetainedSinceMap } from '../types';
 
-export type RefusedReference = { path: string; name: string; version: number };
-
-type ReferenceRow = RefusedReference & { target: string | null };
-type ServedEntry = ManagerEntry & { sharedTarget?: string };
-
-export type FolderCopy = {
-  entries: ServedEntry[];
-  refused: RefusedReference[];
-  /** Absent on older copies: re-read unconditionally, since they discarded reference syntax. */
-  references?: ReferenceRow[];
-};
-
-/** One served row of a folder copy, as sealed in a snapshot or its sidecar. */
-export const ServedEntrySchema = z.strictObject({
+export const RefusedReferenceSchema = z.strictObject({
   path: z.string(),
   name: z.string(),
-  id: z.string(),
   version: z.number().int().nonnegative(),
-  value: z.string(),
+});
+
+export type RefusedReference = z.infer<typeof RefusedReferenceSchema>;
+
+/** One served row of a folder copy, as sealed in a snapshot or its sidecar. */
+export const ServedEntrySchema = ManagerEntrySchema.extend({
   sharedTarget: SecretNameSchema.optional(),
 });
 
+export type ServedEntry = z.infer<typeof ServedEntrySchema>;
+
 /** One reference row of a folder copy, with the `/shared` target it names (null: none valid). */
-export const ReferenceRowSchema = z.strictObject({
-  path: z.string(),
-  name: z.string(),
-  version: z.number().int().nonnegative(),
+export const ReferenceRowSchema = RefusedReferenceSchema.extend({
   target: SecretNameSchema.nullable(),
 });
 
-export const FolderCopySchema: z.ZodType<FolderCopy> = z.strictObject({
+export type ReferenceRow = z.infer<typeof ReferenceRowSchema>;
+
+export const FolderCopySchema = z.strictObject({
   entries: z.array(ServedEntrySchema),
-  refused: z.array(
-    z.strictObject({ path: z.string(), name: z.string(), version: z.number().int().nonnegative() })
-  ),
+  refused: z.array(RefusedReferenceSchema),
+  /** Absent on older copies: re-read unconditionally, since they discarded reference syntax. */
   references: z.array(ReferenceRowSchema).optional(),
 });
 
+export type FolderCopy = z.infer<typeof FolderCopySchema>;
+
 /** Only a whole-value reference into this environment's root `/shared` may resolve (design 4.2). */
 const REFERENCE_PREFIX = '${';
+
+export type SecretEligibilityCandidate = {
+  value: string;
+  source?: 'own' | 'shared' | 'group';
+  sharedTarget?: string;
+  aliasTarget?: string;
+};
+
+export type SecretEligibilityRule = {
+  localOnly?: boolean;
+  approvedAlias?: string;
+  groupAllowed?: boolean;
+};
+
+/**
+ * The single eligibility rule for a secret against its policy: the resolver and stored-bundle
+ * narrowing both use it so that a freshly resolved secret and the same secret projected onto a
+ * later policy can never diverge.
+ */
+export function isSecretEligible(
+  candidate: SecretEligibilityCandidate,
+  rule: SecretEligibilityRule
+): boolean {
+  if (candidate.value.includes(REFERENCE_PREFIX)) return false;
+  const { localOnly = false, approvedAlias: approved, groupAllowed = false } = rule;
+  if (localOnly && (candidate.source !== 'own' || candidate.sharedTarget !== approved)) {
+    return false;
+  }
+  if (approved !== undefined && candidate.source !== 'own') return false;
+  if (candidate.source === 'group') {
+    if (!groupAllowed) return false;
+    if (candidate.sharedTarget !== undefined || candidate.aliasTarget !== undefined) return false;
+  }
+  if (candidate.aliasTarget !== undefined && candidate.aliasTarget !== approved) return false;
+  if (candidate.sharedTarget !== undefined && candidate.sharedTarget !== approved) return false;
+  return true;
+}
 
 function referenceTarget(entry: ManagerEntry, prefix: string): string | null {
   if (
@@ -84,8 +115,21 @@ export function acceptFolderRead(
   previous: FolderCopy | null,
   environmentSlug: string,
   targets: ReadonlyMap<string, ManagerEntry> | undefined,
-  aliasesByPath: ReadonlyMap<string, SecretAliases>
-): { copy: FolderCopy; newlyRefused: Array<RefusedReference & { keptLastGood: boolean }> } {
+  aliasesByPath: ReadonlyMap<string, SecretAliases>,
+  /** Retention clock for a last-good row retained for the first time on this read. */
+  nowMs: number = Date.now(),
+  /**
+   * Retention stamps from the previous copy, keyed by `path\nname`. They ride in a KV
+   * sidecar beside the sealed copy, never on its entries, so a sealed snapshot stays
+   * byte-compatible with a binary that predates retention tracking on rollback.
+   */
+  previousRetainedSince: RetainedSinceMap = {}
+): {
+  copy: FolderCopy;
+  newlyRefused: Array<RefusedReference & { keptLastGood: boolean }>;
+  /** Stamps for the rows this copy retains as last-good; a fresh canonical hit clears its key. */
+  retainedSince: RetainedSinceMap;
+} {
   let changed = false;
   let entries: ServedEntry[];
   let references: ReferenceRow[];
@@ -109,14 +153,15 @@ export function acceptFolderRead(
     }
   } else {
     references = read.references ?? [];
-    if (references.length === 0) return { copy: read, newlyRefused: [] };
+    if (references.length === 0) return { copy: read, newlyRefused: [], retainedSince: {} };
     const keys = new Set(references.map(entryKey));
     entries = read.entries.filter(entry => !keys.has(entryKey(entry)));
   }
 
   if (references.length === 0)
-    return { copy: { entries, references, refused: [] }, newlyRefused: [] };
+    return { copy: { entries, references, refused: [] }, newlyRefused: [], retainedSince: {} };
 
+  const retainedSince: Record<string, number> = {};
   const previousEntries = new Map(previous?.entries.map(entry => [entryKey(entry), entry]));
   const previousRefused = new Map(previous?.refused.map(entry => [entryKey(entry), entry.version]));
   const refused: RefusedReference[] = [];
@@ -141,11 +186,30 @@ export function acceptFolderRead(
     const wasRefused = previousRefused.get(key) === reference.version;
     if (canonical === undefined) {
       refused.push(reference);
-      if (lastGood !== undefined) entries.push(lastGood);
-      changed ||= lastGood !== prior;
+      // A last-good retained past the cap is treated as absent: it is not pushed and its
+      // stamp is omitted, so the next bundle serves the name missing. A row with no stamp
+      // (first retention, or a copy sealed before tracking) never expires on this read.
+      const previousStamp = previousRetainedSince[key];
+      const effectiveLastGood =
+        lastGood !== undefined &&
+        previousStamp !== undefined &&
+        nowMs - previousStamp > RETAINED_LAST_GOOD_MAX_MS
+          ? undefined
+          : lastGood;
+      if (effectiveLastGood !== undefined) {
+        // First retention stamps the sidecar entry; an already-retained row keeps its
+        // original stamp, and a copy sealed before tracking (no sidecar entry) counts as
+        // retained from this read, never as infinitely old. The entry itself is untouched,
+        // so an unchanged copy keeps its identity and needs no reseal for the stamp.
+        retainedSince[key] = previousStamp ?? nowMs;
+        entries.push(effectiveLastGood);
+        changed ||= effectiveLastGood !== prior;
+      } else {
+        changed ||= effectiveLastGood !== prior;
+      }
       if (!wasRefused) {
         changed = true;
-        newlyRefused.push({ ...reference, keptLastGood: lastGood !== undefined });
+        newlyRefused.push({ ...reference, keptLastGood: effectiveLastGood !== undefined });
       }
     } else if (
       lastGood?.sharedTarget === canonical.name &&
@@ -153,6 +217,8 @@ export function acceptFolderRead(
       lastGood.version === canonical.version &&
       lastGood.value === canonical.value
     ) {
+      // A fresh canonical hit: the retained row serves identical content, but retention is
+      // over, so its sidecar stamp clears by its absence from the returned map.
       entries.push(lastGood);
       changed ||= wasRefused;
     } else {
@@ -170,6 +236,7 @@ export function acceptFolderRead(
   return {
     copy: !changed && !Array.isArray(read) ? read : { entries, references, refused },
     newlyRefused,
+    retainedSince,
   };
 }
 
@@ -251,9 +318,11 @@ export function resolveWorkloadSecrets(
   aliases: SecretAliases | undefined,
   localOnlySecrets?: readonly string[],
   index: (copy: FolderCopy) => FolderIndex = indexFolder,
-  sharedFolder?: string
-): { secrets: BundleSecrets; missing: string[] } {
-  if (names.length === 0) return { secrets: {}, missing: [] };
+  sharedFolder?: string,
+  /** Retention stamps keyed by folder entry (`path\nname`); served names report theirs by name. */
+  retainedSince: RetainedSinceMap = {}
+): { secrets: BundleSecrets; missing: string[]; retainedSince: RetainedSinceMap } {
+  if (names.length === 0) return { secrets: {}, missing: [], retainedSince: {} };
   const ownIndex = index(own);
   const { entries: ownEntries, requiredTargets } = ownIndex.get(ownPath) ?? EMPTY_PATH_INDEX;
   const group = sharedFolder === undefined ? undefined : ownIndex.get(sharedFolder);
@@ -261,6 +330,7 @@ export function resolveWorkloadSecrets(
   // exactly as an absent name is.
   const common = (index(shared).get('/shared') ?? EMPTY_PATH_INDEX).entries;
   const secrets: BundleSecrets = {};
+  const retainedByName: Record<string, number> = {};
   const missing: string[] = [];
   for (const name of names) {
     const local = ownEntries.get(name);
@@ -281,8 +351,10 @@ export function resolveWorkloadSecrets(
         grouped !== null &&
         group !== undefined &&
         !group.refusedNames.has(name) &&
-        grouped.sharedTarget === undefined &&
-        !grouped.value.includes(REFERENCE_PREFIX)
+        isSecretEligible(
+          { value: grouped.value, source: 'group', sharedTarget: grouped.sharedTarget },
+          { groupAllowed: true }
+        )
       ) {
         entry = grouped;
         source = 'group';
@@ -291,14 +363,20 @@ export function resolveWorkloadSecrets(
         source = 'shared';
       }
     }
-    const required = requiredTargets.get(name) ?? entry?.sharedTarget;
+    const requiredTarget = requiredTargets.get(name);
+    const required = requiredTarget ?? entry?.sharedTarget;
     if (
       entry === undefined ||
       entry === null ||
-      (localOnly && entry.sharedTarget !== approved) ||
-      entry.value.includes(REFERENCE_PREFIX) ||
-      (required !== undefined && approved !== required) ||
-      (entry.sharedTarget !== undefined && approved !== entry.sharedTarget)
+      !isSecretEligible(
+        {
+          value: entry.value,
+          source,
+          sharedTarget: entry.sharedTarget,
+          aliasTarget: requiredTarget,
+        },
+        { localOnly, approvedAlias: approved, groupAllowed: source === 'group' }
+      )
     ) {
       missing.push(name);
     } else {
@@ -312,7 +390,9 @@ export function resolveWorkloadSecrets(
           ? {}
           : { aliasTarget: required }),
       };
+      const retainedAt = retainedSince[entryKey(entry)];
+      if (retainedAt !== undefined) retainedByName[name] = retainedAt;
     }
   }
-  return { secrets, missing };
+  return { secrets, missing, retainedSince: retainedByName };
 }

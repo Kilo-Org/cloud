@@ -25,6 +25,8 @@ import { logger, withLogTags } from '../../logger.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
+import { sameOrganizationId } from '../../shared/organization-id.js';
 import type { TRPCContext } from '../../types.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 
@@ -102,7 +104,10 @@ async function validateCallbackTarget(
       message: 'A new-chat callback requires a worktree',
     });
   }
-  if (workspace.state !== 'active' || workspace.organizationId !== authority.organizationId) {
+  if (
+    workspace.state !== 'active' ||
+    !sameOrganizationId(workspace.organizationId, authority.organizationId)
+  ) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Callback workspace is not available' });
   }
   if (sessionId === undefined) return { url: target.url };
@@ -110,7 +115,7 @@ async function validateCallbackTarget(
     !targetSession ||
     targetSession.identity.sessionId !== sessionId ||
     targetSession.identity.userId !== authority.ownerId ||
-    (targetSession.identity.orgId ?? null) !== authority.organizationId ||
+    !sameOrganizationId(targetSession.identity.orgId, authority.organizationId) ||
     targetSession.allowSubagentSessions !== true
   ) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Callback session is not available' });
@@ -163,6 +168,9 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
       ...(input.githubPullRequestNumber !== undefined
         ? { pullRequestNumber: input.githubPullRequestNumber }
         : {}),
+      ...(input.githubExpectedHeadSha === undefined
+        ? {}
+        : { expectedHeadSha: input.githubExpectedHeadSha }),
       branch: input.upstreamBranch,
     };
   } else {
@@ -279,6 +287,7 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
     },
     finalization: {
       autoCommit: input.autoCommit,
+      autoBranch: input.autoBranch,
       condenseOnComplete: input.condenseOnComplete,
       gateThreshold: input.gateThreshold,
     },
@@ -333,7 +342,7 @@ const prepareSessionHandler = internalApiProtectedProcedure
       const utsPrepareBearer = ctx.utsPrepareBearer;
       if (
         utsPrepareBearer !== undefined &&
-        ctx.utsSessionReaderOrganizationId !== input.kilocodeOrganizationId
+        !sameOrganizationId(ctx.utsSessionReaderOrganizationId, input.kilocodeOrganizationId)
       ) {
         throw new TRPCError({
           code: 'FORBIDDEN',
@@ -343,7 +352,10 @@ const prepareSessionHandler = internalApiProtectedProcedure
       if (
         ctx.botWorkGrant &&
         (input.autoInitiate === true ||
-          (input.kilocodeOrganizationId ?? null) !== ctx.botWorkGrant.binding.organizationId ||
+          !sameOrganizationId(
+            input.kilocodeOrganizationId,
+            ctx.botWorkGrant.binding.organizationId
+          ) ||
           (input.createdOnPlatform !== undefined &&
             input.createdOnPlatform !== ctx.botWorkGrant.platform))
       )
@@ -434,6 +446,9 @@ const prepareSessionHandler = internalApiProtectedProcedure
         cloudAgentAuthority: ctx.cloudAgentAuthority,
         utsPrepareBearer,
         botWorkGrant: ctx.botWorkGrant,
+        hostedTenant: ctx.hostedTenant,
+        legacyTokenOrganizationId: ctx.legacyTokenOrganizationId,
+        utsSessionReaderOrganizationId: ctx.utsSessionReaderOrganizationId,
         ...(ctx.internalServiceWorkload === undefined
           ? {}
           : { internalServiceWorkload: ctx.internalServiceWorkload }),
@@ -509,6 +524,15 @@ const updateSessionHandler = internalApiProtectedProcedure
       });
       logger.info('Updating session');
 
+      const expectedOrganizationId = expectedSessionOrganizationId(ctx);
+      if (ctx.botWorkGrant === undefined && expectedOrganizationId !== undefined) {
+        await requireCurrentSessionAccess({
+          env: ctx.env,
+          kiloUserId: ctx.userId,
+          cloudAgentSessionId: input.cloudAgentSessionId,
+          expectedOrganizationId,
+        });
+      }
       await authorizeBotExecution(ctx, input.cloudAgentSessionId, 'continue', undefined, true);
       const stub = getSandboxSessionStub(ctx.env, ctx.userId, input.cloudAgentSessionId);
 

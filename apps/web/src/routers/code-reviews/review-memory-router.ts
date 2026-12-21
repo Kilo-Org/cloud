@@ -8,7 +8,10 @@ import {
   baseProcedure,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
-import { runReviewMemoryAnalysis } from '@/lib/code-reviews/review-memory/aggregation';
+import {
+  REVIEW_MEMORY_PROPOSAL_LIMITS,
+  runReviewMemoryAnalysis,
+} from '@/lib/code-reviews/review-memory/aggregation';
 import {
   countActiveProposals,
   listProposals,
@@ -149,9 +152,12 @@ export const reviewMemoryRouter = createTRPCRouter({
       OwnerInputSchema.extend({
         platform: z.enum(['github']),
         proposalId: z.uuid(),
-        title: z.string().min(1).max(140),
-        rationale: z.string().min(1).max(1_500),
-        proposedMarkdown: z.string().min(1).max(4_000),
+        title: z.string().min(1).max(REVIEW_MEMORY_PROPOSAL_LIMITS.titleChars),
+        rationale: z.string().min(1).max(REVIEW_MEMORY_PROPOSAL_LIMITS.rationaleChars),
+        proposedMarkdown: z
+          .string()
+          .min(1)
+          .max(REVIEW_MEMORY_PROPOSAL_LIMITS.proposedMarkdownChars),
       })
     )
     .mutation(async ({ ctx, input }) => {

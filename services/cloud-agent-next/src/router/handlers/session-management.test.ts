@@ -7,41 +7,35 @@ import type { TRPCContext } from '../../types.js';
 import type { ControlPlaneSessionMetadataSummary } from '../../control-plane/session/session-do.js';
 import type { PreparationAttempt } from '../../shared/protocol.js';
 import type * as SelectionModule from '../../sandbox-selection.js';
-import type * as VercelCredentialModule from '../../byoc/vercel-credential-resolver.js';
 import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
 
-const {
-  access,
-  getPgDb,
-  getSandboxSelectionCapabilities,
-  fetchByocVercelEnrollment,
-  fetchByocVercelEnrollmentForUser,
-} = vi.hoisted(() => ({
-  access: vi.fn(),
-  getPgDb: vi.fn(),
-  getSandboxSelectionCapabilities: vi.fn(),
-  fetchByocVercelEnrollment: vi.fn(),
-  fetchByocVercelEnrollmentForUser: vi.fn(),
-}));
+const { access, getPgDb, getSandboxSelectionCapabilities, authorizeBotSession } = vi.hoisted(
+  () => ({
+    access: vi.fn(),
+    getPgDb: vi.fn(),
+    getSandboxSelectionCapabilities: vi.fn(),
+    authorizeBotSession: vi.fn(),
+  })
+);
 vi.mock('@cloudflare/sandbox', () => ({ getSandbox: vi.fn() }));
 vi.mock('../../session-access.js', () => ({ requireCurrentSessionAccess: access }));
 vi.mock('../../db/pg.js', () => ({ getPgDb }));
+vi.mock('../../bot-work-grant.js', async importOriginal => ({
+  ...(await importOriginal<typeof BotWorkGrantModule>()),
+  authorizeBotSession,
+}));
 vi.mock('../../sandbox-selection.js', async importOriginal => ({
   ...(await importOriginal<typeof SelectionModule>()),
   getSandboxSelectionCapabilities,
 }));
-vi.mock('../../byoc/vercel-credential-resolver.js', async importOriginal => ({
-  ...(await importOriginal<typeof VercelCredentialModule>()),
-  fetchByocVercelEnrollment,
-  fetchByocVercelEnrollmentForUser,
-}));
 
+import type * as BotWorkGrantModule from '../../bot-work-grant.js';
 import { router } from '../auth.js';
 import { createSessionManagementHandlers } from './session-management.js';
 import { parseSessionMetadata } from '../../persistence/session-metadata.js';
 import { getSessionAuxiliaryMetadata } from '../../session/session-auxiliary-metadata.js';
-import { vercelRuntimeBaseDigest } from '../../byoc/vercel-runtime-base.js';
 import { logger } from '../../logger.js';
+import { cloudSessionMetadataSchema } from '@kilocode/cloud-agent-sdk/schemas';
 
 const sessionId = 'workspace_12345678-1234-1234-1234-123456789abc';
 const kiloSessionId = 'ses_native';
@@ -53,6 +47,8 @@ function catalogRow() {
   return {
     createdOnPlatform: 'cloud-agent-web',
     profileId: 'profile-123',
+    parentSessionId: 'ses_parent' as string | null,
+    cloudAgentSessionScopeId: 'scope-123' as string | null,
     session: {
       platform: 'github' as string | null,
       pr_url: 'https://github.com/acme/repo/pull/7' as string | null,
@@ -65,9 +61,14 @@ function catalogRow() {
     pr_state: 'open' as string | null,
     pr_title: 'Verified pull request',
     pr_head_sha: 'abc123',
+    pr_observations: null as unknown,
     pr_last_synced_at: timestamp as string | null,
     pr_review_decision: 'approved' as string | null,
     review_decision_pending: false,
+    pr_base_ref: null as string | null,
+    stack_number: null as number | null,
+    stack_position: null as number | null,
+    stack_size: null as number | null,
     pr_from_workspace: false as boolean | null,
   };
 }
@@ -76,10 +77,11 @@ function database(rows = [catalogRow()]) {
   const limit = vi.fn().mockResolvedValue(rows);
   const where = vi.fn().mockReturnValue({ limit });
   const leftJoinLateral = vi.fn().mockReturnValue({ where });
-  const from = vi.fn().mockReturnValue({ leftJoinLateral });
+  const leftJoin = vi.fn().mockReturnValue({ leftJoinLateral });
+  const from = vi.fn().mockReturnValue({ leftJoin, leftJoinLateral });
   const select = vi.fn().mockReturnValue({ from });
   const db = { select } as unknown as WorkerDb;
-  return { db, select, leftJoinLateral, where, limit };
+  return { db, select, from, leftJoin, leftJoinLateral, where, limit };
 }
 
 function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) {
@@ -96,6 +98,7 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
     stop: vi.fn(),
     deleteSession: vi.fn(),
     hasBotReservation: vi.fn().mockResolvedValue(false),
+    checkBotRuntime: vi.fn(),
     kiloRequest: vi.fn().mockResolvedValue({
       ok: true,
       result: {
@@ -160,6 +163,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   access.mockResolvedValue({ kiloSessionId, organizationId: null });
   getPgDb.mockReturnValue(database().db);
+  authorizeBotSession.mockResolvedValue(undefined);
 });
 
 it('returns a retryable deletion error while bot runtime revocation is pending', async () => {
@@ -195,6 +199,27 @@ it('does not require session access to delete a session that was never reserved'
 
   await expect(caller.deleteSession({ sessionId })).resolves.toMatchObject({ success: true });
   expect(access).not.toHaveBeenCalled();
+  expect(stub.deleteSession).not.toHaveBeenCalled();
+});
+
+it('checks session tenant ownership before cleaning up for an organization-bound legacy token', async () => {
+  const { context, stub } = setup();
+  const organizationId = '11111111-1111-4111-8111-111111111111';
+  access.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
+  const caller = router(createSessionManagementHandlers()).createCaller({
+    ...context,
+    legacyTokenOrganizationId: organizationId,
+    request: { headers: new Headers({ 'x-internal-api-key': 'internal-secret' }) } as Request,
+    env: { ...context.env, INTERNAL_API_SECRET: 'internal-secret' },
+  });
+
+  await expect(caller.cleanupSession({ sessionId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(access).toHaveBeenCalledWith(
+    expect.objectContaining({
+      cloudAgentSessionId: sessionId,
+      expectedOrganizationId: organizationId,
+    })
+  );
   expect(stub.deleteSession).not.toHaveBeenCalled();
 });
 
@@ -814,6 +839,75 @@ describe('getSession environment facts', () => {
 });
 
 describe('getSession safe auxiliary metadata', () => {
+  it('returns worktree ownership from the single auxiliary metadata query', async () => {
+    const harness = setup();
+    const metadata = await harness.stub.getMetadata();
+    const worktreeId = 'worktree_cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    metadata.workspace = { ...metadata.workspace, worktreeId };
+    const pg = database();
+    getPgDb.mockReturnValue(pg.db);
+
+    const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
+
+    expect(result).toMatchObject({
+      worktreeId,
+      parentSessionId: 'ses_parent',
+      cloudAgentSessionScopeId: 'scope-123',
+    });
+    expect(pg.select).toHaveBeenCalledOnce();
+    expect(pg.limit).toHaveBeenCalledOnce();
+  });
+
+  it('keeps worktree ownership out of non-worktree responses', async () => {
+    const harness = setup();
+    const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
+    expect(result).not.toHaveProperty('worktreeId');
+    expect(result).not.toHaveProperty('parentSessionId');
+    expect(result).not.toHaveProperty('cloudAgentSessionScopeId');
+    expect(result).toMatchObject({ profileId: 'profile-123' });
+  });
+
+  it('round-trips an enriched getSession response through the SDK decoder and accepts legacy payloads', async () => {
+    const harness = setup();
+    const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
+    expect(result.associatedPr).toMatchObject({
+      url: 'https://github.com/acme/repo/pull/7',
+      number: 7,
+      state: 'open',
+      reviewDecision: 'approved',
+      lastSyncedAt: '2026-04-29T01:16:12.945Z',
+      platform: 'github',
+      baseRef: null,
+      stackNumber: null,
+      stackPosition: null,
+      stackSize: null,
+    });
+
+    const decoded = cloudSessionMetadataSchema.parse({
+      sessionId: result.sessionId,
+      associatedPr: result.associatedPr,
+    });
+    expect(decoded.associatedPr).toEqual(result.associatedPr);
+
+    const legacy = cloudSessionMetadataSchema.parse({
+      sessionId: result.sessionId,
+      associatedPr: {
+        url: 'https://github.com/acme/repo/pull/7',
+        number: 7,
+        state: 'open',
+        title: 'Legacy payload',
+        headSha: null,
+        lastSyncedAt: '2026-04-29T01:16:12.945Z',
+        reviewDecision: null,
+        reviewDecisionPending: true,
+      },
+    });
+    expect(legacy.associatedPr).toMatchObject({
+      title: 'Legacy payload',
+      reviewDecisionPending: true,
+    });
+  });
+
   it('preserves safe auxiliary metadata alongside DO title and cost', async () => {
     const harness = setup();
     const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
@@ -1007,19 +1101,40 @@ describe('getSessionAuxiliaryMetadata', () => {
     expect(query.params).toEqual([userId, kiloSessionId, sessionId, ...(orgId ? [orgId] : [])]);
     expect(query.sql).toContain('"cli_sessions_v2"."organization_id"');
     expect(query.sql).toContain(orgId === null ? 'is null' : '= $4');
+    const outerJoin = mock.leftJoin.mock.calls[0][1] as SQL;
+    const outerJoinSql = new PgDialect().sqlToQuery(outerJoin).sql;
+    expect(outerJoinSql).toContain(
+      '"cloud_agent_worktrees"."worktree_id" = "cli_sessions_v2"."cloud_agent_worktree_id"'
+    );
+    expect(outerJoinSql).toContain('"cloud_agent_worktrees"."deletion_started_at" is null');
     const lateral = mock.leftJoinLateral.mock.calls[0][0] as { _: { sql: SQL } };
     const join = new PgDialect().sqlToQuery(lateral._.sql).sql;
     expect(join).toContain(
       '"github_branch_pull_requests"."pr_number" = "cli_sessions_v2"."pr_number"'
     );
-    expect(join).toContain(
-      '"cloud_agent_worktrees"."worktree_id" = "cli_sessions_v2"."cloud_agent_worktree_id"'
-    );
-    expect(join).toContain('"owned_by_organization_id" = "cli_sessions_v2"."organization_id"');
-    expect(join).toContain('"owned_by_user_id" = "cli_sessions_v2"."kilo_user_id"');
-    expect(join).toContain('"cli_sessions_v2"."organization_id" is null');
+    expect(join).toContain('"cloud_agent_worktrees"."git_url"');
+    expect(join).toContain('"cloud_agent_worktrees"."git_branch"');
+    expect(join).not.toMatch(/from\s+"?cloud_agent_worktrees"?/i);
+    expect(join.match(/\bselect\b/gi)?.length ?? 0).toBeLessThanOrEqual(1);
+    if (orgId === null) {
+      expect(join).toContain('"owned_by_user_id" = "cli_sessions_v2"."kilo_user_id"');
+      expect(join).toContain('"owned_by_user_id" is not null');
+      expect(join).not.toContain('"owned_by_organization_id"');
+    } else {
+      expect(join).toContain('"owned_by_organization_id" = "cli_sessions_v2"."organization_id"');
+      expect(join).toContain('"owned_by_organization_id" is not null');
+      expect(join).not.toContain('"owned_by_user_id"');
+    }
     expect(join).toContain('"cli_sessions_v2"."pr_link_verified_at" is not null');
     expect(mock.limit).toHaveBeenCalledWith(1);
+  });
+
+  it('projects worktree ownership from the same catalog lookup', async () => {
+    const result = await getSessionAuxiliaryMetadata(database().db, input);
+    expect(result).toMatchObject({
+      parentSessionId: 'ses_parent',
+      cloudAgentSessionScopeId: 'scope-123',
+    });
   });
 
   it("shows the workspace's PR without a link of the session's own", async () => {
@@ -1098,11 +1213,169 @@ describe('getSessionAuxiliaryMetadata', () => {
       );
     }
   );
+
+  it('returns enriched live cache fields with PostgreSQL timestamps normalized to UTC ISO', async () => {
+    const head = 'b'.repeat(40);
+    const row = catalogRow();
+    row.session.pr_url = 'https://github.com/acme/repo/pull/7/files?view=1#diff';
+    row.pr_head_sha = head;
+    row.pr_observations = {
+      version: 1,
+      headSha: head,
+      checks: [
+        {
+          key: 'check:1:test',
+          id: '1',
+          attempt: 1,
+          at: null,
+          phase: 2,
+          failed: false,
+          outcome: 'passed',
+        },
+      ],
+      threads: [],
+      threadsObserved: false,
+      threadsUnknown: false,
+      checksTruncated: false,
+      threadsTruncated: false,
+      checksObserved: true,
+      checksComplete: true,
+    };
+    row.pr_base_ref = 'main';
+    row.stack_number = 4;
+    row.stack_position = 2;
+    row.stack_size = 5;
+    const result = await getSessionAuxiliaryMetadata(database([row]).db, input);
+    expect(result?.associatedPr).toEqual({
+      url: row.pr_url,
+      number: 7,
+      state: 'open',
+      title: 'Verified pull request',
+      headSha: head,
+      observations: {
+        checks: {
+          total: 1,
+          failed: 0,
+          passed: 1,
+          pending: 0,
+          skipped: 0,
+          unknown: 0,
+          complete: true,
+        },
+        unresolvedThreads: null,
+        truncated: false,
+      },
+      lastSyncedAt: '2026-04-29T01:16:12.945Z',
+      reviewDecision: 'approved',
+      reviewDecisionPending: false,
+      platform: 'github',
+      baseRef: 'main',
+      stackNumber: 4,
+      stackPosition: 2,
+      stackSize: 5,
+    });
+  });
+
+  it('returns an enriched pending partial with no borrowed cache fields', async () => {
+    const row = catalogRow();
+    row.session.pr_url = 'https://github.com/acme/repo/pull/7/files';
+    row.pr_url = 'https://github.com/acme/repo/pull/8';
+    row.pr_observations = {
+      version: 1,
+      headSha: 'abc123',
+      checks: [],
+      threads: [],
+      threadsObserved: true,
+      threadsUnknown: false,
+      checksTruncated: false,
+      threadsTruncated: false,
+      unavailable: ['reviews'],
+    };
+    row.pr_base_ref = 'main';
+    row.stack_number = 4;
+    row.stack_position = 2;
+    row.stack_size = 5;
+    const result = await getSessionAuxiliaryMetadata(database([row]).db, input);
+    expect(result?.associatedPr).toEqual({
+      url: row.session.pr_url,
+      number: 7,
+      state: 'unknown',
+      title: null,
+      headSha: null,
+      observations: null,
+      lastSyncedAt: '2026-04-29T01:16:12.945Z',
+      reviewDecision: null,
+      reviewDecisionPending: true,
+      platform: 'github',
+      baseRef: null,
+      stackNumber: null,
+      stackPosition: null,
+      stackSize: null,
+    });
+  });
+
+  it.each([
+    ['https://github.com/acme.corp/repo/pull/7/files', 'https://github.com/acme.corp/repo/pull/7'],
+    ['https://github.com/acme/repo[1]/pull/7/files', 'https://github.com/acme/repo[1]/pull/7'],
+  ])(
+    'never matches malformed GitHub coordinates %s against cache URL %s',
+    async (sessionUrl, cacheUrl) => {
+      const row = catalogRow();
+      row.session.pr_url = sessionUrl;
+      row.pr_url = cacheUrl;
+      row.pr_title = 'Unrelated cache title';
+      row.pr_state = 'open';
+      row.pr_review_decision = 'approved';
+      row.pr_observations = {
+        version: 1,
+        headSha: 'abc123',
+        checks: [
+          {
+            key: 'check:1:test',
+            id: '1',
+            attempt: 1,
+            at: null,
+            phase: 2,
+            failed: false,
+            outcome: 'passed',
+          },
+        ],
+        threads: [],
+        threadsObserved: false,
+        threadsUnknown: false,
+        checksTruncated: false,
+        threadsTruncated: false,
+        checksObserved: true,
+        checksComplete: true,
+      };
+      row.pr_base_ref = 'main';
+      row.stack_number = 4;
+      row.stack_position = 2;
+      row.stack_size = 5;
+      const result = await getSessionAuxiliaryMetadata(database([row]).db, input);
+      expect(result?.associatedPr).toEqual({
+        url: sessionUrl,
+        number: 7,
+        state: 'unknown',
+        title: null,
+        headSha: null,
+        observations: null,
+        lastSyncedAt: '2026-04-29T01:16:12.945Z',
+        reviewDecision: null,
+        reviewDecisionPending: true,
+        platform: 'github',
+        baseRef: null,
+        stackNumber: null,
+        stackPosition: null,
+        stackSize: null,
+      });
+    }
+  );
 });
 
 function reviewMetadata(
   overrides: {
-    sandboxAllocation?: 'vercel-small';
+    sandboxAllocation?: 'aws-ec2-4g';
     orgId?: string;
   } = {}
 ) {
@@ -1121,7 +1394,7 @@ function reviewMetadata(
       sandboxId: 'sbx-0123456789abcdef0123456789abcdef0123456789abcdef',
       sandboxKind: overrides.sandboxAllocation === undefined ? 'code-review' : 'isolated',
       sandboxProvider:
-        overrides.sandboxAllocation === undefined ? 'cloudflare-containers' : 'vercel',
+        overrides.sandboxAllocation === undefined ? 'cloudflare-containers' : 'aws-ec2',
       ...(overrides.sandboxAllocation === undefined
         ? {}
         : { sandboxAllocation: overrides.sandboxAllocation }),
@@ -1130,22 +1403,52 @@ function reviewMetadata(
   });
 }
 
+describe('getSessionHealth bot metadata reuse', () => {
+  it('reuses bot runtime metadata without a getMetadata RPC', async () => {
+    const harness = setup();
+    const metadata = await harness.stub.getMetadata();
+    harness.stub.getMetadata.mockClear();
+    const binding = {
+      grantId: 'e5a9ee5b-d850-44de-98a7-7ce3d320a989',
+      subject: userId,
+      target: 'installation:3ea229bc-d450-4a9b-972e-1616200747f0',
+      organizationId: null,
+      purpose: 'slack-bot',
+    } as const;
+    harness.stub.checkBotRuntime.mockResolvedValueOnce({ live: true, metadata });
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...harness.context,
+      botWorkGrant: { binding, platform: 'slack', token: 'grant-token' },
+    });
+
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({ cloudAgentSessionId: sessionId });
+
+    expect(harness.stub.checkBotRuntime).toHaveBeenCalledExactlyOnceWith(binding);
+    expect(harness.stub.getMetadata).not.toHaveBeenCalled();
+    expect(authorizeBotSession).toHaveBeenCalledWith(
+      expect.objectContaining({ binding, sessionId, phase: 'health' })
+    );
+  });
+});
+
 describe('getSessionHealth code-review allocation authorization', () => {
   beforeEach(() => {
     getSandboxSelectionCapabilities.mockResolvedValue({
       enabled: true,
-      options: [{ allocation: getSandboxAllocationRequest('vercel-small') }],
+      options: [{ allocation: getSandboxAllocationRequest('aws-ec2-4g') }],
     });
   });
 
   it('reports the stored allocation and its current authorization', async () => {
     const { caller, stub } = setup('code-review');
-    stub.getMetadata.mockResolvedValue(reviewMetadata({ sandboxAllocation: 'vercel-small' }));
+    stub.getMetadata.mockResolvedValue(reviewMetadata({ sandboxAllocation: 'aws-ec2-4g' }));
 
     await expect(
       caller.getSessionHealth({ cloudAgentSessionId: sessionId })
     ).resolves.toMatchObject({
-      sandboxAllocation: 'vercel-small',
+      sandboxAllocation: 'aws-ec2-4g',
       sandboxAllocationAuthorized: true,
     });
     expect(getSandboxSelectionCapabilities).toHaveBeenCalledWith(
@@ -1158,12 +1461,12 @@ describe('getSessionHealth code-review allocation authorization', () => {
   it('reports a stored allocation the owner can no longer select as unauthorized', async () => {
     getSandboxSelectionCapabilities.mockResolvedValue({ enabled: true, options: [] });
     const { caller, stub } = setup('code-review');
-    stub.getMetadata.mockResolvedValue(reviewMetadata({ sandboxAllocation: 'vercel-small' }));
+    stub.getMetadata.mockResolvedValue(reviewMetadata({ sandboxAllocation: 'aws-ec2-4g' }));
 
     await expect(
       caller.getSessionHealth({ cloudAgentSessionId: sessionId })
     ).resolves.toMatchObject({
-      sandboxAllocation: 'vercel-small',
+      sandboxAllocation: 'aws-ec2-4g',
       sandboxAllocationAuthorized: false,
     });
   });
@@ -1171,19 +1474,19 @@ describe('getSessionHealth code-review allocation authorization', () => {
   it('records an offer lookup failure and keeps the allocation unauthorized', async () => {
     getSandboxSelectionCapabilities.mockRejectedValueOnce(new Error('offers unavailable'));
     const { caller, stub } = setup('code-review');
-    stub.getMetadata.mockResolvedValue(reviewMetadata({ sandboxAllocation: 'vercel-small' }));
+    stub.getMetadata.mockResolvedValue(reviewMetadata({ sandboxAllocation: 'aws-ec2-4g' }));
     const withFields = vi.spyOn(logger, 'withFields');
     try {
       await expect(
         caller.getSessionHealth({ cloudAgentSessionId: sessionId })
       ).resolves.toMatchObject({
-        sandboxAllocation: 'vercel-small',
+        sandboxAllocation: 'aws-ec2-4g',
         sandboxAllocationAuthorized: false,
       });
       expect(withFields).toHaveBeenCalledWith(
         expect.objectContaining({
           logTag: 'sandbox_allocation_authorization_lookup_failed',
-          sandboxAllocation: 'vercel-small',
+          sandboxAllocation: 'aws-ec2-4g',
         })
       );
     } finally {
@@ -1207,74 +1510,5 @@ describe('getSessionHealth code-review allocation authorization', () => {
     await expect(
       caller.getSessionHealth({ cloudAgentSessionId: sessionId })
     ).resolves.not.toHaveProperty('sandboxAllocationAuthorized');
-  });
-});
-
-describe('getSessionHealth Vercel runtime readiness', () => {
-  const orgId = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
-  const enrollment = (runtimeDigest?: string | null) => ({
-    organizationId: orgId,
-    credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4ab',
-    setupStatus: 'ready',
-    ...(runtimeDigest === undefined ? {} : { runtimeDigest }),
-  });
-
-  beforeEach(async () => {
-    // The offer read runs for real, so a stale snapshot removes the allocation.
-    const actual = await vi.importActual<typeof SelectionModule>('../../sandbox-selection.js');
-    getSandboxSelectionCapabilities.mockImplementation(actual.getSandboxSelectionCapabilities);
-    fetchByocVercelEnrollment.mockReset();
-    fetchByocVercelEnrollment.mockResolvedValue(enrollment());
-  });
-
-  it('authorizes a stored Vercel allocation on the current runtime', async () => {
-    fetchByocVercelEnrollment.mockResolvedValue(enrollment(await vercelRuntimeBaseDigest()));
-    const { caller, stub, context } = setup('code-review');
-    context.env.BYOC_VERCEL_IDS = orgId;
-    stub.getMetadata.mockResolvedValue(
-      reviewMetadata({ sandboxAllocation: 'vercel-small', orgId })
-    );
-
-    await expect(
-      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
-    ).resolves.toMatchObject({
-      sandboxAllocation: 'vercel-small',
-      sandboxAllocationAuthorized: true,
-    });
-  });
-
-  it.each([
-    ['an older base digest', 'downloaded-base-v1:older'],
-    ['no stored digest', null],
-    ['an older worker response', undefined],
-  ] as const)('reports %s as unauthorized, not an error', async (_name, runtimeDigest) => {
-    fetchByocVercelEnrollment.mockResolvedValue(enrollment(runtimeDigest));
-    const { caller, stub, context } = setup('code-review');
-    context.env.BYOC_VERCEL_IDS = orgId;
-    stub.getMetadata.mockResolvedValue(
-      reviewMetadata({ sandboxAllocation: 'vercel-small', orgId })
-    );
-
-    await expect(
-      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
-    ).resolves.toMatchObject({
-      sandboxAllocation: 'vercel-small',
-      sandboxAllocationAuthorized: false,
-    });
-  });
-
-  it('does not authorize a review from a personal allowlist entry', async () => {
-    const { caller, stub, context } = setup('code-review');
-    context.env.SANDBOX_SELECTION_IDS = userId;
-    stub.getMetadata.mockResolvedValue(
-      reviewMetadata({ sandboxAllocation: 'vercel-small', orgId })
-    );
-
-    await expect(
-      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
-    ).resolves.toMatchObject({
-      sandboxAllocation: 'vercel-small',
-      sandboxAllocationAuthorized: false,
-    });
   });
 });

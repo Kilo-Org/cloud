@@ -152,7 +152,8 @@ type ParentWorkspace = {
  */
 async function readParentWorkspace(
   db: Database,
-  parentWorktreeId: string
+  parentWorktreeId: string,
+  userId: string
 ): Promise<ParentWorkspace> {
   const [root] = await db
     .select({
@@ -163,6 +164,7 @@ async function readParentWorkspace(
     .from(cli_sessions_v2)
     .where(
       and(
+        eq(cli_sessions_v2.kilo_user_id, userId),
         eq(cli_sessions_v2.cloud_agent_worktree_id, parentWorktreeId),
         isNull(cli_sessions_v2.parent_session_id),
         isNotNull(cli_sessions_v2.cloud_agent_session_id)
@@ -337,7 +339,7 @@ export async function resolveStackedWorkspaceSource(params: {
   worktreeId: string;
 }): Promise<ResolvedStackedWorkspace> {
   await assertParentScope(params.db, params.worktreeId, params.userId, params.organizationId);
-  const root = await readParentWorkspace(params.db, params.worktreeId);
+  const root = await readParentWorkspace(params.db, params.worktreeId, params.userId);
 
   let metadata: Awaited<ReturnType<SessionMetadataReader['getSession']>>;
   try {

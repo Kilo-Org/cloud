@@ -15,6 +15,7 @@ import type {
   OrganizationFeatures,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { readOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { readLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { readEnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits';
 import { readAnthropicUserProfilesSettings } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/settings';
 import { readConfiguredAnthropicUserProfileHashKey } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/hash-key';
@@ -74,6 +75,11 @@ export const adminGatewayConfigRouter = createTRPCRouter({
       return config;
     }),
 
+  getLatestAliasTargets: adminProcedure.query(async () => {
+    const targets = await readLatestAliasTargets(db);
+    return [...targets.values()];
+  }),
+
   getOrganizationFeatures: adminProcedure.query(async () => {
     return readOrganizationFeatures(db);
   }),
@@ -110,7 +116,6 @@ export const adminGatewayConfigRouter = createTRPCRouter({
         input.org_permission_policy ?? (await readOrganizationFeatures(db)).org_permission_policy;
       const organization_features: OrganizationFeatures = {
         byok_private_providers: input.byok_private_providers,
-        gateway_settings: input.gateway_settings,
         org_permission_policy: orgPermissionPolicy,
       };
       await mergeIntoConfig({ organization_features });

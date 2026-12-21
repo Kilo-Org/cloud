@@ -11,6 +11,11 @@ import {
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import {
+  STS_UTS_FEED_WIDGET_READ,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
+import {
   FIXTURE_BLOCKED_SUBJECT,
   FIXTURE_CLIENT,
   createUtsFixture,
@@ -19,6 +24,7 @@ import {
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   authMiddleware,
+  checkWidgetGrantRevocations,
   createAuthMiddleware,
   notificationsUserGate,
   type AuthContext,
@@ -27,9 +33,48 @@ import { okBundle, stsBinding } from './sts-bundle';
 
 type MockEnv = {
   STS: BundleBinding;
+  STS_BROKER_CALLER_HMAC_KEY: string;
   HYPERDRIVE: { connectionString: string };
   WORKER_ENV: string;
 };
+
+it('uses the widget-read STS scope to check production widget revocations', async () => {
+  const sid = '00000000-0000-4000-8000-000000000001';
+  const token = 'widget-read-service-token';
+  const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+    status: 'ok',
+    tokens: request.tokens.map(scope => ({
+      ...scope,
+      status: 'issued',
+      token,
+      jti: crypto.randomUUID(),
+      expiresAt: Math.floor(Date.now() / 1000) + 300,
+    })),
+  }));
+  const widgetRevocations = vi.fn(async () => ({ status: 'ok', revoked: [sid] }));
+  const result = await checkWidgetGrantRevocations(
+    {
+      WORKER_ENV: 'production',
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-widget-broker-key',
+      STS: { mintTokens },
+      UTS_FEED: {
+        head: async () => null,
+        list: async () => null,
+        bootstrap: async () => null,
+        jwks: async () => null,
+        widgetRevocations,
+      },
+    },
+    [sid]
+  );
+
+  expect(result).toEqual({ status: 'ok', revoked: [sid] });
+  expect(mintTokens).toHaveBeenCalledExactlyOnceWith(
+    { tokens: [STS_UTS_FEED_WIDGET_READ] },
+    expect.any(String)
+  );
+  expect(widgetRevocations).toHaveBeenCalledExactlyOnceWith([sid], { held: true }, token);
+});
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
 const dbState = vi.hoisted(() => ({ lookupCount: 0, fails: false }));
@@ -40,13 +85,22 @@ const userRow = vi.hoisted(() => ({
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(() => ({
-    select: () => ({
+    select: (fields: Record<string, unknown> = {}) => ({
       from: () => ({
         where: () => ({
           limit: async () => {
             dbState.lookupCount++;
             if (dbState.fails) throw new Error('connection refused');
-            return [{ api_token_pepper: userRow.pepper, blocked_reason: userRow.blockedReason }];
+            return [
+              {
+                api_token_pepper: userRow.pepper,
+                blocked_at: null,
+                blocked_reason: userRow.blockedReason,
+                ...('device_session_active' in fields
+                  ? { device_session_active: true, checked_at: new Date() }
+                  : {}),
+              },
+            ];
           },
         }),
       }),
@@ -57,6 +111,7 @@ vi.mock('@kilocode/db/client', () => ({
 // Production reads the signer from the STS bundle; one shared binding serves the whole file.
 const defaultEnv: MockEnv = {
   STS: stsBinding(okBundle({ NEXTAUTH_SECRET: TEST_JWT_SECRET })).binding,
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-test-broker-key',
   HYPERDRIVE: { connectionString: 'postgres://test' },
   WORKER_ENV: 'production',
 };

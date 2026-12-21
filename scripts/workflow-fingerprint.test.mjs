@@ -15,7 +15,7 @@ const SCRIPT = fileURLToPath(new URL('./workflow-fingerprint.mjs', import.meta.u
 const PATH_UNDER_TEST = '.github/workflows/stage-vercel-deployment.yml';
 const BASE = 'name: Stage Vercel Deployment\nversion: 1\n';
 const CHANGED = 'name: Stage Vercel Deployment\nversion: 2\n';
-const sha256 = text => createHash('sha256').update(text).digest('hex');
+const sha512 = text => createHash('sha512').update(text).digest('hex');
 const frame = (path, text) => `${path}\0${Buffer.byteLength(text)}\0${text}`;
 
 const GIT_ENV = {
@@ -63,16 +63,16 @@ test('the fingerprint hashes the file path and content at the named revision', (
     // The named revision, not the working tree: the old content and the new.
     assert.equal(
       run(['--path', PATH_UNDER_TEST, '--ref', first]).stdout.trim(),
-      sha256(frame(PATH_UNDER_TEST, BASE))
+      sha512(frame(PATH_UNDER_TEST, BASE))
     );
     assert.equal(
       run(['--path', PATH_UNDER_TEST, '--ref', second]).stdout.trim(),
-      sha256(frame(PATH_UNDER_TEST, CHANGED))
+      sha512(frame(PATH_UNDER_TEST, CHANGED))
     );
     // No revision hashes the file on disk.
     assert.equal(
       run(['--path', PATH_UNDER_TEST]).stdout.trim(),
-      sha256(frame(PATH_UNDER_TEST, CHANGED))
+      sha512(frame(PATH_UNDER_TEST, CHANGED))
     );
 
     // A revision the checkout does not contain, with no token for the API, has
@@ -110,7 +110,7 @@ test('an installer-only revision changes the deployment fingerprint', () => {
           env: { ...process.env, GH_TOKEN: '', GITHUB_TOKEN: '' },
         }
       );
-    const expected = pin => sha256(frame(PATH_UNDER_TEST, BASE) + frame(installer, pin));
+    const expected = pin => sha512(frame(PATH_UNDER_TEST, BASE) + frame(installer, pin));
     assert.equal(run(before).stdout.trim(), expected(oldPin));
     assert.equal(run(after).stdout.trim(), expected(newPin));
     const missing = run(incomplete);
@@ -160,7 +160,7 @@ test('a shallow checkout reads the revision through the GitHub API', () => {
       }
     );
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout.trim(), sha256(frame(PATH_UNDER_TEST, BASE)));
+    assert.equal(result.stdout.trim(), sha512(frame(PATH_UNDER_TEST, BASE)));
     assert.match(
       readFileSync(endpointLog, 'utf8'),
       new RegExp(`contents/${PATH_UNDER_TEST}\\?ref=`)

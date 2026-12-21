@@ -196,6 +196,7 @@ async function openStreams() {
   const reader = streamReader(
     await openFeed(channel => (channel === 'events' ? events : sandbox).upgrade)
   );
+  events.push({ streamEventType: 'bootstrap.complete', data: {} });
   return { events, sandbox, reader };
 }
 
@@ -424,6 +425,78 @@ describe('openSystemFeedStream', () => {
       }),
     ]);
     await reader.cancel();
+  });
+
+  it('holds sandbox status frames until the event channel replay bootstrap completes', async () => {
+    const events = socketDouble();
+    const sandbox = socketDouble();
+    const reader = streamReader(
+      await openFeed(channel => (channel === 'events' ? events : sandbox).upgrade)
+    );
+    // The sandbox channel can answer before the event channel finishes its replay.
+    sandbox.push({ streamEventType: 'cloud.sandbox.status', data: startingSnapshot() });
+    events.push({
+      streamEventType: 'preparing',
+      data: { step: 'cloning', message: 'replayed' },
+    });
+    events.push({ streamEventType: 'cloud.status', data: { cloudStatus: { type: 'ready' } } });
+    events.push({ streamEventType: 'bootstrap.complete', data: {} });
+
+    const received = await readSseEvents(reader, 3);
+    expect(received.map(event => (event as { type: string }).type)).toEqual([
+      'preparing',
+      'cloud.status',
+      'cloud.sandbox.status',
+    ]);
+    await reader.cancel();
+  });
+
+  it('drains held sandbox frames on pull when the stream queue is full', async () => {
+    const events = socketDouble();
+    const sandbox = socketDouble();
+    const reader = streamReader(
+      await openFeed(channel => (channel === 'events' ? events : sandbox).upgrade)
+    );
+    sandbox.push({ streamEventType: 'cloud.sandbox.status', data: startingSnapshot() });
+    for (let index = 0; index < 64; index += 1) {
+      events.push({ streamEventType: 'preparing', data: { step: 'cloning' } });
+    }
+    events.push({ streamEventType: 'bootstrap.complete', data: {} });
+
+    const received = await readSseEvents(reader, 65);
+    expect(received).toHaveLength(65);
+    expect(received.at(-1)).toEqual(expect.objectContaining({ type: 'cloud.sandbox.status' }));
+    await reader.cancel();
+  });
+
+  it('bounds held sandbox frames together with pending event replay frames', async () => {
+    const events = socketDouble();
+    const sandbox = socketDouble();
+    const sandboxOpening = Promise.withResolvers<Response>();
+    const sandboxRequested = Promise.withResolvers<void>();
+    events.socket.accept.mockImplementation(() => {
+      for (let index = 0; index < 100; index += 1) {
+        events.push({ streamEventType: 'preparing', data: { step: 'cloning' } });
+      }
+    });
+    const opening = openFeed(channel => {
+      if (channel === 'events') return events.upgrade;
+      sandboxRequested.resolve();
+      return sandboxOpening.promise;
+    });
+
+    await sandboxRequested.promise;
+    sandboxOpening.resolve(sandbox.upgrade);
+    const reader = streamReader(await opening);
+    // 64 replay frames fill the stream queue and 36 stay buffered, leaving 988
+    // places under MAX_PENDING_REPLAY_FRAMES for held sandbox frames.
+    sandbox.push({ streamEventType: 'cloud.sandbox.status', data: startingSnapshot() });
+    for (let index = 1; index < 989; index += 1) {
+      sandbox.push({ streamEventType: 'cloud.sandbox.status', data: startingSnapshot() });
+    }
+    await expect(reader.read()).rejects.toThrow('fell behind');
+    expect(events.socket.close).toHaveBeenCalledOnce();
+    expect(sandbox.socket.close).toHaveBeenCalledOnce();
   });
 
   it('streams the sandbox status snapshot and live updates from the sandbox channel', async () => {

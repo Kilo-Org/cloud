@@ -25,8 +25,10 @@ export type BundleAnswer = { result: BundleResult; httpStatus?: number };
  */
 export type BundleHooks = {
   /**
-   * Called when the first verified `identity_rejected` for this attempt lands, before any retry:
-   * the client suspends the held bundle at once instead of serving it during invalidation/retry.
+   * Suspends the held bundle at once instead of serving it during invalidation/retry. The HTTP
+   * transport calls this eagerly for every 403 before reading the body (even a contract denial or
+   * upstream refusal that is not `identity_rejected`), and for each verified `identity_rejected`
+   * response: every 401, and again for a second verified refusal after retrying with a fresh token.
    */
   onIdentityRejected?: () => void;
 };

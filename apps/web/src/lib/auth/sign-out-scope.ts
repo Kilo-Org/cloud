@@ -7,3 +7,11 @@
  */
 export const SIGN_OUT_SCOPE_PARAM = 'signout_scope';
 export const LOCAL_SIGN_OUT_SCOPE = 'local';
+
+/**
+ * The `Clear-Site-Data` value of a confirmed sign-out: the HTTP cache only, so the browser shows
+ * no page it cached for the signed-out account. Never `"storage"`, which would also drop the
+ * preferences the app keeps in `localStorage`, and never `"cookies"`: each sign-out expires
+ * exactly its own cookies, and clearing every cookie would also end a newer tab's sign-in.
+ */
+export const SIGN_OUT_CLEAR_SITE_DATA = '"cache"';

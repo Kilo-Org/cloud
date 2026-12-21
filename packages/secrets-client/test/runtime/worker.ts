@@ -22,23 +22,32 @@ const realNow = Date.now.bind(Date);
 let clockOffsetMs = 0;
 Date.now = () => realNow() + clockOffsetMs;
 
-const secrets = createWorkerSecrets({
-  async getBundle(request) {
-    const step = plan.shift();
-    if (step === undefined) throw new Error('the test planned no answer for this call');
-    const call: Call = {
-      ifNoneMatch: request.ifNoneMatch ?? null,
-      status: step.result.status,
-      answeredAt: null,
-    };
-    calls.push(call);
-    const answer = Promise.withResolvers<void>();
-    setTimeout(answer.resolve, step.delayMs);
-    await answer.promise;
-    call.answeredAt = Date.now();
-    return step.result;
+const secrets = createWorkerSecrets(
+  {
+    async getBundle(request) {
+      const step = plan.shift();
+      if (step === undefined) throw new Error('the test planned no answer for this call');
+      const call: Call = {
+        ifNoneMatch: request.ifNoneMatch ?? null,
+        status: step.result.status,
+        answeredAt: null,
+      };
+      calls.push(call);
+      const answer = Promise.withResolvers<void>();
+      setTimeout(answer.resolve, step.delayMs);
+      await answer.promise;
+      call.answeredAt = Date.now();
+      return step.result;
+    },
   },
-});
+  {
+    brokerProof: {
+      key: 'synthetic-secrets-client-runtime-key',
+      caller: 'o11y',
+      environment: 'development',
+    },
+  }
+);
 
 export default {
   async fetch(request: Request, _env: unknown, ctx: SecretsExecutionContext): Promise<Response> {

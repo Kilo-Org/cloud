@@ -34,7 +34,7 @@ type LinearIntegrationDetailsProps = {
  * state and the server answer cannot drift apart.
  */
 export const LINEAR_MANAGEMENT_REQUIRED_MESSAGE =
-  'Only organization owners, admins, and billing managers can connect or change the organization Linear integration.';
+  'Only organization owners and admins can connect or change the organization Linear integration.';
 
 const linearConnectionErrorMessages: Record<string, string> = {
   workspace_already_connected:

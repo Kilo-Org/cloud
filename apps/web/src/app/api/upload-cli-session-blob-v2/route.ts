@@ -1,13 +1,23 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
+import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { personalUtsBearerSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { eq, and } from 'drizzle-orm';
+import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
+import { eq, and, isNull } from 'drizzle-orm';
 import { cliSessions } from '@kilocode/db/schema';
-import { generateSignedUploadUrl } from '@/lib/r2/cli-sessions';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+  organizationRestAccessContext,
+  StaffRequestRefusal,
+} from '@kilocode/web-shared/routers/organizations/utils';
+import { generateSignedUploadUrl, getBlobKey } from '@/lib/r2/cli-sessions';
 import { BLOB_TYPES, CLI_SESSION_BLOB_MAX_BYTES } from '@/lib/cli-sessions/session-copies';
+import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 
 const BodySchema = z.object({
   session_id: z.uuid(),
@@ -22,12 +32,36 @@ const BodySchema = z.object({
     ),
 });
 
+function organizationErrorResponse(error: unknown): NextResponse | null {
+  if (error instanceof StaffRequestRefusal) return error.response;
+  if (!(error instanceof TRPCError)) return null;
+  if (error.cause instanceof StaffRequestRefusal) return error.cause.response;
+  const status =
+    error.code === 'UNAUTHORIZED'
+      ? 401
+      : error.code === 'FORBIDDEN'
+        ? 403
+        : error.code === 'NOT_FOUND'
+          ? 404
+          : error.code === 'SERVICE_UNAVAILABLE'
+            ? 503
+            : 500;
+  return NextResponse.json({ error: error.message }, { status });
+}
+
 export async function POST(request: NextRequest) {
-  const { user, authFailedResponse } = await getUserFromAuth({
+  const signedOrganizationId = await utsSignedOrganizationId(request.headers.get('authorization'));
+  const auth = await getUserFromAuth({
     adminOnly: false,
-    uts: { scope: KILO_API_UTS_SCOPES.sessionsWrite },
+    requestPathname: '/api/upload-cli-session-blob-v2',
+    uts: {
+      scope: KILO_API_UTS_SCOPES.sessionsWrite,
+      ...(signedOrganizationId !== undefined && { organizationId: signedOrganizationId }),
+    },
   });
-  if (authFailedResponse) return authFailedResponse;
+  if (auth.authFailedResponse) return auth.authFailedResponse;
+  const authenticated = auth as Extract<typeof auth, { authFailedResponse: null }>;
+  const { user } = authenticated;
 
   let body: unknown;
   try {
@@ -50,40 +84,80 @@ export async function POST(request: NextRequest) {
 
   const { session_id, blob_type, content_length } = bodyResult.data;
 
-  const [existingSession] = await db
-    .select()
+  const [session] = await db
+    .select({ organization_id: cliSessions.organization_id })
     .from(cliSessions)
     .where(and(eq(cliSessions.session_id, session_id), eq(cliSessions.kilo_user_id, user.id)))
     .limit(1);
 
-  if (!existingSession) {
+  if (!session) {
     return NextResponse.json({ error: 'Session not found' }, { status: 404 });
   }
 
-  const { signedUrl, key: blobKey } = await generateSignedUploadUrl(
-    session_id,
-    user.id,
-    'sessions',
-    blob_type,
-    content_length
-  );
+  const organizationId = session.organization_id;
 
-  const [updatedSession] = await db
-    .update(cliSessions)
-    .set({ [`${blob_type}_blob_url`]: blobKey })
-    .where(and(eq(cliSessions.session_id, session_id), eq(cliSessions.kilo_user_id, user.id)))
-    .returning({
-      session_id: cliSessions.session_id,
-      updated_at: cliSessions.updated_at,
-    });
+  try {
+    assertSignedOrganizationScope(authenticated, organizationId ?? undefined);
+    if (organizationId !== null) {
+      await ensureOrganizationAccess(
+        personalUtsBearerSsoContext(
+          organizationRestAccessContext(authenticated, {
+            headers: request.headers,
+            method: request.method,
+          })
+        ),
+        organizationId
+      );
+    }
+  } catch (error) {
+    const response = organizationErrorResponse(error);
+    if (response) return response;
+    throw error;
+  }
 
-  if (!updatedSession) {
-    return NextResponse.json({ error: 'Failed to update session' }, { status: 500 });
+  const blobKey = getBlobKey(session_id, 'sessions', blob_type);
+
+  const result = await db.transaction(async tx => {
+    const [updatedSession] = await tx
+      .update(cliSessions)
+      .set({ [`${blob_type}_blob_url`]: blobKey })
+      .where(
+        and(
+          eq(cliSessions.session_id, session_id),
+          eq(cliSessions.kilo_user_id, user.id),
+          organizationId === null
+            ? isNull(cliSessions.organization_id)
+            : and(
+                eq(cliSessions.organization_id, organizationId),
+                activeOrganizationAccessSql(cliSessions.organization_id, user.id)
+              )
+        )
+      )
+      .returning({
+        session_id: cliSessions.session_id,
+        updated_at: cliSessions.updated_at,
+      });
+
+    if (!updatedSession) return null;
+
+    const { signedUrl } = await generateSignedUploadUrl(
+      session_id,
+      user.id,
+      'sessions',
+      blob_type,
+      content_length
+    );
+
+    return { updatedSession, signedUrl };
+  });
+
+  if (!result) {
+    return NextResponse.json({ error: 'Session not found' }, { status: 404 });
   }
 
   return NextResponse.json({
-    signed_url: signedUrl,
-    session_id: updatedSession.session_id,
-    updated_at: updatedSession.updated_at,
+    signed_url: result.signedUrl,
+    session_id: result.updatedSession.session_id,
+    updated_at: result.updatedSession.updated_at,
   });
 }

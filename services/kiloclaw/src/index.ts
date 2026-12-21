@@ -25,7 +25,7 @@ import { accessGatewayRoutes, publicRoutes, api, kiloclaw, platform, controller 
 import { handleSnapshotRestoreQueue } from './queue/snapshot-restore';
 import { runScheduledActionNoticesSweep } from './scheduled/scheduled-action-notices';
 import { redactSensitiveParams } from './utils/logging';
-import { authMiddleware, internalApiMiddleware } from './auth';
+import { authMiddleware, internalApiMiddleware, kiloclawServiceReceiver } from './auth';
 import { deriveGatewayToken } from './auth/gateway-token';
 import { sandboxIdFromUserId, userIdFromSandboxId } from './auth/sandbox-id';
 import { InstanceIdParam } from './schemas/instance-config';
@@ -328,7 +328,10 @@ async function requireEnvVars(c: Context<AppEnv>, next: Next) {
   // Platform routes need infra bindings but not AI provider keys
   if (isPlatformRoute(c)) {
     const missing: string[] = [];
-    if (!c.env.INTERNAL_API_SECRET) missing.push('INTERNAL_API_SECRET');
+    // Platform routes admit only STS outside local development, the shared secret's only reader.
+    if (c.env.WORKER_ENV === 'development' && !c.env.INTERNAL_API_SECRET) {
+      missing.push('INTERNAL_API_SECRET');
+    }
     if (!c.env.HYPERDRIVE?.connectionString) missing.push('HYPERDRIVE');
     if (!c.env.NEXTAUTH_SECRET) missing.push('NEXTAUTH_SECRET');
     if (!c.env.GATEWAY_TOKEN_SECRET) missing.push('GATEWAY_TOKEN_SECRET');
@@ -406,6 +409,12 @@ app.use('*', logRequest);
 // Public routes (no auth)
 app.route('/', publicRoutes);
 app.route('/', accessGatewayRoutes);
+
+// RFC 9728 protected-resource metadata for the STS challenge; the ordinary 404 unless STS is admitted.
+app.get(
+  kiloclawServiceReceiver.metadataPath,
+  c => kiloclawServiceReceiver.protectedResourceMetadata(c.env) ?? c.notFound()
+);
 
 // Google OAuth broker controller routes must have full broker config.
 app.use('/api/controller/google', requireControllerGoogleEnvVars);
@@ -1102,10 +1111,10 @@ export default class extends WorkerEntrypoint<KiloClawEnv> {
    */
   async scheduled(_event: ScheduledController): Promise<void> {
     try {
-      const result = await runScheduledActionNoticesSweep(this.env);
+      const result = await runScheduledActionNoticesSweep(this.env, { ctx: this.ctx });
       if (result.processed > 0 || result.recovered > 0 || result.voidedStale > 0) {
         console.log(
-          `[scheduled] action-notices: processed=${result.processed} sent=${result.sent} failed=${result.failed} recovered=${result.recovered} voidedStale=${result.voidedStale}`
+          `[scheduled] action-notices: processed=${result.processed} sent=${result.sent} failed=${result.failed} deferred=${result.deferred} recovered=${result.recovered} voidedStale=${result.voidedStale}`
         );
       }
     } catch (err) {

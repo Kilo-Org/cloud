@@ -59,6 +59,16 @@ describe('SignUpPage', () => {
     expect(mockRedirect).toHaveBeenCalledWith(START_PATH);
   });
 
+  it('keeps the existing session when the session check fails', async () => {
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'kilo-web-session=synthetic-handle' }));
+    mockState.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 7 });
+    await expect(SignUpPage({ searchParams: Promise.resolve({}) })).rejects.toMatchObject({
+      name: 'SessionCheckUnavailableError',
+      retryAfterSeconds: 7,
+    });
+    expect(mockRedirect).not.toHaveBeenCalled();
+  });
+
   it('offers Try again for a retryable error', async () => {
     const html = renderToStaticMarkup(
       await SignUpPage({ searchParams: Promise.resolve({ error: 'OAuthCallback' }) })

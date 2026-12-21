@@ -30,8 +30,10 @@ import type { RuntimeTokenStore } from './store';
  * 1. the caller: an STS token for audience `uts` and scope `uts:session-ingest.runtime-mint` of
  *    the one runtime workload;
  * 2. the request: one parent lease, one root session, one organization or null;
- * 3. one SQL statement (src/session-ingest-runtime/store.ts): the parent is live and bound to
- *    exactly that workload, environment, root session and organization;
+ * 3. the store (src/session-ingest-runtime/store.ts): for an organization parent, a
+ *    pre-transaction live parent-binding and organization membership lookup; then a
+ *    shared-subject-locked transaction that verifies the parent binding and account standing,
+ *    evaluates membership and expiry, and writes the audit row;
  * 4. one signer call for the one token, in the signer the parent's id picks.
  *
  * Every refusal of step 3 answers the same `invalid_grant`: the caller learns only that this

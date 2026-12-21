@@ -1,7 +1,35 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type * as DbClient from '../../src/db/client';
+import { OPERATION_DEADLINE_MS, withIdentityStore } from '../../src/db/client';
 import { KEY_SET_SHARD_COUNT } from '../../src/dos/stubs';
-import { parkedKeySetShardForMinute } from '../../src/scheduled';
+import {
+  MAINTENANCE_DEADLINE_MS,
+  parkedKeySetShardForMinute,
+  runScheduledMaintenance,
+} from '../../src/scheduled';
 import { KEY_SET_ACTIVE_SHARD_COUNT } from '../../src/signer-keys';
+
+vi.mock('../../src/db/client', async importOriginal => {
+  const actual = await importOriginal<typeof DbClient>();
+  return {
+    ...actual,
+    withIdentityStore: vi.fn(async () => undefined as never),
+  };
+});
+
+describe('runScheduledMaintenance', () => {
+  it('gives the minute cron maintenance a deadline longer than the request default', async () => {
+    const context = { waitUntil: () => undefined };
+    await runScheduledMaintenance('postgres://unused', context);
+    expect(withIdentityStore).toHaveBeenCalledWith(
+      'postgres://unused',
+      context,
+      expect.any(Function),
+      { operationDeadlineMillis: MAINTENANCE_DEADLINE_MS }
+    );
+    expect(MAINTENANCE_DEADLINE_MS).toBeGreaterThan(OPERATION_DEADLINE_MS);
+  });
+});
 
 describe('parkedKeySetShardForMinute', () => {
   // A top of hour aligned to a whole 6-hour epoch cycle, so shard 2 is due first.

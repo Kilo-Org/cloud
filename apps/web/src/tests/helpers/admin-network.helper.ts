@@ -1,4 +1,5 @@
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
 
 /** A client address inside the list {@link withEnforcedAdminNetwork} sets. */
 export const ALLOWED_ADMIN_ADDRESS = { 'x-vercel-forwarded-for': '203.0.113.7' };
@@ -27,14 +28,12 @@ export async function withEnforcedAdminNetwork<T>(run: () => Promise<T>): Promis
   }
 }
 
-/** Runs `run` with admin step-up enforcement on, then restores the switch. */
+/** Runs `run` with admin step-up enforced, then restores the test override. */
 export async function withAdminStepUpEnabled<T>(run: () => Promise<T>): Promise<T> {
-  const original = process.env.ADMIN_STEP_UP_ENABLED;
-  process.env.ADMIN_STEP_UP_ENABLED = 'true';
+  setAdminStepUpEnabledForTest(true);
   try {
     return await run();
   } finally {
-    if (original === undefined) delete process.env.ADMIN_STEP_UP_ENABLED;
-    else process.env.ADMIN_STEP_UP_ENABLED = original;
+    setAdminStepUpEnabledForTest(undefined);
   }
 }

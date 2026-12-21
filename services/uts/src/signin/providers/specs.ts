@@ -1,4 +1,19 @@
-import type { UtsOAuthProvider } from '@kilocode/uts-contracts';
+import {
+  UTS_ANACONDA_ISSUER,
+  UTS_ANTHROPIC_AUTHORIZATION_ENDPOINT,
+  UTS_ANTHROPIC_ISSUER,
+  UTS_ANTHROPIC_TOKEN_ENDPOINT,
+  UTS_APPLE_ISSUER,
+  UTS_DISCORD_ISSUER,
+  UTS_GITHUB_ISSUER,
+  UTS_GITLAB_ISSUER,
+  UTS_GOOGLE_ISSUER,
+  UTS_LINKEDIN_ISSUER,
+  UTS_OPENAI_ISSUER,
+  UTS_OPENAI_TOKEN_ENDPOINT,
+  UTS_WORKOS_ISSUER,
+  type UtsOAuthProvider,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
 /**
@@ -72,8 +87,8 @@ export type ProviderSpec = OidcSpec | GitHubSpec | DiscordSpec;
 export type WorkosEndpoints = { authorization: string; token: string };
 
 export const WORKOS_ENDPOINTS: WorkosEndpoints = {
-  authorization: 'https://api.workos.com/sso/authorize',
-  token: 'https://api.workos.com/sso/token',
+  authorization: `${UTS_WORKOS_ISSUER}/sso/authorize`,
+  token: `${UTS_WORKOS_ISSUER}/sso/token`,
 };
 
 const oidc = (
@@ -84,7 +99,7 @@ const oidc = (
 export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = {
   google: oidc({
     endpoints: {
-      issuers: ['https://accounts.google.com', 'accounts.google.com'],
+      issuers: [UTS_GOOGLE_ISSUER, 'accounts.google.com'],
       authorization: 'https://accounts.google.com/o/oauth2/v2/auth',
       token: 'https://oauth2.googleapis.com/token',
       jwks: 'https://www.googleapis.com/oauth2/v3/certs',
@@ -98,9 +113,9 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
   }),
   openai: oidc({
     endpoints: {
-      issuers: ['https://auth.openai.com'],
+      issuers: [UTS_OPENAI_ISSUER],
       authorization: 'https://auth.openai.com/api/accounts/authorize',
-      token: 'https://auth.openai.com/api/accounts/oauth/token',
+      token: UTS_OPENAI_TOKEN_ENDPOINT,
       jwks: 'https://auth.openai.com/.well-known/jwks.json',
     },
     scope: 'openid profile email',
@@ -114,10 +129,10 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
   }),
   anthropic: oidc({
     endpoints: {
-      issuers: ['https://identity.anthropic.com/users'],
-      authorization: 'https://auth.claude.com/oauth/authorize',
-      token: 'https://auth.claude.com/v1/oauth/token',
-      jwks: 'https://identity.anthropic.com/users/jwks.json',
+      issuers: [UTS_ANTHROPIC_ISSUER],
+      authorization: UTS_ANTHROPIC_AUTHORIZATION_ENDPOINT,
+      token: UTS_ANTHROPIC_TOKEN_ENDPOINT,
+      jwks: `${UTS_ANTHROPIC_ISSUER}/jwks.json`,
     },
     scope: 'openid email profile',
     pkce: true,
@@ -128,7 +143,7 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
   }),
   anaconda: oidc({
     endpoints: {
-      issuers: ['https://auth.anaconda.com/api/auth'],
+      issuers: [UTS_ANACONDA_ISSUER],
       authorization: 'https://anaconda.com/api/auth/oauth2/authorize',
       token: 'https://anaconda.com/api/auth/oauth2/token',
       jwks: 'https://anaconda.com/api/auth/.well-known/jwks.json',
@@ -142,10 +157,10 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
   }),
   apple: oidc({
     endpoints: {
-      issuers: ['https://appleid.apple.com'],
-      authorization: 'https://appleid.apple.com/auth/authorize',
-      token: 'https://appleid.apple.com/auth/token',
-      jwks: 'https://appleid.apple.com/auth/keys',
+      issuers: [UTS_APPLE_ISSUER],
+      authorization: `${UTS_APPLE_ISSUER}/auth/authorize`,
+      token: `${UTS_APPLE_ISSUER}/auth/token`,
+      jwks: `${UTS_APPLE_ISSUER}/auth/keys`,
     },
     // The ID token carries the address only when `email` is requested, and Apple then requires
     // `form_post`. Apple's discovery document lists no PKCE method.
@@ -160,18 +175,18 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
   github: {
     protocol: 'github',
     endpoints: {
-      authorization: 'https://github.com/login/oauth/authorize',
-      token: 'https://github.com/login/oauth/access_token',
+      authorization: `${UTS_GITHUB_ISSUER}/authorize`,
+      token: `${UTS_GITHUB_ISSUER}/access_token`,
       api: 'https://api.github.com',
     },
     scope: 'read:user user:email',
   },
   gitlab: oidc({
     endpoints: {
-      issuers: ['https://gitlab.com'],
-      authorization: 'https://gitlab.com/oauth/authorize',
-      token: 'https://gitlab.com/oauth/token',
-      jwks: 'https://gitlab.com/oauth/discovery/keys',
+      issuers: [UTS_GITLAB_ISSUER],
+      authorization: `${UTS_GITLAB_ISSUER}/oauth/authorize`,
+      token: `${UTS_GITLAB_ISSUER}/oauth/token`,
+      jwks: `${UTS_GITLAB_ISSUER}/oauth/discovery/keys`,
     },
     scope: 'openid email',
     pkce: true,
@@ -183,18 +198,18 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
   discord: {
     protocol: 'discord',
     endpoints: {
-      authorization: 'https://discord.com/oauth2/authorize',
-      token: 'https://discord.com/api/oauth2/token',
-      user: 'https://discord.com/api/users/@me',
+      authorization: `${UTS_DISCORD_ISSUER}/oauth2/authorize`,
+      token: `${UTS_DISCORD_ISSUER}/api/oauth2/token`,
+      user: `${UTS_DISCORD_ISSUER}/api/users/@me`,
     },
     scope: 'identify email',
   },
   linkedin: oidc({
     endpoints: {
-      issuers: ['https://www.linkedin.com/oauth'],
-      authorization: 'https://www.linkedin.com/oauth/v2/authorization',
-      token: 'https://www.linkedin.com/oauth/v2/accessToken',
-      jwks: 'https://www.linkedin.com/oauth/openid/jwks',
+      issuers: [UTS_LINKEDIN_ISSUER],
+      authorization: `${UTS_LINKEDIN_ISSUER}/v2/authorization`,
+      token: `${UTS_LINKEDIN_ISSUER}/v2/accessToken`,
+      jwks: `${UTS_LINKEDIN_ISSUER}/openid/jwks`,
     },
     scope: 'openid profile email',
     // LinkedIn's discovery document lists no PKCE method for web clients.

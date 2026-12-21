@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CONTROL_PLANE_ALLOCATION_ID_ENV } from '../../../src/shared/control-plane-protocol.js';
@@ -12,6 +12,8 @@ import {
   createControlPlaneFrameDispatcher,
   createControlPlaneLifecycle,
   ensureWorkspaceArtifactRoot,
+  ensureAttachmentRoot,
+  runControlPlaneWrapper,
   type ControlPlaneLifecycle,
   type ControlPlaneProcess,
 } from './main.js';
@@ -22,6 +24,8 @@ import type {
 } from '../../../src/shared/control-plane-protocol.js';
 import {
   createNativeStatusReporter,
+  NATIVE_STATUS_INTERVAL_MS,
+  nativeStatusIntervalMs,
   type NativeStatusScheduler,
   type NativeStatusSnapshot,
 } from './native-status.js';
@@ -64,6 +68,7 @@ function createFakeConnection(): {
       supportsSandboxV1: () => false,
       supportsAssistantOutcomeSubtype: () => false,
       supportsGitFailureEvidence: () => false,
+      supportsAutoGit: () => false,
       start: () => {
         started += 1;
       },
@@ -319,6 +324,81 @@ describe('ensureWorkspaceArtifactRoot', () => {
   });
 });
 
+describe('ensureAttachmentRoot', () => {
+  it('creates an owner-only attachment root directory', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'attachment-root-'));
+    try {
+      const root = join(directory, 'attachments');
+      expect(ensureAttachmentRoot(root)).toBe(true);
+      expect((await stat(root)).mode & 0o777).toBe(0o700);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a symlink at the attachment root', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'attachment-root-'));
+    const outside = await mkdtemp(join(tmpdir(), 'attachment-root-outside-'));
+    try {
+      const root = join(directory, 'attachments');
+      await symlink(outside, root);
+      expect(ensureAttachmentRoot(root)).toBe(false);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('fails wrapper startup when the attachment root cannot be established', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'attachment-root-startup-'));
+    const outside = await mkdtemp(join(tmpdir(), 'attachment-root-startup-outside-'));
+    try {
+      const root = join(directory, 'attachments');
+      await symlink(outside, root);
+      const captures: Array<{ error: unknown; context: WrapperSentryContext }> = [];
+      let flushed = 0;
+      let caught: unknown;
+      try {
+        await runControlPlaneWrapper(
+          {
+            HOME: directory,
+            WRAPPER_LOG_PATH: join(directory, 'wrapper.log'),
+            SANDBOX_INTERCEPT_HTTPS: '',
+            CONTROL_PLANE_NATIVE_LOGS: '',
+            SANDBOX_CONTROL_URL: 'wss://control.example.test',
+            SANDBOX_CONTROL_CREDENTIAL: 'startup-credential',
+            [CONTROL_PLANE_ALLOCATION_ID_ENV]: 'allocation_attachment_root',
+          },
+          {
+            capture: (error, context) => {
+              captures.push({ error, context });
+              return undefined;
+            },
+            flush: async () => {
+              flushed += 1;
+            },
+          },
+          { attachmentRoot: root }
+        );
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toBe(`Attachment root ${root} is unavailable`);
+      expect(flushed).toBe(1);
+      expect(captures).toHaveLength(1);
+      expect(captures[0]?.context).toMatchObject({
+        operation: 'startup',
+        exitCode: 1,
+        allocationId: 'allocation_attachment_root',
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('createControlPlaneLifecycle', () => {
   it('captures the original fatal exception once and flushes before the existing exit', async () => {
     const captures: Array<{ error: unknown; context: WrapperSentryContext }> = [];
@@ -506,12 +586,15 @@ function createFakeStatusScheduler(): {
   scheduler: NativeStatusScheduler;
   fire: () => void;
   size: () => number;
+  intervals: () => number[];
 } {
   const timers = new Map<object, () => void>();
+  const intervals: number[] = [];
   return {
     scheduler: {
-      setInterval: handler => {
+      setInterval: (handler, ms) => {
         const handle = { unref: () => undefined };
+        intervals.push(ms);
         timers.set(handle, handler);
         return handle as unknown as ReturnType<typeof setInterval>;
       },
@@ -523,10 +606,39 @@ function createFakeStatusScheduler(): {
       for (const handler of [...timers.values()]) handler();
     },
     size: () => timers.size,
+    intervals: () => intervals,
   };
 }
 
 describe('createNativeStatusReporter', () => {
+  it('keeps the 60-second status interval independent of the timer divisor', () => {
+    expect(NATIVE_STATUS_INTERVAL_MS).toBe(60_000);
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_TIMER_DIVISOR: '50' })).toBe(60_000);
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '300' })).toBe(300);
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '2147483647' })).toBe(
+      2_147_483_647
+    );
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '2147483648' })).toBe(
+      60_000
+    );
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: '0' })).toBe(60_000);
+    expect(nativeStatusIntervalMs({ CONTROL_PLANE_NATIVE_STATUS_INTERVAL_MS: 'abc' })).toBe(60_000);
+  });
+
+  it('falls back to the production interval for an out-of-range reporter interval', () => {
+    const fake = createFakeStatusScheduler();
+    const reporter = createNativeStatusReporter({
+      enabled: true,
+      project: () => undefined,
+      snapshot: nativeStatusSnapshot,
+      intervalMs: 2_147_483_648,
+      scheduler: fake.scheduler,
+    });
+    reporter.start();
+    expect(fake.intervals()).toEqual([NATIVE_STATUS_INTERVAL_MS]);
+    reporter.stop();
+  });
+
   it('arms at most one timer and only when the gate is set', async () => {
     const fake = createFakeStatusScheduler();
     const disabled = createNativeStatusReporter({
@@ -550,6 +662,7 @@ describe('createNativeStatusReporter', () => {
     enabled.start();
     enabled.start();
     expect(fake.size()).toBe(1);
+    expect(fake.intervals()).toEqual([NATIVE_STATUS_INTERVAL_MS]);
     fake.fire();
     await Promise.resolve();
     await Promise.resolve();

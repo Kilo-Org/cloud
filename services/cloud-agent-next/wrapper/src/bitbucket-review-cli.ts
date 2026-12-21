@@ -1,11 +1,20 @@
 #!/usr/bin/env bun
 
 import {
+  BITBUCKET_REVIEW_ENV_KEYS,
   BITBUCKET_REVIEW_TARGET_ENV,
+  BITBUCKET_TOKEN_ENV,
+  KILO_BITBUCKET_REPOSITORY_SLUG_ENV,
+  KILO_BITBUCKET_REPOSITORY_UUID_ENV,
+  KILO_BITBUCKET_WORKSPACE_SLUG_ENV,
+  KILO_BITBUCKET_WORKSPACE_UUID_ENV,
   bitbucketReviewTargetSchema,
   type BitbucketReviewTarget,
 } from '../../src/shared/bitbucket-review-target.js';
-import { isBitbucketCodeReviewSummaryBody } from '../../src/shared/bitbucket-review-summary.js';
+import {
+  BITBUCKET_SUMMARY_HEADING,
+  isBitbucketCodeReviewSummaryBody,
+} from '../../src/shared/bitbucket-review-summary.js';
 
 type FetchFunction = (url: string, init: RequestInit) => Promise<Response>;
 type DebugLogger = (event: string, fields?: Record<string, unknown>) => void;
@@ -102,8 +111,12 @@ const UPDATE_COMMENT_INPUT_HINT = 'expected update input JSON: {"body":"..."}';
 const UPDATE_COMMENT_TARGET_HINT =
   "only this CLI's own Code Review Summary comment can be updated; re-run comments list and update your own summary, or create one when none exists";
 const UPDATE_COMMENT_BODY_HINT = 'the updated body must start with the Code Review Summary heading';
-const BITBUCKET_ENVIRONMENT_HINT =
-  'expected Bitbucket cloud-agent environment: BITBUCKET_TOKEN, KILO_BITBUCKET_WORKSPACE_SLUG, KILO_BITBUCKET_WORKSPACE_UUID, KILO_BITBUCKET_REPOSITORY_SLUG, KILO_BITBUCKET_REPOSITORY_UUID';
+const BITBUCKET_ENVIRONMENT_HINT = `expected Bitbucket cloud-agent environment: ${BITBUCKET_REVIEW_ENV_KEYS.join(', ')}`;
+const BITBUCKET_ENVIRONMENT_HELP = [
+  `${BITBUCKET_TOKEN_ENV}, ${KILO_BITBUCKET_WORKSPACE_SLUG_ENV},`,
+  `${KILO_BITBUCKET_WORKSPACE_UUID_ENV}, ${KILO_BITBUCKET_REPOSITORY_SLUG_ENV}, and`,
+  `${KILO_BITBUCKET_REPOSITORY_UUID_ENV}.`,
+].join('\n  ');
 const PR_CURRENT_COMMAND_HINT = 'expected PR current syntax: bb pr current';
 const PR_CREATE_COMMAND_HINT =
   'expected PR create syntax: bb pr create --title <title> [--description <body>] [--destination <branch>]';
@@ -163,9 +176,7 @@ Update target:
   the summary with bb comments create when no summary of this tool's own exists.
 
 Environment:
-  Provider-backed commands require BITBUCKET_TOKEN, KILO_BITBUCKET_WORKSPACE_SLUG,
-  KILO_BITBUCKET_WORKSPACE_UUID, KILO_BITBUCKET_REPOSITORY_SLUG, and
-  KILO_BITBUCKET_REPOSITORY_UUID.
+  Provider-backed commands require ${BITBUCKET_ENVIRONMENT_HELP}
   Comment writes also require a platform-provisioned review target.
 
 Debug:
@@ -248,14 +259,14 @@ function environmentUuid(value: string): string {
 }
 
 function readTrustedRepository(env: Record<string, string | undefined>): TrustedRepository {
-  const token = requiredEnvironmentValue(env, 'BITBUCKET_TOKEN');
-  const workspaceSlug = requiredEnvironmentValue(env, 'KILO_BITBUCKET_WORKSPACE_SLUG');
+  const token = requiredEnvironmentValue(env, BITBUCKET_TOKEN_ENV);
+  const workspaceSlug = requiredEnvironmentValue(env, KILO_BITBUCKET_WORKSPACE_SLUG_ENV);
   const workspaceUuid = environmentUuid(
-    requiredEnvironmentValue(env, 'KILO_BITBUCKET_WORKSPACE_UUID')
+    requiredEnvironmentValue(env, KILO_BITBUCKET_WORKSPACE_UUID_ENV)
   );
-  const repositorySlug = requiredEnvironmentValue(env, 'KILO_BITBUCKET_REPOSITORY_SLUG');
+  const repositorySlug = requiredEnvironmentValue(env, KILO_BITBUCKET_REPOSITORY_SLUG_ENV);
   const repositoryUuid = environmentUuid(
-    requiredEnvironmentValue(env, 'KILO_BITBUCKET_REPOSITORY_UUID')
+    requiredEnvironmentValue(env, KILO_BITBUCKET_REPOSITORY_UUID_ENV)
   );
 
   if (
@@ -1289,7 +1300,7 @@ async function updateComment(
   stdin: ReadableStream<Uint8Array>
 ): Promise<unknown> {
   const inputBody = await readCommentInput(stdin, parseUpdateInput, UPDATE_COMMENT_INPUT_HINT);
-  if (!inputBody.trimStart().startsWith('## Code Review Summary')) {
+  if (!inputBody.trimStart().startsWith(BITBUCKET_SUMMARY_HEADING)) {
     throw new CliError('summary_body_required', undefined, UPDATE_COMMENT_BODY_HINT);
   }
   const requestBody = serializeRequestBody({ content: { raw: inputBody } });
@@ -1478,6 +1489,9 @@ export async function runBitbucketReviewCli(options: CliOptions): Promise<number
         return 0;
       }
       case 'pr-create': {
+        if (options.env[BITBUCKET_REVIEW_TARGET_ENV] !== undefined) {
+          throw new CliError('review_target_forbidden');
+        }
         const currentBranch = options.currentBranch ?? readCurrentBranchFromGit;
         const sourceBranch = validateBranchName(await currentBranch());
         const existingPullRequest = await findOpenPullRequestForBranch(

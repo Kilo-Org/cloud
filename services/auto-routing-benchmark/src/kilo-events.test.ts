@@ -141,4 +141,28 @@ describe('parseKiloRunEvents', () => {
     expect(result.text).toBe("Next I'll run the tests.");
     expect(result.tools).toEqual({ calls: 0, names: [], steps: 1, finalFinishReason: 'stop' });
   });
+
+  it('extracts throttle and ordered model-lookup diagnostics without retaining payloads', () => {
+    const result = parseKiloRunEvents([
+      JSON.stringify({ type: 'error', error: { data: { statusCode: 429 } } }),
+      JSON.stringify({
+        type: 'error',
+        error: {
+          _tag: 'ProviderModelNotFoundError',
+          data: { providerID: 'kilo', modelID: 'other/model' },
+        },
+      }),
+      JSON.stringify({
+        type: 'error',
+        error: {
+          name: 'ProviderModelNotFoundError',
+          providerID: 'kilo',
+          modelID: 'candidate/model',
+        },
+      }),
+    ]);
+
+    expect(result.hasThrottleError).toBe(true);
+    expect(result.notFoundModels).toEqual(['kilo/other/model', 'kilo/candidate/model']);
+  });
 });

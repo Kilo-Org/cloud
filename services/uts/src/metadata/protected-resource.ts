@@ -1,4 +1,5 @@
 import {
+  OIDC_WIRE_SCOPES,
   type ProtectedResourceMetadata,
   UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_PATS_MANAGE_SCOPE,
@@ -13,7 +14,7 @@ export function protectedResourceMetadata(config: UtsConfig): ProtectedResourceM
   return {
     resource: config.endpoints.issuer,
     authorization_servers: [config.endpoints.issuer],
-    scopes_supported: [UTS_PATS_MANAGE_SCOPE, UTS_BOT_KEYS_MANAGE_SCOPE],
+    scopes_supported: [UTS_PATS_MANAGE_SCOPE, UTS_BOT_KEYS_MANAGE_SCOPE, ...OIDC_WIRE_SCOPES],
     bearer_methods_supported: ['header'],
     resource_name: 'Kilo account API',
   };

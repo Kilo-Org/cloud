@@ -5,10 +5,13 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import {
+  admitsSsoPolicy,
   decideOrganizationSsoPolicy,
+  interactiveSsoProof,
   type EffectiveOrganizationSsoPolicy,
   type OrganizationSsoRow,
   type SsoAuthorityRow,
+  type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
@@ -50,10 +53,42 @@ async function loadLiveDomainAuthorities(
     );
 }
 
-function organizationDomains(organizationId: SQLWrapper) {
+export function organizationSsoDomainsSql(organizationId: SQLWrapper) {
   return sql<
     string[]
   >`COALESCE((SELECT array_agg(${organization_sso_domains.domain} ORDER BY ${organization_sso_domains.domain}) FROM ${organization_sso_domains} WHERE ${organization_sso_domains.organization_id} = ${organizationId}), '{}'::text[])`;
+}
+
+/**
+ * The live authorities of every domain claimed by the organization or its direct
+ * parent, aggregated in the same query as the organization row. The requested
+ * domains are matched against the stored unique `domain` values directly, so the
+ * lookup uses the domain unique index and skips the authority scan when the
+ * organization has no claimed domains.
+ */
+function organizationAuthorityRows(organizationId: SQLWrapper) {
+  return sql<SsoAuthorityRow[]>`COALESCE((
+    SELECT jsonb_agg(jsonb_build_object(
+      'id', authority_org.id,
+      'domain', claimed.domain,
+      'matchedDomain', lower(claimed.domain),
+      'parentOrganizationId', authority_org.parent_organization_id,
+      'workosOrganizationId', authority_org.external_org_id
+    ))
+    FROM (
+      SELECT DISTINCT requested_domain.domain
+      FROM ${organization_sso_domains} requested_domain
+      WHERE requested_domain.organization_id = ${organizationId}
+        OR requested_domain.organization_id = (
+          SELECT requested_org.parent_organization_id
+          FROM ${organizations} requested_org
+          WHERE requested_org.id = ${organizationId}
+        )
+    ) requested
+    INNER JOIN ${organization_sso_domains} claimed ON claimed.domain = requested.domain
+    INNER JOIN ${organizations} authority_org ON authority_org.id = claimed.organization_id
+    WHERE authority_org.deleted_at IS NULL
+  ), '[]'::jsonb)`;
 }
 
 /**
@@ -69,14 +104,15 @@ async function loadOrganizationSsoRows(
     .select({
       id: organizations.id,
       deletedAt: organizations.deleted_at,
-      domains: organizationDomains(organizations.id),
+      domains: organizationSsoDomainsSql(organizations.id),
       parentOrganizationId: organizations.parent_organization_id,
       parentId: parentOrganizations.id,
       parentDeletedAt: parentOrganizations.deleted_at,
-      parentDomains: organizationDomains(parentOrganizations.id),
+      parentDomains: organizationSsoDomainsSql(parentOrganizations.id),
       parentParentOrganizationId: parentOrganizations.parent_organization_id,
       workosOrganizationId: organizations.external_org_id,
       parentWorkosOrganizationId: parentOrganizations.external_org_id,
+      domainAuthorities: organizationAuthorityRows(organizations.id),
     })
     .from(organizations)
     .leftJoin(parentOrganizations, eq(organizations.parent_organization_id, parentOrganizations.id))
@@ -93,18 +129,44 @@ async function effectivePolicyForRows(
   organizationId: string
 ): Promise<EffectiveOrganizationSsoPolicy> {
   const normalizedDomains = new Set<string>();
+  const edgeNormalizedDomains = new Set<string>();
+  let preloadedAuthorities = true;
   for (const organization of organizationRows) {
+    if (organization.domainAuthorities === undefined) preloadedAuthorities = false;
     for (const rawDomain of [...organization.domains, ...organization.parentDomains]) {
       const domain = normalizeSsoDomain(rawDomain);
-      if (domain) normalizedDomains.add(domain);
+      if (!domain) continue;
+      normalizedDomains.add(domain);
+      // The inline authority read matches stored domains, while the previous two-query
+      // implementation matched JavaScript-normalized domains. A stored value whose
+      // normalization changes it keeps the exact old lookup through the fallback.
+      if (domain !== rawDomain) edgeNormalizedDomains.add(domain);
     }
   }
 
   const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
-  for (const authority of await loadLiveDomainAuthorities(db, [...normalizedDomains])) {
+  const seenAuthorityDomains = new Set<string>();
+  const addAuthority = (authority: SsoAuthorityRow) => {
+    if (!normalizedDomains.has(authority.matchedDomain)) return;
+    if (seenAuthorityDomains.has(authority.domain)) return;
+    seenAuthorityDomains.add(authority.domain);
     const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
     matches.push(authority);
     authoritiesByDomain.set(authority.matchedDomain, matches);
+  };
+  if (preloadedAuthorities) {
+    for (const organization of organizationRows) {
+      for (const authority of organization.domainAuthorities ?? []) addAuthority(authority);
+    }
+    if (edgeNormalizedDomains.size > 0) {
+      for (const authority of await loadLiveDomainAuthorities(db, [...edgeNormalizedDomains])) {
+        addAuthority(authority);
+      }
+    }
+  } else {
+    for (const authority of await loadLiveDomainAuthorities(db, [...normalizedDomains])) {
+      addAuthority(authority);
+    }
   }
 
   return decideOrganizationSsoPolicy(
@@ -127,6 +189,33 @@ export async function findEffectiveOrganizationSsoStatus(
   const canonicalOrganizationId = organizationId.toLowerCase();
   const rows = await loadOrganizationSsoRows(db, canonicalOrganizationId);
   return (await effectivePolicyForRows(db, rows, canonicalOrganizationId)).status;
+}
+
+/**
+ * Whether an interactive organization credential may act for its organization, evaluated from the
+ * organization row the caller already read. Domain authorities are read only when the organization
+ * or its parent claims a domain, so a non-SSO organization costs no extra query.
+ */
+export async function admitsInteractiveOrganizationCredentialFromRow(
+  db: OrganizationSsoDb,
+  params: {
+    organizationId: string;
+    organization: OrganizationSsoRow;
+    amr: readonly string[] | undefined;
+    tokenOrganizationId?: string | null;
+    ssoOrganizationId?: string;
+  }
+): Promise<boolean> {
+  const canonicalOrganizationId = params.organizationId.toLowerCase();
+  const policy = await effectivePolicyForRows(db, [params.organization], canonicalOrganizationId);
+  return admitsSsoPolicy(
+    policy,
+    interactiveSsoProof({
+      amr: params.amr,
+      tokenOrganizationId: params.tokenOrganizationId,
+      workosOrganizationId: params.ssoOrganizationId,
+    })
+  );
 }
 
 /**
@@ -163,38 +252,47 @@ export async function admitsInteractiveOrganizationCredential(
     await loadOrganizationSsoRows(db, canonicalOrganizationId),
     canonicalOrganizationId
   );
-  return admitsInteractiveOrganizationPolicy(policy, params);
+  return admitsSsoPolicy(
+    policy,
+    interactiveSsoProof({
+      amr: params.amr,
+      tokenOrganizationId: params.tokenOrganizationId,
+      workosOrganizationId: params.ssoOrganizationId,
+    })
+  );
 }
 
+/** Whether a credential may act for the organization at all. */
+export type OrganizationCredentialAccess = 'not_member' | 'admitted' | 'sso_required';
+
 /** Whether an interactive credential may act for the organization at all. */
-export type InteractiveOrganizationAccess = 'not_member' | 'admitted' | 'sso_required';
+export type InteractiveOrganizationAccess = OrganizationCredentialAccess;
 
 /**
- * Whether an interactive credential that names `organizationId` may act for it: the account must
- * hold a direct membership or an inherited parent membership, and the organization's live SSO
- * policy must admit the credential. Membership and the target/parent SSO rows arrive in one
- * Postgres query; the membership answer refuses before any domain-authority read.
+ * Whether any UTS credential (interactive bearer or personal access token) that names
+ * `organizationId` may act for it: the account must hold a direct membership or an inherited
+ * parent membership, and the organization's live SSO policy must admit the credential's `SsoProof`.
+ * Membership and the target/parent SSO rows arrive in one Postgres query; the membership answer
+ * refuses before any domain-authority read.
  */
-export async function readInteractiveOrganizationAccess(
+export async function readOrganizationCredentialAccess(
   db: OrganizationSsoDb,
   params: {
     kiloUserId: string;
     organizationId: string;
-    amr: readonly string[] | undefined;
-    tokenOrganizationId?: string | null;
-    ssoOrganizationId?: string;
+    proof: SsoProof;
   }
-): Promise<InteractiveOrganizationAccess> {
+): Promise<OrganizationCredentialAccess> {
   const canonicalOrganizationId = params.organizationId.toLowerCase();
   const [row] = await db
     .select({
       id: organizations.id,
       deletedAt: organizations.deleted_at,
-      domains: organizationDomains(organizations.id),
+      domains: organizationSsoDomainsSql(organizations.id),
       parentOrganizationId: organizations.parent_organization_id,
       parentId: parentOrganizationsTable.id,
       parentDeletedAt: parentOrganizationsTable.deleted_at,
-      parentDomains: organizationDomains(parentOrganizationsTable.id),
+      parentDomains: organizationSsoDomainsSql(parentOrganizationsTable.id),
       parentParentOrganizationId: parentOrganizationsTable.parent_organization_id,
       workosOrganizationId: organizations.external_org_id,
       parentWorkosOrganizationId: parentOrganizationsTable.external_org_id,
@@ -223,46 +321,30 @@ export async function readInteractiveOrganizationAccess(
     return 'not_member';
   }
   const policy = await effectivePolicyForRows(db, [organizationRow], canonicalOrganizationId);
-  return admitsInteractiveOrganizationPolicy(policy, params) ? 'admitted' : 'sso_required';
+  return admitsSsoPolicy(policy, params.proof) ? 'admitted' : 'sso_required';
 }
 
 /**
- * The admission rule over one already-resolved policy, for a receiver that reads several
- * organizations' policies in one batch.
+ * Whether an interactive credential that names `organizationId` may act for it. Delegates to
+ * {@link readOrganizationCredentialAccess} with {@link interactiveSsoProof}.
  */
-export function admitsInteractiveOrganizationPolicy(
-  policy: EffectiveOrganizationSsoPolicy,
+export async function readInteractiveOrganizationAccess(
+  db: OrganizationSsoDb,
   params: {
+    kiloUserId: string;
+    organizationId: string;
     amr: readonly string[] | undefined;
     tokenOrganizationId?: string | null;
-    /**
-     * The WorkOS organization the credential signed through (`sso_org`). A credential that names
-     * one proves this policy only when it names the effective source's own; a credential minted
-     * before provenance was recorded omits it and keeps the `amr`-only admission.
-     */
     ssoOrganizationId?: string;
   }
-): boolean {
-  if (policy.status === 'not_required') return true;
-  if (policy.status !== 'required') return false;
-  if (params.amr?.includes('sso') !== true) return false;
-  // A token that names the WorkOS organization it signed through must name the one this policy's
-  // source binds: a session signed for another payer is not this organization's proof, however
-  // it reached the receiver.
-  if (
-    params.ssoOrganizationId !== undefined &&
-    params.ssoOrganizationId !== policy.workosOrganizationId
-  ) {
-    return false;
-  }
-  if (params.tokenOrganizationId === undefined) return true;
-  if (params.tokenOrganizationId === null) return false;
-  // An inherited policy makes the parent the organization a credential bound through it signs, so
-  // a session for either the child or the policy's source organization is the proof this
-  // organization's policy asks for.
-  const boundOrganizationId = params.tokenOrganizationId.toLowerCase();
-  return (
-    boundOrganizationId === policy.organizationId.toLowerCase() ||
-    boundOrganizationId === policy.sourceOrganizationId.toLowerCase()
-  );
+): Promise<InteractiveOrganizationAccess> {
+  return readOrganizationCredentialAccess(db, {
+    kiloUserId: params.kiloUserId,
+    organizationId: params.organizationId,
+    proof: interactiveSsoProof({
+      amr: params.amr,
+      tokenOrganizationId: params.tokenOrganizationId,
+      workosOrganizationId: params.ssoOrganizationId,
+    }),
+  });
 }

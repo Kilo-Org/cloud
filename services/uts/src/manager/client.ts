@@ -1,19 +1,15 @@
+import { MANAGER_LOGIN_PATH, ManagerLoginResponseSchema } from '@kilocode/sts-contracts';
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import type { ManagerLoginJwtResult } from '../dos/UtsManagerAuthDO';
 import { readBoundedText } from '../request-body';
-import { IDENTITY_STORE_FOLDER, type ManagerConfig } from './config';
+import { IDENTITY_STORE_FOLDER, RotationSecretNameSchema, type ManagerConfig } from './config';
 
 /** One manager request; the rotation job retries on its next run, so a call never waits long. */
 const MANAGER_FETCH_TIMEOUT_MS = 10_000;
 
 /** A login access token is reused until this long before it expires (it lives 10 minutes). */
 const TOKEN_EXPIRY_MARGIN_MS = 60_000;
-
-const LoginResponseSchema = z.object({
-  accessToken: z.string().min(1),
-  expiresIn: z.number().int().positive(),
-});
 
 /**
  * https://infisical.com/docs/api-reference/endpoints/secrets/create: the created secret, or, when
@@ -23,12 +19,6 @@ const CreateResponseSchema = z.union([
   z.object({ secret: z.object({ id: z.string().min(1) }) }),
   z.object({ approval: z.record(z.string(), z.unknown()) }),
 ]);
-
-/**
- * An identity-store login and the UTC time the rotation asked for the secret name it:
- * `uts_app_a_20261126_030512`. A new request of the same cycle gets a new name.
- */
-const SecretNameSchema = z.string().regex(/^[a-z][a-z0-9_]{0,62}_[0-9]{8}_[0-9]{6}$/);
 
 export type ManagerFailure =
   /** A timeout, a transport failure, 429 or 5xx: the next run tries again. */
@@ -59,10 +49,9 @@ async function cancelBody(response: Response): Promise<void> {
 
 /** A manager JSON answer read to a byte cap, so a faulty upstream cannot exhaust the isolate. */
 async function boundedJson(response: Response): Promise<unknown> {
-  const text = await readBoundedText(response.body, 64 * 1024).catch(() => null);
-  if (text === null) return null;
   try {
-    return JSON.parse(text) as unknown;
+    const text = await readBoundedText(response.body, 64 * 1024);
+    return text === null ? null : JSON.parse(text);
   } catch {
     return null;
   }
@@ -101,21 +90,25 @@ export class ManagerClient {
 
   /** Creates `name` in `/admin/identity-store`; under the folder's change policy it waits for approval. */
   async createIdentityStoreSecret(name: string, value: string): Promise<SecretWrite> {
-    const secretName = SecretNameSchema.parse(name);
+    const secretName = RotationSecretNameSchema.parse(name);
     return await this.#guard(async () => {
       const token = await this.#login();
       // https://infisical.com/docs/api-reference/endpoints/secrets/create
-      const response = await this.#fetch(`${this.config.baseUrl}/api/v4/secrets/${secretName}`, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          projectId: this.config.projectId,
-          environment: this.config.environmentSlug,
-          secretPath: IDENTITY_STORE_FOLDER,
-          secretValue: value,
-          type: 'shared',
-        }),
-      });
+      const response = await this.#fetch(
+        `${this.config.baseUrl}/api/v4/secrets/${secretName}`,
+        {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            projectId: this.config.projectId,
+            environment: this.config.environmentSlug,
+            secretPath: IDENTITY_STORE_FOLDER,
+            secretValue: value,
+            type: 'shared',
+          }),
+        },
+        'create'
+      );
       this.#dropTokenOnAuthFailure(response);
       if (!response.ok) {
         await cancelBody(response);
@@ -131,7 +124,7 @@ export class ManagerClient {
 
   /** Whether `name` exists in `/admin/identity-store`, without its value (`describeSecret`). */
   async describeIdentityStoreSecret(name: string): Promise<SecretDescription> {
-    const secretName = SecretNameSchema.parse(name);
+    const secretName = RotationSecretNameSchema.parse(name);
     return await this.#guard(async () => {
       const token = await this.#login();
       // https://infisical.com/docs/api-reference/endpoints/secrets/read
@@ -175,7 +168,11 @@ export class ManagerClient {
     if (response.status === 401 || response.status === 403) this.#token = null;
   }
 
-  async #fetch(input: URL | string, init: RequestInit): Promise<Response> {
+  async #fetch(
+    input: URL | string,
+    init: RequestInit,
+    action?: 'login' | 'create'
+  ): Promise<Response> {
     try {
       // Workerd rejects the error redirect mode ("Invalid redirect value") before sending. `manual` is
       // the strongest mode it has: a redirect arrives as a 3xx answer, which every caller refuses as
@@ -189,9 +186,10 @@ export class ManagerClient {
       );
     } catch (error) {
       const timedOut = error instanceof Error && error.name === 'TimeoutError';
+      const source = action === undefined ? 'manager' : `manager ${action}`;
       throw new ManagerError({
         status: 'unreachable',
-        detail: timedOut ? 'manager request timed out' : 'manager request failed',
+        detail: timedOut ? `${source} request timed out` : `${source} request failed`,
         retryAfterMs: null,
       });
     }
@@ -222,20 +220,31 @@ export class ManagerClient {
         retryAfterMs: null,
       });
     }
-    if (signed.status === 'misconfigured') {
+    if (signed.status === 'unavailable') {
+      throw new ManagerError({
+        status: 'unreachable',
+        detail: 'login key object unavailable',
+        retryAfterMs: null,
+      });
+    }
+    if (signed.status === 'misconfigured' || signed.status === 'refused') {
       throw new ManagerError({ status: 'refused', detail: 'login key object refused its name' });
     }
     // https://infisical.com/docs/api-reference/endpoints/jwt-auth/login
-    const response = await this.#fetch(`${this.config.baseUrl}/api/v1/auth/jwt-auth/login`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ identityId: this.config.identityId, jwt: signed.jwt }),
-    });
+    const response = await this.#fetch(
+      `${this.config.baseUrl}${MANAGER_LOGIN_PATH}`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ identityId: this.config.identityId, jwt: signed.jwt }),
+      },
+      'login'
+    );
     if (!response.ok) {
       await cancelBody(response);
       throw failureFor(response, 'login');
     }
-    const parsed = LoginResponseSchema.safeParse(await boundedJson(response));
+    const parsed = ManagerLoginResponseSchema.safeParse(await boundedJson(response));
     if (!parsed.success) {
       throw new ManagerError({ status: 'refused', detail: 'manager login response did not match' });
     }
@@ -250,5 +259,5 @@ export class ManagerClient {
 /** The secret a rotation request writes: the login's name and the request time in UTC (design 5.2). */
 export function rotationSecretName(login: string, date: Date): string {
   const stamp = date.toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '_');
-  return SecretNameSchema.parse(`${login}_${stamp}`);
+  return RotationSecretNameSchema.parse(`${login}_${stamp}`);
 }

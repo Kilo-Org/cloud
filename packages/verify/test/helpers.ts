@@ -3,6 +3,7 @@ import { SignJWT, base64url, calculateJwkThumbprint, exportJWK, generateKeyPair 
 import { vi } from 'vitest';
 import {
   FEED_HEAD_TYPE,
+  FEED_SHARD_COUNT,
   createVerifier,
   type JwksSource,
   type KeySetAges,
@@ -24,6 +25,7 @@ export const SESSION_SCOPE = 'session-ingest:session.manage';
 /** Registered for UTS tokens, but no PAT may carry it. */
 export const NO_PAT_SCOPE = 'session-ingest:admin.read';
 export const STS_ISSUER = 'https://sts.test';
+export const STS_FOREIGN_ISSUER = 'https://sts-foreign.test';
 export const UTS_ISSUER = 'https://uts.test';
 export const RESOURCE_METADATA = 'https://session-ingest.test/.well-known/oauth-protected-resource';
 
@@ -51,11 +53,15 @@ export type Issuer = {
   privateKey: CryptoKey;
 };
 
-export async function createIssuer(issuer: string, kidPrefix = ''): Promise<Issuer> {
-  const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });
+export async function createIssuer(
+  issuer: string,
+  kidPrefix = '',
+  alg: 'EdDSA' | 'ML-DSA-87' = 'EdDSA'
+): Promise<Issuer> {
+  const { privateKey, publicKey } = await generateKeyPair(alg, { extractable: true });
   const exported = await exportJWK(publicKey);
   const kid = `${kidPrefix}${await calculateJwkThumbprint(exported)}`;
-  return { issuer, kid, jwk: { ...exported, kid, alg: 'EdDSA', use: 'sig' }, privateKey };
+  return { issuer, kid, jwk: { ...exported, kid, alg, use: 'sig' }, privateKey };
 }
 
 export async function sign(
@@ -63,12 +69,13 @@ export async function sign(
   claims: Record<string, unknown>,
   header: Record<string, unknown> = {}
 ): Promise<string> {
+  const alg = issuer.privateKey.algorithm.name === 'Ed25519' ? 'EdDSA' : 'ML-DSA-87';
   return await new SignJWT(claims)
-    .setProtectedHeader({ typ: 'at+jwt', kid: issuer.kid, ...header, alg: 'EdDSA' })
+    .setProtectedHeader({ typ: 'at+jwt', kid: issuer.kid, ...header, alg })
     .sign(issuer.privateKey);
 }
 
-/** A compact JWS with exactly this header and payload, signed with Ed25519 whatever `alg` says. */
+/** A compact JWS with exactly this header and payload, signed with the key whatever `alg` says. */
 export async function signCompact(
   privateKey: CryptoKey,
   header: Record<string, unknown>,
@@ -77,7 +84,11 @@ export async function signCompact(
   const encode = (value: unknown) => base64url.encode(JSON.stringify(value));
   const encoded = `${encode(header)}.${encode(payload)}`;
   const signature = new Uint8Array(
-    await crypto.subtle.sign('Ed25519', privateKey, new TextEncoder().encode(encoded))
+    await crypto.subtle.sign(
+      privateKey.algorithm.name,
+      privateKey,
+      new TextEncoder().encode(encoded)
+    )
   );
   return `${encoded}.${base64url.encode(signature)}`;
 }
@@ -230,43 +241,122 @@ export async function listHash(bytes: Uint8Array<ArrayBuffer>): Promise<string> 
 export type FakeFeed = {
   list: RevocationList;
   signer: Issuer;
+  /** Signed `rev` in each head; null omits it, as a pre-`rev` feed does. */
+  rev: number | null;
   headAgeMs: number;
   headIssuedAt: number | null;
   header: Record<string, unknown>;
   tamperList: boolean;
+  /** Name the list per shard beside `list_hash` in each signed head. */
+  sharded: boolean;
+  /** Serve wrong bytes for every shard hash. */
+  tamperShard: boolean;
+  /** Real delay per `source.list` or `source.lists` call. */
+  listDelayMs: number;
   mode: SourceMode;
   gate: Gate | null;
   /** Head fetches. */
   calls: number;
-  /** List fetches. */
+  /** Single list fetches (`source.list`). */
   listsSent: number;
+  /** Batched list fetches (`source.lists`), each with its requested hashes in call order. */
+  listBatches: string[][];
+  /** Every hash passed to `source.list` or `source.lists`, in call order. */
+  listFetches: string[];
+  /** The shard hashes the latest signed head names, in shard order; empty until one is signed. */
+  shardHashes: string[];
+  /** The whole-list hash the latest signed head names. */
+  wholeHash: string;
   /** A signed head and its list bytes now, without counting a fetch (the bootstrap uses it). */
   current(): Promise<{ head: string; list: Uint8Array<ArrayBuffer> }>;
   source: RevocationFeedSource;
 };
+
+/** The shard of one id in the fake feed: a stable nibble of a simple hash. Test-local only. */
+function fakeShardIndex(value: string): number {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0) % FEED_SHARD_COUNT;
+}
+
+/** `list` partitioned into `FEED_SHARD_COUNT` shard lists by `fakeShardIndex` of each id. */
+function shardOfList(list: RevocationList): RevocationList[] {
+  type MutableList = {
+    revokedBefore: Map<string, number>;
+    revokedSids: Set<string>;
+    revokedKids: Set<string>;
+    revokedPatIds: Set<string>;
+    blockedAccounts: Set<string>;
+  };
+  const shards: MutableList[] = Array.from({ length: FEED_SHARD_COUNT }, () => ({
+    revokedBefore: new Map<string, number>(),
+    revokedSids: new Set<string>(),
+    revokedKids: new Set<string>(),
+    revokedPatIds: new Set<string>(),
+    blockedAccounts: new Set<string>(),
+  }));
+  for (const [subject, seconds] of list.revokedBefore) {
+    shards[fakeShardIndex(subject)].revokedBefore.set(subject, seconds);
+  }
+  for (const sid of list.revokedSids) shards[fakeShardIndex(sid)].revokedSids.add(sid);
+  for (const kid of list.revokedKids) shards[fakeShardIndex(kid)].revokedKids.add(kid);
+  for (const patId of list.revokedPatIds) shards[fakeShardIndex(patId)].revokedPatIds.add(patId);
+  for (const account of list.blockedAccounts) {
+    shards[fakeShardIndex(account)].blockedAccounts.add(account);
+  }
+  return shards;
+}
 
 export function fakeFeed(signer: Issuer): FakeFeed {
   const served = new Map<string, Uint8Array<ArrayBuffer>>();
   const fake: FakeFeed = {
     list: emptyList(),
     signer,
+    rev: null,
     headAgeMs: 0,
     headIssuedAt: null,
     header: {},
     tamperList: false,
+    sharded: false,
+    tamperShard: false,
+    listDelayMs: 0,
     mode: 'ok',
     gate: null,
     calls: 0,
     listsSent: 0,
+    listBatches: [],
+    listFetches: [],
+    shardHashes: [],
+    wholeHash: '',
     async current() {
       const bytes = encodeList(fake.list);
       const hash = await listHash(bytes);
       served.set(hash, bytes);
+      fake.wholeHash = hash;
+      let shards: string[] | undefined;
+      if (fake.sharded) {
+        shards = [];
+        for (const shard of shardOfList(fake.list)) {
+          const shardBytes = encodeList(shard);
+          const shardHash = await listHash(shardBytes);
+          served.set(shardHash, shardBytes);
+          shards.push(shardHash);
+        }
+        fake.shardHashes = shards;
+      }
       const issuedAtMs = fake.headIssuedAt ?? Date.now() - fake.headAgeMs;
       const head = await signCompact(
         fake.signer.privateKey,
-        { alg: 'EdDSA', typ: FEED_HEAD_TYPE, kid: fake.signer.kid, ...fake.header },
-        { iat: Math.floor(issuedAtMs / 1000), list_hash: hash }
+        { alg: fake.signer.jwk.alg, typ: FEED_HEAD_TYPE, kid: fake.signer.kid, ...fake.header },
+        {
+          iat: Math.floor(issuedAtMs / 1000),
+          list_hash: hash,
+          ...(fake.rev === null ? {} : { rev: fake.rev }),
+          ...(shards === undefined ? {} : { shards }),
+        }
       );
       return { head, list: bytes };
     },
@@ -280,11 +370,33 @@ export function fakeFeed(signer: Issuer): FakeFeed {
       },
       async list(hash) {
         fake.listsSent++;
+        fake.listFetches.push(hash);
+        if (fake.listDelayMs > 0) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          setTimeout(resolve, fake.listDelayMs);
+          await promise;
+        }
         const bytes = served.get(hash);
         if (bytes === undefined) throw new Error('unknown list hash');
-        return fake.tamperList
+        return fake.tamperList || (fake.tamperShard && fake.shardHashes.includes(hash))
           ? encodeList({ ...emptyList(), revokedSids: new Set(['x']) })
           : bytes;
+      },
+      async lists(hashes) {
+        fake.listBatches.push([...hashes]);
+        for (const hash of hashes) fake.listFetches.push(hash);
+        if (fake.listDelayMs > 0) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          setTimeout(resolve, fake.listDelayMs);
+          await promise;
+        }
+        return hashes.map(hash => {
+          const bytes = served.get(hash);
+          if (bytes === undefined) throw new Error('unknown list hash');
+          return fake.tamperList || (fake.tamperShard && fake.shardHashes.includes(hash))
+            ? encodeList({ ...emptyList(), revokedSids: new Set(['x']) })
+            : bytes;
+        });
       },
     },
   };
@@ -366,7 +478,11 @@ export async function harness(
     audience: AUDIENCE,
     environment: options.environment ?? 'production',
     resourceMetadataUrl: RESOURCE_METADATA,
-    sts: { issuer: STS_ISSUER, jwks: stsJwks.source, scopeRegistry: STS_REGISTRY },
+    sts: {
+      issuer: STS_ISSUER,
+      jwks: stsJwks.source,
+      scopeRegistry: STS_REGISTRY,
+    },
     uts: {
       issuer: UTS_ISSUER,
       jwks: utsJwks.source,

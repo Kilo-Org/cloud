@@ -265,6 +265,57 @@ async function flush() {
   });
 }
 
+describe('AccountCredentialsCard guidance and anchor', () => {
+  it('anchors the personal card and recommends Personal Access Tokens with individual revocation', () => {
+    mockQueryResult.data = { status: 'ready', keys: [ROW] };
+    const document = documentOf(renderToStaticMarkup(createElement(AccountCredentialsCard, BASE)));
+    const card = document.querySelector('#personal-access-tokens');
+
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain('Personal access tokens');
+    expect(card?.textContent).toContain('recommended API keys');
+    expect(card?.textContent).toContain('own expiration');
+    expect(card?.textContent).toContain('revoked individually without signing out');
+    expect(card?.textContent).not.toContain('Use bot keys for inference');
+  });
+
+  it('omits the personal anchor on organization bot-key cards', () => {
+    mockQueryResult.data = { status: 'ready', keys: [] };
+    const markup = renderToStaticMarkup(
+      createElement(AccountCredentialsCard, {
+        ...BASE,
+        orgId: '33333333-3333-4333-8333-333333333333',
+      })
+    );
+    const document = documentOf(markup);
+
+    expect(document.querySelector('#personal-access-tokens')).toBeNull();
+    expect(markup).toContain('Organization bot keys');
+    expect(markup).toContain('Use bot keys for inference billed to this organization.');
+  });
+
+  it('preserves loading, sign-in and retryable failure states', () => {
+    mockQueryResult.data = undefined;
+    mockQueryResult.isError = false;
+    mockQueryResult.error = null;
+    const loading = renderToStaticMarkup(createElement(AccountCredentialsCard, BASE));
+    expect(loading).toContain('Loading keys…');
+    expect(loading).toContain('id="personal-access-tokens"');
+
+    const signIn = renderToStaticMarkup(
+      createElement(AccountCredentialsCard, { ...BASE, sessionRef: null })
+    );
+    expect(signIn).toContain('Sign in with Kilo to manage these keys.');
+    expect(signIn).toContain('Sign in with Kilo');
+
+    mockQueryResult.isError = true;
+    mockQueryResult.error = new Error('Couldn’t load keys. Try again.');
+    const failed = renderToStaticMarkup(createElement(AccountCredentialsCard, BASE));
+    expect(failed).toContain('Couldn’t load keys. Try again.');
+    expect(failed).toContain('Refresh list');
+  });
+});
+
 describe('credentialSignInPath', () => {
   test('a fresh setup starts a plain UTS sign-in, and only a reauth names the session', () => {
     expect(credentialSignInPath(false, null, '/profile')).toBe(
@@ -400,24 +451,66 @@ describe('AccountCredentialsCard create panel', () => {
     act(() => reactProps(field).onChange?.({ target: { value } }));
   }
 
-  async function submit(container: HTMLElement) {
+  function toggleScope(container: HTMLElement, labelText: string) {
+    const checkbox = Array.from(
+      container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
+    ).find(input => input.closest('label')?.textContent?.includes(labelText));
+    if (!checkbox) throw new Error(`checkbox not found: ${labelText}`);
+    act(() => reactProps(checkbox).onChange?.({ target: { value: checkbox.value } }));
+  }
+
+  async function submit(container: HTMLElement, value = 'CI') {
     const name = container.querySelector<HTMLInputElement>('input[name="name"]');
-    act(() => reactProps(name!).onChange?.({ target: { value: 'CI' } }));
+    act(() => reactProps(name!).onChange?.({ target: { value } }));
     const form = container.querySelector('form');
     act(() => reactProps(form!).onSubmit?.({ preventDefault() {} }));
     await flush();
   }
 
-  it('requires an org-only user to choose among eligible organizations and binds the request', async () => {
+  it('refuses a name with control characters before any request', async () => {
+    const mounted = mountCard();
+    try {
+      await submit(mounted.container, `CI${String.fromCharCode(7)}runner`);
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mounted.container.textContent).toContain(
+        'Remove control characters from the token name.'
+      );
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  it('creates a multi-scope org PAT when multiple checkboxes and an org context are selected', async () => {
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
     const mounted = mountCard({ sandboxAccess: { personal: false, organizations: orgs } });
     try {
-      select(mounted.container, 'Scope', SANDBOX_V1_SCOPES.use);
+      select(mounted.container, 'Context (personal or organization)', orgs[1].id);
+      toggleScope(mounted.container, 'Sandboxes: full workflow');
+      expect(button(mounted.container, 'Create token').disabled).toBe(false);
+      await submit(mounted.container);
+      const request = mockFetch.mock.calls[0][1] as { body: string };
+      expect(JSON.parse(request.body)).toEqual({
+        name: 'CI',
+        expires_in_days: 90,
+        scopes: ['kilo-gateway:inference', SANDBOX_V1_SCOPES.use],
+        org: orgs[1].id,
+      });
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  it('requires an org-only sandbox user to pick an eligible organization when sandbox scope is checked', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
+    const mounted = mountCard({ sandboxAccess: { personal: false, organizations: orgs } });
+    try {
+      // Uncheck default inference, check sandbox use while personal is selected.
+      toggleScope(mounted.container, 'Inference');
+      toggleScope(mounted.container, 'Sandboxes: full workflow');
       expect(mounted.container.textContent).toContain('First organization');
       expect(mounted.container.textContent).toContain('Second organization');
-      expect(mounted.container.textContent).not.toContain('Personal account');
       expect(button(mounted.container, 'Create token').disabled).toBe(true);
-      select(mounted.container, 'Account or organization', orgs[1].id);
+      select(mounted.container, 'Context (personal or organization)', orgs[1].id);
       expect(button(mounted.container, 'Create token').disabled).toBe(false);
       await submit(mounted.container);
       const request = mockFetch.mock.calls[0][1] as { body: string };
@@ -432,30 +525,33 @@ describe('AccountCredentialsCard create panel', () => {
     }
   });
 
-  it('defaults a single eligible organization and shows its binding on listed tokens', async () => {
-    mockQueryResult.data = { status: 'ready', keys: [{ ...ROW, org: orgs[0].id }] };
-    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
+  it('shows organization binding and multiple scope badges on listed tokens', async () => {
+    mockQueryResult.data = {
+      status: 'ready',
+      keys: [
+        {
+          ...ROW,
+          org: orgs[0].id,
+          scopes: ['kilo-gateway:inference', SANDBOX_V1_SCOPES.read],
+        },
+      ],
+    };
     const mounted = mountCard({ sandboxAccess: { personal: false, organizations: [orgs[0]] } });
     try {
       expect(mounted.container.textContent).toContain('Organization: First organization');
-      act(() => button(mounted.container, 'New token').click());
-      select(mounted.container, 'Scope', SANDBOX_V1_SCOPES.read);
-      await submit(mounted.container);
-      const request = mockFetch.mock.calls[0][1] as { body: string };
-      expect(JSON.parse(request.body)).toMatchObject({
-        scope: SANDBOX_V1_SCOPES.read,
-        org: orgs[0].id,
-      });
+      expect(mounted.container.textContent).toContain('Inference');
+      expect(mounted.container.textContent).toContain('Sandboxes: read-only');
     } finally {
       mounted.cleanup();
     }
   });
 
-  it('keeps personal sandbox and inference requests unbound', async () => {
+  it('keeps personal sandbox and inference requests unbound and allows org-bound inference PATs', async () => {
     mockFetch.mockResolvedValue({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
     const mounted = mountCard({ sandboxAccess: { personal: true, organizations: orgs } });
     try {
-      select(mounted.container, 'Scope', SANDBOX_V1_SCOPES.read);
+      toggleScope(mounted.container, 'Inference');
+      toggleScope(mounted.container, 'Sandboxes: read-only');
       expect(mounted.container.textContent).toContain('Personal account');
       await submit(mounted.container);
       let request = mockFetch.mock.calls[0][1] as { body: string };
@@ -466,16 +562,87 @@ describe('AccountCredentialsCard create panel', () => {
       });
       act(() => button(mounted.container, 'Done').click());
       act(() => button(mounted.container, 'New token').click());
-      select(mounted.container, 'Account or organization', orgs[1].id);
-      select(mounted.container, 'Scope', 'kilo-gateway:inference');
-      expect(mounted.container.textContent).not.toContain('Account or organization');
+      select(mounted.container, 'Context (personal or organization)', orgs[1].id);
       await submit(mounted.container);
       request = mockFetch.mock.calls[1][1] as { body: string };
       expect(JSON.parse(request.body)).toEqual({
         name: 'CI',
         expires_in_days: 90,
         scope: 'kilo-gateway:inference',
+        org: orgs[1].id,
       });
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  it('prompts the user to sign in with SSO when UTS returns org_sso_required', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      json: async () => ({ error: 'org_sso_required' }),
+    });
+    const assign = jest.fn();
+    const originalLocation = globalThis.location;
+    Object.defineProperty(globalThis, 'location', {
+      configurable: true,
+      value: { pathname: '/profile', assign, reload: jest.fn() },
+    });
+    const mounted = mountCard({ sandboxAccess: { personal: false, organizations: orgs } });
+    try {
+      select(mounted.container, 'Context (personal or organization)', orgs[0].id);
+      await submit(mounted.container);
+      expect(mounted.container.textContent).toContain(
+        'Sign in with SSO for First organization to manage keys for this organization.'
+      );
+      act(() => button(mounted.container, 'Sign in with SSO').click());
+      expect(assign).toHaveBeenCalledWith(
+        '/api/auth/uts/start?callbackPath=%2Fprofile&sso=true&reauth=session-reference'
+      );
+      // Removing the refused organization via prop refresh hides the stale SSO prompt immediately.
+      act(() =>
+        mounted.root.render(
+          createElement(AccountCredentialsCard, {
+            ...BASE,
+            sandboxAccess: { personal: false, organizations: [orgs[1]] },
+          })
+        )
+      );
+      expect(mounted.container.textContent).not.toContain(
+        'Sign in with SSO for First organization'
+      );
+      // Restoring the organization list and changing context also clears the refusal state.
+      act(() =>
+        mounted.root.render(
+          createElement(AccountCredentialsCard, {
+            ...BASE,
+            sandboxAccess: { personal: false, organizations: orgs },
+          })
+        )
+      );
+      select(mounted.container, 'Context (personal or organization)', orgs[1].id);
+      expect(mounted.container.textContent).not.toContain(
+        'Sign in with SSO for First organization'
+      );
+    } finally {
+      Object.defineProperty(globalThis, 'location', {
+        configurable: true,
+        value: originalLocation,
+      });
+      mounted.cleanup();
+    }
+  });
+
+  it('shows SSO recovery on an organization bot-key card when UTS returns org_sso_required', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      json: async () => ({ error: 'org_sso_required' }),
+    });
+    const mounted = mountCard({ orgId: orgs[0].id });
+    try {
+      await submit(mounted.container);
+      expect(mounted.container.textContent).toContain('Sign in with SSO');
     } finally {
       mounted.cleanup();
     }
@@ -485,8 +652,9 @@ describe('AccountCredentialsCard create panel', () => {
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
     const mounted = mountCard({ sandboxAccess: { personal: false, organizations: orgs } });
     try {
-      select(mounted.container, 'Scope', SANDBOX_V1_SCOPES.use);
-      select(mounted.container, 'Account or organization', orgs[0].id);
+      toggleScope(mounted.container, 'Inference');
+      toggleScope(mounted.container, 'Sandboxes: full workflow');
+      select(mounted.container, 'Context (personal or organization)', orgs[0].id);
       act(() =>
         mounted.root.render(
           createElement(AccountCredentialsCard, {
@@ -495,10 +663,13 @@ describe('AccountCredentialsCard create panel', () => {
           })
         )
       );
+      expect(mounted.container.textContent).toContain(
+        'Your selected organization is no longer available.'
+      );
       expect(button(mounted.container, 'Create token').disabled).toBe(true);
       await submit(mounted.container);
       expect(mockFetch).not.toHaveBeenCalled();
-      select(mounted.container, 'Account or organization', orgs[1].id);
+      select(mounted.container, 'Context (personal or organization)', orgs[1].id);
       expect(button(mounted.container, 'Create token').disabled).toBe(false);
       await submit(mounted.container);
       const request = mockFetch.mock.calls[0][1] as { body: string };
@@ -515,7 +686,8 @@ describe('AccountCredentialsCard create panel', () => {
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
     const mounted = mountCard({ sandboxAccess: { personal: true, organizations: [orgs[0]] } });
     try {
-      select(mounted.container, 'Scope', SANDBOX_V1_SCOPES.read);
+      toggleScope(mounted.container, 'Inference');
+      toggleScope(mounted.container, 'Sandboxes: read-only');
       act(() =>
         mounted.root.render(
           createElement(AccountCredentialsCard, {
@@ -527,7 +699,7 @@ describe('AccountCredentialsCard create panel', () => {
       expect(button(mounted.container, 'Create token').disabled).toBe(true);
       await submit(mounted.container);
       expect(mockFetch).not.toHaveBeenCalled();
-      select(mounted.container, 'Account or organization', orgs[0].id);
+      select(mounted.container, 'Context (personal or organization)', orgs[0].id);
       await submit(mounted.container);
       const request = mockFetch.mock.calls[0][1] as { body: string };
       expect(JSON.parse(request.body)).toMatchObject({
@@ -543,8 +715,9 @@ describe('AccountCredentialsCard create panel', () => {
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
     const mounted = mountCard({ sandboxAccess: { personal: true, organizations: [orgs[0]] } });
     try {
-      select(mounted.container, 'Scope', SANDBOX_V1_SCOPES.use);
-      select(mounted.container, 'Account or organization', orgs[0].id);
+      toggleScope(mounted.container, 'Inference');
+      toggleScope(mounted.container, 'Sandboxes: full workflow');
+      select(mounted.container, 'Context (personal or organization)', orgs[0].id);
       act(() =>
         mounted.root.render(
           createElement(AccountCredentialsCard, {
@@ -556,7 +729,7 @@ describe('AccountCredentialsCard create panel', () => {
       expect(button(mounted.container, 'Create token').disabled).toBe(true);
       await submit(mounted.container);
       expect(mockFetch).not.toHaveBeenCalled();
-      select(mounted.container, 'Account or organization', 'personal');
+      select(mounted.container, 'Context (personal or organization)', 'personal');
       await submit(mounted.container);
       const request = mockFetch.mock.calls[0][1] as { body: string };
       expect(JSON.parse(request.body)).toEqual({
@@ -573,7 +746,9 @@ describe('AccountCredentialsCard create panel', () => {
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
     const mounted = mountCard({ sandboxAccess: { personal: false, organizations: [orgs[0]] } });
     try {
-      select(mounted.container, 'Scope', SANDBOX_V1_SCOPES.use);
+      toggleScope(mounted.container, 'Inference');
+      toggleScope(mounted.container, 'Sandboxes: full workflow');
+      select(mounted.container, 'Context (personal or organization)', orgs[0].id);
       act(() =>
         mounted.root.render(
           createElement(AccountCredentialsCard, {
@@ -586,7 +761,8 @@ describe('AccountCredentialsCard create panel', () => {
       expect(button(mounted.container, 'Create token').disabled).toBe(true);
       await submit(mounted.container);
       expect(mockFetch).not.toHaveBeenCalled();
-      select(mounted.container, 'Scope', 'kilo-gateway:inference');
+      toggleScope(mounted.container, 'Inference');
+      select(mounted.container, 'Context (personal or organization)', 'personal');
       await submit(mounted.container);
       const request = mockFetch.mock.calls[0][1] as { body: string };
       expect(JSON.parse(request.body)).toEqual({
@@ -608,7 +784,8 @@ describe('AccountCredentialsCard create panel', () => {
       expect(mounted.container.textContent).toContain(
         'Organization sandbox access is unavailable. Reload the page to try again.'
       );
-      select(mounted.container, 'Scope', SANDBOX_V1_SCOPES.use);
+      toggleScope(mounted.container, 'Inference');
+      toggleScope(mounted.container, 'Sandboxes: full workflow');
       await submit(mounted.container);
       const request = mockFetch.mock.calls[0][1] as { body: string };
       expect(JSON.parse(request.body)).toEqual({

@@ -1,7 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { URL, fileURLToPath } from 'node:url';
+import {
+  parseSync,
+  Visitor,
+  type ExportAllDeclaration,
+  type ExportNamedDeclaration,
+  type ImportDeclaration,
+  type ImportExpression,
+} from 'oxc-parser';
+import { describe, expect, it, vi } from 'vitest';
 import {
   boundSlashCommandCatalog,
-  parseSlashInvocation,
   slashCommandCatalogStatus,
   toSlashCommandInfo,
   commandsOrDefault,
@@ -10,50 +19,79 @@ import {
   type SlashCommandInfo,
 } from './slash-commands.js';
 import { DEFAULT_SLASH_COMMANDS } from './default-slash-commands.generated';
+import {
+  SLASH_COMMAND_CATALOG_MAX_COMMANDS as SHARED_MAX_COMMANDS,
+  SLASH_COMMAND_CATALOG_MAX_HINTS as SHARED_MAX_HINTS,
+  SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES as SHARED_MAX_BYTES,
+  SLASH_COMMAND_CATALOG_MAX_STRING_LENGTH as SHARED_MAX_STRING_LENGTH,
+} from '@kilocode/app-shared/cloud-agent';
+import {
+  REMOTE_COMMAND_CATALOG_MAX_SERIALIZED_BYTES,
+  REMOTE_COMMAND_MAX_COMMANDS,
+  REMOTE_COMMAND_MAX_HINTS,
+  REMOTE_COMMAND_MAX_STRING_LENGTH,
+} from '@kilocode/cloud-agent-sdk/schemas';
 
-describe('parseSlashInvocation', () => {
-  it('parses bare command', () => {
-    expect(parseSlashInvocation('/review')).toEqual({ command: 'review', arguments: '' });
+function runtimeImportSpecifiers(filename: string, source: string): string[] {
+  const parsed = parseSync(filename, source);
+  expect(parsed.errors, `${filename} parses`).toEqual([]);
+  const specifiers: string[] = [];
+  const visitor = new Visitor({
+    ImportDeclaration(node: ImportDeclaration) {
+      if (node.importKind === 'type') return;
+      if (
+        node.specifiers.length > 0 &&
+        node.specifiers.every(
+          specifier => specifier.type === 'ImportSpecifier' && specifier.importKind === 'type'
+        )
+      ) {
+        return;
+      }
+      specifiers.push(node.source.value);
+    },
+    ExportNamedDeclaration(node: ExportNamedDeclaration) {
+      if (!node.source || node.exportKind === 'type') return;
+      if (
+        node.specifiers.length > 0 &&
+        node.specifiers.every(specifier => specifier.exportKind === 'type')
+      ) {
+        return;
+      }
+      specifiers.push(node.source.value);
+    },
+    ExportAllDeclaration(node: ExportAllDeclaration) {
+      if (node.exportKind === 'type') return;
+      specifiers.push(node.source.value);
+    },
+    ImportExpression(node: ImportExpression) {
+      if (node.source.type === 'Literal' && typeof node.source.value === 'string') {
+        specifiers.push(node.source.value);
+      }
+    },
+  });
+  visitor.visit(parsed.program);
+  return specifiers;
+}
+
+describe('slash command catalog bounds', () => {
+  it('derives every consumer bound from the shared contract', () => {
+    expect(SLASH_COMMAND_CATALOG_MAX_COMMANDS).toBe(SHARED_MAX_COMMANDS);
+    expect(SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES).toBe(SHARED_MAX_BYTES);
+    expect(REMOTE_COMMAND_MAX_COMMANDS).toBe(SHARED_MAX_COMMANDS);
+    expect(REMOTE_COMMAND_MAX_HINTS).toBe(SHARED_MAX_HINTS);
+    expect(REMOTE_COMMAND_MAX_STRING_LENGTH).toBe(SHARED_MAX_STRING_LENGTH);
+    expect(REMOTE_COMMAND_CATALOG_MAX_SERIALIZED_BYTES).toBe(SHARED_MAX_BYTES);
   });
 
-  it('parses command with single arg', () => {
-    expect(parseSlashInvocation('/review main')).toEqual({
-      command: 'review',
-      arguments: 'main',
-    });
-  });
-
-  it('parses command with multi-word args, preserving inner whitespace', () => {
-    expect(parseSlashInvocation('/review  main branch ')).toEqual({
-      command: 'review',
-      arguments: 'main branch',
-    });
-  });
-
-  it('tolerates leading whitespace', () => {
-    expect(parseSlashInvocation('   /review  arg')).toEqual({
-      command: 'review',
-      arguments: 'arg',
-    });
-  });
-
-  it('returns null for non-slash text', () => {
-    expect(parseSlashInvocation('hello world')).toBeNull();
-  });
-
-  it('returns null for empty string', () => {
-    expect(parseSlashInvocation('')).toBeNull();
-  });
-
-  it('returns null for bare slash', () => {
-    expect(parseSlashInvocation('/')).toBeNull();
-  });
-
-  it('accepts dotted and dashed names', () => {
-    expect(parseSlashInvocation('/local-review-uncommitted')?.command).toBe(
-      'local-review-uncommitted'
-    );
-    expect(parseSlashInvocation('/foo.bar')?.command).toBe('foo.bar');
+  it('keeps workspace package imports type-only for the isolated wrapper build', () => {
+    for (const name of ['slash-commands.ts', 'default-slash-commands.generated.ts']) {
+      const file = fileURLToPath(new URL(name, import.meta.url));
+      const specifiers = runtimeImportSpecifiers(file, readFileSync(file, 'utf8'));
+      expect(
+        specifiers.filter(specifier => specifier.startsWith('@kilocode/')),
+        name
+      ).toEqual([]);
+    }
   });
 });
 
@@ -228,6 +266,187 @@ describe('boundSlashCommandCatalog', () => {
     expect(
       new TextEncoder().encode(JSON.stringify(result.commands)).byteLength
     ).toBeLessThanOrEqual(SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES);
+  });
+
+  it('leaves an exact-limit catalog untouched and drops once it exceeds by one byte', () => {
+    const encoder = new TextEncoder();
+    const catalogBytes = (rows: SlashCommandInfo[]) =>
+      encoder.encode(JSON.stringify(rows)).byteLength;
+    const skill: SlashCommandInfo = { name: 'skill', source: 'skill', hints: [] };
+    const commands: SlashCommandInfo[] = [
+      skill,
+      { name: 'cmd-0', description: '', hints: [] },
+      { name: 'cmd-1', description: '', hints: [] },
+    ];
+    commands[2]!.description = 'a'.repeat(
+      SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES - catalogBytes(commands)
+    );
+    expect(catalogBytes(commands)).toBe(SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES);
+
+    const exact = boundSlashCommandCatalog(commands);
+    expect(exact.commands).toBe(commands);
+    expect(exact.dropped).toBe(0);
+    expect(exact.overLimit).toBe(false);
+
+    commands[2]!.description += 'a';
+    expect(catalogBytes(commands)).toBe(SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES + 1);
+    const over = boundSlashCommandCatalog(commands);
+    expect(over.commands).toEqual([commands[0], commands[1]]);
+    expect(over.dropped).toBe(1);
+    expect(over.overLimit).toBe(false);
+  });
+
+  it('lands exactly on the byte limit after dropping a trailing row', () => {
+    const encoder = new TextEncoder();
+    const catalogBytes = (rows: SlashCommandInfo[]) =>
+      encoder.encode(JSON.stringify(rows)).byteLength;
+    const skill: SlashCommandInfo = { name: 'skill', source: 'skill', hints: [] };
+    const first: SlashCommandInfo = { name: 'big', description: '', hints: [] };
+    const commands: SlashCommandInfo[] = [skill, first];
+    first.description = 'a'.repeat(
+      SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES - catalogBytes(commands)
+    );
+    expect(catalogBytes(commands)).toBe(SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES);
+    commands.push({ name: 'tail', description: 'x', hints: [] });
+    expect(catalogBytes(commands)).toBeGreaterThan(SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES);
+
+    const result = boundSlashCommandCatalog(commands);
+
+    expect(result.commands).toEqual([skill, first]);
+    expect(catalogBytes(result.commands)).toBe(SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES);
+    expect(result.dropped).toBe(1);
+    expect(result.overLimit).toBe(false);
+  });
+
+  it('counts multi-byte UTF-8 and JSON escapes byte-for-byte', () => {
+    const encoder = new TextEncoder();
+    const catalogBytes = (rows: SlashCommandInfo[]) =>
+      encoder.encode(JSON.stringify(rows)).byteLength;
+    const skill: SlashCommandInfo = { name: 'skill', source: 'skill', hints: [] };
+    const unicode: SlashCommandInfo = {
+      name: 'unicode',
+      description: 'é€😀"\\\n',
+      hints: [],
+    };
+    const commands: SlashCommandInfo[] = [
+      skill,
+      unicode,
+      { name: 'cmd-1', description: '', hints: [] },
+    ];
+    commands[2]!.description = 'a'.repeat(
+      SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES - catalogBytes(commands)
+    );
+    expect(catalogBytes(commands)).toBe(SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES);
+
+    const exact = boundSlashCommandCatalog(commands);
+    expect(exact.commands).toBe(commands);
+    expect(exact.dropped).toBe(0);
+    expect(exact.overLimit).toBe(false);
+
+    commands[2]!.description += '😀';
+    expect(catalogBytes(commands)).toBe(SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES + 4);
+    const over = boundSlashCommandCatalog(commands);
+    expect(over.commands).toEqual([skill, unicode]);
+    expect(over.dropped).toBe(1);
+    expect(over.overLimit).toBe(false);
+  });
+
+  it('drops a single oversized non-skill row to an empty catalog', () => {
+    const commands: SlashCommandInfo[] = [
+      {
+        name: 'huge',
+        description: 'x'.repeat(SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES),
+        hints: [],
+      },
+    ];
+
+    const result = boundSlashCommandCatalog(commands);
+
+    expect(result.commands).toEqual([]);
+    expect(result.dropped).toBe(1);
+    expect(result.overLimit).toBe(false);
+    expect(new TextEncoder().encode(JSON.stringify(result.commands)).byteLength).toBe(2);
+  });
+
+  it('keeps every skill row and reports overLimit when skills alone exceed bounds', () => {
+    const skills: SlashCommandInfo[] = Array.from(
+      { length: SLASH_COMMAND_CATALOG_MAX_COMMANDS + 5 },
+      (_, index) => ({ name: `skill-${index}`, source: 'skill', hints: [] })
+    );
+    const commands: SlashCommandInfo[] = [
+      ...skills,
+      {
+        name: 'extra',
+        description: 'x'.repeat(SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES),
+        hints: [],
+      },
+    ];
+
+    const result = boundSlashCommandCatalog(commands);
+
+    expect(result.commands).toEqual(skills);
+    expect(result.dropped).toBe(1);
+    expect(result.overLimit).toBe(true);
+  });
+
+  it('drops non-skill rows when skills alone exceed the byte bound but keeps skills intact', () => {
+    const skills: SlashCommandInfo[] = Array.from({ length: 2 }, (_, index) => ({
+      name: `skill-${index}`,
+      description: 'x'.repeat(300_000),
+      source: 'skill',
+      hints: [],
+    }));
+    const commands: SlashCommandInfo[] = [
+      { name: 'non-skill', description: 'small', hints: [] },
+      ...skills,
+    ];
+
+    const result = boundSlashCommandCatalog(commands);
+
+    expect(result.commands).toEqual(skills);
+    expect(result.dropped).toBe(1);
+    expect(result.overLimit).toBe(true);
+  });
+
+  it('skips trailing skill rows while trimming bytes and preserves the original order', () => {
+    const sized = (name: string, source?: 'skill'): SlashCommandInfo => ({
+      name,
+      description: 'x'.repeat(300_000),
+      ...(source ? { source } : {}),
+      hints: [],
+    });
+    const first = sized('first');
+    const skill = sized('skill', 'skill');
+    const middle = sized('middle');
+    const trailingSkill = sized('skill-tail', 'skill');
+    const commands: SlashCommandInfo[] = [first, skill, middle, trailingSkill];
+
+    const result = boundSlashCommandCatalog(commands);
+
+    expect(result.commands).toEqual([skill, trailingSkill]);
+    expect(result.dropped).toBe(2);
+    expect(result.overLimit).toBe(true);
+  });
+
+  it('serializes each candidate row at most once without re-serializing the full catalog', () => {
+    const commands: SlashCommandInfo[] = Array.from({ length: 200 }, (_, index) => ({
+      name: `cmd-${index}`,
+      description: 'x'.repeat(3_000),
+      hints: [],
+    }));
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      const result = boundSlashCommandCatalog(commands);
+
+      expect(result.dropped).toBeGreaterThan(0);
+      expect(result.overLimit).toBe(false);
+      expect(stringifySpy.mock.calls.length).toBeLessThanOrEqual(commands.length);
+      for (const call of stringifySpy.mock.calls) {
+        expect(Array.isArray(call[0])).toBe(false);
+      }
+    } finally {
+      stringifySpy.mockRestore();
+    }
   });
 });
 

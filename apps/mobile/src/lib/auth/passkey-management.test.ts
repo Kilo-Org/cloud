@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ADMISSION_RECOVERY_FAILED } from '@/lib/auth/auth-error-messages';
 import { postAuth, type PostAuthFailure } from '@/lib/auth/auth-fetch';
 import {
   authorizePasskeyManagementWithCode,
@@ -100,6 +101,66 @@ describe('management proof refusals', () => {
     ).resolves.toEqual({ status: 'error', failure: 'retryable' });
   });
 
+  it('sends the fresh device proof with the OTP code request', async () => {
+    postAuthMock.mockResolvedValue(
+      ok({ success: true, challengeId: '5e0d2c9e-1c1a-4b6e-9f0e-1d2c3b4a5e6f' })
+    );
+
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'sent',
+      challengeId: '5e0d2c9e-1c1a-4b6e-9f0e-1d2c3b4a5e6f',
+    });
+
+    expect(postAuthMock).toHaveBeenCalledWith('/api/auth/native/otp', {
+      email: 'person@example.com',
+      admission: ADMISSION,
+    });
+  });
+
+  it('sends no proofless OTP request when the device cannot attest', async () => {
+    resolveAdmissionMock.mockResolvedValue({ admission: undefined });
+
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'admission-required',
+    });
+    expect(postAuthMock).not.toHaveBeenCalled();
+  });
+
+  it('sends no OTP request when the admission challenge fails', async () => {
+    resolveAdmissionMock.mockRejectedValue(new Error('admission_challenge_failed'));
+
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'retryable',
+      reported: true,
+    });
+    expect(postAuthMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps a server ADMISSION_REQUIRED refusal as admission-required, not retryable', async () => {
+    postAuthMock.mockResolvedValue(refusal('ADMISSION_REQUIRED', 403));
+
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'admission-required',
+    });
+    expect(postAuthMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a failed unknown-key recovery retryable rather than terminal', async () => {
+    postAuthMock.mockResolvedValue(refusal(ADMISSION_RECOVERY_FAILED, 403));
+
+    await expect(
+      authorizePasskeyManagementWithCode({
+        operation: 'rename',
+        email: 'person@example.com',
+        code: '123456',
+        challengeId: 'challenge-1',
+      })
+    ).resolves.toEqual({ status: 'error', failure: 'retryable' });
+  });
+
   it('sends the device proof with the code it redeems', async () => {
     postAuthMock.mockResolvedValue(ok({ authorization: 'grant-1', expiresIn: 300 }));
 
@@ -176,6 +237,15 @@ describe('SSO approval wire', () => {
     await expect(startPasskeyManagementSso({ operation: 'enroll' })).resolves.toEqual({
       status: 'error',
       failure: 'sso-unavailable',
+    });
+  });
+
+  it('keeps a failed unknown-key recovery retryable on the SSO start leg', async () => {
+    postAuthMock.mockResolvedValue(refusal(ADMISSION_RECOVERY_FAILED, 403));
+
+    await expect(startPasskeyManagementSso({ operation: 'enroll' })).resolves.toEqual({
+      status: 'error',
+      failure: 'retryable',
     });
   });
 

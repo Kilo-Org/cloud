@@ -75,7 +75,6 @@ jest.mock('@/lib/slack-bot/model-allow-list', () => ({
 
 jest.mock('@kilocode/web-shared/lib/model-allow.server', () => ({
   createAllowPredicateFromRestrictions: jest.fn(),
-  hasActiveModelRestrictions: jest.fn(() => false),
 }));
 
 jest.mock('@/lib/organizations/model-restrictions', () => ({
@@ -91,6 +90,7 @@ import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type { Owner } from '@/lib/integrations/core/types';
+import type { PlatformIntegration } from '@kilocode/db/schema';
 import {
   INSTALLATION_LOCK_WAIT_MS,
   INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS,
@@ -98,12 +98,14 @@ import {
 } from '@/lib/integrations/oauth/workspace-installation-lock';
 import {
   addDiscordReaction,
+  DISCORD_API_TIMEOUT_MS,
   DISCORD_DISCONNECT_NEEDS_SUPPORT_MESSAGE,
   DISCORD_DISCONNECT_REMOVAL_TIMEOUT_MS,
   DISCORD_DISCONNECT_UNCONFIRMED_MESSAGE,
   DISCORD_RELEASE_REMOVAL_TIMEOUT_MS,
   discardDiscordGuildRows,
   exchangeDiscordCode,
+  getModel,
   postDiscordMessage,
   probeBotInGuild,
   releasePreviousDiscordGuild,
@@ -219,6 +221,35 @@ function buildDiscordIntegration(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+describe('discord-service getModel installation reuse', () => {
+  afterEach(() => {
+    mockLimit.mockReset();
+  });
+
+  it('resolves the model from a provided installation without querying platform_integrations', async () => {
+    mockSelect.mockClear();
+    const integration = buildDiscordIntegration({
+      metadata: { model_slug: 'test/provided-model' },
+    }) as unknown as PlatformIntegration;
+
+    await expect(getModel(owner, integration)).resolves.toBe('test/provided-model');
+
+    expect(mockSelect).not.toHaveBeenCalled();
+  });
+
+  it('loads the installation when none is provided', async () => {
+    mockSelect.mockClear();
+    mockLimit.mockReset();
+    mockLimit.mockResolvedValue([
+      buildDiscordIntegration({ metadata: { model_slug: 'test/loaded-model' } }),
+    ]);
+
+    await expect(getModel(owner)).resolves.toBe('test/loaded-model');
+
+    expect(mockSelect).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('discord-service API URL validation', () => {
   it('does not post a message when the channel ID is malformed', async () => {
@@ -377,9 +408,65 @@ describe('discord-service persisted guild ID validation', () => {
       .mockResolvedValue(new Response(null, { status: 200 }));
 
     await expect(testConnection(owner)).resolves.toEqual({ success: true });
-    expect(fetchSpy).toHaveBeenCalledWith('https://discord.com/api/v10/guilds/123456789012345678', {
-      headers: { Authorization: 'Bot bot-token' },
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://discord.com/api/v10/guilds/123456789012345678',
+      expect.objectContaining({
+        headers: { Authorization: 'Bot bot-token' },
+        signal: expect.any(AbortSignal),
+      })
+    );
+  });
+});
+
+describe('discord-service request timeouts', () => {
+  it('bounds OAuth, connection test, message and reaction requests', async () => {
+    mockLimit.mockResolvedValue([buildDiscordIntegration()]);
+    const timeoutSpy = jest.spyOn(AbortSignal, 'timeout');
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            access_token: 'access-token',
+            token_type: 'Bearer',
+            expires_in: 3600,
+            refresh_token: 'refresh-token',
+            scope: 'bot guilds',
+          })
+        )
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: '234567890123456789' }), { status: 200 })
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    await expect(exchangeDiscordCode('fixture-code')).resolves.toMatchObject({
+      access_token: 'access-token',
     });
+    await expect(testConnection(owner)).resolves.toEqual({ success: true });
+    await expect(postDiscordMessage('123456789012345678', 'hello')).resolves.toEqual({
+      ok: true,
+      messageId: '234567890123456789',
+    });
+    await expect(
+      addDiscordReaction('123456789012345678', '234567890123456789', '✅')
+    ).resolves.toEqual({ ok: true });
+    await expect(
+      removeDiscordReaction('123456789012345678', '234567890123456789', '✅')
+    ).resolves.toEqual({ ok: true });
+
+    expect(timeoutSpy).toHaveBeenCalledTimes(5);
+    expect(timeoutSpy).toHaveBeenNthCalledWith(1, DISCORD_API_TIMEOUT_MS);
+    expect(timeoutSpy).toHaveBeenNthCalledWith(2, DISCORD_API_TIMEOUT_MS);
+    expect(timeoutSpy).toHaveBeenNthCalledWith(3, DISCORD_API_TIMEOUT_MS);
+    expect(timeoutSpy).toHaveBeenNthCalledWith(4, DISCORD_API_TIMEOUT_MS);
+    expect(timeoutSpy).toHaveBeenNthCalledWith(5, DISCORD_API_TIMEOUT_MS);
+    expect(fetchSpy).toHaveBeenCalledTimes(5);
+    for (let index = 0; index < 5; index += 1) {
+      expect(fetchSpy.mock.calls[index]?.[1]?.signal).toBe(timeoutSpy.mock.results[index]?.value);
+    }
   });
 });
 

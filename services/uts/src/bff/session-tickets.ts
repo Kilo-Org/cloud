@@ -1,3 +1,4 @@
+import { KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
@@ -10,6 +11,7 @@ import {
   lockSelectedOrgAuthority,
   orgAuthorityRole,
 } from '../subjects/selected-sso';
+import { ticketLifetimeInterval } from '../tickets/issue';
 import { writeSessionAudit } from './session-audit';
 import { byteaParameter, readWebSessionWithAssertion } from './session-queries';
 import type { IssueTicketInput, IssueTicketResult } from './store';
@@ -49,7 +51,7 @@ export async function issueWebSessionTicket(
   const live = read.session;
   if (input.orgId !== null) {
     authorityForBoundRow(input.orgId, authority);
-    await lockSelectedOrgAuthority(tx, live.accountId);
+    await lockSelectedOrgAuthority(tx, live.accountId, authority);
   }
   if (
     !browserSessionSatisfiesOrgSso(authority, live) ||
@@ -60,8 +62,8 @@ export async function issueWebSessionTicket(
   const result = await tx.execute(sql`INSERT INTO ${tickets}
     (ticket_hash, purpose, audience, account_id, resource, expires_at, client_id, org_id, web_session_id)
     VALUES (${hash}, ${input.purpose}, ${input.audience}, ${live.accountId}, ${input.resource},
-      least(now() + interval '60 seconds', ${live.idleExpiresAt}::timestamptz, ${live.expiresAt}::timestamptz),
-      'kilo-web', ${input.orgId}, ${live.id}) RETURNING expires_at::text`);
+      least(now() + ${ticketLifetimeInterval}, ${live.idleExpiresAt}::timestamptz, ${live.expiresAt}::timestamptz),
+      ${KILO_WEB_CLIENT_ID}, ${input.orgId}, ${live.id}) RETURNING expires_at::text`);
   await writeSessionAudit(tx, {
     environment: input.environment,
     type: 'ai.kilo.uts.ticket.issued',
@@ -72,7 +74,7 @@ export async function issueWebSessionTicket(
       ticketRef: hash.toString('base64url').slice(0, 8),
       purpose: input.purpose,
       audience: input.audience,
-      clientId: 'kilo-web',
+      clientId: KILO_WEB_CLIENT_ID,
       sessionId: live.id,
       org: input.orgId,
     },

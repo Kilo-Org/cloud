@@ -1,7 +1,10 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["typescript", "nextjs"],
-  "jsPlugins": [{ "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" }],
+  "jsPlugins": [
+    { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
+    { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" }
+  ],
   "options": {
     "typeAware": true
   },
@@ -117,7 +120,8 @@
     "@next/next/no-head-import-in-document": "error",
     "@next/next/no-script-component-in-head": "error",
     "drizzle/enforce-delete-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }],
-    "drizzle/enforce-update-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }]
+    "drizzle/enforce-update-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }],
+    "drizzle/credential-delete-owner": "error"
   },
   "overrides": [
     {
@@ -151,6 +155,24 @@
             "checksVoidReturn": false
           }
         ]
+      }
+    },
+    {
+      // Credentialed fetches must refuse redirects. Tests and fixtures build fake
+      // credentials and transports, so the rule stays off for those trees.
+      "files": ["packages/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "credentialed-fetch/require-redirect-refusal": "error"
       }
     },
     {
@@ -271,6 +293,22 @@
         "@typescript-eslint/no-unsafe-assignment": "off",
         "@typescript-eslint/no-unsafe-return": "off",
         "@typescript-eslint/unbound-method": "off"
+      }
+    },
+    {
+      // Tests and local seeds delete sign-in methods and passkeys to reset fixtures. In production
+      // code every delete, and every call to a helper that deletes them without queuing a UTS
+      // effect (deleteUserPasskeys, anonymizeCloudUserData without capture), carries a disable
+      // comment naming the UTS effect that covers it.
+      "files": [
+        "dev/seed/**/*.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx"
+      ],
+      "rules": {
+        "drizzle/credential-delete-owner": "off"
       }
     }
   ]

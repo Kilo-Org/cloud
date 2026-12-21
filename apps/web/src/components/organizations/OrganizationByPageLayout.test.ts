@@ -5,13 +5,7 @@ jest.mock('@/lib/organizations/organization-auth', () => ({
 jest.mock('@/lib/organizations/organization-name', () => ({
   getLiveOrganizationName: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/admin/support-access', () => {
-  const actual = jest.requireActual('@kilocode/web-shared/lib/admin/support-access') as Record<
-    string,
-    unknown
-  >;
-  return { ...actual, isSupportAccessEnabled: jest.fn() };
-});
+
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   signInUrlWithCallbackPath: jest.fn(),
 }));
@@ -55,7 +49,8 @@ import type {
 } from '@/lib/organizations/organization-auth';
 import type * as OrganizationAuth from '@/lib/organizations/organization-auth';
 import type * as OrganizationName from '@/lib/organizations/organization-name';
-import type * as SupportAccess from '@kilocode/web-shared/lib/admin/support-access';
+import type { SupportAccessReason } from '@kilocode/web-shared/lib/admin/support-access';
+
 import type * as NextNavigation from 'next/navigation';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationByPageLayout as Layout } from './OrganizationByPageLayout';
@@ -68,16 +63,14 @@ const {
   getAuthorizedOrgContext: mockGetAuthorizedOrgContext,
   getAuthorizedOrgContextOrSupport: mockGetAuthorizedOrgContextOrSupport,
 } = jest.requireMock<typeof OrganizationAuth>('@/lib/organizations/organization-auth');
-const { isSupportAccessEnabled: mockIsSupportAccessEnabled } = jest.requireMock<
-  typeof SupportAccess
->('@kilocode/web-shared/lib/admin/support-access');
+
 const { getLiveOrganizationName: mockGetLiveOrganizationName } = jest.requireMock<
   typeof OrganizationName
 >('@/lib/organizations/organization-name');
 const { redirect: mockRedirect } = jest.requireMock<typeof NextNavigation>('next/navigation');
 const mockAuth = jest.mocked(mockGetAuthorizedOrgContext);
 const mockSupportAuth = jest.mocked(mockGetAuthorizedOrgContextOrSupport);
-const mockSupportEnabled = jest.mocked(mockIsSupportAccessEnabled);
+
 const mockOrganizationName = jest.mocked(mockGetLiveOrganizationName);
 const mockRedirectFn = jest.mocked(mockRedirect);
 let OrganizationByPageLayout: typeof Layout;
@@ -102,7 +95,6 @@ describe('OrganizationByPageLayout', () => {
   it.each(['owner', 'admin', 'billing_manager'] as const)(
     'forwards inherited %s access to the page and trial wrapper',
     async (role: OrganizationRole) => {
-      mockSupportEnabled.mockReturnValue(true);
       mockAuth.mockResolvedValue({
         success: true,
         data: { user: { role, is_admin: false }, organization, access: { kind: 'member', role } },
@@ -132,7 +124,6 @@ describe('OrganizationByPageLayout', () => {
   it.each(['/organizations/[id]', '/organizations/[id]/usage-details'] as const)(
     'keeps support read access scoped to %s',
     async supportRead => {
-      mockSupportEnabled.mockReturnValue(true);
       const access = {
         kind: 'support' as const,
         grantId: 'grant-12345678',
@@ -174,7 +165,6 @@ describe('OrganizationByPageLayout', () => {
   );
 
   it('forwards a guarded legacy staff owner grant from the authorization result', async () => {
-    mockSupportEnabled.mockReturnValue(false);
     mockAuth.mockResolvedValue({
       success: true,
       data: {
@@ -201,7 +191,6 @@ describe('OrganizationByPageLayout', () => {
   });
 
   it('keeps a staff member at their real role without a staff grant', async () => {
-    mockSupportEnabled.mockReturnValue(false);
     mockAuth.mockResolvedValue({
       success: true,
       data: {
@@ -227,7 +216,6 @@ describe('OrganizationByPageLayout', () => {
   });
 
   it('renders the step-up ceremony instead of redirecting when a staff proof is needed', async () => {
-    mockSupportEnabled.mockReturnValue(false);
     const stepUp = { reason: 'step_up_required' };
     mockAuth.mockResolvedValue({
       success: false,
@@ -250,7 +238,6 @@ describe('OrganizationByPageLayout', () => {
   ] as const)(
     'renders the admin network refusal for %s instead of redirecting',
     async (reason, text) => {
-      mockSupportEnabled.mockReturnValue(true);
       mockSupportAuth.mockResolvedValue({
         success: false,
         nextResponse: { status: 403 },
@@ -277,7 +264,8 @@ describe('OrganizationByPageLayout', () => {
 
     function denied(params: {
       status: number;
-      reason: SupportAccess.SupportAccessReason | null;
+      reason: SupportAccessReason | null;
+
       isPlatformAdmin: boolean;
     }): AuthResult {
       return {
@@ -294,7 +282,6 @@ describe('OrganizationByPageLayout', () => {
     });
 
     it('renders Access needed with a request action for an admin without a grant', async () => {
-      mockSupportEnabled.mockReturnValue(true);
       mockSupportAuth.mockResolvedValue(
         denied({ status: 403, reason: 'support_grant_required', isPlatformAdmin: true })
       );
@@ -314,7 +301,6 @@ describe('OrganizationByPageLayout', () => {
     });
 
     it('explains an expired grant', async () => {
-      mockSupportEnabled.mockReturnValue(true);
       mockSupportAuth.mockResolvedValue(
         denied({ status: 403, reason: 'support_grant_expired', isPlatformAdmin: true })
       );
@@ -333,7 +319,6 @@ describe('OrganizationByPageLayout', () => {
     });
 
     it('explains a revoked grant', async () => {
-      mockSupportEnabled.mockReturnValue(true);
       mockSupportAuth.mockResolvedValue(
         denied({ status: 403, reason: 'support_grant_revoked', isPlatformAdmin: true })
       );
@@ -347,7 +332,6 @@ describe('OrganizationByPageLayout', () => {
     });
 
     it('does not offer a request for a page that is never available through support', async () => {
-      mockSupportEnabled.mockReturnValue(true);
       mockAuth.mockResolvedValue(
         denied({ status: 403, reason: 'support_access_not_allowlisted', isPlatformAdmin: true })
       );
@@ -362,7 +346,6 @@ describe('OrganizationByPageLayout', () => {
     });
 
     it('shows a retry message when the grant lookup failed', async () => {
-      mockSupportEnabled.mockReturnValue(true);
       mockSupportAuth.mockResolvedValue(
         denied({ status: 503, reason: 'support_grant_lookup_failed', isPlatformAdmin: true })
       );
@@ -377,7 +360,6 @@ describe('OrganizationByPageLayout', () => {
     });
 
     it('redirects a non-admin to the profile page', async () => {
-      mockSupportEnabled.mockReturnValue(true);
       mockAuth.mockResolvedValue(
         denied({ status: 403, reason: 'support_grant_required', isPlatformAdmin: false })
       );
@@ -390,21 +372,7 @@ describe('OrganizationByPageLayout', () => {
       expect(render).not.toHaveBeenCalled();
     });
 
-    it('keeps the profile redirect when support access is disabled', async () => {
-      mockSupportEnabled.mockReturnValue(false);
-      mockAuth.mockResolvedValue(
-        denied({ status: 403, reason: 'support_grant_required', isPlatformAdmin: true })
-      );
-      mockRedirectFn.mockImplementation(() => {
-        throw new Error('NEXT_REDIRECT');
-      });
-
-      await expect(OrganizationByPageLayout({ params, render })).rejects.toThrow('NEXT_REDIRECT');
-      expect(mockRedirectFn).toHaveBeenCalledWith('/profile');
-    });
-
     it('keeps the profile redirect for a missing organization', async () => {
-      mockSupportEnabled.mockReturnValue(true);
       mockAuth.mockResolvedValue(denied({ status: 404, reason: null, isPlatformAdmin: true }));
       mockRedirectFn.mockImplementation(() => {
         throw new Error('NEXT_REDIRECT');

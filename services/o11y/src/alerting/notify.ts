@@ -297,6 +297,9 @@ function buildQueueBacklogSlackMessage(alert: QueueBacklogAlertPayload): object 
 function buildDeadLetterQueueSlackMessage(alert: DeadLetterQueueAlertPayload): object {
   const headerText = `${formatSeverityLabel(alert.severity)} — Dead-Letter Queue Alert`;
   const oldestMessageTimestamp = alert.oldestMessageTimestamp?.toISOString() ?? 'Unknown';
+  const runbook = alert.model.startsWith('usage-ingest-')
+    ? '\nRunbook: services/usage-ingest/README.md#dead-letter-alert'
+    : '';
 
   const blocks = [
     headerBlock(alert.severity, headerText),
@@ -316,7 +319,7 @@ function buildDeadLetterQueueSlackMessage(alert: DeadLetterQueueAlertPayload): o
       type: 'section',
       text: {
         type: 'mrkdwn',
-        text: `Each message is usage that was not recorded after every retry. Oldest message: ${oldestMessageTimestamp}\nRunbook: services/usage-ingest/README.md#dead-letter-alert`,
+        text: `Each message exhausted every retry and was dead-lettered. Oldest message: ${oldestMessageTimestamp}${runbook}`,
       },
     },
   ];

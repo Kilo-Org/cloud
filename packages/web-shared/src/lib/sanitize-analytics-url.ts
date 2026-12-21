@@ -23,6 +23,7 @@ const DEVICE_AUTH_CODE_SEGMENT = /(\/device-auth\/codes\/)[^/?#\s"']+/g;
 const INVITE_TOKEN_SEGMENT = /(\/users\/accept-invite\/)[^/?#\s"']+/g;
 const ABSOLUTE_URL = /^[a-z][a-z0-9+.-]*:/i;
 const HTTP_URL = /^https?:\/\//i;
+const MAX_NESTED_PATH_DEPTH = 4;
 
 export function isSharedSessionPath(pathname: string): boolean {
   return (
@@ -31,6 +32,23 @@ export function isSharedSessionPath(pathname: string): boolean {
     pathname === '/share' ||
     pathname.startsWith('/share/')
   );
+}
+
+function normalizePathnameForMatch(path: string): string {
+  try {
+    const pathname = new URL(path, 'https://example.test').pathname;
+    try {
+      return decodeURIComponent(pathname);
+    } catch {
+      return pathname;
+    }
+  } catch {
+    return path;
+  }
+}
+
+function isSensitivePath(path: string): boolean {
+  return SENSITIVE_PATHS.has(normalizePathnameForMatch(path));
 }
 
 function redactCapabilityPaths(value: string): string {
@@ -68,25 +86,33 @@ export function sanitizeAnalyticsFragment(fragment: string): string {
 }
 
 /** A path with its own query and fragment sanitized. */
-function sanitizeNestedPath(value: string): string {
+function sanitizeNestedPath(value: string, depth: number): string {
   const fragmentStart = value.indexOf('#');
   const beforeFragment = fragmentStart === -1 ? value : value.slice(0, fragmentStart);
   const fragment =
     fragmentStart === -1 ? '' : sanitizeAnalyticsFragment(value.slice(fragmentStart + 1));
   const queryStart = beforeFragment.indexOf('?');
-  const path = queryStart === -1 ? beforeFragment : beforeFragment.slice(0, queryStart);
+  const path = redactCapabilityPaths(
+    queryStart === -1 ? beforeFragment : beforeFragment.slice(0, queryStart)
+  );
   const query =
-    queryStart === -1 ? '' : sanitizeSearchParams(beforeFragment.slice(queryStart + 1), false);
+    queryStart === -1 || isSensitivePath(path)
+      ? ''
+      : sanitizeSearchParams(beforeFragment.slice(queryStart + 1), depth);
   return `${path}${query ? `?${query}` : ''}${fragment ? `#${fragment}` : ''}`;
 }
 
-function sanitizeSearchParams(searchParams: string, sanitizeNested = true): string {
+function sanitizeSearchParams(searchParams: string, depth = 0): string {
   const sanitizedParams = new URLSearchParams();
   new URLSearchParams(searchParams).forEach((value, key) => {
     const name = key.toLowerCase();
     if (SENSITIVE_QUERY_PARAMS.has(name)) return;
-    const nested = sanitizeNested && NESTED_PATH_QUERY_PARAMS.has(name);
-    sanitizedParams.append(key, nested ? sanitizeNestedPath(value) : value);
+    if (NESTED_PATH_QUERY_PARAMS.has(name)) {
+      if (depth >= MAX_NESTED_PATH_DEPTH) return;
+      sanitizedParams.append(key, sanitizeNestedPath(value, depth + 1));
+      return;
+    }
+    sanitizedParams.append(key, value);
   });
   return sanitizedParams.toString();
 }
@@ -94,7 +120,7 @@ function sanitizeSearchParams(searchParams: string, sanitizeNested = true): stri
 function sanitizeUrlParts(origin: string, pathname: string, searchParams: string): string {
   const sanitizedPathname = redactCapabilityPaths(pathname);
   const baseUrl = `${origin}${sanitizedPathname}`;
-  if (SENSITIVE_PATHS.has(sanitizedPathname) || !searchParams) {
+  if (isSensitivePath(sanitizedPathname) || !searchParams) {
     return baseUrl;
   }
 

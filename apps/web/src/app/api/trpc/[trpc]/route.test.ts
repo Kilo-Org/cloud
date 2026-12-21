@@ -31,6 +31,11 @@ jest.mock('@/routers/root-router', () => {
       }),
       unavailable: unavailable(7),
       unavailableWithoutHint: unavailable(null),
+      autoRoutingAnalytics: t.router({
+        getDailySavings: t.procedure.query(() => ({ baselines: [] })),
+        getSummary: t.procedure.query(() => ({})),
+      }),
+      factory: t.router({ uiAccess: t.procedure.query(() => true) }),
     }),
   };
 });
@@ -75,4 +80,37 @@ it('an unchecked UTS browser session answers 503 with its Retry-After; nothing e
   const other = await GET(new Request('http://localhost/api/trpc/ok,fail?batch=1'));
   expect(other.status).toBe(207);
   expect(other.headers.get('Retry-After')).toBeNull();
+});
+
+it('marks single and batched requests with getDailySavings private, no-store; others are unchanged', async () => {
+  const { GET } = await import('./route');
+  const cacheControl = async (url: string, headers?: Record<string, string>) => {
+    const response = await GET(new Request(`http://localhost/api/trpc/${url}`, { headers }));
+    expect(response.ok).toBe(true);
+    // tRPC streams JSONL as chunked application/json.
+    if (headers) expect(response.headers.get('transfer-encoding')).toBe('chunked');
+    await response.text();
+    return response.headers.get('cache-control');
+  };
+
+  expect(await cacheControl('autoRoutingAnalytics.getDailySavings')).toBe('private, no-store');
+  expect(await cacheControl('ok,autoRoutingAnalytics.getDailySavings?batch=1')).toBe(
+    'private, no-store'
+  );
+  // httpBatchStreamLink asks for JSONL with trpc-accept; tRPC also honours accept.
+  expect(
+    await cacheControl('autoRoutingAnalytics.getDailySavings,ok?batch=1', {
+      'trpc-accept': 'application/jsonl',
+    })
+  ).toBe('private, no-store');
+  expect(
+    await cacheControl('autoRoutingAnalytics.getDailySavings,ok?batch=1', {
+      accept: 'application/jsonl',
+    })
+  ).toBe('private, no-store');
+  expect(await cacheControl('factory.uiAccess')).toBe('private, no-store');
+
+  expect(await cacheControl('ok')).toBeNull();
+  expect(await cacheControl('autoRoutingAnalytics.getSummary')).toBeNull();
+  expect(await cacheControl('ok,autoRoutingAnalytics.getSummary?batch=1')).toBeNull();
 });

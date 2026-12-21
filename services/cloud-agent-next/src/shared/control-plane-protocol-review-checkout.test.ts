@@ -47,6 +47,7 @@ describe('review checkout diagnostics frame field', () => {
       reviewRefFetchMs: 20,
       checkoutMs: 300_000,
       checkoutPhase: 'receiving_objects' as const,
+      expectedHeadFallback: 'used' as const,
     };
     const frame = controlPlaneWrapperFrameSchema.parse({
       type: 'session.ready',
@@ -55,5 +56,28 @@ describe('review checkout diagnostics frame field', () => {
     });
 
     expect(frame).toMatchObject({ reviewCheckout });
+  });
+
+  it('keeps fallback verification diagnostics on a failed frame', () => {
+    const reviewCheckout = {
+      rootLfsRule: 'unknown' as const,
+      reviewRefFetchMs: 20,
+      checkoutMs: 0,
+      expectedHeadFallback: 'verification_failed' as const,
+    };
+    const frame = controlPlaneWrapperFrameSchema.parse({
+      type: 'session.failed',
+      sessionId: 'session-1',
+      reason: 'workspace_setup_failed',
+      step: 'checkout',
+      subtype: 'git_branch_missing',
+      reviewCheckout,
+    });
+
+    expect(frame).toMatchObject({
+      type: 'session.failed',
+      subtype: 'git_branch_missing',
+      reviewCheckout,
+    });
   });
 });

@@ -7,9 +7,12 @@ const callbackTarget = {
   headers: { 'X-Code-Review-Attempt-Proof': 'proof' },
 };
 
+const EXPECTED_HEAD_SHA = '0123456789abcdef0123456789abcdef01234567';
+
 const sessionInput: SessionInput = {
   githubRepo: 'o/r',
   githubToken: 'installation-token',
+  githubExpectedHeadSha: EXPECTED_HEAD_SHA,
   prompt: 'base prompt',
   mode: 'code',
   model: 'test-model',
@@ -48,6 +51,7 @@ describe('buildPrepareSessionInput', () => {
     expect(input).toMatchObject({
       githubRepo: 'o/r',
       githubToken: 'installation-token',
+      githubExpectedHeadSha: EXPECTED_HEAD_SHA,
       prompt: 'attempt prompt',
       mode: 'code',
       model: 'test-model',

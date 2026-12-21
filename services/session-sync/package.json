@@ -15,6 +15,7 @@
   "dependencies": {
     "@kilocode/db": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
+    "@kilocode/session-ingest-contracts": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
@@ -35,6 +36,6 @@
     "typescript": "catalog:",
     "vitest": "catalog:vitest5",
     "wrangler": "catalog:",
-    "ws": "8.21.0"
+    "ws": "8.23.2"
   }
 }

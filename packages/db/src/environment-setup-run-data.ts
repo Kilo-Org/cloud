@@ -1,5 +1,166 @@
 import { z } from 'zod';
 
+export const ENVIRONMENT_SETUP_RUN_STATUSES = [
+  'starting',
+  'running',
+  'needs_input',
+  'verifying',
+  'publish_conflict',
+  'failed',
+  'published',
+  'reverted',
+  'cancelled',
+] as const;
+
+export type EnvironmentSetupRunStatus = (typeof ENVIRONMENT_SETUP_RUN_STATUSES)[number];
+
+export interface EnvironmentSetupRunStatusMetadata {
+  lifecycle: 'open' | 'terminal';
+  abandonable: boolean;
+  agentWritable: boolean;
+  resumable: boolean;
+  staleDraftEligible: boolean;
+  /** Explicit ordering for the stale-draft partial-index predicate, kept stable for SQL parity. */
+  staleDraftOrder: number | null;
+}
+
+/**
+ * The single source of truth for how each setup-run status is classified. The
+ * exhaustive `satisfies` check makes adding or removing a status in
+ * `ENVIRONMENT_SETUP_RUN_STATUSES` a compile error until it is classified here.
+ */
+export const ENVIRONMENT_SETUP_RUN_STATUS_METADATA = {
+  starting: {
+    lifecycle: 'open',
+    abandonable: true,
+    agentWritable: false,
+    resumable: false,
+    staleDraftEligible: false,
+    staleDraftOrder: null,
+  },
+  running: {
+    lifecycle: 'open',
+    abandonable: true,
+    agentWritable: true,
+    resumable: true,
+    staleDraftEligible: false,
+    staleDraftOrder: null,
+  },
+  needs_input: {
+    lifecycle: 'open',
+    abandonable: true,
+    agentWritable: true,
+    resumable: false,
+    staleDraftEligible: false,
+    staleDraftOrder: null,
+  },
+  verifying: {
+    lifecycle: 'open',
+    abandonable: true,
+    agentWritable: true,
+    resumable: false,
+    staleDraftEligible: false,
+    staleDraftOrder: null,
+  },
+  publish_conflict: {
+    lifecycle: 'open',
+    abandonable: true,
+    agentWritable: false,
+    resumable: false,
+    staleDraftEligible: false,
+    staleDraftOrder: null,
+  },
+  failed: {
+    lifecycle: 'open',
+    abandonable: false,
+    agentWritable: false,
+    resumable: true,
+    staleDraftEligible: true,
+    staleDraftOrder: 2,
+  },
+  published: {
+    lifecycle: 'terminal',
+    abandonable: false,
+    agentWritable: false,
+    resumable: false,
+    staleDraftEligible: false,
+    staleDraftOrder: null,
+  },
+  reverted: {
+    lifecycle: 'terminal',
+    abandonable: false,
+    agentWritable: false,
+    resumable: false,
+    staleDraftEligible: true,
+    staleDraftOrder: 3,
+  },
+  cancelled: {
+    lifecycle: 'terminal',
+    abandonable: false,
+    agentWritable: false,
+    resumable: false,
+    staleDraftEligible: true,
+    staleDraftOrder: 1,
+  },
+} as const satisfies Record<EnvironmentSetupRunStatus, EnvironmentSetupRunStatusMetadata>;
+
+function statusesWhere(
+  predicate: (metadata: EnvironmentSetupRunStatusMetadata) => boolean
+): EnvironmentSetupRunStatus[] {
+  return ENVIRONMENT_SETUP_RUN_STATUSES.filter(status =>
+    predicate(ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status])
+  );
+}
+
+export const OPEN_SETUP_RUN_STATUSES: readonly EnvironmentSetupRunStatus[] = statusesWhere(
+  metadata => metadata.lifecycle === 'open'
+);
+
+export const TERMINAL_SETUP_RUN_STATUSES: readonly EnvironmentSetupRunStatus[] = statusesWhere(
+  metadata => metadata.lifecycle === 'terminal'
+);
+
+export const ABANDONABLE_SETUP_RUN_STATUSES: readonly EnvironmentSetupRunStatus[] = statusesWhere(
+  metadata => metadata.abandonable
+);
+
+export const AGENT_WRITABLE_SETUP_RUN_STATUSES: readonly EnvironmentSetupRunStatus[] =
+  statusesWhere(metadata => metadata.agentWritable);
+
+export const RESUMABLE_SETUP_RUN_STATUSES: readonly EnvironmentSetupRunStatus[] = statusesWhere(
+  metadata => metadata.resumable
+);
+
+export const STALE_DRAFT_SETUP_RUN_STATUSES: readonly EnvironmentSetupRunStatus[] = statusesWhere(
+  metadata => metadata.staleDraftEligible
+).sort((left, right) => {
+  const leftOrder =
+    ENVIRONMENT_SETUP_RUN_STATUS_METADATA[left].staleDraftOrder ?? Number.MAX_SAFE_INTEGER;
+  const rightOrder =
+    ENVIRONMENT_SETUP_RUN_STATUS_METADATA[right].staleDraftOrder ?? Number.MAX_SAFE_INTEGER;
+  return leftOrder - rightOrder;
+});
+
+export function isOpenSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
+  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status]?.lifecycle === 'open';
+}
+
+export function isTerminalSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
+  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status]?.lifecycle === 'terminal';
+}
+
+export function isAgentWritableSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
+  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status]?.agentWritable === true;
+}
+
+export function isResumableSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
+  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status]?.resumable === true;
+}
+
+export function isStaleDraftSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
+  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status]?.staleDraftEligible === true;
+}
+
 const targetSettingsSchema = z.object({
   sandboxAllocation: z.string().nullable(),
   egressMode: z.enum(['unrestricted', 'allowlist']).nullable(),

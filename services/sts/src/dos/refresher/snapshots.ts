@@ -13,6 +13,7 @@ import {
   type SealedPayload,
 } from '../../crypto/aes';
 import type { SnapshotFolder } from '../../db/refresher-schema';
+import { RetainedSinceMapSchema, type RetainedSinceMap } from '../../types';
 
 type Sidecar = SealedPayload | null | undefined;
 export type SealedCopy = { canonical: SealedPayload; sidecar: SealedPayload };
@@ -46,6 +47,35 @@ export function pairSharedSidecar(kv: SyncKvStorage, pairedFolder: SnapshotFolde
   const shared: unknown = kv.get(sidecarKey('/shared'));
   if (shared === undefined) kv.delete(sidecarKey(pairedFolder));
   else kv.put(sidecarKey(pairedFolder), shared);
+}
+
+/**
+ * Retention stamps beside a folder snapshot, keyed by `path\nname`. Plain KV, additive:
+ * an older binary ignores the key outright, and a missing or malformed value reads as no
+ * retention (never as infinitely old), exactly like a snapshot sealed before tracking.
+ */
+function retainedSinceKey(folder: SnapshotFolder): string {
+  return `manager-folder-retained-since-v1:${folder}`;
+}
+
+export function readRetainedSince(kv: SyncKvStorage, folder: SnapshotFolder): RetainedSinceMap {
+  const parsed = RetainedSinceMapSchema.safeParse(kv.get(retainedSinceKey(folder)));
+  return parsed.success ? parsed.data : {};
+}
+
+export function writeRetainedSince(
+  kv: SyncKvStorage,
+  folder: SnapshotFolder,
+  retainedSince: RetainedSinceMap
+): void {
+  if (Object.keys(retainedSince).length === 0) kv.delete(retainedSinceKey(folder));
+  else kv.put(retainedSinceKey(folder), retainedSince);
+}
+
+export function pairSharedRetainedSince(kv: SyncKvStorage, pairedFolder: SnapshotFolder): void {
+  const shared: unknown = kv.get(retainedSinceKey('/shared'));
+  if (shared === undefined) kv.delete(retainedSinceKey(pairedFolder));
+  else kv.put(retainedSinceKey(pairedFolder), shared);
 }
 
 export function sameSidecar(left: Sidecar, right: Sidecar): boolean {

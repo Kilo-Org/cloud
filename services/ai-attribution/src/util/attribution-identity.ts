@@ -1,10 +1,13 @@
 import type { WorkerDb } from '@kilocode/db/client';
-import { kilocode_users } from '@kilocode/db/schema';
+import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
-import { findOrganizationMemberRole } from '@kilocode/worker-utils/account-access';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import {
+  admitsInteractiveOrganizationCredentialFromRow,
+  organizationSsoDomainsSql,
+} from '@kilocode/worker-utils/organization-sso';
+import { parentOrganizationsTable } from '@kilocode/worker-utils/organization-membership';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 // Account rules for a signed organization claim: the claim names an identity and an
 // organization, and both must still hold before the claim authorizes a write.
@@ -56,6 +59,110 @@ function isAttributionOrganizationRole(
   return role === 'owner' || role === 'member';
 }
 
+type AttributionIdentityRow = {
+  blockedAt: string | null;
+  blockedReason: string | null;
+  apiTokenPepper: string | null;
+  organizationRole: OrganizationRole | null;
+  organizationDeletedAt: string | null;
+};
+
+type AttributionIdentityWithSsoRow = AttributionIdentityRow & {
+  id: string | null;
+  domains: string[];
+  parentOrganizationId: string | null;
+  parentId: string | null;
+  parentDeletedAt: string | null;
+  parentDomains: string[];
+  parentParentOrganizationId: string | null;
+  workosOrganizationId: string | null;
+  parentWorkosOrganizationId: string | null;
+};
+
+async function loadIdentityRow(
+  db: IdentityDb,
+  claims: AttributionIdentityClaims
+): Promise<AttributionIdentityRow | undefined> {
+  const [row] = await db
+    .select({
+      blockedAt: kilocode_users.blocked_at,
+      blockedReason: kilocode_users.blocked_reason,
+      apiTokenPepper: kilocode_users.api_token_pepper,
+      organizationRole: organization_memberships.role,
+      organizationDeletedAt: organizations.deleted_at,
+    })
+    .from(kilocode_users)
+    .leftJoin(organizations, eq(organizations.id, claims.organizationId))
+    .leftJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.organization_id, organizations.id),
+        eq(organization_memberships.kilo_user_id, kilocode_users.id)
+      )
+    )
+    .where(eq(kilocode_users.id, claims.kiloUserId))
+    .limit(1);
+  return row;
+}
+
+async function loadIdentityWithSsoRow(
+  db: IdentityDb,
+  claims: AttributionIdentityClaims
+): Promise<AttributionIdentityWithSsoRow | undefined> {
+  const [row] = await db
+    .select({
+      blockedAt: kilocode_users.blocked_at,
+      blockedReason: kilocode_users.blocked_reason,
+      apiTokenPepper: kilocode_users.api_token_pepper,
+      organizationRole: organization_memberships.role,
+      organizationDeletedAt: organizations.deleted_at,
+      id: organizations.id,
+      domains: organizationSsoDomainsSql(organizations.id),
+      parentOrganizationId: organizations.parent_organization_id,
+      parentId: parentOrganizationsTable.id,
+      parentDeletedAt: parentOrganizationsTable.deleted_at,
+      parentDomains: organizationSsoDomainsSql(parentOrganizationsTable.id),
+      parentParentOrganizationId: parentOrganizationsTable.parent_organization_id,
+      workosOrganizationId: organizations.external_org_id,
+      parentWorkosOrganizationId: parentOrganizationsTable.external_org_id,
+    })
+    .from(kilocode_users)
+    .leftJoin(organizations, eq(organizations.id, claims.organizationId))
+    .leftJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.organization_id, organizations.id),
+        eq(organization_memberships.kilo_user_id, kilocode_users.id)
+      )
+    )
+    .leftJoin(
+      parentOrganizationsTable,
+      eq(organizations.parent_organization_id, parentOrganizationsTable.id)
+    )
+    .where(eq(kilocode_users.id, claims.kiloUserId))
+    .limit(1);
+  return row;
+}
+
+function evaluateIdentityRow(
+  row: AttributionIdentityRow,
+  claims: AttributionIdentityClaims
+): { refusal: AttributionIdentityRefusal } | { organizationRole: OrganizationRole } {
+  if (row.blockedAt !== null || row.blockedReason !== null) {
+    return { refusal: 'identity_blocked' };
+  }
+  if (
+    claims.credential === 'legacy' &&
+    !isKiloUserCredentialPepperCurrent(claims, row.apiTokenPepper)
+  ) {
+    return { refusal: 'credential_stale' };
+  }
+  if (row.organizationRole === null || row.organizationDeletedAt !== null) {
+    return { refusal: 'membership_missing' };
+  }
+  return { organizationRole: row.organizationRole };
+}
+
 /**
  * Resolves whether the claimed identity may act for the claimed organization, and the role its
  * membership holds. An identity is refused when the account row is gone, when the account is
@@ -71,40 +178,29 @@ export async function findAttributionIdentityVerdict(
   db: IdentityDb,
   claims: AttributionIdentityClaims
 ): Promise<AttributionIdentityVerdict> {
-  const [account] = await db
-    .select({
-      blockedAt: kilocode_users.blocked_at,
-      blockedReason: kilocode_users.blocked_reason,
-      apiTokenPepper: kilocode_users.api_token_pepper,
-    })
-    .from(kilocode_users)
-    .where(eq(kilocode_users.id, claims.kiloUserId))
-    .limit(1);
-
-  if (!account) return { admitted: false, refusal: 'identity_missing' };
-  if (account.blockedAt !== null || account.blockedReason !== null) {
-    return { admitted: false, refusal: 'identity_blocked' };
-  }
-  if (
-    claims.credential === 'legacy' &&
-    !isKiloUserCredentialPepperCurrent(claims, account.apiTokenPepper)
-  ) {
-    return { admitted: false, refusal: 'credential_stale' };
-  }
-
-  const organizationRole = await findOrganizationMemberRole(
-    db,
-    claims.organizationId,
-    claims.kiloUserId
-  );
-  if (organizationRole === null) return { admitted: false, refusal: 'membership_missing' };
   // An interactive user token answers to the organization's live SSO policy; a workload token
   // keeps its grant-based admission.
-  if (
-    claims.credential === 'uts' &&
-    claims.interactive &&
-    !(await admitsInteractiveOrganizationCredential(db, {
-      organizationId: claims.organizationId,
+  if (claims.credential === 'uts' && claims.interactive) {
+    const row = await loadIdentityWithSsoRow(db, claims);
+    if (!row) return { admitted: false, refusal: 'identity_missing' };
+    const evaluated = evaluateIdentityRow(row, claims);
+    if ('refusal' in evaluated) return { admitted: false, refusal: evaluated.refusal };
+    if (row.id === null) return { admitted: false, refusal: 'membership_missing' };
+
+    const admittedBySso = await admitsInteractiveOrganizationCredentialFromRow(db, {
+      organizationId: row.id,
+      organization: {
+        id: row.id,
+        deletedAt: row.organizationDeletedAt,
+        domains: row.domains,
+        parentOrganizationId: row.parentOrganizationId,
+        parentId: row.parentId,
+        parentDeletedAt: row.parentDeletedAt,
+        parentDomains: row.parentDomains,
+        parentParentOrganizationId: row.parentParentOrganizationId,
+        workosOrganizationId: row.workosOrganizationId,
+        parentWorkosOrganizationId: row.parentWorkosOrganizationId,
+      },
       amr: claims.amr,
       ...(claims.tokenOrganizationId !== undefined && {
         tokenOrganizationId: claims.tokenOrganizationId,
@@ -112,13 +208,20 @@ export async function findAttributionIdentityVerdict(
       ...(claims.ssoOrganizationId !== undefined && {
         ssoOrganizationId: claims.ssoOrganizationId,
       }),
-    }))
-  ) {
-    return { admitted: false, refusal: 'sso_required' };
-  }
-  if (claims.credential === 'uts' && !isAttributionOrganizationRole(organizationRole)) {
-    return { admitted: false, refusal: 'role_not_allowed' };
+    });
+    if (!admittedBySso) return { admitted: false, refusal: 'sso_required' };
+    if (!isAttributionOrganizationRole(evaluated.organizationRole)) {
+      return { admitted: false, refusal: 'role_not_allowed' };
+    }
+    return { admitted: true, organizationRole: evaluated.organizationRole };
   }
 
-  return { admitted: true, organizationRole };
+  const row = await loadIdentityRow(db, claims);
+  if (!row) return { admitted: false, refusal: 'identity_missing' };
+  const evaluated = evaluateIdentityRow(row, claims);
+  if ('refusal' in evaluated) return { admitted: false, refusal: evaluated.refusal };
+  if (claims.credential === 'uts' && !isAttributionOrganizationRole(evaluated.organizationRole)) {
+    return { admitted: false, refusal: 'role_not_allowed' };
+  }
+  return { admitted: true, organizationRole: evaluated.organizationRole };
 }

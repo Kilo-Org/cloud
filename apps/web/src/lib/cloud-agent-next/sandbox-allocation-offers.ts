@@ -1,7 +1,6 @@
 import 'server-only';
-import { createTRPCUntypedClient, httpLink, TRPCClientError } from '@trpc/client';
+import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
-import { resourceOriginOf } from '@kilocode/uts-contracts';
 import {
   getSandboxAllocation,
   getSandboxAllocationProvider,
@@ -10,25 +9,19 @@ import {
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
-import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import {
-  decodeBrowserSessionCookie,
-  existingBrowserSessionSetup,
-  mintFromRequestSession,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import {
-  browserReservationIsLive,
-  readBrowserAuthority,
-} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import {
   createCloudAgentNextClient,
   type GetSandboxSelectionOptionsInput,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
+import { createCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
+import {
+  assertCurrentBrowserAuthority,
+  createScopedBrowserTrpcClient,
+  mintScopedBrowserToken,
+  resolveScopedBrowserSession,
+} from './scoped-browser-session';
 
 /**
  * The one check for whether an owner may save a sandbox allocation. Cloud Agent
@@ -38,7 +31,6 @@ import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-se
 
 type SandboxRepositoryType = NonNullable<GetSandboxSelectionOptionsInput['repositoryType']>;
 const ALLOCATION_OFFERS_SCOPE = 'cloud-agent-next:allocation-offers.read';
-const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 export type SandboxOffersContext = Pick<
   TRPCContext,
   | 'user'
@@ -62,6 +54,8 @@ function unavailable(): TRPCError {
     message: 'Sandbox allocation offers are unavailable',
   });
 }
+
+const errors = { stale: staleSession, unavailable };
 
 function forbiddenOffers(): TRPCError {
   return new TRPCError({
@@ -120,67 +114,27 @@ async function mintUtsOffersScopeOnce(
   budget: AbortSignal
 ): Promise<MintedOffersScope> {
   if (budget.aborted) throw unavailable();
-  const { headersList, webSessionId, webSessionPepper } = ctx;
-  if (
-    ctx.scopedUtsBrowserSession !== true ||
-    !headersList ||
-    headersList.has('authorization') ||
-    !webSessionId ||
-    webSessionPepper === undefined
-  ) {
-    throw staleSession();
-  }
-  const setup = existingBrowserSessionSetup();
-  const origin = setup && resourceOriginOf(setup.environment, CLOUD_AGENT_NEXT_AUDIENCE);
-  if (setup === null || origin === null) throw unavailable();
-  const session = ctx.utsBrowserSession;
-  if (session === undefined || session.generation === null) throw staleSession();
+  if (ctx.scopedUtsBrowserSession !== true) throw staleSession();
+  const resolved = resolveScopedBrowserSession(ctx, errors);
   // Revalidate the current primary authority after org-access checks so a superseded generation
   // cannot authorize settings writes while its old UTS handle is awaiting after-response retirement.
-  const authority = await untilAborted(
-    readBrowserAuthority(headersList.get('cookie'), SECURE_BROWSER),
-    budget,
-    unavailable
+  await assertCurrentBrowserAuthority(resolved, errors, budget);
+  const minted = await mintScopedBrowserToken(
+    resolved,
+    { scope: ALLOCATION_OFFERS_SCOPE, org: organizationId },
+    {
+      ...errors,
+      budget,
+      // UTS refuses an organization the subject cannot act in; that is authorization, not an outage.
+      denied: forbiddenOffers,
+    }
   );
-  if (budget.aborted || authority.kind === 'unavailable') throw unavailable();
-  if (
-    authority.kind !== 'current' ||
-    authority.authority.family !== 'uts' ||
-    authority.authority.user_id !== ctx.user.id ||
-    authority.authority.generation !== session.generation ||
-    browserReservationIsLive(authority.authority)
-  ) {
-    throw staleSession();
-  }
-  const credential = decodeBrowserSessionCookie(authority.credential);
-  if (
-    !credential ||
-    credential.handle !== session.handle ||
-    !isBrowserSessionBindingCurrent(credential.binding, webSessionPepper)
-  ) {
-    throw staleSession();
-  }
-
-  const minted = await untilAborted(
-    mintFromRequestSession({
-      session,
-      userId: ctx.user.id,
-      webSessionId,
-      target: { scope: ALLOCATION_OFFERS_SCOPE, org: organizationId },
-      setup,
-    }),
-    budget,
-    unavailable
-  );
-  if (budget.aborted) throw unavailable();
-  if (minted.kind === 'invalid_session') throw staleSession();
-  if (minted.kind === 'refused') {
-    // UTS refuses an organization the subject cannot act in; that is authorization, not an outage.
-    if (minted.reason === 'denied') throw forbiddenOffers();
-    throw unavailable();
-  }
-  if (minted.kind !== 'issued') throw unavailable();
-  return { token: minted.token, issuer: setup.issuer, environment: setup.environment, origin };
+  return {
+    token: minted.token,
+    issuer: resolved.setup.issuer,
+    environment: resolved.setup.environment,
+    origin: resolved.origin,
+  };
 }
 
 /** Reads one tenant's offers with the request's single mint. */
@@ -196,18 +150,7 @@ async function readUtsSandboxCapabilities(
   const minted = await mintUtsOffersScope(ctx, tenant, budget);
   if (budget.aborted) throw unavailable();
 
-  const client = createTRPCUntypedClient({
-    links: [
-      httpLink({
-        url: `${minted.origin}/trpc`,
-        headers: { authorization: `Bearer ${minted.token}` },
-        fetch: (url, init) => {
-          budget.throwIfAborted();
-          return fetch(url, { ...init, redirect: 'error', cache: 'no-store' });
-        },
-      }),
-    ],
-  });
+  const client = createScopedBrowserTrpcClient(minted.origin, minted.token, budget);
   const input: GetSandboxSelectionOptionsInput = {
     kilocodeOrganizationId: tenant,
     ...(repositoryType ? { repositoryType } : {}),
@@ -238,9 +181,8 @@ export async function loadSandboxCapabilities(
     return readUtsSandboxCapabilities(ctx, organizationId, repositoryType, capability);
   }
 
-  const { token } = await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-    headers: ctx.headersList,
-    ...(organizationId ? { organizationId } : {}),
+  const token = await createCloudAgentControlToken(ctx.user, ctx.headersList, {
+    organizationId,
     tokenSource: 'cloud-agent',
   });
   return createCloudAgentNextClient(token).getSandboxSelectionOptions({

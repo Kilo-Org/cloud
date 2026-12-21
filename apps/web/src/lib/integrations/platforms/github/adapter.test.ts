@@ -6,6 +6,7 @@ const mockReposGet = jest.fn();
 const mockReposListBranches = jest.fn();
 const mockListReposAccessibleToInstallation = jest.fn();
 const mockListInstallationRequests = jest.fn();
+const mockGetInstallation = jest.fn();
 const mockPaginate = jest.fn();
 const mockInstallationAuth = jest.fn();
 const mockOctokitRequest = jest.fn();
@@ -16,6 +17,7 @@ jest.mock('@octokit/rest', () => ({
     apps: {
       listReposAccessibleToInstallation: mockListReposAccessibleToInstallation,
       listInstallationRequestsForAuthenticatedApp: mockListInstallationRequests,
+      getInstallation: mockGetInstallation,
     },
     repos: {
       get: mockReposGet,
@@ -51,8 +53,10 @@ import {
   fetchGitHubBranches,
   fetchGitHubInstallationRequests,
   fetchGitHubRepositories,
+  fetchOpenPullRequestByNumber,
   fetchPullRequestByNumber,
   getCollaboratorPermissionLevel,
+  getInstallationSettingsUrl,
   GitHubCredentialRejectionError,
   GitHubRateLimitError,
   isGitHubCredentialRejection,
@@ -68,7 +72,7 @@ import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 
 function tokenResponse() {
-  return Response.json({ access_token: 'gho_access-token' });
+  return Response.json({ access_token: 'synthetic-access-token' });
 }
 
 function requestBody(fetchMock: jest.SpiedFunction<typeof fetch>): Record<string, unknown> {
@@ -119,7 +123,7 @@ describe('exchangeGitHubOAuthCode', () => {
 
     await expect(
       exchangeGitHubOAuthCode('auth-code', 'standard', 'the-code-verifier')
-    ).resolves.toEqual({ id: '101', login: 'octocat', accessToken: 'gho_access-token' });
+    ).resolves.toEqual({ id: '101', login: 'octocat', accessToken: 'synthetic-access-token' });
 
     expect(fetchMock).toHaveBeenCalledWith(
       'https://github.com/login/oauth/access_token',
@@ -143,7 +147,7 @@ describe('exchangeGitHubOAuthCode', () => {
     await expect(exchangeGitHubOAuthCode('auth-code', 'standard')).resolves.toEqual({
       id: '101',
       login: 'octocat',
-      accessToken: 'gho_access-token',
+      accessToken: 'synthetic-access-token',
     });
 
     const body = requestBody(fetchMock);
@@ -201,6 +205,10 @@ describe('exchangeGitHubOAuthCode', () => {
 
     await exchangeGitHubOAuthCode('auth-code', 'standard');
 
+    expect(Octokit).toHaveBeenCalledWith({
+      auth: 'synthetic-access-token',
+      log: expect.any(Object),
+    });
     expect(mockGetAuthenticated).toHaveBeenCalledWith({
       request: { signal: expect.any(AbortSignal) },
     });
@@ -223,6 +231,30 @@ describe('exchangeGitHubOAuthCode', () => {
     });
     await expect(request).rejects.not.toHaveProperty('cause');
     await expect(request).rejects.not.toHaveProperty('response');
+  });
+});
+
+describe('getInstallationSettingsUrl', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockInstallationAuth.mockResolvedValue({
+      token: 'app-token',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    });
+  });
+
+  it('reads the installation with a silent Octokit client', async () => {
+    mockGetInstallation.mockResolvedValue({
+      data: { account: { login: 'acme', type: 'Organization' } },
+    });
+
+    await expect(getInstallationSettingsUrl('42')).resolves.toBe(
+      'https://github.com/organizations/acme/settings/installations/42'
+    );
+    expect(Octokit).toHaveBeenCalledWith({
+      auth: 'app-token',
+      log: expect.any(Object),
+    });
   });
 });
 
@@ -628,7 +660,10 @@ describe('fetchPullRequestByNumber', () => {
       signal: controller.signal,
     });
 
-    expect(Octokit).toHaveBeenCalledWith({ request: { signal: controller.signal } });
+    expect(Octokit).toHaveBeenCalledWith({
+      request: { signal: controller.signal },
+      log: expect.any(Object),
+    });
     expect(createAppAuth).toHaveBeenCalledWith(
       expect.objectContaining({ request: mockOctokitRequest })
     );
@@ -689,6 +724,82 @@ describe('fetchPullRequestByNumber', () => {
         pullRequest: fetched!,
       })
     ).toEqual({ verified: false, reason: 'head_repo_mismatch' });
+  });
+});
+
+describe('fetchOpenPullRequestByNumber', () => {
+  const params = {
+    installationId: '12345',
+    owner: 'kilo',
+    repo: 'repo',
+    number: 7,
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockInstallationAuth.mockReset().mockResolvedValue({
+      token: 'installation-token',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('maps one open pull request with the admission fields', async () => {
+    mockPullsGet.mockResolvedValue({
+      data: githubPrPayload({
+        user: { id: 9, login: 'person', avatar_url: 'https://example.com/avatar', type: 'User' },
+        labels: [{ name: 'bug' }],
+        head: {
+          sha: 'head-sha',
+          ref: 'feature/z',
+          repo: {
+            full_name: 'kilo/repo',
+            clone_url: 'https://github.com/kilo/repo.git',
+            html_url: 'https://github.com/kilo/repo',
+          },
+        },
+        base: {
+          sha: 'base-sha',
+          ref: 'main',
+          repo: { id: 42, name: 'repo', full_name: 'kilo/repo' },
+        },
+      }),
+    });
+
+    await expect(fetchOpenPullRequestByNumber(params)).resolves.toEqual({
+      number: 7,
+      title: 'Feature Z',
+      body: null,
+      draft: false,
+      htmlUrl: 'https://github.com/kilo/repo/pull/7',
+      createdAt: '2025-12-31T23:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+      authorId: 9,
+      authorLogin: 'person',
+      authorAvatarUrl: 'https://example.com/avatar',
+      authorType: 'User',
+      labels: ['bug'],
+      headSha: 'head-sha',
+      headRef: 'feature/z',
+      headRepoFullName: 'kilo/repo',
+      headRepoCloneUrl: 'https://github.com/kilo/repo.git',
+      headRepoHtmlUrl: 'https://github.com/kilo/repo',
+      baseSha: 'base-sha',
+      baseRef: 'main',
+      baseRepoId: 42,
+      baseRepoName: 'repo',
+      baseRepoFullName: 'kilo/repo',
+    });
+    expect(mockPullsGet).toHaveBeenCalledWith({ owner: 'kilo', repo: 'repo', pull_number: 7 });
+  });
+
+  it('returns null for a closed pull request', async () => {
+    mockPullsGet.mockResolvedValue({ data: githubPrPayload({ state: 'closed' }) });
+
+    await expect(fetchOpenPullRequestByNumber(params)).resolves.toBeNull();
   });
 });
 
@@ -1170,6 +1281,10 @@ describe('fetchGitHubInstallationRequests', () => {
 
     const requests = await fetchGitHubInstallationRequests();
 
+    expect(Octokit).toHaveBeenCalledWith({
+      auth: 'app-token',
+      log: expect.any(Object),
+    });
     expect(requests).toHaveLength(101);
     expect(requests[0]).toEqual({
       id: '0',

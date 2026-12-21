@@ -2,7 +2,6 @@ import { NextResponse } from 'next/server';
 import crypto from 'node:crypto';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { consumeDeviceAuthByDeviceCode } from '@/lib/device-auth/device-auth';
-import { withCredentialIssuanceReceipt } from '@/lib/auth/credential-issuance-receipts';
 import { checkFirewallRateLimit, firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
@@ -94,22 +93,17 @@ async function redeem(request: Request, attempt: AuthAuditAttempt): Promise<Resp
       return NextResponse.json({ status: 'pending' }, { status: 202 });
 
     case 'approved':
-      // The redemption consumed the row and minted the returned credentials before this response
-      // exists, so a receipt here can only describe a completed issuance.
-      return withCredentialIssuanceReceipt(
-        NextResponse.json(
-          {
-            status: 'approved',
-            token: result.token,
-            ...(result.refreshToken ? { refreshToken: result.refreshToken } : {}),
-            ...(result.expiresIn ? { expiresIn: result.expiresIn } : {}),
-            userId: result.userId,
-            userEmail: result.userEmail,
-            ...(result.pendingLink ? { pendingLink: result.pendingLink } : {}),
-          },
-          { status: 200, headers: { 'Cache-Control': 'no-store' } }
-        ),
-        { route: 'device_auth_token', returnedRefresh: result.refreshToken !== undefined }
+      return NextResponse.json(
+        {
+          status: 'approved',
+          token: result.token,
+          ...(result.refreshToken ? { refreshToken: result.refreshToken } : {}),
+          ...(result.expiresIn ? { expiresIn: result.expiresIn } : {}),
+          userId: result.userId,
+          userEmail: result.userEmail,
+          ...(result.pendingLink ? { pendingLink: result.pendingLink } : {}),
+        },
+        { status: 200, headers: { 'Cache-Control': 'no-store' } }
       );
 
     case 'denied':

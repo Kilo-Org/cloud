@@ -5,9 +5,22 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
   "compatibility_date": "2026-06-10",
-  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "compatibility_flags": [
+    "nodejs_compat",
+    "webcrypto_modern_algorithms",
+    "global_fetch_strictly_public",
+  ],
   "workers_dev": false,
   "preview_urls": false,
+  "federated_credentials": [
+    {
+      "binding": "PLAY_INTEGRITY_GCP",
+      "provider": "gcp",
+      "workload_identity_provider": "projects/477580011579/locations/global/workloadIdentityPools/workers/providers/cloudflare",
+      "service_account": "kilo-uts-integrity@kilo-app-integrity.iam.gserviceaccount.com",
+      "scopes": ["https://www.googleapis.com/auth/playintegrity"],
+    },
+  ],
   // The fetch handler runs next to the identity store's primary in Frankfurt (AWS eu-central-1).
   // Placement covers fetch handlers only; the SignerKeys entrypoint (src/signer-keys.ts), which the
   // feed Worker calls for signer keys, runs where the feed Worker runs.
@@ -32,13 +45,7 @@
   // stays explicitly off on the mint Worker; redacted Observability logs export to Axiom via
   // `axiom-uts-logs` (`cloudflare-workers-uts`), and audit events go through `kilo-audit`.
   "logpush": false,
-  "routes": [
-    {
-      "pattern": "uts.kiloapps.io",
-      "zone_name": "kiloapps.io",
-      "custom_domain": true,
-    },
-  ],
+  "routes": [{ "pattern": "uts.kiloapps.io", "zone_name": "kiloapps.io", "custom_domain": true }],
   "vars": {
     "UTS_ENVIRONMENT": "production",
     "SANDBOX_V1_ENABLED_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
@@ -65,10 +72,6 @@
     // to the direct host, a real Hyperdrive PATCH under load, the switch-token check) are not
     // verified either.
     "LOGIN_ROTATION": "off",
-    // The app's email sign-in. A start sends mail with no Turnstile, so it is admitted only with a
-    // verified device attestation over a single-use `email` challenge and the identity store's
-    // durable 30-starts-an-hour cap per client network (src/signin/native/routes.ts).
-    "UTS_NATIVE_EMAIL_SIGNIN": "on",
     // The bot-token mint (src/bot-token/policy.ts) admits each caller only for its pinned bot
     // account and organization. The benchmark Worker gets the four destination scopes its split
     // debug CLI and catalog reads need. Bouncer Watch gets Gateway inference and its own
@@ -88,15 +91,15 @@
     // GitHub, Google, GitLab, Discord, LinkedIn, OpenAI, Anaconda, Apple and Claude sign-in. Their
     // client secrets (SIGNIN_<PROVIDER>_CLIENT_SECRET, SIGNIN_APPLE_PRIVATE_KEY,
     // SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY) sit in production's /workloads/uts bundle, the only
-    // source of runtime secrets; a rollback removes a provider's client id, or sets
-    // SIGNIN_APPLE_ENABLED to false (README, "Production sign-in providers").
+    // source of runtime secrets; rolling back a provider removes all of its plain vars: its client
+    // id alone for single-var providers, or every credential var (Apple's client id, team id and
+    // key id) for multi-var providers (README, "Production sign-in providers").
     "SIGNIN_GITHUB_CLIENT_ID": "Ov23lie6u5czgxYlcfcO",
     "SIGNIN_GOOGLE_CLIENT_ID": "1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com",
     "SIGNIN_GITLAB_CLIENT_ID": "1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56",
     "SIGNIN_DISCORD_CLIENT_ID": "1576007028156006440",
     "SIGNIN_LINKEDIN_CLIENT_ID": "78089xi7ptev4z",
     "SIGNIN_WORKOS_CLIENT_ID": "client_01K1V7KF5MXBPGS665QA5JRXSX",
-    "SIGNIN_APPLE_ENABLED": "true",
     "SIGNIN_APPLE_CLIENT_ID": "ai.kilo.web",
     "SIGNIN_APPLE_TEAM_ID": "X96D76J65Z",
     "SIGNIN_APPLE_KEY_ID": "H8XABLNQ68",
@@ -117,6 +120,10 @@
     "ATTEST_APPLE_BUNDLE_ID": "com.kilocode.kiloapp",
     "ATTEST_PLAY_INTEGRITY_PACKAGE_NAME": "com.kilocode.kiloapp",
     "ATTEST_PLAY_INTEGRITY_CERT_DIGESTS": "89:8E:D2:CA:DA:01:0D:76:D1:CE:B4:98:A1:40:0D:E4:51:42:D3:E0:47:07:0C:CE:B6:0E:CB:E7:73:38:9D:6B",
+    // Pinned Ed25519 public key and single synthetic E2E account allowlist for continuous mobile
+    // E2E runs on Android emulators (private half lives in Infisical /workloads/kwf-e2e-runner).
+    "ATTEST_E2E_ED25519_PUBLIC_KEY": "MCowBQYDK2VwAyEA52AasUNaEATOTjhgHRBMZzdbxT5D4LgnNskNky0NtHY=",
+    "ATTEST_E2E_ALLOWED_ACCOUNT_IDS": "84575568-6741-41e2-9132-c7761f7d2c7e",
     // The public half of the `kilo-web` client key (src/bff/client-auth.ts): the web app signs its
     // private-key JWTs with the private half, UTS_KILO_WEB_CLIENT_KEY in the web workload's STS
     // bundle. Each environment has its own key pair; test/repo refuses one key in two environments
@@ -125,9 +132,10 @@
     "UTS_MAILGUN_DOMAIN": "app.kilocode.ai",
     "UTS_MAIL_FROM": "Kilo Code <hi@app.kilocode.ai>",
     "UTS_TURNSTILE_SITE_KEY": "0x4AAAAAAGf6ms6rusQO-TwK",
-    // Third-party OAuth device-code sign-in and consent organization picker (migration 0045).
-    "UTS_THIRD_PARTY_DEVICE_GRANTS": "on",
-    "UTS_THIRD_PARTY_CONSENT_ORG_PICKER": "on",
+    // Personal grants whose primary-email domain requires SSO they do not prove are only
+    // logged (`uts.grant.personal_domain_sso_mismatch`) until the cohort is reviewed; a
+    // reviewed deploy flips this to `enforce` to refuse them (src/grants/personal-sso.ts).
+    "UTS_PERSONAL_DOMAIN_SSO_MODE": "observe",
   },
   "durable_objects": {
     "bindings": [

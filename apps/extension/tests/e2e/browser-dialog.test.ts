@@ -1,9 +1,8 @@
 /* eslint-disable import/no-nodejs-modules -- the dialog page is served by a real HTTP server */
 import { expect, test } from '@playwright/test';
-import { once } from 'node:events';
 import { rm } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { launchExtensionContext } from './extension-context-fixture';
+import { launchExtensionContext, startFixtureServer } from './extension-context-fixture';
+import { withFixtureCleanups } from './fixture-cleanup';
 import { mockKiloApi } from './kilo-api-fixture';
 import { startFakeHub } from './local-agents-hub-fixture';
 import { activateTab, openPairedAgentSession } from './local-agents-fixture';
@@ -48,50 +47,40 @@ const refOf = (snapshotText: string, name: string): string => {
   return ref;
 };
 
-/** Serves the dialog page on a free loopback port. */
-const startDialogPage = async () => {
-  const server = createServer((_request, response) => {
-    response.writeHead(200, {
-      'cache-control': 'no-store',
-      'content-type': 'text/html; charset=utf-8',
-    });
-    response.end(DIALOG_PAGE_HTML);
-  });
-
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address();
-  const port = typeof address === 'object' && address !== null ? address.port : 0;
-
-  return { origin: `http://127.0.0.1:${String(port)}`, server };
-};
-
 test('a click that opens a dialog returns its modal state, and browser_handle_dialog answers it', async () => {
   test.setTimeout(120_000);
-  const { origin, server } = await startDialogPage();
-  const hub = await startFakeHub();
-  const { context, extensionId, userDataDir } = await launchExtensionContext({
-    grantPermissions: ['downloads'],
-  });
+  await withFixtureCleanups(async cleanups => {
+    const fixture = await startFixtureServer({ bodyHtml: DIALOG_PAGE_HTML });
+    cleanups.push(() => fixture.close());
+    const hub = await startFakeHub();
+    cleanups.push(() => hub.close());
+    const { context, extensionId, userDataDir } = await launchExtensionContext({
+      grantPermissions: ['downloads'],
+    });
+    cleanups.push(async () => {
+      try {
+        await context.close();
+      } finally {
+        await rm(userDataDir, { force: true, recursive: true });
+      }
+    });
 
-  await mockKiloApi(context, {});
-  await context.addInitScript({
-    content:
-      "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
-  });
-
-  try {
+    await mockKiloApi(context, {});
+    await context.addInitScript({
+      content:
+        "Object.defineProperty(chrome.permissions, 'request', { value: () => Promise.resolve(true) });",
+    });
     const sidePanel = await context.newPage();
     const agentPage = await context.newPage();
 
     // Playwright dismisses a page's dialogs itself unless the page has a listener: keep them for the extension.
     agentPage.on('dialog', () => {});
-    await agentPage.goto(`${origin}/`);
+    await agentPage.goto(`${fixture.url}/`);
 
-    const grants = grant(origin);
+    const grants = grant(fixture.url);
     const session = await openPairedAgentSession({
       beforeShare: async () => {
-        await activateTab(sidePanel, `${origin}/`);
+        await activateTab(sidePanel, `${fixture.url}/`);
       },
       context,
       extensionId,
@@ -102,7 +91,7 @@ test('a click that opens a dialog returns its modal state, and browser_handle_di
     const call = async (name: string, args: Record<string, unknown> = {}) =>
       textOf(await session.callTool(name, args, grants));
 
-    await call('browser_navigate', { url: `${origin}/` });
+    await call('browser_navigate', { url: `${fixture.url}/` });
     const snapshot = await call('browser_snapshot');
 
     const startedAt = performance.now();
@@ -130,11 +119,5 @@ test('a click that opens a dialog returns its modal state, and browser_handle_di
     expect(asked).toContain('["prompt" dialog with message "Your name?"]');
     await call('browser_handle_dialog', { accept: true, promptText: 'Ada' });
     expect(await call('browser_snapshot')).toContain('Hello Ada');
-  } finally {
-    await context.close();
-    await hub.close();
-    server.closeAllConnections();
-    server.close();
-    await rm(userDataDir, { force: true, recursive: true });
-  }
+  });
 });

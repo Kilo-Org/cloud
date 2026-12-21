@@ -4,7 +4,12 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { maintainAttestationRows } from '../attest/statements';
 import { maintainSignInRows } from '../bff/session-maintenance';
-import { IdentityStoreError, type IdentityStore } from '../db/client';
+import {
+  IdentityStoreError,
+  TRANSACTION_LOCK_TIMEOUT,
+  type IdentityStore,
+  type UtsDb,
+} from '../db/client';
 
 import { auditEvents, auditRelayWatermarks } from '../db/schema';
 import { maintainOAuthRows, maintainThirdPartyClients } from '../grants/maintenance';
@@ -60,7 +65,8 @@ function relayReadWithWaiting(shard: number | SQL, limit: number | SQL) {
       LIMIT ${limit}
     ) AS event
   )
-  SELECT watermark.last_seq AS watermark_seq, event.id, event.txid, event.event,
+  SELECT watermark.last_seq AS watermark_seq, event.id, event.txid, event.event::text AS event,
+    event.event ->> 'source' AS source,
     CASE WHEN event.id IS NOT NULL THEN false
     ELSE (
       SELECT waiting_candidate.id
@@ -83,14 +89,28 @@ export const RELAY_READ = new PgDialect().sqlToQuery(
 const CombinedWaitingSchema = z.looseObject({ waiting_behind_horizon: z.boolean() });
 
 /**
- * One relay-read row: only the columns the relay consumes (`id`, `txid`, the validated
- * `event` envelope, the watermark it was read against, and the waiting probe). The full
- * table row remains `AuditEventRowSchema` above for `SELECT *` readers and the drift test.
+ * UTS sources `AuditEventSchema` accepts. The table check also admits the retired `staging`
+ * source, so the relay rejects any other source here before sending the row.
+ */
+const AuditEventSource = z.enum(['kilo:uts:development', 'kilo:uts:production']);
+
+/**
+ * Audit event JSON text from the `jsonb` column (`jsonb::text` is always valid JSON). The
+ * table's insert checks validate its structure, and the source check rejects any source
+ * `AuditEventSchema` does not accept.
+ */
+const EventJsonText = z.string().min(1);
+
+/**
+ * One relay-read row: only the columns the relay consumes (`id`, `txid`, the raw event JSON
+ * text and its source, the watermark it was read against, and the waiting probe). The full table
+ * row remains `AuditEventRowSchema` above for `SELECT *` readers and the drift test.
  */
 export const RelayReadRowSchema = z.strictObject({
   id: z.bigint(),
   txid: z.bigint(),
-  event: AuditEventSchema,
+  event: EventJsonText,
+  source: AuditEventSource,
   watermark_seq: z.bigint(),
   waiting_behind_horizon: z.boolean(),
 });
@@ -152,7 +172,6 @@ const PARTITION_RUNWAY = `SELECT count(*)::integer AS days
  */
 const ROW_MAINTENANCE = {
   sign_in_rows: maintainSignInRows,
-  provider_sign_in_rows: maintainProviderSignInRows,
   subject_operation_rows: maintainSubjectOperationRows,
   attestation_rows: maintainAttestationRows,
   oauth_rows: maintainOAuthRows,
@@ -161,6 +180,7 @@ const ROW_MAINTENANCE = {
 
 export type RowMaintenance =
   | keyof typeof ROW_MAINTENANCE
+  | 'provider_sign_in_rows'
   | 'runtime_delegations'
   | 'bot_runtime_delegations';
 
@@ -190,6 +210,153 @@ type AdvanceRow = {
   moved_seq: string | bigint | null;
 };
 
+type AdvanceAndReadRow = AdvanceRow & {
+  id: string | bigint | null;
+  txid: string | bigint | null;
+  event: unknown;
+  source: unknown;
+  waiting_behind_horizon: boolean;
+};
+
+/**
+ * The single-statement bound: a `MATERIALIZED` CTE sets the statement-local lock timeout, and
+ * the `UPDATE` joins it so the setting is applied before the watermark row lock is taken. The
+ * setting ends with the autocommit statement, so it never leaks onto the connection. Relation
+ * locks are acquired by the executor before the CTE runs; the caller's operation deadline bounds
+ * that path, while the relay's contended row lock stays within `TRANSACTION_LOCK_TIMEOUT`.
+ */
+const BOUNDED_LOCK_TIMEOUT = sql`bounds AS MATERIALIZED (
+  SELECT set_config('lock_timeout', ${TRANSACTION_LOCK_TIMEOUT}, true) AS lock_timeout
+)`;
+
+const DIALECT = new PgDialect();
+
+/**
+ * Both watermark moves are compiled once: the relay runs the same statements for every shard and
+ * batch, so recompiling these large templates on every batch would cost more than the round trips
+ * they save. Placeholder values bind the per-call shard, sequence and row values.
+ */
+const ADVANCE_QUERY = DIALECT.sqlToQuery(sql`
+  WITH ${BOUNDED_LOCK_TIMEOUT},
+  cur AS (
+    SELECT last_seq, pg_snapshot_xmin(pg_current_snapshot()) AS horizon
+    FROM ${auditRelayWatermarks}
+    WHERE shard = ${sql.placeholder('shard')}
+  ),
+  moved AS (
+    UPDATE ${auditRelayWatermarks} AS watermark
+    SET last_txid = ${sql.placeholder('txid')}::xid8,
+        last_id = ${sql.placeholder('id')},
+        last_seq = ${sql.placeholder('seq')}
+    FROM bounds
+    WHERE watermark.shard = ${sql.placeholder('shard')}
+      AND watermark.last_seq = ${sql.placeholder('fromSeq')}
+      AND ${sql.placeholder('txid')}::xid8 < pg_snapshot_xmin(pg_current_snapshot())
+    RETURNING watermark.last_seq
+  )
+  SELECT
+    (SELECT last_seq FROM cur) AS current_seq,
+    (SELECT horizon FROM cur) AS horizon,
+    (SELECT last_seq FROM moved) AS moved_seq
+`);
+
+const ADVANCE_AND_READ_QUERY = DIALECT.sqlToQuery(sql`
+  WITH ${BOUNDED_LOCK_TIMEOUT},
+  cur AS (
+    SELECT last_seq, pg_snapshot_xmin(pg_current_snapshot()) AS horizon
+    FROM ${auditRelayWatermarks}
+    WHERE shard = ${sql.placeholder('shard')}
+  ),
+  moved AS (
+    UPDATE ${auditRelayWatermarks} AS watermark
+    SET last_txid = ${sql.placeholder('txid')}::xid8,
+        last_id = ${sql.placeholder('id')},
+        last_seq = ${sql.placeholder('seq')}
+    FROM bounds
+    WHERE watermark.shard = ${sql.placeholder('shard')}
+      AND watermark.last_seq = ${sql.placeholder('fromSeq')}
+      AND ${sql.placeholder('txid')}::xid8 < pg_snapshot_xmin(pg_current_snapshot())
+    RETURNING watermark.last_txid, watermark.last_id, watermark.last_seq
+  ),
+  batch AS (
+    SELECT event.id, event.txid, event.event
+    FROM moved
+    CROSS JOIN LATERAL (
+      SELECT candidate.id, candidate.txid, candidate.event
+      FROM ${auditEvents} AS candidate
+      WHERE candidate.shard = ${sql.placeholder('shard')}
+        AND (candidate.txid, candidate.id) > (moved.last_txid, moved.last_id)
+        AND candidate.txid < pg_snapshot_xmin(pg_current_snapshot())
+      ORDER BY candidate.txid, candidate.id
+      LIMIT ${sql.placeholder('limit')}
+    ) AS event
+  )
+  SELECT
+    cur.last_seq AS current_seq,
+    cur.horizon,
+    moved.last_seq AS moved_seq,
+    batch.id, batch.txid, batch.event::text AS event,
+    batch.event ->> 'source' AS source,
+    CASE
+      WHEN batch.id IS NOT NULL THEN false
+      WHEN moved.last_seq IS NULL THEN false
+      ELSE (
+        SELECT waiting_candidate.id
+        FROM ${auditEvents} AS waiting_candidate
+        WHERE waiting_candidate.shard = ${sql.placeholder('shard')}
+          AND (waiting_candidate.txid, waiting_candidate.id) > (moved.last_txid, moved.last_id)
+        ORDER BY waiting_candidate.txid, waiting_candidate.id
+        LIMIT 1
+      ) IS NOT NULL
+    END AS waiting_behind_horizon
+  FROM cur
+  LEFT JOIN moved ON true
+  LEFT JOIN batch ON true
+  ORDER BY batch.txid, batch.id
+`);
+
+type PreparedRowQuery<Row> = {
+  execute(values: Record<string, unknown>): Promise<{ rows: Row[] }>;
+};
+
+type PreparedQueries = {
+  advance: PreparedRowQuery<AdvanceRow>;
+  advanceAndRead: PreparedRowQuery<AdvanceAndReadRow>;
+};
+
+const preparedQueries = new WeakMap<UtsDb, PreparedQueries>();
+
+/** Lazily prepares both statements once per request database handle. */
+function preparedFor(db: UtsDb): PreparedQueries {
+  let queries = preparedQueries.get(db);
+  if (queries === undefined) {
+    const session = db._.session;
+    queries = {
+      advance: session.prepareQuery(
+        ADVANCE_QUERY,
+        undefined,
+        undefined,
+        false
+      ) as unknown as PreparedRowQuery<AdvanceRow>,
+      advanceAndRead: session.prepareQuery(
+        ADVANCE_AND_READ_QUERY,
+        undefined,
+        undefined,
+        false
+      ) as unknown as PreparedRowQuery<AdvanceAndReadRow>,
+    };
+    preparedQueries.set(db, queries);
+  }
+  return queries;
+}
+
+const DrizzleRelayEventRowSchema = z.object({
+  id: DecimalBigint,
+  txid: DecimalBigint,
+  event: EventJsonText,
+  source: AuditEventSource,
+});
+
 /** The relay's outbox port over the identity store. */
 export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
   return {
@@ -217,32 +384,21 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
       };
     },
     async advance(shard: number, fromSeq: bigint, to: ShardWatermark): Promise<boolean> {
-      // One statement inside a bounded transaction replaces the locked read plus update while
-      // keeping `BEGIN_BOUNDED`'s 1 s `lock_timeout` on the watermark row: `cur` snapshots the
-      // watermark and horizon for classification, and the conditional `UPDATE` rechecks
-      // `last_seq` on the locked row version itself, so a concurrent move still loses the
-      // compare-and-set. The guard trigger also checks the horizon, exact row count and
-      // forward tuple against the row, even for direct SQL and older callers.
-      const { rows } = await store.transaction(tx =>
-        tx.execute<AdvanceRow>(sql`
-        WITH cur AS (
-          SELECT last_seq, pg_snapshot_xmin(pg_current_snapshot()) AS horizon
-          FROM ${auditRelayWatermarks}
-          WHERE shard = ${shard}
-        ),
-        moved AS (
-          UPDATE ${auditRelayWatermarks} AS watermark
-          SET last_txid = ${to.txid.toString()}::xid8, last_id = ${to.id.toString()}, last_seq = ${to.seq.toString()}
-          WHERE watermark.shard = ${shard}
-            AND watermark.last_seq = ${fromSeq.toString()}
-            AND ${to.txid.toString()}::xid8 < pg_snapshot_xmin(pg_current_snapshot())
-          RETURNING watermark.last_seq
-        )
-        SELECT
-          (SELECT last_seq FROM cur) AS current_seq,
-          (SELECT horizon FROM cur) AS horizon,
-          (SELECT last_seq FROM moved) AS moved_seq
-      `)
+      // One bounded autocommit statement replaces the multi-statement transaction: the
+      // `MATERIALIZED` CTE sets the 1 s `lock_timeout` on the watermark row without `BEGIN`/
+      // `COMMIT` round trips, `cur` snapshots the watermark and horizon for classification, and
+      // the conditional `UPDATE` rechecks `last_seq` on the locked row version itself, so a
+      // concurrent move still loses the compare-and-set. The guard trigger also checks the
+      // horizon, exact row count and forward tuple against the row, even for direct SQL and
+      // older callers.
+      const { rows } = await store.drizzle(async db =>
+        preparedFor(db).advance.execute({
+          shard,
+          txid: to.txid.toString(),
+          id: to.id.toString(),
+          seq: to.seq.toString(),
+          fromSeq: fromSeq.toString(),
+        })
       );
       const row = rows[0];
       if (row === undefined || row.current_seq === null) throw invalidWatermark();
@@ -250,6 +406,52 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
       if (BigInt(row.current_seq) !== fromSeq) return false;
       if (to.txid >= BigInt(row.horizon)) throw invalidWatermark();
       return false;
+    },
+    async advanceAndRead(
+      shard: number,
+      fromSeq: bigint,
+      to: ShardWatermark,
+      limit: number
+    ): Promise<OutboxRead | false> {
+      // The move and the next batch read share one statement: `moved` returns the new watermark,
+      // and the lateral read plus waiting probe are keyed from those returned values rather than
+      // the table's (pre-update) snapshot. The final `ORDER BY` preserves the oldest-first batch
+      // order that makes the last row the watermark maximum. The batch only runs from `moved`, so
+      // a lost compare-and-set does no event work and is classified exactly like `advance`.
+      const { rows } = await store.drizzle(async db =>
+        preparedFor(db).advanceAndRead.execute({
+          shard,
+          txid: to.txid.toString(),
+          id: to.id.toString(),
+          seq: to.seq.toString(),
+          fromSeq: fromSeq.toString(),
+          limit,
+        })
+      );
+      const first = rows[0];
+      if (first === undefined || first.current_seq === null) throw invalidWatermark();
+      if (first.moved_seq === null) {
+        if (BigInt(first.current_seq) !== fromSeq) return false;
+        if (to.txid >= BigInt(first.horizon)) throw invalidWatermark();
+        return false;
+      }
+      const watermarkSeq = DecimalBigint.parse(first.moved_seq);
+      if (first.id === null) {
+        return {
+          status: 'empty',
+          waitingBehindHorizon: first.waiting_behind_horizon,
+        };
+      }
+      const events = rows.map(row => DrizzleRelayEventRowSchema.parse(row));
+      return {
+        status: 'rows',
+        watermarkSeq,
+        rows: events.map(row => ({
+          txid: row.txid,
+          id: row.id,
+          event: row.event,
+        })),
+      };
     },
   };
 }
@@ -291,6 +493,9 @@ export async function maintainRows(
   store: IdentityStore,
   which: RowMaintenance
 ): Promise<OAuthStep[]> {
+  if (which === 'provider_sign_in_rows') {
+    return maintainProviderSignInRows(store);
+  }
   if (which === 'runtime_delegations' || which === 'bot_runtime_delegations') {
     return store.transaction(async tx => {
       const { rowCount } = await tx.execute(expireRuntimeRows[which]);

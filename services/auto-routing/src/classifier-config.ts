@@ -68,13 +68,14 @@ type ClassifierModelLoad = { env: ClassifierConfigEnv; ctx?: SecretsExecutionCon
 const classifierModelCache = ttlCached(
   CONFIG_CACHE_TTL_MS,
   async ({ env, ctx }: ClassifierModelLoad) => {
-    const [configuredModel, winner] = await Promise.all([
+    const [configuredModel, winnerResult] = await Promise.all([
       env.AUTO_ROUTING_CONFIG.get(CLASSIFIER_MODEL_CONFIG_KEY),
       kvReadThrough<ClassifierWinner>({
         kv: env.AUTO_ROUTING_CONFIG,
         key: CLASSIFIER_WINNER_KV_KEY,
         ttlSeconds: 3600,
         fetchOrigin: () => fetchClassifierWinnerFromOrigin(env, ctx),
+        waitUntil: ctx ? promise => ctx.waitUntil(promise) : undefined,
         parse: parseClassifierWinner,
       }).catch((error: unknown) => {
         // A benchmark-origin failure must not reject the whole load: that would
@@ -90,7 +91,7 @@ const classifierModelCache = ttlCached(
       }),
     ]);
     const override = configuredModel?.trim() || null;
-    const benchmarkWinner = winner?.model ?? null;
+    const benchmarkWinner = winnerResult?.value.model ?? null;
     return {
       model: override ?? benchmarkWinner ?? DEFAULT_CLASSIFIER_MODEL,
       override,

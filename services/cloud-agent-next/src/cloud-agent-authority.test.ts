@@ -7,8 +7,14 @@ import {
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import type { SessionMetadata } from './persistence/session-metadata.js';
 import {
+  CLOUD_AGENT_MCP_URL as SHARED_CLOUD_AGENT_MCP_URL,
+  controlPlaneCloudAgentMcpUrlSchema,
+} from './shared/control-plane-protocol.js';
+import {
+  CLOUD_AGENT_MCP_URL,
   CLOUD_AGENT_PARENT_AUTHORITY_DENIED,
   assertWorkspaceAuthority,
   deriveWorkspaceRuntimeAuthorization,
@@ -21,6 +27,7 @@ import {
   workspaceAuthorityScope,
   workspaceAuthorityUnavailableReason,
   workspaceSessionIdForScope,
+  workspaceSessionIdSchema,
   type WorkspaceAuthorityRecord,
 } from './cloud-agent-authority.js';
 
@@ -107,6 +114,10 @@ afterEach(() => {
 });
 
 describe('workspace identity', () => {
+  it('reuses the canonical cloud agent session id schema', () => {
+    expect(workspaceSessionIdSchema).toBe(cloudAgentSessionIdSchema);
+  });
+
   it('names one workspace for every chat in a worktree without electing a chat', () => {
     expect(workspaceSessionIdForScope(worktreeId, parentSessionId)).toBe(parentSessionId);
     expect(workspaceSessionIdForScope(worktreeId, childSessionId)).toBe(parentSessionId);
@@ -383,7 +394,12 @@ describe('workspace delegation', () => {
 
 describe('scoped worker preparation', () => {
   it('pins the production MCP URL and accepts only overrides the prepare frame accepts', () => {
+    expect(CLOUD_AGENT_MCP_URL).toBe(SHARED_CLOUD_AGENT_MCP_URL);
+    expect(resolveCloudAgentMcpUrl()).toBe(CLOUD_AGENT_MCP_URL);
     expect(resolveCloudAgentMcpUrl()).toBe('https://mcp.kiloapps.io/mcp');
+    expect(controlPlaneCloudAgentMcpUrlSchema.safeParse(resolveCloudAgentMcpUrl()).success).toBe(
+      true
+    );
     expect(resolveCloudAgentMcpUrl('not a url')).toBeNull();
     expect(resolveCloudAgentMcpUrl('ftp://localhost:8815/mcp')).toBeNull();
     expect(resolveCloudAgentMcpUrl('https://mcp.example.com/mcp')).toBeNull();

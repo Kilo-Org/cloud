@@ -1,9 +1,10 @@
-import { utsScopeEntry } from '@kilocode/uts-contracts';
+import { utsScopeEntry, type UtsDecisionBinding } from '@kilocode/uts-contracts';
 import { checkAccountBearer, type AccessTokenKeys } from '../account/bearer';
 import { withIdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
 import { readStaffSession, type StaffSession } from '../keys/revoke-store';
 import { jsonResponse } from '../responses';
+import { staffStepUpPurposeForScope } from '../signin/passkey/step-up-purpose';
 import { browserSessionConnectionById } from '../sso-authority/prefetch';
 import {
   ssoAuthorityForConnection,
@@ -17,7 +18,13 @@ import {
  * scope's registry entry requires one.
  */
 export type StaffCheck =
-  | { status: 'ok'; accountId: string; sessionId: string }
+  | {
+      status: 'ok';
+      accountId: string;
+      sessionId: string;
+      /** The staff token's signed approval-decision binding, when it carries one. */
+      decisionBinding?: UtsDecisionBinding;
+    }
   | { status: 'missing' | 'invalid' | 'not_staff' | 'step_up_required' | 'unavailable' };
 
 /**
@@ -45,11 +52,11 @@ export function staffAdmission(params: {
   keys: AccessTokenKeys;
   /** The route's one scope, which the operator's own token must carry. */
   scope: string;
-  /** Live WorkOS connection authority, where the route holds one; without it the session's
-   * original connection is not rechecked (legacy callers). */
-  sso?: SsoAuthority;
+  /** Live WorkOS connection authority the session's original connection is checked against. */
+  sso: SsoAuthority;
 }): (authorization: string | null) => Promise<StaffCheck> {
   const requireStepUp = staffStepUpRequired(params.scope);
+  const expectedPurpose = staffStepUpPurposeForScope(params.scope);
   return async authorization => {
     const check = await checkAccountBearer(
       authorization,
@@ -69,19 +76,20 @@ export function staffAdmission(params: {
         params.connectionString,
         params.context,
         async store => {
-          const target =
-            params.sso === undefined
+          const target = await store.drizzle(db =>
+            browserSessionConnectionById(db, check.caller.grantId)
+          );
+          const sessionSso: OrgAuthority | null =
+            target === null || target.connection === null
               ? null
-              : await store.drizzle(db => browserSessionConnectionById(db, check.caller.grantId));
-          const sessionSso: OrgAuthority | null | undefined =
-            params.sso === undefined
-              ? undefined
-              : target === null
-                ? undefined
-                : target.connection === null
-                  ? null
-                  : await ssoAuthorityForConnection(params.sso, target.connection);
-          return readStaffSession(store, check.caller.grantId, check.caller.kid, sessionSso);
+              : await ssoAuthorityForConnection(params.sso, target.connection);
+          return readStaffSession(
+            store,
+            check.caller.grantId,
+            check.caller.kid,
+            sessionSso,
+            expectedPurpose
+          );
         },
         { connectionTimeoutMillis: 5_000 }
       );
@@ -96,6 +104,9 @@ export function staffAdmission(params: {
       status: 'ok',
       accountId: check.caller.accountId,
       sessionId: check.caller.grantId,
+      ...(check.caller.decisionBinding === undefined
+        ? {}
+        : { decisionBinding: check.caller.decisionBinding }),
     };
   };
 }

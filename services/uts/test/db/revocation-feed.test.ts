@@ -33,10 +33,10 @@ async function expectSameProjection(store: IdentityStore, read: FeedEntriesRead)
     FROM uts.revocations`;
   const limit = FEED_MAX_ENTRIES + 1;
   const old = await store.rows(
-    read.kind === 'recent'
+    read.kind === 'since'
       ? {
-          text: `${base} WHERE revoked_at >= $1 AND feed_expires_at > now() LIMIT $2`,
-          values: [read.since, limit],
+          text: `${base} WHERE feed_seq > $1 AND feed_expires_at > now() LIMIT $2`,
+          values: [read.afterSeq, limit],
         }
       : { text: `${base} WHERE feed_expires_at > now() LIMIT $1`, values: [limit] },
     StoredFeedEntrySchema
@@ -92,11 +92,8 @@ describe('the stamp trigger', () => {
         )
       ).rows[0];
     expect(await read()).toEqual({ fresh: true, kept: { hours: 1, minutes: 10 } });
-    const recent = await readFeedEntries(store, {
-      kind: 'recent',
-      since: new Date(Date.now() - 20 * MINUTE),
-    });
-    expect(recent.status === 'read' && recent.entries.some(entry => entry.id === id)).toBe(true);
+    const delta = await readFeedEntries(store, { kind: 'since', afterSeq: 0 });
+    expect(delta.status === 'read' && delta.entries.some(entry => entry.id === id)).toBe(true);
     // A later sign-out everywhere updates the subject row. The update keeps the absolute expiry
     // it already holds (0060), so the feed time does not slide while the remaining duration
     // shrinks by the time since the insert.
@@ -126,6 +123,90 @@ describe('the stamp trigger', () => {
   });
 });
 
+describe('feed_seq revision', () => {
+  it('assigns a rising feed_seq on insert and update, read back as rev', async () => {
+    const id = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+       VALUES ('grant', $1, now() + interval '20 minutes')`,
+      [id]
+    );
+    const seqOf = async () =>
+      Number(
+        (
+          await owner.query<{ feed_seq: string }>(
+            'SELECT feed_seq::text AS feed_seq FROM uts.revocations WHERE subject_id = $1',
+            [id]
+          )
+        ).rows[0]?.feed_seq
+      );
+    const first = await seqOf();
+    expect(first).toBeGreaterThan(0);
+    const firstRead = await readFeedEntries(store, { kind: 'all' });
+    if (firstRead.status !== 'read') throw new Error(firstRead.status);
+    expect(firstRead.rev).toBe(first);
+    await owner.query(
+      `UPDATE uts.revocations SET feed_expires_at = now() + interval '30 minutes'
+       WHERE subject_id = $1`,
+      [id]
+    );
+    const second = await seqOf();
+    expect(second).toBeGreaterThan(first);
+    const secondRead = await readFeedEntries(store, { kind: 'all' });
+    if (secondRead.status !== 'read') throw new Error(secondRead.status);
+    expect(secondRead.rev).toBe(second);
+  });
+
+  it('never signs an uncommitted revocation: rev stays at the snapshot until its transaction commits', async () => {
+    const baseline = await readFeedEntries(store, { kind: 'all' });
+    if (baseline.status !== 'read') throw new Error(baseline.status);
+    const rev0 = baseline.rev;
+    const id = randomUUID();
+    // A second, raw app connection holds its revocation (and the trigger's meta bump) uncommitted
+    // while the store reads on its own connection, so the two snapshots race deterministically.
+    const writer = await db.connect('uts_app_a');
+    try {
+      await writer.query('BEGIN');
+      await writer.query(
+        `INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+         VALUES ('grant', $1, now() + interval '20 minutes')`,
+        [id]
+      );
+      const during = await readFeedEntries(store, { kind: 'all' });
+      if (during.status !== 'read') throw new Error(during.status);
+      expect(during.rev).toBe(rev0);
+      expect(during.entries.some(entry => entry.id === id)).toBe(false);
+      await writer.query('COMMIT');
+    } finally {
+      await writer.query('ROLLBACK').catch(() => undefined);
+      await writer.end();
+    }
+    const after = await readFeedEntries(store, { kind: 'all' });
+    if (after.status !== 'read') throw new Error(after.status);
+    expect(after.rev).toBe(rev0 + 1);
+    expect(after.entries.some(entry => entry.id === id)).toBe(true);
+  });
+
+  it('never regresses rev when maintenance purge deletes the row holding the highest feed_seq', async () => {
+    const id = randomUUID();
+    // An already-expired entry: the exact shape grants maintenance purges
+    // (`DELETE ... WHERE feed_expires_at < now()`), past the delete guard.
+    await insertEntry('grant', id, '25 minutes', '20 minutes');
+    const before = await readFeedEntries(store, { kind: 'all' });
+    if (before.status !== 'read') throw new Error(before.status);
+    expect(before.rev).toBeGreaterThan(0);
+    await owner.query(
+      `DELETE FROM uts.revocations WHERE subject_id = $1 AND feed_expires_at < now()`,
+      [id]
+    );
+    const after = await readFeedEntries(store, { kind: 'all' });
+    if (after.status !== 'read') throw new Error(after.status);
+    // Singleton-backed `rev` survives the purge; `max(feed_seq)` over the remaining rows regresses.
+    expect(after.rev).toBe(before.rev);
+    expect(after.entries.some(entry => entry.id === id)).toBe(false);
+  });
+});
+
 describe('backfill reads', () => {
   const ids = {
     subject: randomUUID(),
@@ -144,23 +225,26 @@ describe('backfill reads', () => {
     await insertEntry('grant', ids.expired, '25 minutes', '20 minutes');
   });
 
-  it('reads the entries revoked in the window, still in the feed, in epoch milliseconds', async () => {
-    const before = Date.now();
+  it('reads entries after the delta sequence, still in the feed, in epoch milliseconds', async () => {
+    const cutoff = (
+      await owner.query<{ feed_seq: string }>(
+        'SELECT feed_seq::text AS feed_seq FROM uts.revocations WHERE kind = $1 AND subject_id = $2',
+        ['subject', ids.subject]
+      )
+    ).rows[0]?.feed_seq;
     const result = await readFeedEntries(store, {
-      kind: 'recent',
-      since: new Date(before - 20 * MINUTE),
+      kind: 'since',
+      afterSeq: Number(cutoff),
     });
     if (result.status !== 'read') throw new Error(result.status);
     const byId = new Map(result.entries.map(entry => [entry.id, entry]));
     const known = new Set<string>(Object.values(ids));
     expect([...byId.keys()].filter(id => known.has(id)).sort()).toEqual(
-      [ids.blocked, ids.pat, ids.subject].sort()
+      [ids.blocked, ids.old, ids.pat].sort()
     );
-    const subject = byId.get(ids.subject);
-    expect(subject?.kind).toBe('subject');
-    expect(subject?.revokedBefore).toBeGreaterThan(before - 3 * MINUTE);
-    expect(subject?.revokedBefore).toBeLessThan(subject?.revokedAt ?? 0);
+    expect(byId.has(ids.subject)).toBe(false);
     expect(byId.get(ids.pat)).toMatchObject({ kind: 'pat', revokedBefore: null });
+    expect(byId.get(ids.old)?.kind).toBe('grant');
     const pat = byId.get(ids.pat);
     expect((pat?.expiresAt ?? 0) - (pat?.revokedAt ?? 0)).toBe(15 * MINUTE);
     expect(byId.get(ids.blocked)).toMatchObject({ kind: 'blocked_account' });
@@ -174,13 +258,12 @@ describe('backfill reads', () => {
     expect(found).not.toContain(ids.expired);
   });
 
-  it('matches the legacy projection for full, recent and empty windows', async () => {
+  it('matches the legacy projection for full, delta and empty deltas', async () => {
     await expectSameProjection(store, { kind: 'all' });
-    await expectSameProjection(store, {
-      kind: 'recent',
-      since: new Date(Date.now() - 20 * MINUTE),
-    });
-    await expectSameProjection(store, { kind: 'recent', since: new Date('2100-01-01T00:00:00Z') });
+    await expectSameProjection(store, { kind: 'since', afterSeq: 0 });
+    const current = await readFeedEntries(store, { kind: 'all' });
+    if (current.status !== 'read') throw new Error(current.status);
+    await expectSameProjection(store, { kind: 'since', afterSeq: current.rev });
   });
 
   it('refuses a PAT entry kept other than 15 minutes, as the table always has', async () => {
@@ -206,12 +289,10 @@ describe('a feed past its size limit', () => {
         status: 'too_many',
         limit: FEED_MAX_ENTRIES,
       });
-      expect(
-        await readFeedEntries(crowdedStore, {
-          kind: 'recent',
-          since: new Date(Date.now() - 20 * MINUTE),
-        })
-      ).toEqual({ status: 'too_many', limit: FEED_MAX_ENTRIES });
+      expect(await readFeedEntries(crowdedStore, { kind: 'since', afterSeq: 0 })).toEqual({
+        status: 'too_many',
+        limit: FEED_MAX_ENTRIES,
+      });
       await expectSameProjection(crowdedStore, { kind: 'all' });
     } finally {
       await crowded.drop();

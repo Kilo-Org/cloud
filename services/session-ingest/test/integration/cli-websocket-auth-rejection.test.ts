@@ -16,6 +16,7 @@ const CLI_URL = 'http://local/api/user/cli';
 // a local port nothing listens on, so a token that reaches the lookup meets a
 // database outage. The fixture stands in for the Worker's full binding set.
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   STS: testSts({ NEXTAUTH_SECRET: TEST_JWT_SECRET }),
   HYPERDRIVE: { connectionString: 'postgres://postgres:postgres@127.0.0.1:1/postgres' },
 } as unknown as Env;

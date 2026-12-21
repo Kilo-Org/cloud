@@ -6,6 +6,10 @@ import type {
   GatewayRequest,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import {
+  getChatReasoningEffort,
+  getReasoningEffort,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
 
 /** Report only the number removed, never client-supplied field values. */
 export function removeUnsupportedFields<T extends object>(
@@ -42,7 +46,7 @@ export function isReasoningExplicitlyDisabled(request: GatewayRequest) {
     return request.body.thinking?.type === 'disabled';
   }
   if (request.kind === 'responses') {
-    return request.body.reasoning?.effort === 'none';
+    return getReasoningEffort(request) === 'none';
   }
   if (request.kind === 'generate_content') {
     return request.body.generationConfig?.thinkingConfig?.thinkingBudget === 0;
@@ -54,7 +58,7 @@ export function isReasoningExplicitlyDisabled(request: GatewayRequest) {
     return true;
   }
   return (
-    (request.body.reasoning?.effort ?? request.body.reasoning_effort) === 'none' ||
+    getChatReasoningEffort(request.body) === 'none' ||
     request.body.enable_thinking === false || // Alibaba
     request.body.thinking?.type === 'disabled' // Bytedance
   );
@@ -74,10 +78,9 @@ export function replaceReasoningObjectWithReasoningEffort(
   if (request.kind !== 'chat_completions') {
     return;
   }
-  const reasoning = request.body.reasoning;
   const reasoningEffort =
-    reasoning?.effort ??
-    (disableWithNoneEffort && reasoning?.enabled === false ? 'none' : undefined);
+    getChatReasoningEffort(request.body) ??
+    (disableWithNoneEffort && request.body.reasoning?.enabled === false ? 'none' : undefined);
   if (reasoningEffort) {
     request.body.reasoning_effort ??= reasoningEffort;
   }

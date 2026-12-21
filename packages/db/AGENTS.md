@@ -120,6 +120,14 @@ When adding user or account PII to shared PostgreSQL, update `softDeleteUser` in
 `apps/web/src/lib/user/index.ts` to delete or anonymize it and add corresponding
 coverage in `apps/web/src/lib/user/index.test.ts`.
 
+## Write amplification
+
+Store shared defaults once and persist exceptions. A one-field JSONB edit can
+rewrite the entire TOAST value. Estimate rows, bytes and WAL for bulk writes.
+Account for autovacuum freeze passes on large append-heavy partitions. Pace
+cleanup across runs: small transactions back to back can still overwhelm
+cross-region replicas.
+
 ## Partitioned tables
 
 Autovacuum analyzes partitions but never a partitioned parent, so joins and
@@ -128,6 +136,11 @@ grouping on the parent are planned with default estimates. The weekly
 analyzes every partitioned table in `public`, including new ones; a large new
 table must still fit its time budget, because ANALYZE on a parent also
 re-analyzes every partition unless `ANALYZE ONLY` (PostgreSQL 18+) is used.
+
+As an exception to "Schema and migrations", a generated migration may get a
+hand-written `PARTITION BY` clause and a `DO` block that creates the partitions,
+as `0437_enkrypt_usage_v2.sql` does, when a test in `schema.test.ts` asserts the
+resulting partitioning.
 
 ## Usage rollups
 
@@ -140,8 +153,8 @@ readers.
 
 Add only numeric measures (counts and sums of tokens, cost or time) that:
 
-- Are computable from the source tables. Only missing hours are built, so
-  existing hours keep the column default until `rebuildUsageHourlyHour`
+- Are computable from the source tables. Only missing hours and hours marked for
+  late-arrival repair are built, so existing hours keep the column default until `rebuildUsageHourlyHour`
   rebuilds them; readers must not rely on the measure before that.
 - Sum from hours to days: store an average as a sum and a count, like
   `latency_ms_sum` and `latency_count`. Distinct counts and percentiles need a

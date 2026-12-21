@@ -1,11 +1,17 @@
-import type { MintBinding } from '@kilocode/service-token-client';
-import { STS_ISSUERS, StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  brokerProofFromEnv,
+  type BrokerProofEnv,
+  type MintBinding,
+} from '@kilocode/service-token-client';
+import {
+  STS_ISSUERS,
+  StsEnvironmentSchema,
+  USAGE_INGEST_PRODUCTION_ORIGIN,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 
-/**
- * The STS settings the publish routes, the usage writer and the STS canary use. The canary keeps
- * its own verifier and token client, so neither path changes the other's caches.
- */
-export type StsEnv = {
+/** STS settings shared by the publish routes, the usage writer and the STS canary. */
+export type StsEnv = BrokerProofEnv & {
   STS?: MintBinding;
   /** The STS issuer: the `iss` the publish verifier accepts and the base of its key-set URL. */
   STS_URL?: string;
@@ -20,13 +26,26 @@ export type StsEnv = {
  * taken from the request, so a client cannot choose the challenge or a verifier instance.
  */
 export const USAGE_INGEST_RESOURCE_ORIGINS: Readonly<Record<StsEnvironment, string>> = {
-  production: 'https://usage-ingest.engineering-e11.workers.dev',
+  production: USAGE_INGEST_PRODUCTION_ORIGIN,
   development: 'http://localhost:8787',
 };
 
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 
-export type StsVerifyConfig = { stsUrl: string; environment: StsEnvironment };
+export function usageIngestBrokerProof(
+  env: Pick<StsEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'STS_ENVIRONMENT'>
+) {
+  return brokerProofFromEnv(
+    env,
+    'usage-ingest',
+    env.STS_ENVIRONMENT === 'development' ? 'development' : 'production'
+  );
+}
+
+export type StsVerifyConfig = {
+  stsUrl: string;
+  environment: StsEnvironment;
+};
 
 /**
  * The issuer and environment this Worker accepts: `STS_ENVIRONMENT` when `STS_ISSUERS` names
@@ -38,18 +57,16 @@ export function stsVerifyConfig(
 ): StsVerifyConfig | null {
   const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
   if (!env.STS_URL || !environment.success) return null;
-  if (STS_ISSUERS[environment.data] === env.STS_URL) {
-    return { stsUrl: env.STS_URL, environment: environment.data };
-  }
+  const resolved = environment.data;
+  const base = { stsUrl: env.STS_URL, environment: resolved };
+  if (STS_ISSUERS[resolved] === env.STS_URL) return base;
   // Production names its own issuer: a deployed block never accepts a loopback stand-in.
-  if (environment.data === 'production') return null;
+  if (resolved === 'production') return null;
   let hostname: string;
   try {
     hostname = new URL(env.STS_URL).hostname;
   } catch {
     return null;
   }
-  return hostname === '127.0.0.1' || hostname === 'localhost'
-    ? { stsUrl: env.STS_URL, environment: environment.data }
-    : null;
+  return hostname === '127.0.0.1' || hostname === 'localhost' ? base : null;
 }

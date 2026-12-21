@@ -1,5 +1,6 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  cloud_agent_code_review_attempts,
   cloud_agent_code_reviews,
   code_review_analytics_findings,
   code_review_analytics_results,
@@ -7,7 +8,7 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -132,7 +133,7 @@ describe('Code Reviewer analytics completion persistence', () => {
         completedAt: new Date(),
         capture: { status: 'captured', manifest: capturedManifest },
       })
-    ).resolves.toEqual({ outcome: 'applied' });
+    ).resolves.toMatchObject({ outcome: 'applied', committedUsage: expect.any(Object) });
 
     const [review] = await db
       .select()
@@ -174,6 +175,35 @@ describe('Code Reviewer analytics completion persistence', () => {
     ]);
   });
 
+  it('returns the committed usage fields from the completion update', async () => {
+    const { reviewId, attempt } = await createRunningReview(true);
+    const completedAt = new Date('2026-03-04T05:06:07.000Z');
+
+    const result = await finalizeCompletedCodeReviewWithAnalytics({
+      codeReviewId: reviewId,
+      sourceAttemptId: attempt.id,
+      sessionId: attempt.session_id ?? undefined,
+      cliSessionId: 'ses_committed_usage',
+      completedAt,
+      capture: { status: 'captured', manifest: capturedManifest },
+    });
+
+    const [committed] = await db
+      .select({
+        cli_session_id: cloud_agent_code_reviews.cli_session_id,
+        completed_at: cloud_agent_code_reviews.completed_at,
+        model: cloud_agent_code_reviews.model,
+        total_tokens_in: cloud_agent_code_reviews.total_tokens_in,
+        total_tokens_out: cloud_agent_code_reviews.total_tokens_out,
+      })
+      .from(cloud_agent_code_reviews)
+      .where(eq(cloud_agent_code_reviews.id, reviewId));
+
+    expect(result.outcome).toBe('applied');
+    expect(result.committedUsage).toEqual(committed);
+    expect(result.committedUsage?.cli_session_id).toBe('ses_committed_usage');
+  });
+
   it('repairs non-captured coverage once and never downgrades captured data', async () => {
     const { reviewId, attempt } = await createRunningReview(true);
     const baseInput = {
@@ -185,7 +215,7 @@ describe('Code Reviewer analytics completion persistence', () => {
 
     await expect(
       finalizeCompletedCodeReviewWithAnalytics({ ...baseInput, capture: { status: 'missing' } })
-    ).resolves.toEqual({ outcome: 'applied' });
+    ).resolves.toMatchObject({ outcome: 'applied', committedUsage: expect.any(Object) });
     await expect(
       finalizeCompletedCodeReviewWithAnalytics({
         ...baseInput,
@@ -271,6 +301,255 @@ describe('Code Reviewer analytics completion persistence', () => {
     expect(disabledResults).toEqual([]);
     expect(staleResults).toEqual([]);
     expect(newerAttempt.attempt_number).toBe(2);
+  });
+
+  it('locks the review first and loads the latest attempt and result in one joined SELECT', async () => {
+    const { reviewId, attempt } = await createRunningReview(true);
+    const originalTransaction = db.transaction.bind(db);
+    let selectCalls = 0;
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async callback => {
+      return originalTransaction(async tx => {
+        const selectSpy = jest.spyOn(tx, 'select');
+        try {
+          return await callback(tx);
+        } finally {
+          selectCalls = selectSpy.mock.calls.length;
+          selectSpy.mockRestore();
+        }
+      });
+    });
+
+    try {
+      await expect(
+        finalizeCompletedCodeReviewWithAnalytics({
+          codeReviewId: reviewId,
+          sourceAttemptId: attempt.id,
+          sessionId: attempt.session_id ?? undefined,
+          completedAt: new Date(),
+          capture: { status: 'captured', manifest: capturedManifest },
+        })
+      ).resolves.toMatchObject({ outcome: 'applied', committedUsage: expect.any(Object) });
+      expect(selectCalls).toBe(2);
+    } finally {
+      transactionSpy.mockRestore();
+    }
+  });
+
+  it('sees a newer attempt committed while waiting on the review lock', async () => {
+    const { reviewId, attempt } = await createRunningReview(true);
+    let finalization: ReturnType<typeof finalizeCompletedCodeReviewWithAnalytics> | undefined;
+
+    await db.transaction(async tx => {
+      await tx
+        .select({ id: cloud_agent_code_reviews.id })
+        .from(cloud_agent_code_reviews)
+        .where(eq(cloud_agent_code_reviews.id, reviewId))
+        .for('update');
+      const {
+        rows: [{ pid }],
+      } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+
+      finalization = finalizeCompletedCodeReviewWithAnalytics({
+        codeReviewId: reviewId,
+        sourceAttemptId: attempt.id,
+        sessionId: attempt.session_id ?? undefined,
+        completedAt: new Date(),
+        capture: { status: 'captured', manifest: capturedManifest },
+      });
+
+      let blocked = false;
+      for (let poll = 0; poll < 2_000 && !blocked; poll++) {
+        const { rows } = await db.execute(sql`
+          SELECT 1 FROM pg_stat_activity
+          WHERE datname = current_database() AND ${pid} = ANY(pg_blocking_pids(pid))
+        `);
+        blocked = rows.length > 0;
+      }
+      expect(blocked).toBe(true);
+
+      await tx.insert(cloud_agent_code_review_attempts).values({
+        code_review_id: reviewId,
+        attempt_number: 2,
+        status: 'running',
+        analytics_enabled_at_dispatch: true,
+      });
+    });
+
+    if (!finalization) {
+      throw new Error('Expected finalization to start');
+    }
+    await expect(finalization).resolves.toEqual({ outcome: 'stale' });
+    const results = await db
+      .select()
+      .from(code_review_analytics_results)
+      .where(eq(code_review_analytics_results.code_review_id, reviewId));
+    expect(results).toEqual([]);
+  });
+
+  it('keeps attempt completion fields committed while waiting on the review lock', async () => {
+    const { reviewId, attempt } = await createRunningReview(true);
+    const firstCompletedAt = new Date('2025-01-01T00:00:00.000Z');
+    const secondCompletedAt = new Date('2025-02-01T00:00:00.000Z');
+    let first: ReturnType<typeof finalizeCompletedCodeReviewWithAnalytics> | undefined;
+    let second: ReturnType<typeof finalizeCompletedCodeReviewWithAnalytics> | undefined;
+
+    await db.transaction(async tx => {
+      await tx
+        .select({ id: cloud_agent_code_reviews.id })
+        .from(cloud_agent_code_reviews)
+        .where(eq(cloud_agent_code_reviews.id, reviewId))
+        .for('update');
+      const {
+        rows: [{ pid }],
+      } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+
+      const baseInput = {
+        codeReviewId: reviewId,
+        sourceAttemptId: attempt.id,
+        sessionId: attempt.session_id ?? undefined,
+        capture: { status: 'captured' as const, manifest: capturedManifest },
+      };
+      first = finalizeCompletedCodeReviewWithAnalytics({
+        ...baseInput,
+        completedAt: firstCompletedAt,
+      });
+      second = finalizeCompletedCodeReviewWithAnalytics({
+        ...baseInput,
+        completedAt: secondCompletedAt,
+      });
+
+      let blockedCount = 0;
+      for (let poll = 0; poll < 2_000 && blockedCount < 2; poll++) {
+        const { rows } = await db.execute<{ count: number }>(sql`
+          WITH RECURSIVE blocked(pid) AS (
+            SELECT pid FROM pg_stat_activity
+            WHERE datname = current_database() AND ${pid} = ANY(pg_blocking_pids(pid))
+            UNION
+            SELECT activity.pid FROM pg_stat_activity activity
+            JOIN blocked ON blocked.pid = ANY(pg_blocking_pids(activity.pid))
+          )
+          SELECT count(*)::int AS count FROM blocked
+        `);
+        blockedCount = rows[0]?.count ?? 0;
+      }
+      expect(blockedCount).toBeGreaterThanOrEqual(2);
+    });
+
+    if (!first || !second) {
+      throw new Error('Expected finalizations to start');
+    }
+    const outcomes = await Promise.all([first, second]);
+    expect(outcomes.map(outcome => outcome.outcome).sort()).toEqual(['applied', 'duplicate']);
+
+    const [result] = await db
+      .select()
+      .from(code_review_analytics_results)
+      .where(eq(code_review_analytics_results.code_review_id, reviewId));
+    const [completedAttempt] = await db
+      .select()
+      .from(cloud_agent_code_review_attempts)
+      .where(eq(cloud_agent_code_review_attempts.id, attempt.id));
+    expect(result.finalized_at).toBe(completedAttempt.completed_at);
+  });
+
+  it('serializes concurrent finalizations without duplicate analytics results', async () => {
+    const { reviewId, attempt } = await createRunningReview(true);
+    const input = {
+      codeReviewId: reviewId,
+      sourceAttemptId: attempt.id,
+      sessionId: attempt.session_id ?? undefined,
+      completedAt: new Date(),
+      capture: { status: 'captured' as const, manifest: capturedManifest },
+    };
+
+    const outcomes = await Promise.all([
+      finalizeCompletedCodeReviewWithAnalytics(input),
+      finalizeCompletedCodeReviewWithAnalytics(input),
+    ]);
+
+    expect(outcomes.map(outcome => outcome.outcome).sort()).toEqual(['applied', 'duplicate']);
+    const results = await db
+      .select()
+      .from(code_review_analytics_results)
+      .where(eq(code_review_analytics_results.code_review_id, reviewId));
+    expect(results).toHaveLength(1);
+  });
+
+  it('returns stale for a missing review or a review with no attempts', async () => {
+    await expect(
+      finalizeCompletedCodeReviewWithAnalytics({
+        codeReviewId: crypto.randomUUID(),
+        completedAt: new Date(),
+        capture: { status: 'captured', manifest: capturedManifest },
+      })
+    ).resolves.toEqual({ outcome: 'stale' });
+
+    const suffix = crypto.randomUUID();
+    const reviewId = await createCodeReview({
+      owner: { type: 'org', id: organizationId, userId },
+      platformIntegrationId: organizationIntegrationId,
+      repoFullName: `analytics/no-attempt-${suffix}`,
+      prNumber: 1,
+      prUrl: `https://github.com/analytics/no-attempt-${suffix}/pull/1`,
+      prTitle: 'No attempt test',
+      prAuthor: 'octocat',
+      prAuthorGithubId: '1234',
+      baseRef: 'main',
+      headRef: 'feature',
+      headSha: suffix,
+      platform: 'github',
+    });
+    reviewIds.push(reviewId);
+    await updateCodeReviewStatus(reviewId, 'running');
+
+    await expect(
+      finalizeCompletedCodeReviewWithAnalytics({
+        codeReviewId: reviewId,
+        completedAt: new Date(),
+        capture: { status: 'captured', manifest: capturedManifest },
+      })
+    ).resolves.toEqual({ outcome: 'stale' });
+
+    const results = await db
+      .select()
+      .from(code_review_analytics_results)
+      .where(eq(code_review_analytics_results.code_review_id, reviewId));
+    expect(results).toEqual([]);
+  });
+
+  it('returns terminal for failed reviews and failed latest attempts', async () => {
+    const failedReview = await createRunningReview(true);
+    await updateCodeReviewStatus(failedReview.reviewId, 'failed');
+    await expect(
+      finalizeCompletedCodeReviewWithAnalytics({
+        codeReviewId: failedReview.reviewId,
+        sourceAttemptId: failedReview.attempt.id,
+        completedAt: new Date(),
+        capture: { status: 'captured', manifest: capturedManifest },
+      })
+    ).resolves.toEqual({
+      outcome: 'terminal',
+      currentStatus: 'failed',
+      terminalReason: null,
+    });
+
+    const failedAttempt = await createRunningReview(true);
+    await db
+      .update(cloud_agent_code_review_attempts)
+      .set({ status: 'failed' })
+      .where(eq(cloud_agent_code_review_attempts.id, failedAttempt.attempt.id));
+    await expect(
+      finalizeCompletedCodeReviewWithAnalytics({
+        codeReviewId: failedAttempt.reviewId,
+        sourceAttemptId: failedAttempt.attempt.id,
+        completedAt: new Date(),
+        capture: { status: 'captured', manifest: capturedManifest },
+      })
+    ).resolves.toEqual({
+      outcome: 'terminal',
+      currentStatus: 'running',
+      terminalReason: null,
+    });
   });
 
   it('rejects analytics persistence for personal reviews', async () => {

@@ -1,4 +1,6 @@
-import { byocVercelOwnerFields } from '../byoc/vercel-owner.js';
+import { byocOwnerFields } from '../byoc/owner.js';
+import { sameOrganizationId } from '../shared/organization-id.js';
+import * as conflicts from './session-conflict.js';
 /**
  * Session creation helpers for the grouped `start` path and retained split
  * `prepareSession` path.
@@ -32,22 +34,20 @@ import { readCloudAgentNextSecret, secretReadFailure, type SecretReadFailure } f
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   getSandboxAllocation,
-  getSandboxAllocationProvider,
   isSelectableSandboxAllocation,
   sandboxAllocationSchema,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   assertSandboxAllocationAvailable,
-  assertVercelRuntimeSupports,
   getSandboxSelectionCapabilities,
   isRetiredSandboxAllocation,
   isSandboxAllocationAvailable,
-  resolveVercelSelectionReadiness,
   RETIRED_SANDBOX_ALLOCATION_MESSAGE,
 } from '../sandbox-selection.js';
 import { assertOrganizationMembership } from '../router/handlers/organization-membership.js';
 import {
+  isOrganizationScopedCredential,
   profileResolutionPolicyForSessionCreateOrigin,
   resolveEffectiveSessionConfiguration,
 } from '../router/handlers/session-creation-preflight.js';
@@ -63,6 +63,8 @@ import type { OperationLedgerRow } from '@kilocode/db/schema';
 import {
   cloudAgentWorktreeProvider,
   cloudAgentWorktreeIdSchema,
+  WORKTREE_ID_PREFIX as WORKTREE_PREFIX,
+  CONTROL_PLANE_SESSION_PREFIX as SESSION_PREFIX,
   type CloudAgentWorktreeId,
   type CreateSessionForCloudAgentParams,
   type CreateSessionForCloudAgentResult,
@@ -81,7 +83,13 @@ import {
 } from '@kilocode/worker-utils/runtime-authorization';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 
-import { agentSandboxProviderSchema, type Env, type SandboxId } from '../types.js';
+import {
+  agentSandboxProviderSchema,
+  type Env,
+  type SandboxId,
+  type TRPCContext,
+} from '../types.js';
+import { sessionIngest } from '../session-ingest-auth.js';
 import { precreateHostedSession } from '../session-sync-hosted-lifecycle.js';
 import {
   getControlPlaneCredentialContainment,
@@ -97,11 +105,6 @@ import {
   SandboxProviderBindingSchema,
   type SandboxProviderBinding,
 } from '../sandbox-provider-binding.js';
-import {
-  fetchByocVercelEnrollment,
-  fetchByocVercelEnrollmentForUser,
-  ByocCredentialMissingError,
-} from '../byoc/vercel-credential-resolver.js';
 import { logger } from '../logger.js';
 import { withCallScope } from '@kilocode/worker-utils';
 import { readSessionMetadata as readSessionStubMetadata } from '../sandbox-session/session-rpc.js';
@@ -154,15 +157,10 @@ import {
   issuedRuntimeToken,
   issuedRuntimeTokenAuth,
   issuedRuntimeTokens,
-  runtimeTokenAudienceMode,
   type DelegatedRuntimeTokens,
 } from './runtime-authorization-persistence.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
-import {
-  createCloudAgentSessionReport,
-  recordCloudAgentSandboxIdentity,
-  recordCloudAgentSessionFailure,
-} from '../telemetry/session-reports.js';
+import { createCloudAgentReportStore } from '../telemetry/report-store.js';
 import { createMessageId } from './message-id.js';
 import { canonicalRequestedEnvironment } from './requested-environment-intent.js';
 import { isPolicyBearingAuthToken } from './policy-bearing-token.js';
@@ -311,6 +309,9 @@ export type SessionRegistrationContext = {
   utsPrepareBearer?: string;
   botWorkGrant?: BotWorkGrant;
   botId?: string;
+  hostedTenant?: TRPCContext['hostedTenant'];
+  legacyTokenOrganizationId?: string;
+  utsSessionReaderOrganizationId?: string;
   /** The STS workload that admitted the internal call, when one did. */
   internalServiceWorkload?: string;
 };
@@ -391,6 +392,8 @@ type SessionLedgerFailureStage =
   | 'registration'
   | 'initial_admission';
 
+type SessionReportStore = ReturnType<typeof createCloudAgentReportStore>;
+
 /**
  * Optional ledger hooks threaded through creation so the create effect records
  * progress and settles the operation exactly once. Failure hooks are
@@ -400,6 +403,7 @@ type SessionLedgerFailureStage =
  */
 type SessionCreationLedgerHooks = {
   db: WorkerDb;
+  reportStore: SessionReportStore;
   rowId: string;
   worktreeEnabled: boolean;
   finalizationVersion: 1 | 2;
@@ -452,10 +456,10 @@ export function assertSessionOperationIdentity(
     row.domain !== 'session' ||
     row.kilo_user_id !== expected.userId ||
     row.intent !== expected.intent ||
-    row.organization_id !== (expected.organizationId ?? null) ||
+    !sameOrganizationId(row.organization_id, expected.organizationId) ||
     row.resource_key !== (expected.resourceKey ?? null)
   ) {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw conflicts.sessionConflict(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE);
   }
 }
 
@@ -508,11 +512,6 @@ function rethrowAllocationFailure(
   throw error;
 }
 
-/** tRPC CONFLICT with the stable `creation_in_progress` message (plan P1-A-08b). */
-function creationInProgressError(): TRPCError {
-  return new TRPCError({ code: 'CONFLICT', message: 'creation_in_progress' });
-}
-
 /**
  * A ledger row recorded before the plane migration can carry `agent_*`
  * canonical IDs. Those sessions have no control-plane registration path, so a
@@ -520,7 +519,7 @@ function creationInProgressError(): TRPCError {
  */
 function assertStoredControlPlaneSessionId(sessionId: unknown): asserts sessionId is string {
   if (typeof sessionId !== 'string' || !isControlSession(sessionId)) {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
 }
 
@@ -668,7 +667,7 @@ export async function createIngestOwnershipRow(
   for (let attempt = 1; ; attempt += 1) {
     let result: CreateSessionForCloudAgentResult | undefined;
     try {
-      result = await env.SESSION_INGEST.createSessionForCloudAgent(params);
+      result = await sessionIngest(env).createSessionForCloudAgent(params);
     } catch (error) {
       logger
         .withFields({
@@ -718,7 +717,7 @@ export function ingestRejectionError(code: SessionCloneRejectionCode): TRPCError
   return new TRPCError({ code: 'BAD_REQUEST', message: code });
 }
 
-async function recordPostSetupFailure(record: () => Promise<void>): Promise<void> {
+async function recordPostSetupFailure(record: () => Promise<unknown>): Promise<void> {
   try {
     await record();
   } catch {
@@ -776,6 +775,13 @@ function ownershipRequestForCreate(
   }
 ): CreateSessionForCloudAgentParams {
   const worktreeId = allocation.worktreeId;
+  // With automatic branch creation off and no explicit branch, the wrapper
+  // chooses the repository default branch. The row records no branch until the
+  // outcome reports the one it checked out.
+  const usesGeneratedBranch =
+    input.finalization?.autoBranch !== false ||
+    input.repository.baseBranch !== undefined ||
+    input.hostedGitHubRepositories !== undefined;
   return {
     sessionId: allocation.kiloSessionId,
     kiloUserId: ctx.userId,
@@ -784,7 +790,8 @@ function ownershipRequestForCreate(
     createdOnPlatform: input.options?.createdOnPlatform ?? 'cloud-agent',
     title: input.ownershipTitle ?? `New session - ${new Date().toISOString()}`,
     gitUrl: deriveCanonicalRepositoryUrl(input.repository),
-    gitBranch: input.repository.branch ?? allocation.generatedBranch,
+    gitBranch:
+      input.repository.branch ?? (usesGeneratedBranch ? allocation.generatedBranch : undefined),
     ...stackedOwnershipFields(input),
     profileId: input.profile?.resolvedProfileId,
     // Always present (undefined when there is no clone), matching the previous
@@ -901,7 +908,7 @@ function worktreeEnabledForCreate(
 ): boolean {
   const recorded = row.canonical_result?.[SESSION_CREATE_WORKTREE_ENABLED_KEY];
   if (recorded !== undefined) {
-    if (typeof recorded !== 'boolean') throw creationInProgressError();
+    if (typeof recorded !== 'boolean') throw conflicts.creationInProgress();
     if (recorded && ctx.botId !== undefined) {
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'session_creation_failed' });
     }
@@ -922,7 +929,7 @@ function worktreeEnabledForCreate(
 function finalizationVersionForCreate(row: OperationLedgerRow): 1 | 2 {
   const recorded = row.canonical_result?.[SESSION_CREATE_FINALIZATION_VERSION_KEY];
   if (recorded !== undefined) {
-    if (recorded !== 1 && recorded !== 2) throw creationInProgressError();
+    if (recorded !== 1 && recorded !== 2) throw conflicts.creationInProgress();
     return recorded;
   }
   return canonicalSessionIds(row) ? 1 : 2;
@@ -973,14 +980,13 @@ async function recordParentChildSession(
   }
 }
 
+const worktreeIdOf = (id: string) => `${WORKTREE_PREFIX}${id.slice(SESSION_PREFIX.length)}`;
 function recordedChildWorktreeId(
   row: OperationLedgerRow,
   cloudAgentSessionId: string
 ): CloudAgentWorktreeId | undefined {
   if (row.canonical_result?.[SESSION_CREATE_WORKTREE_ENABLED_KEY] !== true) return undefined;
-  const parsed = cloudAgentWorktreeIdSchema.safeParse(
-    `worktree_${cloudAgentSessionId.slice('workspace_'.length)}`
-  );
+  const parsed = cloudAgentWorktreeIdSchema.safeParse(worktreeIdOf(cloudAgentSessionId));
   return parsed.success ? parsed.data : undefined;
 }
 
@@ -1108,7 +1114,7 @@ async function issueSessionRuntimeAuthorization(
       resourceId: cloudAgentSessionId,
       environment: resolveRuntimeEnvironment(ctx.env.ENVIRONMENT),
       ...runtimeAuthorizationLifetime(ctx.env),
-      audienceMode: runtimeTokenAudienceMode(),
+      audienceMode: 'per-destination',
       onAdmissionRejected: reason =>
         logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'admission', reason),
       ...(orgId ? { organizationId: orgId } : {}),
@@ -1261,6 +1267,7 @@ function sandboxSmallReplacementForSession(
 async function allocateNewSession(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options?: { billingOrigin?: string },
   ledger?: SessionCreationLedgerHooks
 ): Promise<NewSessionAllocation> {
@@ -1276,7 +1283,6 @@ async function allocateNewSession(
       ctx.env,
       { userId: ctx.userId, orgId },
       requestedAllocation,
-      input.repository.type,
       capability,
       ctx.executionCtx
     );
@@ -1370,7 +1376,7 @@ async function allocateNewSession(
     rethrowAllocationFailure(ledger, 'sandbox', error);
   }
   const worktreeId = ledger?.worktreeEnabled
-    ? cloudAgentWorktreeIdSchema.parse(`worktree_${cloudAgentSessionId.slice('workspace_'.length)}`)
+    ? cloudAgentWorktreeIdSchema.parse(worktreeIdOf(cloudAgentSessionId))
     : undefined;
   const generatedBranch = `kilo/${await generateBranchSlugFromSeed(worktreeId ?? cloudAgentSessionId)}`;
   const runtimeAuthorization =
@@ -1412,14 +1418,12 @@ async function allocateNewSession(
     }
 
     if (initialTurn) {
-      await createCloudAgentSessionReport(
-        {
-          cloudAgentSessionId,
-          kiloSessionId,
-          initialMessageId: initialTurn.messageId,
-        },
-        ctx.env
-      );
+      await reportStore.createSessionReport({
+        cloudAgentSessionId,
+        kiloSessionId,
+        initialMessageId: initialTurn.messageId,
+        occurredAt: new Date().toISOString(),
+      });
     }
   } catch (error) {
     rethrowAllocationFailure(ledger, 'report', error);
@@ -1444,30 +1448,7 @@ async function allocateNewSession(
     sandboxKind = decision.sandboxKind;
     sandboxProvider = decision.provider;
     if (sandboxProvider === 'vercel') {
-      let enrollment: Awaited<ReturnType<typeof fetchByocVercelEnrollment>>;
-      try {
-        enrollment =
-          orgId !== undefined
-            ? await fetchByocVercelEnrollment(ctx.env, orgId, ctx.executionCtx)
-            : await fetchByocVercelEnrollmentForUser(ctx.env, ctx.userId, ctx.executionCtx);
-      } catch (error) {
-        if (error instanceof ByocCredentialMissingError) {
-          throw new TRPCError({ code: 'BAD_REQUEST', message: 'byoc_vercel_not_ready' });
-        }
-        throw error;
-      }
-      if (enrollment.setupStatus !== 'ready') {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'byoc_vercel_not_ready' });
-      }
-      await assertVercelRuntimeSupports(enrollment, capability);
-      sandboxProviderBinding = {
-        kind: 'vercel',
-        source: {
-          kind: 'byoc',
-          ...byocVercelOwnerFields(enrollment),
-          credentialId: enrollment.credentialId,
-        },
-      };
+      throw new TRPCError({ code: 'BAD_REQUEST', message: RETIRED_SANDBOX_ALLOCATION_MESSAGE });
     } else if (sandboxProvider === 'aws-ec2') {
       let connection: Awaited<ReturnType<typeof fetchAwsByocConnection>>;
       try {
@@ -1489,7 +1470,7 @@ async function allocateNewSession(
         kind: sandboxProvider,
         source: {
           kind: 'byoc',
-          ...byocVercelOwnerFields(connection),
+          ...byocOwnerFields(connection),
           credentialId: connection.credentialId,
         },
       };
@@ -1498,19 +1479,17 @@ async function allocateNewSession(
     }
   } catch (error) {
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        {
-          cloudAgentSessionId,
-          failure: { stage: 'sandbox_identity', code: 'sandbox_id_derivation_failed' },
-        },
-        ctx.env
-      )
+      reportStore.recordSessionFailure({
+        cloudAgentSessionId,
+        failure: { stage: 'sandbox_identity', code: 'sandbox_id_derivation_failed' },
+        occurredAt: new Date().toISOString(),
+      })
     );
     rethrowAllocationFailure(ledger, 'sandbox', error);
   }
 
   try {
-    await recordCloudAgentSandboxIdentity({ cloudAgentSessionId, sandboxId }, ctx.env);
+    await reportStore.recordSandboxIdentity({ cloudAgentSessionId, sandboxId });
   } catch (error) {
     rethrowAllocationFailure(ledger, 'sandbox', error);
   }
@@ -1565,13 +1544,11 @@ async function allocateNewSession(
     }
   } catch (error) {
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        {
-          cloudAgentSessionId,
-          failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
-        },
-        ctx.env
-      )
+      reportStore.recordSessionFailure({
+        cloudAgentSessionId,
+        failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
+        occurredAt: new Date().toISOString(),
+      })
     );
     if (worktreeId && ledger) {
       await ledger.onTransportFailure();
@@ -1595,7 +1572,7 @@ async function allocateNewSession(
       // Delete the empty destination row best-effort so a same-key retry does
       // not treat it as a finished clone with zero copied items.
       try {
-        await ctx.env.SESSION_INGEST.deleteSessionForCloudAgent({
+        await sessionIngest(ctx.env, ctx.executionCtx).deleteSessionForCloudAgent({
           sessionId: kiloSessionId,
           kiloUserId: ctx.userId,
           onlyIfEmpty: true,
@@ -1623,7 +1600,7 @@ async function allocateNewSession(
       if (ledger) {
         await ledger.onTransportFailure();
       }
-      throw creationInProgressError();
+      throw conflicts.creationInProgress();
     }
     // `ready` continues normally.
   } else if (ingestResult !== undefined && ingestResult.status === 'rejected') {
@@ -1653,7 +1630,7 @@ async function allocateNewSession(
     builtinAgents,
     rollbackCliSession: async () => {
       try {
-        await ctx.env.SESSION_INGEST.deleteSessionForCloudAgent({
+        await sessionIngest(ctx.env, ctx.executionCtx).deleteSessionForCloudAgent({
           sessionId: kiloSessionId,
           kiloUserId: ctx.userId,
           ...(cloneFromKiloSessionId
@@ -1703,7 +1680,7 @@ async function rebuildRecordedSessionAllocation(
     typeof sandboxId !== 'string' ||
     !sandboxKindMatchesKey(sandboxId, recordedKind.data)
   ) {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
   // A create recorded before shared sandboxes were retired cannot be replayed
   // onto one: every sandbox serves one workspace.
@@ -1721,7 +1698,7 @@ async function rebuildRecordedSessionAllocation(
     !recorded.success ||
     !recordedSandboxAllocationMatchesRequest(recorded.data, requested, replacement)
   ) {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
   if (recorded.data !== undefined) {
     const metadata = CurrentSessionMetadataSchema.safeParse({
@@ -1740,7 +1717,7 @@ async function rebuildRecordedSessionAllocation(
       },
       lifecycle: { version: 1, timestamp: Date.now() },
     });
-    if (!metadata.success) throw creationInProgressError();
+    if (!metadata.success) throw conflicts.creationInProgress();
   }
   const worktreeCreate = worktreeEnabledForCreate(input, ctx, row);
   const recordedProvider = agentSandboxProviderSchema.safeParse(sandboxProvider);
@@ -1752,16 +1729,14 @@ async function rebuildRecordedSessionAllocation(
     sandboxId.length === 0 ||
     !recordedProvider.success
   ) {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
 
   let worktreeId: CloudAgentWorktreeId | undefined;
   if (worktreeCreate) {
-    const parsed = cloudAgentWorktreeIdSchema.safeParse(
-      `worktree_${cloudAgentSessionId.slice('workspace_'.length)}`
-    );
+    const parsed = cloudAgentWorktreeIdSchema.safeParse(worktreeIdOf(cloudAgentSessionId));
     if (!parsed.success) {
-      throw creationInProgressError();
+      throw conflicts.creationInProgress();
     }
     worktreeId = parsed.data;
   }
@@ -1769,7 +1744,7 @@ async function rebuildRecordedSessionAllocation(
   let initialTurn: AcceptedExecutionTurn | undefined;
   if (input.initialTurn !== undefined) {
     if (typeof initialMessageId !== 'string' || initialMessageId.length === 0) {
-      throw creationInProgressError();
+      throw conflicts.creationInProgress();
     }
     const accepted = acceptInitialTurn(input.initialTurn);
     initialTurn = { ...accepted, messageId: initialMessageId };
@@ -1784,11 +1759,11 @@ async function rebuildRecordedSessionAllocation(
       : sandboxProviderBinding
   );
   if (!parsedBinding.success || parsedBinding.data.kind !== recordedProvider.data) {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
   const normalizedBinding = parsedBinding.data;
   const recordedBranch = z.string().min(1).optional().safeParse(canonical.generatedBranch);
-  if (!recordedBranch.success) throw creationInProgressError();
+  if (!recordedBranch.success) throw conflicts.creationInProgress();
   const generatedBranch =
     recordedBranch.data ??
     `kilo/${await generateBranchSlugFromSeed(worktreeId ?? cloudAgentSessionId)}`;
@@ -1807,7 +1782,7 @@ async function rebuildRecordedSessionAllocation(
     credentialContainment: computeCredentialContainment(cloudAgentSessionId, input),
     rollbackCliSession: async () => {
       try {
-        await ctx.env.SESSION_INGEST.deleteSessionForCloudAgent({
+        await sessionIngest(ctx.env, ctx.executionCtx).deleteSessionForCloudAgent({
           sessionId: kiloSessionId,
           kiloUserId: ctx.userId,
           ...(cloneFromKiloSessionId
@@ -1949,6 +1924,7 @@ function buildSessionRegistrationCommand(
 const SPLIT_REGISTRATION_RETRY_BUDGET_MS = 500;
 type RegisterSessionRpc = (stub: SessionStub) => Promise<ControlPlaneSessionRegisterResult>;
 
+/** Platform failures a repeated register can clear; the register is idempotent per stored intent. */
 function canReplaySplitRegistration(error: unknown): boolean {
   if (!(error instanceof Error) || ('overloaded' in error && error.overloaded === true)) {
     return false;
@@ -1956,6 +1932,9 @@ function canReplaySplitRegistration(error: unknown): boolean {
   const message = error.message.replace(/^remote exception: /, '');
   return (
     /^Durable Object reset because its code was updated\.?$/.test(message) ||
+    /^Internal error (?:in|while starting up) Durable Object storage caused object to be reset(?:; reference = \S+)?$/.test(
+      message
+    ) ||
     ('retryable' in error &&
       error.retryable === true &&
       /^internal error; reference = \S+$/.test(message))
@@ -1982,23 +1961,32 @@ async function registerSplitSessionWithReplay(
       throw unconfirmedSplitRegistration(firstError);
     }
     const deadlineAt = Date.now() + SPLIT_REGISTRATION_RETRY_BUDGET_MS;
-    try {
-      const replay = await withCallScope(
-        { deadlineAt, ...(signal === undefined ? {} : { signal }) },
-        async scopeSignal => {
-          const waited = Promise.withResolvers<void>();
-          setTimeout(waited.resolve, 25 + Math.random() * 75);
-          await waited.promise;
-          scopeSignal.throwIfAborted();
-          return register(getStub());
+    for (;;) {
+      let replay: ControlPlaneSessionRegisterResult;
+      try {
+        replay = await withCallScope(
+          { deadlineAt, ...(signal === undefined ? {} : { signal }) },
+          async scopeSignal => {
+            const waited = Promise.withResolvers<void>();
+            setTimeout(waited.resolve, 25 + Math.random() * 75);
+            await waited.promise;
+            scopeSignal.throwIfAborted();
+            return register(getStub());
+          }
+        );
+      } catch (replayError) {
+        // A code rollout resets the object again while it propagates, so a repeated
+        // reset is replayed again inside the same budget; every other failure ends
+        // the attempt as unconfirmed.
+        if (!canReplaySplitRegistration(replayError) || Date.now() >= deadlineAt) {
+          throw unconfirmedSplitRegistration(replayError);
         }
-      );
+        continue;
+      }
       if (replay.success) return replay;
-    } catch (replayError) {
-      throw unconfirmedSplitRegistration(replayError);
+      // A replay rejection cannot prove that the first call did not commit.
+      throw unconfirmedSplitRegistration(firstError);
     }
-    // A replay rejection cannot prove that the first call did not commit.
-    throw unconfirmedSplitRegistration(firstError);
   }
 }
 
@@ -2080,20 +2068,14 @@ export async function registerNewSession(
   options?: { billingOrigin?: string; signal?: AbortSignal }
 ): Promise<SessionRegistrationResult> {
   assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
-  const input = await withTrustedCodeReviewAllocationFallback(rawInput, {
-    env: ctx.env,
-    userId: ctx.userId,
-    repositoryType: rawInput.repository.type,
-    ...(options?.billingOrigin === undefined ? {} : { billingOrigin: options.billingOrigin }),
-    ...(ctx.internalServiceWorkload === undefined
-      ? {}
-      : { internalServiceWorkload: ctx.internalServiceWorkload }),
-    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
-    ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
-  });
+  const input = await withTrustedCodeReviewAllocationFallback(
+    rawInput,
+    trustedCodeReviewFallbackArgs(ctx, options)
+  );
+  const reportStore = createCloudAgentReportStore(getPgDb(ctx.env));
   let allocation: NewSessionAllocation;
   try {
-    allocation = await allocateNewSession(input, ctx, options);
+    allocation = await allocateNewSession(input, ctx, reportStore, options);
   } catch (error) {
     // A failed signing-secret read is the one allocate failure this caller may invite a
     // retry for: nothing is staged before that read.
@@ -2112,13 +2094,11 @@ export async function registerNewSession(
     );
   } catch (error) {
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        {
-          cloudAgentSessionId: allocation.cloudAgentSessionId,
-          failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
-        },
-        ctx.env
-      )
+      reportStore.recordSessionFailure({
+        cloudAgentSessionId: allocation.cloudAgentSessionId,
+        failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
+        occurredAt: new Date().toISOString(),
+      })
     );
     throw error;
   }
@@ -2126,10 +2106,11 @@ export async function registerNewSession(
   if (!registerResult.success) {
     const failure = { stage: 'registration', code: 'do_registration_rejected' } as const;
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        { cloudAgentSessionId: allocation.cloudAgentSessionId, failure },
-        ctx.env
-      )
+      reportStore.recordSessionFailure({
+        cloudAgentSessionId: allocation.cloudAgentSessionId,
+        failure,
+        occurredAt: new Date().toISOString(),
+      })
     );
     // A bot retry uses the same ownership row as any concurrent prepare, so nothing was
     // staged for cleanup. Every other split prepare rolled back a staged ownership row.
@@ -2221,6 +2202,7 @@ async function admitInitialTurn(
 async function registerAndAdmitInitialTurn(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options: { billingOrigin?: string } | undefined,
   allocation: NewSessionAllocation,
   ledger: SessionCreationLedgerHooks | undefined
@@ -2241,13 +2223,11 @@ async function registerAndAdmitInitialTurn(
     );
   } catch (error) {
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        {
-          cloudAgentSessionId: allocation.cloudAgentSessionId,
-          failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
-        },
-        ctx.env
-      )
+      reportStore.recordSessionFailure({
+        cloudAgentSessionId: allocation.cloudAgentSessionId,
+        failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
+        occurredAt: new Date().toISOString(),
+      })
     );
     if (ledger) {
       await ledger.onTransportFailure();
@@ -2261,10 +2241,11 @@ async function registerAndAdmitInitialTurn(
         ? ({ stage: 'registration', code: 'do_registration_rejected' } as const)
         : initialAdmissionFailure(admission);
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        { cloudAgentSessionId: allocation.cloudAgentSessionId, failure },
-        ctx.env
-      )
+      reportStore.recordSessionFailure({
+        cloudAgentSessionId: allocation.cloudAgentSessionId,
+        failure,
+        occurredAt: new Date().toISOString(),
+      })
     );
     await allocation.rollbackCliSession();
     logger
@@ -2313,11 +2294,12 @@ async function registerAndAdmitInitialTurn(
 async function allocateSessionForCreate(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options: { billingOrigin?: string } | undefined,
   ledger: SessionCreationLedgerHooks | undefined
 ): Promise<NewSessionAllocation> {
   try {
-    return await allocateNewSession(input, ctx, options, ledger);
+    return await allocateNewSession(input, ctx, reportStore, options, ledger);
   } catch (error) {
     if (ledger && error instanceof SessionAllocationStageError) {
       await ledger.onFailure(error.stage, error.stage);
@@ -2338,6 +2320,7 @@ async function allocateSessionForCreate(
 async function registerAllocatedSession(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options: { billingOrigin?: string } | undefined,
   allocation: NewSessionAllocation,
   ledger: SessionCreationLedgerHooks | undefined
@@ -2355,13 +2338,11 @@ async function registerAllocatedSession(
     );
   } catch (error) {
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        {
-          cloudAgentSessionId: allocation.cloudAgentSessionId,
-          failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
-        },
-        ctx.env
-      )
+      reportStore.recordSessionFailure({
+        cloudAgentSessionId: allocation.cloudAgentSessionId,
+        failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
+        occurredAt: new Date().toISOString(),
+      })
     );
     if (ledger) {
       await ledger.onTransportFailure();
@@ -2372,10 +2353,11 @@ async function registerAllocatedSession(
   if (!registerResult.success) {
     const failure = { stage: 'registration', code: 'do_registration_rejected' } as const;
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        { cloudAgentSessionId: allocation.cloudAgentSessionId, failure },
-        ctx.env
-      )
+      reportStore.recordSessionFailure({
+        cloudAgentSessionId: allocation.cloudAgentSessionId,
+        failure,
+        occurredAt: new Date().toISOString(),
+      })
     );
     await allocation.rollbackCliSession();
     logger.withFields({ error: registerResult.error }).error('Failed to register session in DO');
@@ -2426,19 +2408,13 @@ export async function startNewSession(
   assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
   // A ledger create has resolved the saved allocation already; this is a no-op then.
   const resolved = await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options));
-  const input = await withTrustedCodeReviewAllocationFallback(resolved, {
-    env: ctx.env,
-    userId: ctx.userId,
-    repositoryType: resolved.repository.type,
-    ...(options?.billingOrigin === undefined ? {} : { billingOrigin: options.billingOrigin }),
-    ...(ctx.internalServiceWorkload === undefined
-      ? {}
-      : { internalServiceWorkload: ctx.internalServiceWorkload }),
-    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
-    ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
-  });
-  const allocation = await allocateSessionForCreate(input, ctx, options, ledger);
-  return registerAndAdmitInitialTurn(input, ctx, options, allocation, ledger);
+  const input = await withTrustedCodeReviewAllocationFallback(
+    resolved,
+    trustedCodeReviewFallbackArgs(ctx, options)
+  );
+  const reportStore = ledger?.reportStore ?? createCloudAgentReportStore(getPgDb(ctx.env));
+  const allocation = await allocateSessionForCreate(input, ctx, reportStore, options, ledger);
+  return registerAndAdmitInitialTurn(input, ctx, reportStore, options, allocation, ledger);
 }
 
 /**
@@ -2475,6 +2451,22 @@ function savedAllocationArgs(
   };
 }
 
+function trustedCodeReviewFallbackArgs(
+  ctx: SessionRegistrationContext,
+  options?: { billingOrigin?: string }
+) {
+  return {
+    env: ctx.env,
+    userId: ctx.userId,
+    ...(options?.billingOrigin === undefined ? {} : { billingOrigin: options.billingOrigin }),
+    ...(ctx.internalServiceWorkload === undefined
+      ? {}
+      : { internalServiceWorkload: ctx.internalServiceWorkload }),
+    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
+    ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
+  };
+}
+
 /**
  * Settings are read only for a row this call just admitted, or one that has
  * recorded no progress yet. After that, the choice the row pinned (or none)
@@ -2483,6 +2475,7 @@ function savedAllocationArgs(
 async function withLedgerSavedAllocation(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   row: OperationLedgerRow,
   options: SessionLedgerCreateOptions,
   freshAdmission: boolean
@@ -2497,7 +2490,15 @@ async function withLedgerSavedAllocation(
     try {
       return await withSavedSandboxAllocation(input, savedAllocationArgs(ctx, options));
     } catch (error) {
-      const hooks = await buildLedgerHooks(input, ctx, options, getPgDb(ctx.env), row, 'new');
+      const hooks = await buildLedgerHooks(
+        input,
+        ctx,
+        reportStore,
+        options,
+        getPgDb(ctx.env),
+        row,
+        'new'
+      );
       await hooks.onFailure('sandbox', 'sandbox');
       throw error;
     }
@@ -2543,6 +2544,7 @@ function repositoryCreateIntent(repository: SessionRepositoryRequest): Record<st
         githubAccessPurpose: repository.githubAccessPurpose === 'agent' ? 'agent' : undefined,
         allowUserAuthorization: repository.allowUserAuthorization === true ? true : undefined,
         pullRequestNumber: repository.pullRequestNumber,
+        expectedHeadSha: repository.expectedHeadSha,
         branch: repository.branch,
       };
     case 'gitlab':
@@ -2775,7 +2777,7 @@ async function assertCreateIntentUnchanged(
 ): Promise<void> {
   const stored = row.canonical_result?.[SESSION_CREATE_INTENT_FINGERPRINT_KEY];
   if (input.hostedGitHubRepositories && (typeof stored !== 'string' || stored.length === 0)) {
-    throw new TRPCError({ code: 'CONFLICT', message: 'session_create_intent_conflict' });
+    throw conflicts.sessionConflict(conflicts.SESSION_CREATE_INTENT_CONFLICT_MESSAGE);
   }
   if (row.canonical_result === null) return;
   const selectable = isExplicitSandboxAllocationChoice(input.runtime?.sandboxAllocation)
@@ -2806,7 +2808,7 @@ async function assertCreateIntentUnchanged(
   }
   if (typeof stored !== 'string' || stored.length === 0) {
     if (ctx.utsPrepareBearer !== undefined)
-      throw new TRPCError({ code: 'CONFLICT', message: 'session_create_intent_conflict' });
+      throw conflicts.sessionConflict(conflicts.SESSION_CREATE_INTENT_CONFLICT_MESSAGE);
     return;
   }
   const current = await sessionCreateIntentFingerprint(input, ctx.utsPrepareBearer !== undefined);
@@ -2815,19 +2817,34 @@ async function assertCreateIntentUnchanged(
   const scopedChild =
     ctx.cloudAgentAuthority !== undefined &&
     input.parentCloudAgentSessionId === ctx.cloudAgentAuthority.parentSessionId;
-  if (scopedChild) {
+  // Deployed organization-scoped credentials used personal-default precedence.
+  const orgScopedLegacy = isOrganizationScopedCredential(ctx);
+  // A scoped child can also carry an organization-scoped credential, so both
+  // pre-change resolutions must be compared.
+  const legacyOrigins: Array<string | undefined> = [];
+  if (scopedChild) legacyOrigins.push('cloud-agent');
+  if (orgScopedLegacy && !legacyOrigins.includes(input.options?.createdOnPlatform)) {
+    legacyOrigins.push(input.options?.createdOnPlatform);
+  }
+  for (const createdOnPlatform of legacyOrigins) {
     const legacyInput = await resolveEffectiveSessionConfiguration(
-      ctx,
+      { env: ctx.env, userId: ctx.userId },
       {
         ...input,
-        options: { ...input.options, createdOnPlatform: 'cloud-agent' },
+        ...(createdOnPlatform !== undefined || input.options !== undefined
+          ? { options: { ...input.options, createdOnPlatform } }
+          : {}),
         profile: { id: input.profile?.id, overrides: input.profile?.overrides },
       },
-      profileResolutionPolicyForSessionCreateOrigin('cloud-agent')
+      profileResolutionPolicyForSessionCreateOrigin(createdOnPlatform)
     );
-    if ((await sessionCreateIntentFingerprint(legacyInput)) === stored) return;
+    const legacyFingerprint = await sessionCreateIntentFingerprint(
+      legacyInput,
+      Boolean(ctx.utsPrepareBearer)
+    );
+    if (legacyFingerprint === stored) return;
   }
-  throw new TRPCError({ code: 'CONFLICT', message: 'session_create_intent_conflict' });
+  throw conflicts.sessionConflict(conflicts.SESSION_CREATE_INTENT_CONFLICT_MESSAGE);
 }
 
 /**
@@ -2848,6 +2865,7 @@ export async function createSessionWithLedger(
   );
   await assertSandboxAllocationMembership(rawInput, ctx);
   const db = getPgDb(ctx.env);
+  const reportStore = createCloudAgentReportStore(db);
   let input = options.resolveSavedAllocationBeforeAdmission
     ? await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options))
     : rawInput;
@@ -2863,17 +2881,11 @@ export async function createSessionWithLedger(
   if (allocation !== undefined) {
     const owner = { userId: ctx.userId, orgId: input.options?.kilocodeOrganizationId };
     const capability = allocationCapabilityFor(input, options.billingOrigin);
-    // Admission must judge a review allocation exactly as the settings picker
-    // does: a Vercel runtime that lacks the publishing tools is unavailable, so
-    // the trusted review drops it here instead of failing after admission.
-    const readiness =
-      capability === 'review' && getSandboxAllocationProvider(allocation) === 'vercel'
-        ? await resolveVercelSelectionReadiness(ctx.env, owner, capability, ctx.executionCtx)
-        : {};
+    // Admission judges a review allocation exactly as the settings picker does,
+    // so the trusted review drops an unavailable one here instead of failing
+    // after admission.
     const capabilities = await getSandboxSelectionCapabilities(ctx.env, owner, {
-      repositoryType: input.repository.type,
       ...(capability ? { capability } : {}),
-      ...readiness,
       ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
     });
     const available = isSandboxAllocationAvailable(capabilities, allocation);
@@ -2910,7 +2922,6 @@ export async function createSessionWithLedger(
             ctx.env,
             owner,
             allocation,
-            input.repository.type,
             capability,
             ctx.executionCtx
           );
@@ -2982,7 +2993,7 @@ export async function createSessionWithLedger(
   // A row admitted in another organization scope belongs to a different
   // operation, so it is refused before any stored state is honored.
   if (admission.admission === 'organization_mismatch') {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw conflicts.sessionConflict(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE);
   }
   assertSessionOperationIdentity(admission.row, {
     userId: ctx.userId,
@@ -2993,6 +3004,7 @@ export async function createSessionWithLedger(
   const resolvedInput = await withLedgerSavedAllocation(
     input,
     ctx,
+    reportStore,
     admission.row,
     options,
     admission.admission === 'admitted'
@@ -3009,15 +3021,23 @@ export async function createSessionWithLedger(
 
   switch (admission.admission) {
     case 'admitted':
-      return executeLedgerCreate(effectiveInput, ctx, options, db, admission.row, 'new');
+      return executeLedgerCreate(
+        effectiveInput,
+        ctx,
+        reportStore,
+        options,
+        db,
+        admission.row,
+        'new'
+      );
     case 'duplicate_settled':
       return replaySettledCreate(db, admission.row, effectiveInput, ctx, options);
     case 'duplicate_in_flight':
     case 'duplicate_reconcile_in_progress':
-      throw creationInProgressError();
+      throw conflicts.creationInProgress();
     case 'takeover':
     case 'duplicate_reconcile_pending':
-      return reconcileLedgerCreate(effectiveInput, ctx, options, db, admission.row);
+      return reconcileLedgerCreate(effectiveInput, ctx, reportStore, options, db, admission.row);
   }
 }
 
@@ -3134,6 +3154,7 @@ function canonicalInitialMessage(
 async function buildLedgerHooks(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options: SessionLedgerCreateOptions,
   db: WorkerDb,
   row: OperationLedgerRow,
@@ -3145,6 +3166,7 @@ async function buildLedgerHooks(
 
   return {
     db,
+    reportStore,
     rowId: row.id,
     worktreeEnabled,
     finalizationVersion: finalizationVersionForCreate(row),
@@ -3202,16 +3224,23 @@ async function buildLedgerHooks(
 async function executeLedgerCreate(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options: SessionLedgerCreateOptions,
   db: WorkerDb,
   row: OperationLedgerRow,
   admissionKind: 'new' | 'takeover'
 ): Promise<LedgerSessionCreateResult> {
-  const hooks = await buildLedgerHooks(input, ctx, options, db, row, admissionKind);
+  const hooks = await buildLedgerHooks(input, ctx, reportStore, options, db, row, admissionKind);
   const billingOrigin = { billingOrigin: options.billingOrigin };
   if (input.initialTurn === undefined) {
-    const allocation = await allocateSessionForCreate(input, ctx, billingOrigin, hooks);
-    return registerAllocatedSession(input, ctx, billingOrigin, allocation, hooks);
+    const allocation = await allocateSessionForCreate(
+      input,
+      ctx,
+      reportStore,
+      billingOrigin,
+      hooks
+    );
+    return registerAllocatedSession(input, ctx, reportStore, billingOrigin, allocation, hooks);
   }
   const result = await startNewSession(input, ctx, billingOrigin, hooks);
   return {
@@ -3297,6 +3326,7 @@ function hasTombstoneForIds(
 async function resumeCloneCreate(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options: SessionLedgerCreateOptions,
   db: WorkerDb,
   row: OperationLedgerRow,
@@ -3304,12 +3334,12 @@ async function resumeCloneCreate(
 ): Promise<LedgerSessionCreateResult> {
   const cloneFromKiloSessionId = input.clone?.cloneFromKiloSessionId;
   if (!cloneFromKiloSessionId) {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
   assertStoredControlPlaneSessionId(ids.cloudAgentSessionId);
 
   const allocation = await rebuildRecordedSessionAllocation(input, ctx, row, options);
-  const hooks = await buildLedgerHooks(input, ctx, options, db, row, 'takeover');
+  const hooks = await buildLedgerHooks(input, ctx, reportStore, options, db, row, 'takeover');
 
   let ingestResult: CreateSessionForCloudAgentResult | undefined;
   try {
@@ -3319,13 +3349,11 @@ async function resumeCloneCreate(
     );
   } catch (error) {
     await recordPostSetupFailure(() =>
-      recordCloudAgentSessionFailure(
-        {
-          cloudAgentSessionId: ids.cloudAgentSessionId,
-          failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
-        },
-        ctx.env
-      )
+      hooks.reportStore.recordSessionFailure({
+        cloudAgentSessionId: ids.cloudAgentSessionId,
+        failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
+        occurredAt: new Date().toISOString(),
+      })
     );
     await hooks.onTransportFailure();
     throw error;
@@ -3336,7 +3364,7 @@ async function resumeCloneCreate(
     // Delete the empty destination row best-effort so a same-key retry does
     // not treat it as a finished clone with zero copied items.
     try {
-      await ctx.env.SESSION_INGEST.deleteSessionForCloudAgent({
+      await sessionIngest(ctx.env, ctx.executionCtx).deleteSessionForCloudAgent({
         sessionId: ids.kiloSessionId,
         kiloUserId: ctx.userId,
         onlyIfEmpty: true,
@@ -3358,7 +3386,7 @@ async function resumeCloneCreate(
   }
   if (ingestResult.status === 'in_progress') {
     await hooks.onTransportFailure();
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
   return resumeAllocatedSession(input, ctx, options, allocation, hooks);
 }
@@ -3366,6 +3394,7 @@ async function resumeCloneCreate(
 async function resumeFirstWorktreeCreate(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options: SessionLedgerCreateOptions,
   db: WorkerDb,
   row: OperationLedgerRow,
@@ -3374,10 +3403,10 @@ async function resumeFirstWorktreeCreate(
 ): Promise<LedgerSessionCreateResult> {
   const worktreeId = allocation.worktreeId;
   if (!worktreeId) {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
 
-  const hooks = await buildLedgerHooks(input, ctx, options, db, row, 'takeover');
+  const hooks = await buildLedgerHooks(input, ctx, reportStore, options, db, row, 'takeover');
   if (!ownershipExists) {
     let ingestResult: CreateSessionForCloudAgentResult | undefined;
     try {
@@ -3387,13 +3416,11 @@ async function resumeFirstWorktreeCreate(
       );
     } catch (error) {
       await recordPostSetupFailure(() =>
-        recordCloudAgentSessionFailure(
-          {
-            cloudAgentSessionId: allocation.cloudAgentSessionId,
-            failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
-          },
-          ctx.env
-        )
+        hooks.reportStore.recordSessionFailure({
+          cloudAgentSessionId: allocation.cloudAgentSessionId,
+          failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
+          occurredAt: new Date().toISOString(),
+        })
       );
       await hooks.onTransportFailure();
       throw error;
@@ -3423,7 +3450,7 @@ async function resumeFirstWorktreeCreate(
     }
     if (ingestResult.status === 'in_progress') {
       await hooks.onTransportFailure();
-      throw creationInProgressError();
+      throw conflicts.creationInProgress();
     }
   }
 
@@ -3459,10 +3486,24 @@ async function resumeAllocatedSession(
   );
   const billingOrigin = { billingOrigin: options.billingOrigin };
   if (input.initialTurn === undefined) {
-    const result = await registerAllocatedSession(input, ctx, billingOrigin, allocation, hooks);
+    const result = await registerAllocatedSession(
+      input,
+      ctx,
+      hooks.reportStore,
+      billingOrigin,
+      allocation,
+      hooks
+    );
     return { ...result, replayed: true };
   }
-  const result = await registerAndAdmitInitialTurn(input, ctx, billingOrigin, allocation, hooks);
+  const result = await registerAndAdmitInitialTurn(
+    input,
+    ctx,
+    hooks.reportStore,
+    billingOrigin,
+    allocation,
+    hooks
+  );
   return {
     cloudAgentSessionId: result.cloudAgentSessionId,
     kiloSessionId: result.kiloSessionId,
@@ -3491,13 +3532,13 @@ async function readSessionMetadata(
   try {
     metadata = await readSessionStubMetadata(getSandboxSessionStub(ctx.env, ctx.userId, sessionId));
   } catch {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
   if (
     metadata !== null &&
     !sameHostedGitHubRepositories(metadata.hostedGitHubRepositories, input.hostedGitHubRepositories)
   ) {
-    throw new TRPCError({ code: 'CONFLICT', message: 'session_create_intent_conflict' });
+    throw conflicts.sessionConflict(conflicts.SESSION_CREATE_INTENT_CONFLICT_MESSAGE);
   }
   if (
     metadata !== null &&
@@ -3572,6 +3613,7 @@ async function failUnrecoverableCreate(
 async function reconcileLedgerCreate(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
+  reportStore: SessionReportStore,
   options: SessionLedgerCreateOptions,
   db: WorkerDb,
   row: OperationLedgerRow
@@ -3594,7 +3636,7 @@ async function reconcileLedgerCreate(
 
   // (a) No progress IDs recorded → nothing external happened.
   if (!ids) {
-    return executeLedgerCreate(input, ctx, options, db, row, 'takeover');
+    return executeLedgerCreate(input, ctx, reportStore, options, db, row, 'takeover');
   }
 
   const worktreeAllocation = worktreeEnabledForCreate(input, ctx, row)
@@ -3608,29 +3650,38 @@ async function reconcileLedgerCreate(
     worktreeAllocation &&
     (ownership.cloudAgentSessionId !== ids.cloudAgentSessionId ||
       ownership.cloudAgentSessionScopeId !== ids.cloudAgentSessionId ||
-      ownership.organizationId !== (input.options?.kilocodeOrganizationId ?? null) ||
+      !sameOrganizationId(ownership.organizationId, input.options?.kilocodeOrganizationId) ||
       ownership.worktreeId !== worktreeAllocation.worktreeId)
   ) {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw conflicts.sessionConflict(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE);
   }
   if (!ownership) {
     // A tombstoned destination must never be resumed: the clone was explicitly
     // rejected and its IDs are dead, so fall through to a fresh allocation.
     if (hasTombstoneForIds(row, ids)) {
-      return executeLedgerCreate(input, ctx, options, db, row, 'takeover');
+      return executeLedgerCreate(input, ctx, reportStore, options, db, row, 'takeover');
     }
     // A clone create with no ownership row resumes the stored destination IDs
     // instead of allocating fresh ones.
     if (input.clone?.cloneFromKiloSessionId) {
-      return resumeCloneCreate(input, ctx, options, db, row, ids);
+      return resumeCloneCreate(input, ctx, reportStore, options, db, row, ids);
     }
     if (worktreeAllocation) {
-      return resumeFirstWorktreeCreate(input, ctx, options, db, row, worktreeAllocation, false);
+      return resumeFirstWorktreeCreate(
+        input,
+        ctx,
+        reportStore,
+        options,
+        db,
+        row,
+        worktreeAllocation,
+        false
+      );
     }
     // Old non-clone create: the ownership row is absent, so the DO never
     // registered. Keep the existing fresh allocation. Remove this path only
     // once every non-clone create is tombstoned on rejection (out of scope).
-    return executeLedgerCreate(input, ctx, options, db, row, 'takeover');
+    return executeLedgerCreate(input, ctx, reportStore, options, db, row, 'takeover');
   }
 
   const confirm = () =>
@@ -3649,7 +3700,16 @@ async function reconcileLedgerCreate(
   // (c) Ownership present → read the DO state.
   if (!(await readSessionMetadata(ctx, ids.cloudAgentSessionId, input))) {
     if (worktreeAllocation && ctx.utsPrepareBearer === undefined) {
-      return resumeFirstWorktreeCreate(input, ctx, options, db, row, worktreeAllocation, true);
+      return resumeFirstWorktreeCreate(
+        input,
+        ctx,
+        reportStore,
+        options,
+        db,
+        row,
+        worktreeAllocation,
+        true
+      );
     }
     // A single null metadata read is NOT proof of no registration (a transient
     // read or a pending deletion intent can hide committed metadata), so read
@@ -3679,14 +3739,23 @@ async function reconcileLedgerCreate(
       // The same Session DO serializes retries against its exchange reservation. Only a
       // definite non-issuance can exchange again; a known abandoned handle is revoked there.
       if (worktreeAllocation) {
-        return resumeFirstWorktreeCreate(input, ctx, options, db, row, worktreeAllocation, true);
+        return resumeFirstWorktreeCreate(
+          input,
+          ctx,
+          reportStore,
+          options,
+          db,
+          row,
+          worktreeAllocation,
+          true
+        );
       }
       const allocation = await rebuildRecordedSessionAllocation(input, ctx, row, options);
-      const hooks = await buildLedgerHooks(input, ctx, options, db, row, 'takeover');
+      const hooks = await buildLedgerHooks(input, ctx, reportStore, options, db, row, 'takeover');
       return resumeAllocatedSession(input, ctx, options, allocation, hooks);
     }
 
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
 
   // (d) Metadata present → completion requires the recorded initialMessageId.
@@ -3735,7 +3804,7 @@ async function confirmInitialMessageAdmitted(args: {
 }): Promise<LedgerSessionCreateResult> {
   const { ctx, db, row, ids, initialMessageId } = args;
   if (typeof initialMessageId !== 'string' || initialMessageId.length === 0) {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
 
   let messageResult: MessageResultRPCResponse;
@@ -3746,12 +3815,12 @@ async function confirmInitialMessageAdmitted(args: {
       ids.cloudAgentSessionId
     ).getMessageResult(initialMessageId);
   } catch {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
 
   if (messageResult.type !== 'found') {
     // Not admitted or not determinable.
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
 
   // Only `queued`, `running`, or `completed` proves admission without a terminal

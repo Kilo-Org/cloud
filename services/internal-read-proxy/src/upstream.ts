@@ -1,3 +1,4 @@
+import { stsBrokerProof, type Env } from './env';
 import {
   SecretUnavailableError,
   workerSecretsFor,
@@ -5,18 +6,29 @@ import {
 } from '@kilocode/secrets-client';
 import { readBoundedBody as readSharedBoundedBody } from '@kilocode/worker-utils';
 import {
+  INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
-import type { Env } from './env';
+import { z } from 'zod';
 
 /** Read-only upstream credentials the STS policy grants this Worker. */
 export type InternalReadProxySecretName =
   | 'IRP_AXIOM_QUERY_TOKEN'
+  | 'IRP_AXIOM_AUDIT_READ_TOKEN'
   | 'IRP_SENTRY_READ_TOKEN'
+  | 'IRP_POSTHOG_READ_TOKEN'
   | 'IRP_R2_ACCESS_KEY_ID'
   | 'IRP_R2_SECRET_ACCESS_KEY'
-  | 'IRP_CF_AE_READ_TOKEN';
+  | 'IRP_CF_AE_READ_TOKEN'
+  | 'IRP_CF_BILLING_READ_TOKEN'
+  | 'IRP_CF_PPROF_READ_TOKEN'
+  | 'IRP_VERCEL_BILLING_TOKEN'
+  | 'IRP_AWS_COST_ACCESS_KEY_ID'
+  | 'IRP_AWS_COST_SECRET_ACCESS_KEY'
+  | 'IRP_PYLON_READ_TOKEN'
+  | 'IRP_DO_RPC_HMAC_KEY'
+  | 'IRP_DO_RPC_HMAC_KEY_PREVIOUS';
 
 /**
  * Resolves one upstream credential from the STS bundle. `null` means the Worker holds no usable
@@ -30,7 +42,8 @@ async function readProxySecret(
 ): Promise<string | null> {
   if (env.STS === undefined) return null;
   try {
-    const value = await workerSecretsFor(env.STS).get(name, ctx);
+    const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
+    const value = await secrets.get(name, ctx);
     return value === '' ? null : value;
   } catch (error) {
     if (
@@ -41,6 +54,104 @@ async function readProxySecret(
     }
     throw error;
   }
+}
+
+/**
+ * Provisioned DO RPC HMAC keys; either field is absent while that key is not yet provisioned.
+ * `invalid` names keys that ARE present but malformed: callers must fail closed
+ * (`unavailable`), never treat them as simply unprovisioned.
+ */
+export type DoRpcHmacSecrets = {
+  current?: string;
+  previous?: string;
+  invalid?: readonly string[];
+};
+
+// 32+ UTF-8 bytes (matching the STS 32-char floor), counted in bytes not UTF-16 units, and
+// never all-whitespace: provisioning generates long random values.
+const DoRpcHmacKeySchema = z.string().refine(value => {
+  const bytes = utf8ByteLength(value);
+  return bytes >= 32 && bytes <= 512 && value.trim().length > 0;
+}, 'do rpc hmac key must be 32-512 utf-8 bytes');
+
+type DoRpcHmacKeyRead = { kind: 'valid'; value: string } | { kind: 'absent' } | { kind: 'invalid' };
+
+function classifyDoRpcHmacKey(name: string, value: string | null | undefined): DoRpcHmacKeyRead {
+  if (value === null || value === undefined || value === '') return { kind: 'absent' };
+  const parsed = DoRpcHmacKeySchema.safeParse(value);
+  if (parsed.success) return { kind: 'valid', value: parsed.data };
+  console.error(
+    JSON.stringify({ event: 'irp.do_rpc.key_malformed', secret: name, reason: 'schema' })
+  );
+  return { kind: 'invalid' };
+}
+
+/**
+ * Reads the optional DO RPC HMAC keys. When direct Worker secret `env.IRP_DO_RPC_HMAC_KEY` is
+ * valid (the production source synced via Infisical Secret Sync), returns synchronously from
+ * `env` and skips the STS bundle completely (so rotation must provision `_PREVIOUS` via the
+ * direct/Infisical path while a direct current is set). Otherwise falls back to the STS bundle
+ * for absent keys. Present-but-malformed values are reported in `invalid` so callers fail closed.
+ */
+export async function readDoRpcHmacSecrets(
+  env: Env,
+  ctx?: SecretsExecutionContext
+): Promise<DoRpcHmacSecrets> {
+  const directCurrent = classifyDoRpcHmacKey('IRP_DO_RPC_HMAC_KEY', env.IRP_DO_RPC_HMAC_KEY);
+  const directPrevious = classifyDoRpcHmacKey(
+    'IRP_DO_RPC_HMAC_KEY_PREVIOUS',
+    env.IRP_DO_RPC_HMAC_KEY_PREVIOUS
+  );
+  // Direct Worker secrets are the production source of truth (synced via Infisical Secret Sync):
+  // when `IRP_DO_RPC_HMAC_KEY` is present in `env`, return synchronously without calling the STS
+  // bundle for an absent optional `_PREVIOUS` key (which otherwise triggers `do_rpc_keys_read_timeout`
+  // on cold cron revocation sweeps).
+  if (directCurrent.kind === 'valid') {
+    const invalid = directPrevious.kind === 'invalid' ? ['IRP_DO_RPC_HMAC_KEY_PREVIOUS'] : [];
+    return {
+      current: directCurrent.value,
+      ...(directPrevious.kind === 'valid' ? { previous: directPrevious.value } : {}),
+      ...(invalid.length === 0 ? {} : { invalid }),
+    };
+  }
+  const needed: InternalReadProxySecretName[] = [
+    ...(directCurrent.kind === 'absent' ? (['IRP_DO_RPC_HMAC_KEY'] as const) : []),
+    ...(directPrevious.kind === 'absent' ? (['IRP_DO_RPC_HMAC_KEY_PREVIOUS'] as const) : []),
+  ];
+  let bundled: Readonly<Partial<Record<string, string>>> = {};
+  if (needed.length > 0 && env.STS !== undefined) {
+    try {
+      const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
+      bundled = (await secrets.getMany(needed, ctx)).values;
+    } catch (error) {
+      if (directPrevious.kind !== 'valid') throw error;
+      console.warn(
+        JSON.stringify({
+          event: 'irp.do_rpc.bundle_skipped',
+          reason: error instanceof Error ? error.name : 'Error',
+        })
+      );
+    }
+  }
+  const bundledCurrent =
+    directCurrent.kind === 'absent'
+      ? classifyDoRpcHmacKey('IRP_DO_RPC_HMAC_KEY', bundled.IRP_DO_RPC_HMAC_KEY)
+      : directCurrent;
+  const bundledPrevious =
+    directPrevious.kind === 'absent'
+      ? classifyDoRpcHmacKey('IRP_DO_RPC_HMAC_KEY_PREVIOUS', bundled.IRP_DO_RPC_HMAC_KEY_PREVIOUS)
+      : directPrevious;
+  const current = bundledCurrent.kind === 'valid' ? bundledCurrent.value : undefined;
+  const previous = bundledPrevious.kind === 'valid' ? bundledPrevious.value : undefined;
+  const invalid = [
+    ...(bundledCurrent.kind === 'invalid' ? ['IRP_DO_RPC_HMAC_KEY'] : []),
+    ...(bundledPrevious.kind === 'invalid' ? ['IRP_DO_RPC_HMAC_KEY_PREVIOUS'] : []),
+  ];
+  return {
+    ...(current === undefined ? {} : { current }),
+    ...(previous === undefined ? {} : { previous }),
+    ...(invalid.length === 0 ? {} : { invalid }),
+  };
 }
 
 /** The retryable refusal every upstream-backed route answers when a credential read fails. */
@@ -92,7 +203,8 @@ export async function readRequiredProxySecrets(
   }
   let values: Readonly<Partial<Record<string, string>>>;
   try {
-    values = (await workerSecretsFor(env.STS).getMany(names, ctx)).values;
+    const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
+    values = (await secrets.getMany(names, ctx)).values;
   } catch {
     return names.map((): RequiredProxySecretResult => ({
       ok: false,
@@ -161,19 +273,109 @@ export async function readBoundedResponse(
 const SECRET = '[secret]';
 const IP = '[ip]';
 
-type PatternTier = { guard: (text: string) => boolean; pattern: RegExp; replacement: string };
+type PatternTier =
+  | { guard: (text: string) => boolean; pattern: RegExp; replacement: string }
+  | { guard: (text: string) => boolean; redact: (text: string) => string };
 const SECRET_HINT_RE = /token|secret|password|passwd|key|authorization|cookie|credential|session/i;
+// Canonical credential-prefix matcher shared by query guards and audit scrubbers.
+export function hasCredentialPrefix(text: string): boolean {
+  return INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.test(text);
+}
+// Atomic positive lookahead: each maximal key run is scanned for a secret keyword at most once,
+// so repeated keyword identifiers cannot trigger quadratic backtracking across tiers.
 const JSON_SECRET_KEY =
-  '[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|credential|session[_-]?id)[A-Za-z0-9_.-]*';
+  '(?=[A-Za-z0-9_.-]*?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|credential|session[_-]?id))[A-Za-z0-9_.-]+';
+const BARE_SECRET_PREFIX_RE = new RegExp(`(?<![A-Za-z0-9_.-])(${JSON_SECRET_KEY})\\s*:\\s*`, 'gi');
+const BARE_AUTH_SCHEME_RE = /(?:Bearer|Basic)\s/iy;
+const BARE_PLACEHOLDER_RE = /\[(?:secret|email|ip)\](?![A-Za-z0-9_-])/iy;
+const BARE_TOKEN_RE = /[^\s,;}\]]+/y;
+const BARE_TOKEN_SUFFIX_RE = /[^\s,;}]*/y;
+
+function scanQuotedValue(text: string, start: number, quote: string): number {
+  for (let i = start + 1; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '\\') {
+      i += 1;
+    } else if (ch === quote) {
+      return i + 1;
+    }
+  }
+  return -1;
+}
+
+function redactBareSecretFields(text: string): string {
+  const lastCloseBracket = text.lastIndexOf(']');
+  BARE_SECRET_PREFIX_RE.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = BARE_SECRET_PREFIX_RE.exec(text)) !== null) {
+    const key = match[1];
+    const valueStart = match.index + match[0].length;
+
+    BARE_AUTH_SCHEME_RE.lastIndex = valueStart;
+    if (BARE_AUTH_SCHEME_RE.test(text)) {
+      BARE_SECRET_PREFIX_RE.lastIndex = valueStart;
+      continue;
+    }
+    BARE_PLACEHOLDER_RE.lastIndex = valueStart;
+    if (BARE_PLACEHOLDER_RE.test(text)) {
+      BARE_SECRET_PREFIX_RE.lastIndex = valueStart;
+      continue;
+    }
+
+    let valueEnd = -1;
+    if (valueStart < text.length) {
+      const ch = text[valueStart];
+      if (ch === '"' || ch === "'") {
+        const end = scanQuotedValue(text, valueStart, ch);
+        if (end !== -1) {
+          valueEnd = end;
+        } else {
+          BARE_TOKEN_RE.lastIndex = valueStart;
+          const token = BARE_TOKEN_RE.exec(text);
+          if (token !== null) valueEnd = valueStart + token[0].length;
+        }
+      } else if (ch === '[') {
+        if (lastCloseBracket > valueStart) {
+          const close = text.indexOf(']', valueStart + 1);
+          BARE_TOKEN_SUFFIX_RE.lastIndex = close + 1;
+          BARE_TOKEN_SUFFIX_RE.exec(text);
+          valueEnd = BARE_TOKEN_SUFFIX_RE.lastIndex;
+        } else {
+          BARE_TOKEN_RE.lastIndex = valueStart;
+          const token = BARE_TOKEN_RE.exec(text);
+          if (token !== null) valueEnd = valueStart + token[0].length;
+        }
+      } else {
+        BARE_TOKEN_RE.lastIndex = valueStart;
+        const token = BARE_TOKEN_RE.exec(text);
+        if (token !== null) valueEnd = valueStart + token[0].length;
+      }
+    }
+
+    if (valueEnd === -1) {
+      BARE_SECRET_PREFIX_RE.lastIndex = valueStart;
+      continue;
+    }
+
+    out += text.slice(cursor, match.index) + key + ':' + SECRET;
+    cursor = valueEnd;
+    BARE_SECRET_PREFIX_RE.lastIndex = valueEnd;
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+
 const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   {
     guard: text =>
       text.indexOf('kilo_irp_') !== -1 ||
       text.indexOf('xaat-') !== -1 ||
       text.indexOf('xapt-') !== -1 ||
-      text.indexOf('sntry') !== -1,
+      text.indexOf('sntry') !== -1 ||
+      text.indexOf('phx_') !== -1,
     pattern:
-      /kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]+|xaat-[A-Za-z0-9_-]+|xapt-[A-Za-z0-9_-]+|sntry[su]_[A-Za-z0-9_=-]+/g,
+      /kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]+|xaat-[A-Za-z0-9_-]+|xapt-[A-Za-z0-9_-]+|sntry[su]_[A-Za-z0-9_=-]+|phx_[A-Za-z0-9_-]+/g,
     replacement: SECRET,
   },
   {
@@ -216,19 +418,15 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     // Whole-line Authorization headers whose value is not a Bearer/Basic scheme (those keep
     // their scheme via the dedicated tier below).
     guard: text => /authorization/i.test(text),
-    pattern: /\b((?:proxy-)?authorization[ \t]*:[ \t]*)(?![ \t]*(?:Bearer|Basic)\s)[^\r\n]+/gi,
+    // `(?![ \t])` makes the trailing whitespace run atomic so a long whitespace run before
+    // Bearer/Basic is not rescanned by the lookahead on every backtrack.
+    pattern:
+      /\b((?:proxy-)?authorization[ \t]*:[ \t]*)(?![ \t])(?![ \t]*(?:Bearer|Basic)\s)[^\r\n]+/gi,
     replacement: `$1${SECRET}`,
   },
   {
     guard: text => text.indexOf(':') !== -1 && SECRET_HINT_RE.test(text),
-    // Lookaheads keep the dedicated auth-scheme tier (`Authorization: Bearer …`, handled
-    // below) and already-complete placeholders (`[secret]` as the whole value) intact;
-    // a placeholder with a tail (`[secret]tail`) is still consumed whole.
-    pattern: new RegExp(
-      `(?<![A-Za-z0-9_.-])(${JSON_SECRET_KEY})\\s*:\\s*(?![ \\t]*(?:Bearer|Basic)\\s)(?!\\[(?:secret|email|ip)\\](?![A-Za-z0-9_-]))(?:"(?:[^"\\\\]|\\\\[\\s\\S])*?"|'(?:[^'\\\\]|\\\\[\\s\\S])*?'|\\[[^\\]]*\\][^\\s,;}]*|[^\\s,;}\\]]+)`,
-      'gi'
-    ),
-    replacement: `$1:${SECRET}`,
+    redact: redactBareSecretFields,
   },
   {
     guard: text => text.indexOf('ghp_') !== -1 || text.indexOf('github_pat_') !== -1,
@@ -610,7 +808,8 @@ export function utf8ByteLength(text: string): number {
 export function redactCredentials(text: string): string {
   let out = text.indexOf('eyJ') === -1 ? text : redactJwts(text);
   for (const tier of SENSITIVE_TIERS) {
-    if (tier.guard(out)) out = out.replace(tier.pattern, tier.replacement);
+    if (!tier.guard(out)) continue;
+    out = 'redact' in tier ? tier.redact(out) : out.replace(tier.pattern, tier.replacement);
   }
   return out.indexOf('://') !== -1 && out.indexOf('@') !== -1 ? redactUrlUserinfo(out) : out;
 }
@@ -627,7 +826,7 @@ const MAX_REDACT_DEPTH = 32;
 
 /** Key-aware credential test shared by the telemetry scrubbers (object keys, parsed or not). */
 const SENSITIVE_FIELD_KEY_RE =
-  /(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|auth[_-]?header|cookie|set[_-]?cookie|credential|jwt|session[_-]?id|connection[_-]?string|database[_-]?url|dsn)/i;
+  /(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|(?:session|encryption|master|service|signing|hmac)[_-]?key|client[_-]?secret|authorization|auth[_-]?header|cookie|set[_-]?cookie|credential|jwt|session[_-]?id|connection[_-]?string|database[_-]?url|dsn|(?:^|[_-])(?:bearer|pat)(?:$|[_-]))/i;
 export function isSensitiveFieldKey(key: string): boolean {
   if (!SENSITIVE_FIELD_KEY_RE.test(key)) return false;
   // Count/total metrics (`token_count`, `secret_total` is still secret-bearing) stay visible:

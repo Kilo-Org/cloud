@@ -1,6 +1,7 @@
 import { env, evictAllDurableObjects, reset, runInDurableObject, SELF } from 'cloudflare:test';
 import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { drizzle as drizzleProxy } from 'drizzle-orm/pg-proxy';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
@@ -16,12 +17,13 @@ import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-q
 import type { CallbackJob } from '../../src/callbacks/types.js';
 import {
   parseSessionMetadata,
+  CurrentSessionMetadataSchema,
   CLOUDFLARE_RUNTIME_RETIRED_MESSAGE,
+  VERCEL_RUNTIME_RETIRED_MESSAGE,
   DEVCONTAINER_RETIRED_MESSAGE,
 } from '../../src/persistence/session-metadata.js';
 import { ProviderCreationError } from '../../src/sandbox-control/provider.js';
 import { NativeStartupProbeTimeoutError } from '../../src/sandbox-control/cloudflare-containers-provider.js';
-import { VercelSandboxRestError } from '../../src/agent-sandbox/vercel/vercel-sandbox-rest-client.js';
 import {
   acceptMessages,
   QUEUED_MESSAGE_LIMIT,
@@ -48,6 +50,7 @@ import {
 } from '../../src/shared/control-plane-timers.js';
 import type { MessageResultRPCResponse } from '../../src/session/message-result.js';
 import {
+  readLatestPreparationAttemptForMessage,
   readPreparationAttempt,
   readPreparationSteps,
 } from '../../src/session/preparation-history.js';
@@ -63,6 +66,9 @@ import { seedRegistration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
 import { setEnv, watchBackground } from './helpers/sandbox-control.js';
 import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
+
+const { getPgDb } = vi.hoisted(() => ({ getPgDb: vi.fn() }));
+vi.mock('../../src/db/pg.js', () => ({ getPgDb }));
 
 const NATIVE_KILO_TOKEN =
   'eyJhbGciOiJub25lIn0.eyJydW50aW1lQXV0aG9yaXphdGlvbiI6eyJpZCI6InJhXzEifX0.c2ln';
@@ -109,33 +115,50 @@ describe('retired control-plane runtime recovery', () => {
     }
   );
 
-  it('fails stored Cloudflare runtime work before prepare or delivery and keeps Stop accessible', async () => {
-    const sessionId = newSessionId();
-    const sandboxId = isolatedSandboxId();
-    const stub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
-    const peer = new FakeSandboxPeer();
-    await seedRegistration(stub, registration(sandboxId, sessionId));
-    await installPeer(stub, peer);
-    await runInDurableObject(stub, async (instance, state) => {
-      const metadata = parseSessionMetadata({
-        metadataSchemaVersion: 2,
-        identity: { userId: SESSION_OWNER_ID, sessionId },
-        auth: { kilocodeToken: NATIVE_KILO_TOKEN },
-        workspace: { sandboxId, sandboxProvider: 'cloudflare' },
-        lifecycle: { version: 1, timestamp: 1 },
+  it.each([
+    ['Cloudflare', { sandboxProvider: 'cloudflare' }, CLOUDFLARE_RUNTIME_RETIRED_MESSAGE],
+    [
+      'Vercel',
+      {
+        sandboxProvider: 'vercel',
+        sandboxAllocation: 'vercel-small',
+        sandboxProviderBinding: {
+          kind: 'vercel',
+          source: { kind: 'byoc', userId: SESSION_OWNER_ID, credentialId: 'credential-1' },
+        },
+      },
+      VERCEL_RUNTIME_RETIRED_MESSAGE,
+    ],
+  ] as const)(
+    'fails stored %s runtime work before prepare or delivery and keeps Stop accessible',
+    async (_provider, storedWorkspace, retiredMessage) => {
+      const sessionId = newSessionId();
+      const sandboxId = isolatedSandboxId();
+      const stub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+      const peer = new FakeSandboxPeer();
+      await seedRegistration(stub, registration(sandboxId, sessionId));
+      await installPeer(stub, peer);
+      await runInDurableObject(stub, async (instance, state) => {
+        const metadata = parseSessionMetadata({
+          metadataSchemaVersion: 2,
+          identity: { userId: SESSION_OWNER_ID, sessionId },
+          auth: { kilocodeToken: NATIVE_KILO_TOKEN },
+          workspace: { sandboxId, ...storedWorkspace },
+          lifecycle: { version: 1, timestamp: 1 },
+        });
+        Object.assign(instance, { metadata });
+        await state.storage.put('session_metadata', metadata);
       });
-      Object.assign(instance, { metadata });
-      await state.storage.put('session_metadata', metadata);
-    });
-    const messageId = 'msg_018f1e2d3c4bAbCdEfGhIjKlMn';
-    await expect(stub.send(promptPayload(messageId))).resolves.toEqual({ type: 'ok' });
-    expect(await messageStatus(stub, messageId)).toBe('failed');
-    expect(await readMessageReason(stub, messageId)).toBe(CLOUDFLARE_RUNTIME_RETIRED_MESSAGE);
-    expect(peer.prepareCalls).toEqual([]);
-    expect(peer.deliverCalls).toEqual([]);
-    await stub.stop();
-    expect(peer.abortCalls).toEqual([sessionId]);
-  });
+      const messageId = 'msg_018f1e2d3c4bAbCdEfGhIjKlMn';
+      await expect(stub.send(promptPayload(messageId))).resolves.toEqual({ type: 'ok' });
+      expect(await messageStatus(stub, messageId)).toBe('failed');
+      expect(await readMessageReason(stub, messageId)).toBe(retiredMessage);
+      expect(peer.prepareCalls).toEqual([]);
+      expect(peer.deliverCalls).toEqual([]);
+      await stub.stop();
+      expect(peer.abortCalls).toEqual([sessionId]);
+    }
+  );
 
   it.each(['prepare', 'deliver', 'recover', 'accepted-only'] as const)(
     'settles persisted accepted Cloudflare runtime work through %s without changing terminal messages',
@@ -584,6 +607,35 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
     return { sessionId, stub, peer };
   }
 
+  async function seedMetadata(
+    stub: DurableObjectStub<SandboxSessionV2>,
+    sessionId: string,
+    repository: { baseBranch?: string } = {},
+    workspace: { branchName?: string } = { branchName: 'kilo/generated' }
+  ): Promise<void> {
+    const metadata = CurrentSessionMetadataSchema.parse({
+      metadataSchemaVersion: 2,
+      identity: { sessionId, userId: SESSION_OWNER_ID, orgId: 'org_123' },
+      auth: { kiloSessionId: registeredKiloSessions.get(sessionId) },
+      agent: { mode: 'code', model: 'kilo/fake-deterministic' },
+      repository: {
+        type: 'github',
+        repo: 'acme/widgets',
+        ...(repository.baseBranch === undefined
+          ? {}
+          : { baseBranch: repository.baseBranch, baseSha: 'a'.repeat(40) }),
+      },
+      workspace: {
+        ...(workspace.branchName === undefined ? {} : { branchName: workspace.branchName }),
+      },
+      lifecycle: { version: 1, timestamp: 1 },
+    });
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.put('session_metadata', metadata);
+      Object.assign(instance, { metadata });
+    });
+  }
+
   it('queues on send and accepts when ready delivers', async () => {
     const { stub, peer } = await setup();
     peer.prepareView = peer.view('preparing');
@@ -678,6 +730,166 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
     await waitFor(async () => expect(await messageStatus(stub, 'm1')).toBe('completed'));
     expect(await messageStatus(stub, 'm2')).toBe('completed');
     expect(await readAlarm(stub)).toBeNull();
+  });
+
+  it('keeps a completed turn observation as the workspace branch', async () => {
+    const { sessionId, stub } = await setup();
+    await seedMetadata(stub, sessionId);
+
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/switched', branchRepoFullName: 'acme/widgets' }
+    );
+
+    const metadata = await stub.getMetadata();
+    expect(metadata?.workspace?.observedBranchName).toBe('feature/switched');
+    // The admission branch stays the only input to the main/master guard.
+    expect(metadata?.repository?.upstreamBranch).toBeUndefined();
+  });
+
+  it('clears the observation when the agent switches back to the configured branch', async () => {
+    const { sessionId, stub } = await setup();
+    await seedMetadata(stub, sessionId);
+
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/switched', branchRepoFullName: 'acme/widgets' }
+    );
+    expect((await stub.getMetadata())?.workspace?.observedBranchName).toBe('feature/switched');
+    expect(
+      await runInDurableObject(
+        stub,
+        instance =>
+          (
+            instance as unknown as {
+              registration: { spec: { branch?: string; branchMode?: string } };
+            }
+          ).registration.spec
+      )
+    ).toMatchObject({ branch: 'feature/switched', branchMode: 'observed' });
+
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'kilo/generated', branchRepoFullName: 'acme/widgets' }
+    );
+
+    expect((await stub.getMetadata())?.workspace?.observedBranchName).toBeUndefined();
+    const spec = await runInDurableObject(
+      stub,
+      instance =>
+        (
+          instance as unknown as {
+            registration: { spec: { branch?: string; branchMode?: string } };
+          }
+        ).registration.spec
+    );
+    expect(spec.branch).toBe('kilo/generated');
+    // The single-repository session keeps its generated branch in branchName,
+    // so the restored checkout must use working mode or a cold resume would
+    // require a pushed branch.
+    expect(spec.branchMode).toBe('working');
+  });
+
+  it('keeps a switched-back branch observed when no configured branch exists', async () => {
+    const { sessionId, stub } = await setup();
+    await seedMetadata(stub, sessionId, {}, {});
+
+    // A first-turn switch to X is the first observation, not a known default.
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/first', branchRepoFullName: 'acme/widgets' }
+    );
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/second', branchRepoFullName: 'acme/widgets' }
+    );
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/first', branchRepoFullName: 'acme/widgets' }
+    );
+
+    const metadata = await stub.getMetadata();
+    expect(metadata?.workspace?.observedBranchName).toBe('feature/first');
+    expect(metadata?.workspace).not.toHaveProperty('defaultBranchName');
+    const spec = await runInDurableObject(
+      stub,
+      instance =>
+        (
+          instance as unknown as {
+            registration: { spec: { branch?: string; branchMode?: string } };
+          }
+        ).registration.spec
+    );
+    expect(spec.branch).toBe('feature/first');
+    expect(spec.branchMode).toBe('observed');
+  });
+
+  it('keeps the newer branch in the rows when two adoptions race', async () => {
+    const { sessionId, stub } = await setup();
+    await seedMetadata(stub, sessionId);
+    const writes: string[] = [];
+    const firstStarted = Promise.withResolvers<void>();
+    const firstGate = Promise.withResolvers<void>();
+    getPgDb.mockReturnValue(
+      drizzleProxy(async (sql, params) => {
+        if (/update\s+"?cli_sessions_v2"?/i.test(sql)) {
+          const branch = params[0] as string;
+          if (branch === 'feature/first') {
+            firstStarted.resolve();
+            await firstGate.promise;
+          }
+          writes.push(branch);
+        }
+        return { rows: [] };
+      })
+    );
+
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/first', branchRepoFullName: 'acme/widgets' }
+    );
+    await firstStarted.promise;
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/second', branchRepoFullName: 'acme/widgets' }
+    );
+    await new Promise(resolve => setTimeout(resolve, 100));
+    // The second adoption is queued behind the first mirror, so the older
+    // branch cannot land after the newer one.
+    expect(writes).toEqual([]);
+    firstGate.resolve();
+    await waitFor(async () => expect(writes).toEqual(['feature/first', 'feature/second']));
+  });
+
+  it('publishes the observed branch to the browser after the turn settles', async () => {
+    const { sessionId, stub } = await setup();
+    await seedMetadata(stub, sessionId);
+    const publish = vi.fn(async () => undefined);
+    await runInDurableObject(stub, instance => {
+      instance.env.SESSION_INGEST = { publishCloudAgentSessionStatus: publish } as never;
+    });
+
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/switched', branchRepoFullName: 'acme/widgets' }
+    );
+
+    await waitFor(async () => expect(publish).toHaveBeenCalled());
+    expect(publish).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'idle', gitBranch: 'feature/switched' })
+    );
+  });
+
+  it('leaves a stacked workspace working branch unchanged by an observation', async () => {
+    const { sessionId, stub } = await setup();
+    await seedMetadata(stub, sessionId, { baseBranch: 'release/1' });
+
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'release/1', branchRepoFullName: 'acme/widgets' }
+    );
+
+    expect((await stub.getMetadata())?.workspace?.observedBranchName).toBeUndefined();
   });
 
   it('leaves a later accepted message untouched by an earlier outcome boundary', async () => {
@@ -2688,6 +2900,263 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
     }
   );
 
+  it('records one reset notice on a real send and keeps it across a reconnect', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = unique('sbx__reset_notice');
+    const provider = createFakeProvider();
+    const sandboxStub = sandboxes.getByName(sandboxId);
+    const resetCopy =
+      'Your workspace files were reset because the workspace was not used for 14 days. This session started on a fresh VM.';
+    await runInDurableObject(sandboxStub, async (instance, state) => {
+      await instance.getAllocationState();
+      installFakeSandboxEnv(instance, createFakeCredentialBroker());
+      installFakeRuntimeProxyPeer(instance, async (ownerId, id) => {
+        const kiloId = registeredKiloSessions.get(id);
+        return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
+      });
+      installFakeProvider(instance, provider.adapter);
+      // A confirmed interactive release leaves this marker.
+      state.storage.kv.put('workspace_reset', { graceMs: 14 * 24 * 60 * 60 * 1_000 });
+    });
+    const sessionStub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+    const base = registration(sandboxId, sessionId);
+    await seedRegistration(sessionStub, {
+      ...base,
+      credentials: { ...base.credentials, createdOnPlatform: 'cloud-agent-web' },
+    });
+
+    await sessionStub.send(promptPayload('m1'));
+    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+    // The cold start keeps the notice's attempt open until preparation finishes.
+    await waitFor(async () =>
+      expect(
+        await runInDurableObject(
+          sessionStub,
+          instance => readLatestPreparationAttemptForMessage(instance['eventQueries'], 'm1')?.status
+        )
+      ).toBe('running')
+    );
+    const launch = provider.launchEnvs[0];
+    const wrapper = await FakeWrapper.connect({
+      sandboxId,
+      credential: launch.SANDBOX_CONTROL_CREDENTIAL,
+    });
+    try {
+      await wrapper.hello({
+        wrapperId: 'wr_reset_notice',
+        allocationId: launch.CONTROL_PLANE_ALLOCATION_ID,
+      });
+      expect(await wrapper.next()).toMatchObject({ type: 'session.prepare' });
+      wrapper.send({ type: 'session.ready', sessionId });
+      await waitFor(async () => expect(await messageStatus(sessionStub, 'm1')).toBe('running'));
+
+      // One wrapper prompt over the observation window, and no failed settle.
+      let prompts = 0;
+      const until = Date.now() + 1_000;
+      for (;;) {
+        const frame = await wrapper.next(Math.max(0, until - Date.now()));
+        if (frame === null) break;
+        if (frame.type === 'session.prompt') prompts += 1;
+      }
+      expect(prompts).toBe(1);
+      expect(await messageStatus(sessionStub, 'm1')).not.toBe('failed');
+
+      const attemptId = await runInDurableObject(
+        sessionStub,
+        instance => instance['route'].attemptId
+      );
+      const resetSteps = await runInDurableObject(sessionStub, instance =>
+        readPreparationSteps(instance['eventQueries'], attemptId).filter(
+          step => step.key === 'workspace_reset'
+        )
+      );
+      expect(resetSteps).toHaveLength(1);
+      expect(resetSteps[0]?.latestDetail).toBe(resetCopy);
+      expect(
+        await runInDurableObject(sandboxStub, (_instance, state) =>
+          state.storage.kv.get('workspace_reset')
+        )
+      ).toBeUndefined();
+      // Preparation is finished, so the ready transition settles the attempt.
+      expect(
+        await runInDurableObject(
+          sessionStub,
+          instance => readPreparationAttempt(instance['eventQueries'], attemptId)?.status
+        )
+      ).toBe('completed');
+
+      // A reconnect reads the persisted attempt, not a live notification.
+      await evictAllDurableObjects();
+      const revived = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+      const replayed = await runInDurableObject(revived, instance =>
+        readPreparationSteps(instance['eventQueries'], attemptId).filter(
+          step => step.key === 'workspace_reset'
+        )
+      );
+      expect(replayed).toHaveLength(1);
+      expect(replayed[0]?.latestDetail).toBe(resetCopy);
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it('offers the reset notice on the first send after a branch wake', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = `sbx-${crypto.randomUUID().replaceAll('-', '')}${'0'.repeat(16)}`;
+    const provider = createFakeProvider();
+    const sandboxStub = sandboxes.getByName(sandboxId);
+    const resetCopy =
+      'Your workspace files were reset because the workspace was not used for 14 days. This session started on a fresh VM.';
+    await runInDurableObject(sandboxStub, async (instance, state) => {
+      await instance.getAllocationState();
+      installFakeSandboxEnv(instance, createFakeCredentialBroker());
+      installFakeRuntimeProxyPeer(instance, async (ownerId, id) => {
+        const kiloId = registeredKiloSessions.get(id);
+        return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
+      });
+      installFakeProvider(instance, provider.adapter);
+      state.storage.kv.put('workspace_reset', { graceMs: 14 * 24 * 60 * 60 * 1_000 });
+    });
+    const sessionStub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+    const base = registration(sandboxId, sessionId);
+    const worktreeId = `worktree_${crypto.randomUUID()}`;
+    await seedRegistration(sessionStub, {
+      ...base,
+      credentials: { ...base.credentials, createdOnPlatform: 'cloud-agent-web' },
+    });
+    await runInDurableObject(sessionStub, async (instance, state) => {
+      const metadata = parseSessionMetadata({
+        metadataSchemaVersion: 2,
+        identity: {
+          userId: SESSION_OWNER_ID,
+          sessionId,
+          createdOnPlatform: 'cloud-agent-web',
+        },
+        auth: {
+          kiloSessionId: registeredKiloSessions.get(sessionId),
+          kilocodeToken: NATIVE_KILO_TOKEN,
+        },
+        workspace: {
+          sandboxId,
+          worktreeId,
+          sandboxKind: 'isolated',
+          sandboxProvider: 'cloudflare-containers',
+        },
+        lifecycle: { version: 1, timestamp: 1 },
+      });
+      Object.assign(instance, { metadata });
+      await state.storage.put('session_metadata', metadata);
+    });
+
+    // A branch operation wakes the runtime with no user turn.
+    const branch = sessionStub.syncWorktreeBranch({});
+    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+    const launch = provider.launchEnvs[0];
+    const wrapper = await FakeWrapper.connect({
+      sandboxId,
+      credential: launch.SANDBOX_CONTROL_CREDENTIAL,
+    });
+    try {
+      await wrapper.hello({
+        wrapperId: 'wr_branch_reset',
+        allocationId: launch.CONTROL_PLANE_ALLOCATION_ID,
+        worktreeGit: true,
+      });
+      expect(await wrapper.next()).toMatchObject({ type: 'session.prepare' });
+      wrapper.send({ type: 'session.ready', sessionId });
+
+      let gitFrame: Extract<ControlPlaneWrapperFrame, { type: 'worktree.git' }> | undefined;
+      for (;;) {
+        const frame = await wrapper.next();
+        if (frame === null) break;
+        if (frame.type === 'worktree.git') {
+          gitFrame = frame;
+          break;
+        }
+      }
+      if (gitFrame === undefined) throw new Error('expected worktree.git');
+      wrapper.send({
+        type: 'worktree.result',
+        requestId: gitFrame.requestId,
+        ok: true,
+        result: {
+          status: 'unchanged',
+          branch: 'main',
+          operation: 'sync',
+          baseBranch: 'main',
+          baseSha: 'c'.repeat(40),
+          previousRemoteSha: null,
+          remoteSha: 'b'.repeat(40),
+          headSha: 'a'.repeat(40),
+        },
+      });
+      await expect(branch).resolves.toMatchObject({ ok: true });
+
+      // The branch wake had no turn, so the marker is still pending.
+      expect(
+        await runInDurableObject(sandboxStub, (_instance, state) =>
+          state.storage.kv.get('workspace_reset')
+        )
+      ).toBeDefined();
+
+      // The first send on the ready route offers and consumes it.
+      await sessionStub.send(promptPayload('m1'));
+      let prompts = 0;
+      const until = Date.now() + 1_000;
+      for (;;) {
+        const frame = await wrapper.next(Math.max(0, until - Date.now()));
+        if (frame === null) break;
+        if (frame.type === 'session.prompt') prompts += 1;
+      }
+      expect(prompts).toBe(1);
+      expect(await messageStatus(sessionStub, 'm1')).not.toBe('failed');
+      expect(
+        await runInDurableObject(sandboxStub, (_instance, state) =>
+          state.storage.kv.get('workspace_reset')
+        )
+      ).toBeUndefined();
+
+      const attemptId = await runInDurableObject(
+        sessionStub,
+        instance => instance['route'].attemptId
+      );
+      const resetSteps = await runInDurableObject(sessionStub, instance =>
+        readPreparationSteps(instance['eventQueries'], attemptId).filter(
+          step => step.key === 'workspace_reset'
+        )
+      );
+      expect(resetSteps).toHaveLength(1);
+      expect(resetSteps[0]?.latestDetail).toBe(resetCopy);
+      // The ready route has no preparation left to finish, so the notice alone
+      // must settle the attempt it created.
+      expect(
+        await runInDurableObject(
+          sessionStub,
+          instance => readPreparationAttempt(instance['eventQueries'], attemptId)?.status
+        )
+      ).toBe('completed');
+
+      await evictAllDurableObjects();
+      const revived = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+      const replayed = await runInDurableObject(revived, instance =>
+        readPreparationSteps(instance['eventQueries'], attemptId).filter(
+          step => step.key === 'workspace_reset'
+        )
+      );
+      expect(replayed).toHaveLength(1);
+      expect(replayed[0]?.latestDetail).toBe(resetCopy);
+      expect(
+        await runInDurableObject(
+          revived,
+          instance => readPreparationAttempt(instance['eventQueries'], attemptId)?.status
+        )
+      ).toBe('completed');
+      expect(await messageStatus(revived, 'm1')).not.toBe('failed');
+    } finally {
+      wrapper.close();
+    }
+  });
+
   it('completes the original queued message after a 186 s storage outage, once', async () => {
     const sessionId = newSessionId();
     const sandboxId = unique('sbx__session_storage_outage');
@@ -2809,8 +3278,9 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         // The original message reached the wrapper exactly once.
         expect(prompts).toHaveLength(1);
         expect(prompts[0]).toMatchObject({ payload: { messageId: 'm1' } });
-        // One preflight read per attempt: the first plus four retries.
-        expect(reads).toHaveLength(6);
+        // Each attempt verifies both artifacts concurrently: four failed attempts plus the
+        // successful one.
+        expect(reads).toHaveLength(10);
       } finally {
         wrapper.close();
       }
@@ -3534,9 +4004,6 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
     new ProviderCreationError('meter_unavailable'),
     new Error('insufficient credits invalid configuration'),
     new NativeStartupProbeTimeoutError(),
-    ...[400, 402, 409, 429, 500, 503].map(
-      status => new VercelSandboxRestError('request_failed', 'create', status)
-    ),
   ])('retains queued work and its attempt across transient %s', async failure => {
     using logs = vi.spyOn(console, 'log');
     const sessionId = newSessionId();

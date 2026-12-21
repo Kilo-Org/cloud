@@ -300,6 +300,12 @@ export function isAdminPagePath(pathname: string): boolean {
 const MAX_PERCENT_DECODE_ROUNDS = 8;
 const MALFORMED_PERCENT = /%(?![0-9a-fA-F]{2})/;
 
+// Next matches [id] before decoding it. Keep the slash in a legacy OAuth ID
+// escaped so the proxy's x-pathname also has one segment for [id]. Require
+// literal route segments everywhere else, including after the ID.
+const LEGACY_OAUTH_USER_PATH =
+  /^\/admin\/(?:api\/)?users\/oauth%2[Ff](?:google|github|gitlab)(?:%3[Aa]|:)[\w-]+(?:\/[\w-]+)*\/?$/;
+
 /**
  * The path a request names once the runtime decodes it, or `malformed` for a
  * `%` the wire may not carry. Percent-encoding is decoded repeatedly, because
@@ -315,6 +321,9 @@ export type AdminPathCanonicalization =
 
 export function canonicalAdminPath(rawPathname: string): AdminPathCanonicalization {
   if (MALFORMED_PERCENT.test(rawPathname)) return { kind: 'malformed' };
+  if (LEGACY_OAUTH_USER_PATH.test(rawPathname)) {
+    return { kind: 'canonical', pathname: rawPathname, encoded: false };
+  }
   let pathname = rawPathname;
   let decodedOnce = false;
   for (let round = 0; round < MAX_PERCENT_DECODE_ROUNDS; round++) {

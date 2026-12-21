@@ -82,8 +82,20 @@ export const POST = auditedAdminRoute(
         errorCode: result.batchFailure.code,
         inputRejected: false,
       });
+    } else if (!result.success && result.forbiddenSuperadmin) {
+      setAdminAuditOutcome({
+        outcome: 'failure',
+        errorCode: '403',
+        inputRejected: false,
+      });
     }
-    const status = result.success ? 200 : result.batchFailure ? 500 : 400;
+    const status = result.success
+      ? 200
+      : result.batchFailure
+        ? 500
+        : result.forbiddenSuperadmin
+          ? 403
+          : 400;
     return NextResponse.json(result, { status });
   }
 );

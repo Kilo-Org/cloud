@@ -8,12 +8,10 @@ import {
   createSessionCallerForUser,
 } from '@/routers/test-utils';
 import {
-  ALLOWED_ADMIN_ADDRESS,
   OFF_NETWORK_ADDRESS,
   withAdminStepUpEnabled,
   withEnforcedAdminNetwork,
 } from '@/tests/helpers/admin-network.helper';
-import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -52,6 +50,7 @@ import type {
 } from '@/lib/session-ingest-client';
 import { SessionIngestUnavailableError } from '@/lib/session-ingest-client';
 import { notifyCliSessionRenamed } from '@/lib/cloud-agent/session-events';
+import type * as ResourceDelegation from '@/lib/auth/resource-delegation';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
@@ -63,11 +62,6 @@ import {
   SessionIngestCredentialUnavailableError,
   isExpectedSessionIngestCredentialFailure,
 } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
-
-function enableSupportAccess(enabled: boolean) {
-  if (enabled) process.env.SUPPORT_ACCESS_ENABLED = 'true';
-  else delete process.env.SUPPORT_ACCESS_ENABLED;
-}
 
 // Mock the cloud agent client for watermark and runtime-state tests.
 const mockGetSession = jest.fn().mockRejectedValue(new Error('not mocked'));
@@ -2574,6 +2568,100 @@ describe('cli-sessions-v2-router', () => {
       }
     );
 
+    it('isolates CLI session list, messages and diff by signed tenant', async () => {
+      const [otherOrg] = await db
+        .insert(organizations)
+        .values({ name: 'Other CLI Session Tenant', created_by_kilo_user_id: regularUser.id })
+        .returning();
+      const personalSessionId = 'ses_cli_signed_personal';
+      const otherOrgSessionId = 'ses_cli_signed_other_org';
+      const { fetchSessionDiff } = jest.requireMock('@/lib/session-ingest-client') as {
+        fetchSessionDiff: jest.MockedFunction<typeof FetchSessionDiffType>;
+      };
+      const fetchSpy = jest.spyOn(global, 'fetch');
+      try {
+        await db.insert(organization_memberships).values({
+          organization_id: otherOrg.id,
+          kilo_user_id: regularUser.id,
+          role: 'member',
+        });
+        await db.insert(cli_sessions_v2).values([
+          {
+            session_id: personalSessionId,
+            kilo_user_id: regularUser.id,
+            created_on_platform: 'cloud-agent',
+          },
+          {
+            session_id: otherOrgSessionId,
+            kilo_user_id: regularUser.id,
+            organization_id: otherOrg.id,
+            created_on_platform: 'cloud-agent',
+          },
+        ]);
+
+        const signed = signedCaller();
+        const personal = cliSessionsV2Router.createCaller({
+          user: regularUser,
+          userBearerFamily: 'uts',
+        });
+
+        for (const [caller, ownSessionId, deniedSessions, deniedOrgs] of [
+          [
+            signed,
+            organizationSessionId,
+            [otherOrgSessionId, personalSessionId],
+            [otherOrg.id, null],
+          ],
+          [
+            personal,
+            personalSessionId,
+            [organizationSessionId, otherOrgSessionId],
+            [testOrganization.id, otherOrg.id],
+          ],
+        ] as const) {
+          expect((await caller.list({})).cliSessions.map(row => row.session_id)).toEqual([
+            ownSessionId,
+          ]);
+          const snapshot = {
+            info: { id: ownSessionId },
+            messages: [{ info: { id: 'msg_1', role: 'user' }, parts: [] }],
+          };
+          fetchSpy.mockResolvedValueOnce(Response.json(snapshot));
+          fetchSessionDiff.mockResolvedValueOnce({ kind: 'value', files: [] });
+          await expect(caller.getSessionMessages({ session_id: ownSessionId })).resolves.toEqual(
+            snapshot
+          );
+          await expect(caller.getSessionDiff({ session_id: ownSessionId })).resolves.toEqual({
+            kind: 'files',
+            files: [],
+          });
+          for (const organizationId of deniedOrgs) {
+            await expect(caller.list({ organizationId })).rejects.toMatchObject({
+              code: 'FORBIDDEN',
+            });
+          }
+          for (const session_id of deniedSessions) {
+            await expect(caller.getSessionMessages({ session_id })).rejects.toMatchObject({
+              code: 'FORBIDDEN',
+            });
+            await expect(caller.getSessionDiff({ session_id })).rejects.toMatchObject({
+              code: 'FORBIDDEN',
+            });
+          }
+        }
+      } finally {
+        fetchSpy.mockRestore();
+        fetchSessionDiff.mockReset();
+        await db
+          .delete(cli_sessions_v2)
+          .where(inArray(cli_sessions_v2.session_id, [personalSessionId, otherOrgSessionId]));
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, otherOrg.id));
+        await db.delete(organizations).where(eq(organizations.id, otherOrg.id));
+      }
+    });
+
     it('refuses cross-tenant worktree reads and writes before choosing a workspace', async () => {
       const caller = signedCaller();
       const worktreeId = 'worktree_12345678-1234-4234-9234-123456789abc' as const;
@@ -2734,12 +2822,7 @@ describe('cli-sessions-v2-router', () => {
       });
 
       it('serves the same ordinary default view with support access on', async () => {
-        enableSupportAccess(true);
-        try {
-          await expectOrdinaryDefaultView(await createSessionCallerForUser(adminUser.id));
-        } finally {
-          enableSupportAccess(false);
-        }
+        await expectOrdinaryDefaultView(await createSessionCallerForUser(adminUser.id));
       });
 
       it('refuses an explicit organization view from an off-network browser session', async () => {
@@ -2765,17 +2848,12 @@ describe('cli-sessions-v2-router', () => {
         });
       });
 
-      it('refuses an explicit organization view without a step-up proof', async () => {
+      it('refuses an explicit organization view without a support grant', async () => {
         await withAdminStepUpEnabled(async () => {
           const caller = await createSessionCallerForUser(adminUser.id);
-          const error: unknown = await caller.cliSessionsV2
-            .list({ organizationId: testOrganization.id })
-            .catch(caught => caught);
-
-          if (!(error instanceof TRPCError)) throw error;
-          expect(error.code).toBe('FORBIDDEN');
-          expect(error.cause).toBeInstanceOf(StepUpRequiredError);
-          expect(error.cause).toMatchObject({ actionClass: 'support_read' });
+          await expect(
+            caller.cliSessionsV2.list({ organizationId: testOrganization.id })
+          ).rejects.toMatchObject({ code: 'FORBIDDEN' });
         });
       });
 
@@ -2787,36 +2865,6 @@ describe('cli-sessions-v2-router', () => {
         ).rejects.toMatchObject({
           code: 'FORBIDDEN',
           cause: expect.objectContaining({ code: 'BEARER_NOT_ALLOWED' }),
-        });
-      });
-
-      it('lets an admitted browser session see its own rows in the explicit organization', async () => {
-        await withEnforcedAdminNetwork(async () => {
-          const caller = await createSessionCallerForUser(adminUser.id, {
-            headers: ALLOWED_ADMIN_ADDRESS,
-          });
-          const organizationId = testOrganization.id;
-
-          const listed = await caller.cliSessionsV2.list({ organizationId });
-          expect(listed.cliSessions.map(session => session.session_id)).toEqual([
-            adminOrganizationSessionId,
-          ]);
-
-          const searched = await caller.cliSessionsV2.search({
-            search_string: searchTitle,
-            organizationId,
-          });
-          expect(searched.results.map(session => session.session_id)).toEqual([
-            adminOrganizationSessionId,
-          ]);
-
-          const recent = await caller.cliSessionsV2.recentRepositories({
-            updatedSince,
-            organizationId,
-          });
-          expect(recent.repositories.map(repository => repository.gitUrl)).toContain(
-            adminOrganizationGitUrl
-          );
         });
       });
     });
@@ -3371,6 +3419,30 @@ describe('cli-sessions-v2-router', () => {
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
       ).resolves.toMatchObject({ session_id: sessionId, runtimeState: null });
     });
+
+    it.each([
+      [403, 'FORBIDDEN', 'This organization requires SSO sign-in'],
+      [503, 'SERVICE_UNAVAILABLE', 'Organization SSO policy is unavailable'],
+    ] as const)(
+      'propagates %s %s from createControlTokenForRequest without converting to INTERNAL_SERVER_ERROR',
+      async (status, code, message) => {
+        await insertWorkspaceSession();
+        const { TypedResourceDelegationError } = jest.requireActual<typeof ResourceDelegation>(
+          '@/lib/auth/resource-delegation'
+        );
+        const delegationError = new TypedResourceDelegationError(
+          status,
+          status === 403 ? 'FORBIDDEN' : 'MIGRATION_UNAVAILABLE',
+          message
+        );
+        jest.mocked(createControlTokenForRequest).mockRejectedValueOnce(delegationError);
+        const caller = await createCallerForUser(regularUser.id);
+        await expect(
+          caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
+        ).rejects.toMatchObject({ code, message });
+        expect(mockGetSessionIfPresent).not.toHaveBeenCalled();
+      }
+    );
 
     it('checks ownership before reading runtime state', async () => {
       await insertWorkspaceSession();

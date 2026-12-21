@@ -102,7 +102,7 @@ async function heldReference(request: AuthorityHoldPrepare) {
 }
 
 async function workingPat(hash: Uint8Array) {
-  return (await pat.query('SELECT 1 FROM uts.lookup_pat($1)', [hash])).rowCount === 1;
+  return (await pat.query('SELECT 1 FROM uts.lookup_pat_v2($1)', [hash])).rowCount === 1;
 }
 
 type EmailEffect = Extract<AuthorityHoldPrepare['effects'][number], { kind: 'email' }>;

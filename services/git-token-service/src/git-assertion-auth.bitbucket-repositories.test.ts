@@ -100,7 +100,6 @@ function interactiveToken(overrides: Partial<FixtureClaims> = {}): Promise<strin
 
 function env(): GitAssertionEnv {
   return {
-    INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
     STS_ENVIRONMENT: 'development',
     STS_RESOURCE_ORIGIN: ORIGIN,
     WORKER_ENV: 'development',

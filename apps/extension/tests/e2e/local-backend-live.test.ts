@@ -353,8 +353,8 @@ const getStoredConversationSnapshot = (page: Page): Promise<string> =>
             reject(new Error(message));
             return;
           }
-          const conversations = Object.entries(items).filter(
-            ([key]) => key === 'kiloAgentConversations' || key.startsWith('kiloAgentConversations:')
+          const conversations = Object.entries(items).filter(([key]) =>
+            key.startsWith('kiloAgentConversation')
           );
           resolve(
             JSON.stringify(conversations.length === 0 ? null : Object.fromEntries(conversations))

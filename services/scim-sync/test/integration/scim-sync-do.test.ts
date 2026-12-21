@@ -1,3 +1,4 @@
+import { STALE_ALARM_GRACE_MS } from '@kilocode/worker-utils';
 import { env, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it, vi } from 'vitest';
@@ -581,53 +582,45 @@ describe('response classes', () => {
     expect(result.eventsParked).toBe(0);
   });
 
-  it('omits the Vercel bypass header when no bypass is configured', async () => {
-    const target = stub('no-bypass');
-    const io = harness({ pages: [[directoryEvent('evt_1')]] });
-
-    await runInDurableObject(target, instance => instance.poll());
-
-    // Production's origin is unprotected, and an empty bypass is a *rejected*
-    // bypass rather than no bypass, so the header must be absent entirely.
-    expect(io.calls).toHaveLength(1);
-    expect(io.calls[0]?.protectionBypass).toBeNull();
-  });
-
-  describe('WEB_INTERNAL_AUTH=sts', () => {
-    // No config sets `sts`, so the generated `Env` types the flag as `legacy` alone.
-    type StsEnv = Omit<Env, 'WEB_INTERNAL_AUTH' | 'STS'> & {
-      WEB_INTERNAL_AUTH?: string;
+  describe('STS credential', () => {
+    type StsEnv = Omit<Env, 'STS'> & {
+      STS_ISSUER?: string;
       STS?: Pick<NonNullable<Env['STS']>, 'getBundle'> & {
         mintTokens?(request: unknown): Promise<unknown>;
       };
     };
-    const minted: unknown[] = [];
-    const fakeSts = {
-      getBundle: async () => testBundle('cloudflare-scim-sync', scimTestSecrets),
-      async mintTokens(request: unknown) {
-        minted.push(request);
-        return {
-          status: 'ok',
-          tokens: [
-            {
-              status: 'issued',
-              audience: 'web',
-              scope: 'web:scim.sync',
-              token: 'sts-scim-token',
-              jti: 'jti-scim',
-              expiresAt: Math.floor(Date.now() / 1000) + 300,
-            },
-          ],
-        };
-      },
-    };
+    function stsFixture() {
+      const minted: unknown[] = [];
+      const fakeSts = {
+        getBundle: async () => testBundle('cloudflare-scim-sync', scimTestSecrets),
+        async mintTokens(request: unknown) {
+          minted.push(request);
+          return {
+            status: 'ok',
+            tokens: [
+              {
+                status: 'issued',
+                audience: 'web',
+                scope: 'web:scim.sync',
+                token: 'sts-scim-token',
+                jti: 'jti-scim',
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              },
+            ],
+          };
+        },
+      };
+      return { fakeSts, minted };
+    }
 
-    it('sends a web:scim.sync STS token and never the internal secret', async () => {
+    it('sends a web:scim.sync STS token on the local stack and never the internal secret', async () => {
       const target = stub('sts-credential');
       const io = harness({ pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]] });
       const configured = env as unknown as StsEnv;
       const originalSts = configured.STS;
-      configured.WEB_INTERNAL_AUTH = 'sts';
+      const originalIssuer = configured.STS_ISSUER;
+      const { fakeSts, minted } = stsFixture();
+      configured.STS_ISSUER = 'http://localhost:8825';
       configured.STS = fakeSts;
       try {
         const result = await runInDurableObject(target, instance => instance.poll());
@@ -639,19 +632,19 @@ describe('response classes', () => {
         // Several calls of one event share the one held token.
         expect(minted).toEqual([{ tokens: [{ audience: 'web', scope: 'web:scim.sync' }] }]);
       } finally {
-        configured.WEB_INTERNAL_AUTH = 'legacy';
+        configured.STS_ISSUER = originalIssuer;
         configured.STS = originalSts;
       }
     });
 
-    it('sends a web:scim.sync STS token in production whatever WEB_INTERNAL_AUTH says', async () => {
+    it('sends a web:scim.sync STS token in production', async () => {
       const target = stub('sts-production-pin');
       const io = harness({ pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]] });
       const configured = env as unknown as StsEnv;
       const originalSts = configured.STS;
       const originalEnvironment = configured.ENVIRONMENT;
+      const { fakeSts } = stsFixture();
       configured.ENVIRONMENT = 'production';
-      configured.WEB_INTERNAL_AUTH = 'legacy';
       configured.STS = fakeSts;
       try {
         const result = await runInDurableObject(target, instance => instance.poll());
@@ -661,19 +654,20 @@ describe('response classes', () => {
         expect(io.calls.every(c => c.authorization === 'Bearer sts-scim-token')).toBe(true);
         expect(io.calls.every(c => c.apiKey === null)).toBe(true);
       } finally {
-        configured.WEB_INTERNAL_AUTH = 'legacy';
         configured.ENVIRONMENT = originalEnvironment;
         configured.STS = originalSts;
       }
     });
 
-    it('holds the cursor without calling the app when STS cannot mint', async () => {
+    it('holds the cursor without calling the app when production STS cannot mint', async () => {
       const target = stub('sts-no-binding');
       const io = harness({ pages: [[directoryEvent('evt_1')]] });
       const configured = env as unknown as StsEnv;
       const originalSts = configured.STS;
+      const originalEnvironment = configured.ENVIRONMENT;
+      const { fakeSts } = stsFixture();
+      configured.ENVIRONMENT = 'production';
       configured.STS = { getBundle: fakeSts.getBundle };
-      configured.WEB_INTERNAL_AUTH = 'sts';
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         const result = await runInDurableObject(target, instance => instance.poll());
@@ -683,7 +677,7 @@ describe('response classes', () => {
         expect(result.eventsParked).toBe(0);
         expect(result.eventsApplied).toBe(0);
       } finally {
-        configured.WEB_INTERNAL_AUTH = 'legacy';
+        configured.ENVIRONMENT = originalEnvironment;
         configured.STS = originalSts;
       }
     });
@@ -750,7 +744,7 @@ describe('response classes', () => {
     expect((await readState(target)).parked).toEqual(['evt_1']);
   });
 
-  it('stops an event at its first failed call, so later calls do not run', async () => {
+  it('does not issue the membership add when a prerequisite upsert fails', async () => {
     const target = stub('partial-event');
     const io = harness({
       pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]],
@@ -765,7 +759,10 @@ describe('response classes', () => {
 
     const result = await runInDurableObject(target, instance => instance.poll());
 
-    expect(io.calls.map(c => c.path)).toEqual(['/api/internal/scim/sub-organizations/dir_grp_01']);
+    expect(io.calls.map(c => c.path).sort()).toEqual([
+      '/api/internal/scim/sub-organizations/dir_grp_01',
+      '/api/internal/scim/users/dir_usr_01',
+    ]);
     expect(result.heldFailure?.eventId).toBe('evt_1');
   });
 });
@@ -1109,6 +1106,22 @@ describe('scheduling', () => {
     const again = await target.ensureScheduled();
     expect(again.armed).toBe(false);
     expect(again.nextAlarmAt).toBe(armed.nextAlarmAt);
+  });
+
+  it('replaces a stale past alarm instead of treating it as armed', async () => {
+    const target = stub('schedule-stale');
+    const stale = Date.now() - STALE_ALARM_GRACE_MS - 1_000;
+    const armed = await runInDurableObject(target, async (instance, state) => {
+      const spy = vi.spyOn(state.storage, 'getAlarm').mockResolvedValueOnce(stale);
+      try {
+        return await instance.ensureScheduled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+    expect(armed.armed).toBe(true);
+    expect(armed.nextAlarmAt).toBeGreaterThan(Date.now());
+    expect(await target.getStatus()).toMatchObject({ nextAlarmAt: armed.nextAlarmAt });
   });
 
   it('always reschedules, even when the poll fails', async () => {

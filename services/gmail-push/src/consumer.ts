@@ -1,9 +1,15 @@
 import { z } from 'zod';
-import { readGmailPushSecret } from './secrets';
+import {
+  STS_KILOCLAW_PLATFORM_GATEWAY_TOKEN_READ,
+  STS_KILOCLAW_PLATFORM_GMAIL_HISTORY_WRITE,
+  STS_KILOCLAW_PLATFORM_STATUS_READ,
+} from '@kilocode/sts-contracts';
+import { PlatformCredentialError, kiloclawPlatformCredential } from './platform-auth';
 import type { AppEnv, GmailPushQueueMessage } from './types';
 
 const MAX_RETRIES = 6;
 const BASE_DELAY_SECONDS = 60;
+const CONTROLLER_FETCH_TIMEOUT_MS = 10_000;
 
 /** Schema for the base64-decoded Pub/Sub message data from Gmail. */
 const GmailPubSubDataSchema = z.looseObject({
@@ -25,7 +31,7 @@ async function reportHistoryId(
   userId: string,
   pubSubBody: string,
   env: AppEnv,
-  internalSecret: string
+  ctx?: ExecutionContext
 ): Promise<void> {
   try {
     const envelope = PubSubEnvelopeSchema.safeParse(JSON.parse(pubSubBody));
@@ -34,12 +40,17 @@ async function reportHistoryId(
     const decoded = GmailPubSubDataSchema.safeParse(JSON.parse(atob(envelope.data.message.data)));
     if (!decoded.success) return;
 
+    const credential = await kiloclawPlatformCredential(
+      env,
+      STS_KILOCLAW_PLATFORM_GMAIL_HISTORY_WRITE,
+      ctx
+    );
     const res = await env.KILOCLAW.fetch(
       new Request('https://kiloclaw/api/platform/gmail-history-id', {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': internalSecret,
+          [credential.header]: credential.value,
         },
         body: JSON.stringify({ userId, historyId: decoded.data.historyId }),
       })
@@ -47,8 +58,55 @@ async function reportHistoryId(
     if (!res.ok) {
       console.warn(`[gmail-push] Failed to record historyId for ${userId}: ${res.status}`);
     }
+  } catch (error) {
+    if (error instanceof PlatformCredentialError) {
+      console.warn(`[gmail-push] Failed to report historyId for user ${userId}: ${error.reason}`);
+    } else {
+      console.warn(`[gmail-push] Failed to report historyId for user ${userId}`);
+    }
+  }
+}
+
+async function lookupPlatformStatus(
+  env: AppEnv,
+  userId: string,
+  ctx?: ExecutionContext
+): Promise<Response> {
+  const credential = await kiloclawPlatformCredential(env, STS_KILOCLAW_PLATFORM_STATUS_READ, ctx);
+  return env.KILOCLAW.fetch(
+    new Request(`https://kiloclaw/api/platform/status?userId=${encodeURIComponent(userId)}`, {
+      headers: { [credential.header]: credential.value },
+    })
+  );
+}
+
+async function lookupGatewayToken(
+  env: AppEnv,
+  userId: string,
+  ctx?: ExecutionContext
+): Promise<Response> {
+  const credential = await kiloclawPlatformCredential(
+    env,
+    STS_KILOCLAW_PLATFORM_GATEWAY_TOKEN_READ,
+    ctx
+  );
+  return env.KILOCLAW.fetch(
+    new Request(
+      `https://kiloclaw/api/platform/gateway-token?userId=${encodeURIComponent(userId)}`,
+      { headers: { [credential.header]: credential.value } }
+    )
+  );
+}
+
+/**
+ * Release an unused response body so the connection can close without leaving an
+ * unhandled rejection behind.
+ */
+function cancelUnusedResponse(response: Response): void {
+  try {
+    void response.body?.cancel().catch(() => {});
   } catch {
-    console.warn(`[gmail-push] Failed to report historyId for user ${userId}`);
+    // The body may already be locked or closed.
   }
 }
 
@@ -72,7 +130,21 @@ export async function handleQueue(
   env: AppEnv,
   ctx?: ExecutionContext
 ): Promise<void> {
-  await Promise.allSettled(batch.messages.map(message => processMessage(message, env, ctx)));
+  const results = await Promise.allSettled(
+    batch.messages.map(message => processMessage(message, env, ctx))
+  );
+  for (const [index, result] of results.entries()) {
+    if (result.status === 'fulfilled') continue;
+    const message = batch.messages[index];
+    console.error('[gmail-push] Queue message processing failed, retrying message', result.reason);
+    try {
+      const msg = message.body;
+      await retryWithBackoff(env, msg, msg.attempt ?? 0);
+      message.ack();
+    } catch (retryError) {
+      console.error('[gmail-push] Failed to retry queue message', retryError);
+    }
+  }
 }
 
 async function processMessage(
@@ -91,41 +163,66 @@ async function processMessage(
   // 2. Our own exponential retries — same messageId, attempt > 0. These are
   //    intentional re-enqueues after transient failures and must proceed.
   if (attempt === 0) {
-    const id = env.IDEMPOTENCY.idFromName(userId);
-    const stub = env.IDEMPOTENCY.get(id);
-    const duplicate = await stub.checkAndMark(msg.messageId);
-    if (duplicate) {
+    try {
+      const id = env.IDEMPOTENCY.idFromName(userId);
+      const stub = env.IDEMPOTENCY.get(id);
+      const duplicate = await stub.checkAndMark(msg.messageId);
+      if (duplicate) {
+        message.ack();
+        return;
+      }
+    } catch (error) {
+      console.error(`[gmail-push] Idempotency check failed for user ${userId}`, error);
+      await retryWithBackoff(env, msg, attempt);
       message.ack();
       return;
     }
   }
 
   try {
-    const internalSecret = await readGmailPushSecret(env, 'INTERNAL_API_SECRET', ctx);
+    // The status and gateway-token lookups depend only on userId and each incurs its own
+    // service-binding, Postgres, and Durable Object round trip, so start both concurrently.
+    const [statusResult, tokenResult] = await Promise.allSettled([
+      lookupPlatformStatus(env, userId, ctx),
+      lookupGatewayToken(env, userId, ctx),
+    ]);
 
-    // Look up machine status via service binding
-    const statusRes = await env.KILOCLAW.fetch(
-      new Request(`https://kiloclaw/api/platform/status?userId=${encodeURIComponent(userId)}`, {
-        headers: { 'x-internal-api-key': internalSecret },
-      })
-    );
+    const discardTokenResponse = () => {
+      if (tokenResult.status === 'fulfilled') {
+        cancelUnusedResponse(tokenResult.value);
+      }
+    };
 
+    if (statusResult.status === 'rejected') {
+      discardTokenResponse();
+      throw statusResult.reason;
+    }
+
+    const statusRes = statusResult.value;
     if (!statusRes.ok) {
+      discardTokenResponse();
       console.warn(`[gmail-push] Status lookup failed for user ${userId}: ${statusRes.status}`);
       await retryWithBackoff(env, msg, attempt);
       message.ack();
       return;
     }
 
-    const status: {
+    let status: {
       flyAppName: string | null;
       flyMachineId: string | null;
       sandboxId: string | null;
       status: string | null;
       gmailNotificationsEnabled: boolean;
-    } = await statusRes.json();
+    };
+    try {
+      status = await statusRes.json();
+    } catch (error) {
+      discardTokenResponse();
+      throw error;
+    }
 
     if (!status.flyAppName || !status.flyMachineId || status.status !== 'running') {
+      discardTokenResponse();
       console.warn(`[gmail-push] Machine not running for user ${userId}, retrying`);
       await retryWithBackoff(env, msg, attempt);
       message.ack();
@@ -133,18 +230,16 @@ async function processMessage(
     }
 
     if (!status.gmailNotificationsEnabled) {
+      discardTokenResponse();
       console.log(`[gmail-push] Notifications disabled for user ${userId}, dropping message`);
       message.ack();
       return;
     }
 
-    // Get gateway token
-    const tokenRes = await env.KILOCLAW.fetch(
-      new Request(
-        `https://kiloclaw/api/platform/gateway-token?userId=${encodeURIComponent(userId)}`,
-        { headers: { 'x-internal-api-key': internalSecret } }
-      )
-    );
+    if (tokenResult.status === 'rejected') {
+      throw tokenResult.reason;
+    }
+    const tokenRes = tokenResult.value;
 
     if (!tokenRes.ok) {
       console.error(
@@ -159,19 +254,46 @@ async function processMessage(
 
     // Forward push body to controller
     const machineUrl = `https://${status.flyAppName}.fly.dev`;
-    const controllerRes = await fetch(`${machineUrl}/_kilo/gmail-pubsub`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${gatewayToken}`,
-        'fly-force-instance-id': status.flyMachineId,
-      },
-      body: pubSubBody,
-    });
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), CONTROLLER_FETCH_TIMEOUT_MS);
+    let controllerRes: Response;
+    try {
+      controllerRes = await fetch(`${machineUrl}/_kilo/gmail-pubsub`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${gatewayToken}`,
+          'fly-force-instance-id': status.flyMachineId,
+        },
+        body: pubSubBody,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+    cancelUnusedResponse(controllerRes);
 
     if (controllerRes.ok) {
       message.ack();
-      await reportHistoryId(userId, pubSubBody, env, internalSecret);
+      // Best-effort: keep the secondary STS lookup and service-binding POST off the
+      // queue consumer's critical path when an ExecutionContext is available.
+      const reporting = reportHistoryId(userId, pubSubBody, env, ctx);
+      if (ctx) {
+        ctx.waitUntil(reporting);
+      } else {
+        await reporting;
+      }
+      return;
+    }
+
+    // A 3xx redirect from a tenant machine is a permanent misconfiguration — never
+    // follow it and don't retry.
+    if (controllerRes.status >= 300 && controllerRes.status < 400) {
+      console.warn(
+        `[gmail-push] Controller returned redirect ${controllerRes.status} for user ${userId}, dropping`
+      );
+      message.ack();
       return;
     }
 
@@ -189,8 +311,14 @@ async function processMessage(
     console.error(`[gmail-push] Controller returned ${controllerRes.status} for user ${userId}`);
     await retryWithBackoff(env, msg, attempt);
     message.ack();
-  } catch {
-    console.error(`[gmail-push] Error delivering to user ${userId}`);
+  } catch (error) {
+    if (error instanceof PlatformCredentialError) {
+      console.error(`[gmail-push] Error delivering to user ${userId}: ${error.reason}`);
+    } else {
+      console.error(`[gmail-push] Error delivering to user ${userId}`);
+    }
+    // Keep the bounded backoff even for a denied or misconfigured credential: a grant or
+    // deployment fix within the retry window can still deliver the queued notification.
     await retryWithBackoff(env, msg, attempt);
     message.ack();
   }

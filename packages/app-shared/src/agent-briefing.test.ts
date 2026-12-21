@@ -383,8 +383,32 @@ describe('briefing evidence screening', () => {
   });
 
   it('keeps ordinary keys that merely begin with a credential word', () => {
-    for (const evidence of ['tokenizer=cl100k_base', 'keywords=[plan, test]', 'keyboard=us']) {
+    for (const evidence of [
+      'tokenizer=cl100k_base',
+      'tokenize=cl100k_base',
+      'tokenized=cl100k_base',
+      'tokenization=cl100k_base',
+      'keywords=[plan, test]',
+      'keyboard=us',
+    ]) {
       expect(redactBriefingExcerpt(evidence)).toBe(evidence);
+    }
+  });
+
+  it('screens prefixed credential key names', () => {
+    for (const key of [
+      'password' + 'hash',
+      'secret' + 'value',
+      'token' + 'value',
+      'cookie' + 'value',
+      'authorization' + 'header',
+      'custom' + 'secret',
+      'user' + 'password',
+      'key' + 'id',
+    ]) {
+      const text = redactBriefingExcerpt(`${key}=${'hunter' + '2'}`);
+      expect(text).not.toContain('hunter' + '2');
+      expect(text).toContain('[redacted credential]');
     }
   });
 

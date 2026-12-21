@@ -1,4 +1,3 @@
-import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
@@ -25,11 +24,6 @@ import type {
   SandboxSessionV2,
 } from '../../src/control-plane/session/session-do.js';
 import { controlPlaneMessages, events } from '../../src/control-plane/session/sqlite-schema.js';
-import type {
-  ProviderAdapter,
-  ProviderCreateIntent,
-  StopResult,
-} from '../../src/sandbox-control/provider.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { BOT_SESSION_ID } from '../../src/bot-work-grant.js';
 import { sessionDoName } from '../../src/session-identity.js';
@@ -41,22 +35,20 @@ import {
 import { getWorktreeWorkspacePath } from '../../src/workspace.js';
 import { withStackedWorkspaceInstruction } from '../../src/session/stacked-workspace-instruction.js';
 import { createWithInitialAdmissionReplay } from '../../src/session/initial-admission-rpc.js';
+import { preflightAndQueuePromptMessage } from '../../src/session/queue-message.js';
+import type { Env } from '../../src/types.js';
 import { readReportAnchor } from '../../src/sandbox-session/report-outbox.js';
 import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
 import type {
   PublishCloudAgentSessionStatusParams,
   RecordCloudAgentSessionHarnessParams,
 } from '@kilocode/session-ingest-contracts';
-import {
-  createFakeCredentialBroker,
-  FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-  installFakeSandboxEnv,
-} from './helpers/fake-credentials.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
+import { createFakeProvider } from './helpers/fake-provider.js';
+import { installSandbox } from './helpers/sandbox-fixture.js';
 import { waitFor } from './wait-for.js';
 import { router } from '../../src/router/auth.js';
 import { createSessionManagementHandlers } from '../../src/router/handlers/session-management.js';
-import { installFakeProvider } from './helpers/sandbox-seams.js';
 
 const stopTestAccess = vi.hoisted(() => new Map<string, string>());
 vi.mock(import('../../src/session-access.js'), async importOriginal => {
@@ -72,13 +64,12 @@ vi.mock(import('../../src/session-access.js'), async importOriginal => {
   };
 });
 
-type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
-const sandboxes = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace }).SANDBOX_CONTROL;
 const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDBOX_SESSION;
 
 const USER_ID = 'user_123';
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
+const BYOC = { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' };
 let sequence = 0;
 
 function b64url(value: string): string {
@@ -139,7 +130,7 @@ function metadata(input: {
   sessionId: string;
   kiloSessionId: string;
   sandboxId: string;
-  sandboxProvider?: 'cloudflare' | 'vercel' | 'cloudflare-containers';
+  sandboxProvider?: 'cloudflare' | 'aws-ec2' | 'cloudflare-containers';
   kiloToken?: string;
   repository?: Record<string, string>;
   worktreeId?: string;
@@ -170,6 +161,9 @@ function metadata(input: {
       branchName: 'kilo/test-branch',
       sandboxId: input.sandboxId,
       sandboxProvider: input.sandboxProvider ?? 'cloudflare-containers',
+      ...(input.sandboxProvider === 'aws-ec2'
+        ? { sandboxProviderBinding: { kind: 'aws-ec2', source: { kind: 'byoc', ...BYOC } } }
+        : {}),
       ...(input.egressMode === undefined ? {} : { egressMode: input.egressMode }),
       ...(input.egressAllowlist === undefined ? {} : { egressAllowlist: input.egressAllowlist }),
       ...(input.egressAudit === undefined ? {} : { egressAudit: input.egressAudit }),
@@ -186,54 +180,6 @@ function promptPayload(messageId: string, prompt = 'hello'): ControlPlanePromptP
     turn: { type: 'prompt', prompt },
     agent: { mode: 'code', model: 'test/model' },
   };
-}
-
-function createFakeProvider(): { adapter: ProviderAdapter; createCalls: number } {
-  const provider = { adapter: null as unknown as ProviderAdapter, createCalls: 0 };
-  provider.adapter = {
-    async ensureBillingAdmission() {},
-    async create(intent: ProviderCreateIntent) {
-      provider.createCalls += 1;
-      return { providerRef: `mem_${intent.intentId}` };
-    },
-    async launch() {
-      return { startSource: 'image' as const };
-    },
-    async observe(ref) {
-      return { status: 'active', ...(ref === null ? {} : { providerRef: ref }) };
-    },
-    async stop() {
-      return 'terminal' as StopResult;
-    },
-    async ensureLeaseAtLeast() {},
-    async applyContainedCredentials() {},
-    async logs() {
-      return '';
-    },
-  };
-  return provider;
-}
-
-async function installSandbox(
-  sandboxId: string,
-  provider: ProviderAdapter
-): Promise<DurableObjectStub<SandboxControlV2>> {
-  const sandboxStub = sandboxes.getByName(sandboxId);
-  const broker = createFakeCredentialBroker();
-  await runInDurableObject(sandboxStub, async instance => {
-    await instance.getAllocationState();
-    // Isolated sessions address their containment namespace by `ses-` prefix.
-    installFakeSandboxEnv(instance, broker, {
-      SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-      WORKER_URL: 'https://control.test',
-      KILOCODE_BACKEND_BASE_URL: 'https://control.test',
-      KILO_OPENROUTER_BASE: 'https://control.test',
-      KILO_SESSION_INGEST_URL: 'https://control.test',
-    });
-    installFakeRuntimeProxyPeer(instance);
-    installFakeProvider(instance, provider);
-  });
-  return sandboxStub;
 }
 
 async function readSandboxRouteRow(
@@ -723,6 +669,111 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       }
     }
   );
+
+  it('acknowledges a send whose reply a reset lost after the queue commit, without admitting it twice', async () => {
+    const sessionId = newSessionId();
+    const kiloId = kiloSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    // The worker addresses the DO by owner and session id.
+    const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));
+    const peer = new FakeSandboxPeer();
+    await runInDurableObject(stub, instance => {
+      instance.sandboxPeerFor = () => peer;
+    });
+    await installGeneratedTitleFakes(stub);
+    const sessionMetadata = metadata({ sessionId, kiloSessionId: kiloId, sandboxId });
+    peer.prepareView = peer.view('ready');
+    const initialMessageId = messageId();
+    await expect(
+      stub.createSessionWithInitialAdmission({
+        metadata: sessionMetadata,
+        sandboxSelection: { provider: 'cloudflare-containers' },
+        message: promptPayload(initialMessageId),
+      })
+    ).resolves.toMatchObject({ success: true, messageId: initialMessageId });
+    expect(peer.deliverCalls.flatMap(call => call.messages.map(m => m.messageId))).toEqual([
+      initialMessageId,
+    ]);
+
+    const followUpId = messageId();
+    const resetError = new Error('Durable Object reset because its code was updated.');
+    const readAdmission = (target: DurableObjectStub<SandboxSessionV2>) =>
+      runInDurableObject(target, (_instance, state) => ({
+        messageIds: drizzle(state.storage)
+          .select({ id: controlPlaneMessages.message_id })
+          .from(controlPlaneMessages)
+          .all()
+          .map(row => row.id)
+          .filter(id => id === followUpId),
+        queuedEvents: drizzle(state.storage)
+          .select({ entity: events.entity_id })
+          .from(events)
+          .where(eq(events.stream_event_type, 'cloud.message.queued'))
+          .all()
+          .filter(row => row.entity === `cloud-message/queued/${followUpId}`),
+      }));
+    let sends = 0;
+    let committed: Awaited<ReturnType<typeof readAdmission>> | undefined;
+    // The worker only reads metadata and sends on this path. The first send
+    // runs the real admission, then loses its reply to the platform reset.
+    const stubWithLostReply = (target: DurableObjectStub<SandboxSessionV2>) =>
+      ({
+        getMetadata: () => target.getMetadata(),
+        send: async (intent: ControlPlanePromptPayload) => {
+          sends += 1;
+          if (sends > 1) return target.send(intent);
+          await runInDurableObject(target, instance => instance.send(intent));
+          committed = await readAdmission(target);
+          throw resetError;
+        },
+      }) as unknown as DurableObjectStub<SandboxSessionV2>;
+    const faultEnv = {
+      ...env,
+      SANDBOX_SESSION: {
+        idFromName: (name: string) => sessions.idFromName(name),
+        idFromString: (id: string) => sessions.idFromString(id),
+        newUniqueId: (options?: Parameters<SessionNamespace['newUniqueId']>[0]) =>
+          sessions.newUniqueId(options),
+        jurisdiction: (jurisdiction: Parameters<SessionNamespace['jurisdiction']>[0]) =>
+          sessions.jurisdiction(jurisdiction),
+        get: (
+          id: Parameters<SessionNamespace['get']>[0],
+          options?: Parameters<SessionNamespace['get']>[1]
+        ) => stubWithLostReply(sessions.get(id, options)),
+        getByName: (name: string, options?: Parameters<SessionNamespace['getByName']>[1]) =>
+          stubWithLostReply(sessions.getByName(name, options)),
+      },
+    } as unknown as Env;
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        {
+          cloudAgentSessionId: sessionId,
+          turn: { type: 'prompt', id: followUpId, prompt: 'follow up' },
+          agent: { mode: 'code', model: 'test/model' },
+        },
+        { env: faultEnv, userId: USER_ID, botModelAuthorized: true },
+        'send'
+      )
+    ).resolves.toMatchObject({
+      cloudAgentSessionId: sessionId,
+      messageId: followUpId,
+      status: 'started',
+      delivery: 'queued',
+    });
+
+    expect(sends).toBe(2);
+    expect(committed).toEqual({
+      messageIds: [followUpId],
+      queuedEvents: [{ entity: `cloud-message/queued/${followUpId}` }],
+    });
+    // The replay found the committed admission and changed nothing.
+    await expect(readAdmission(stub)).resolves.toEqual(committed);
+    expect(peer.deliverCalls.flatMap(call => call.messages.map(m => m.messageId))).toEqual([
+      initialMessageId,
+      followUpId,
+    ]);
+  });
 
   it('publishes background status for preparation, input waits, answers, completion, and failure without a chat socket', async () => {
     const { stub, peer, sessionId, kiloId, sessionMetadata, sandboxSelection } =
@@ -1605,6 +1656,66 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     }
   );
 
+  it('rejects a registration replay that differs only in the GitHub expected head commit', async () => {
+    const sessionId = newSessionId();
+    const kiloId = kiloSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const repository = {
+      type: 'github',
+      repo: 'acme/widgets',
+      upstreamBranch: 'refs/pull/42/head',
+      expectedHeadSha,
+    };
+    const registered = metadata({
+      sessionId,
+      kiloSessionId: kiloId,
+      sandboxId,
+      sandboxProvider: 'cloudflare-containers',
+      repository,
+    });
+    const input = {
+      metadata: registered,
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
+    };
+    let stub = sessions.getByName(sessionId);
+    await expect(stub.registerSessionFromMetadata(input)).resolves.toEqual({ success: true });
+    await evictAllDurableObjects();
+    stub = sessions.getByName(sessionId);
+    await expect(stub.registerSessionFromMetadata(input)).resolves.toEqual({ success: true });
+    const changed = metadata({
+      sessionId,
+      kiloSessionId: kiloId,
+      sandboxId,
+      sandboxProvider: 'cloudflare-containers',
+      repository: { ...repository, expectedHeadSha: 'b'.repeat(40) },
+    });
+    await expect(
+      stub.registerSessionFromMetadata({ ...input, metadata: changed })
+    ).resolves.toMatchObject({
+      success: false,
+      rejectionReason: 'intent_mismatch',
+    });
+
+    const plainSessionId = newSessionId();
+    const plainKiloId = kiloSessionId();
+    const plainSandboxId = await generateSandboxId(plainSessionId);
+    const plainMetadata = metadata({
+      sessionId: plainSessionId,
+      kiloSessionId: plainKiloId,
+      sandboxId: plainSandboxId,
+      sandboxProvider: 'cloudflare-containers',
+      repository: { type: 'github', repo: 'acme/widgets', upstreamBranch: 'refs/pull/42/head' },
+    });
+    const plainInput = {
+      metadata: plainMetadata,
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
+    };
+    await expect(
+      sessions.getByName(plainSessionId).registerSessionFromMetadata(plainInput)
+    ).resolves.toEqual({ success: true });
+  });
+
   it('does not republish a prepared bot session when a delayed registration follows deletion', async () => {
     const sessionId = newSessionId();
     const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));
@@ -2274,7 +2385,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     // session: proves the DO records the given selection and never re-derives (H2).
     const providedSandboxId = await generateSandboxId('other_session');
     const provider = createFakeProvider();
-    const sandboxStub = await installSandbox(providedSandboxId, provider.adapter);
+    const sandboxStub = await installSandbox(providedSandboxId, provider);
 
     const sessionStub = sessions.getByName(sessionId);
     const firstMessageId = messageId();
@@ -2283,10 +2394,9 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         sessionId,
         kiloSessionId: kiloId,
         sandboxId: providedSandboxId,
-        sandboxProvider: 'vercel',
+        sandboxProvider: 'aws-ec2',
         kiloToken: runtimeAuthorizedKiloToken(),
-        // A generic git remote avoids the direct managed-GitHub path, which the
-        // Vercel pin does not use (it has no outbound credential proxy).
+        // A generic git remote avoids the direct managed-GitHub path.
         repository: {
           type: 'git',
           url: 'https://github.com/acme/widgets.git',
@@ -2294,11 +2404,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         },
       }),
       message: promptPayload(firstMessageId),
-      sandboxSelection: {
-        provider: 'vercel',
-        allocationName: 'alloc_test',
-        byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
-      },
+      sandboxSelection: { provider: 'aws-ec2', allocationName: 'alloc_test', byoc: BYOC },
     });
 
     // M2: legacy admission ack shape.
@@ -2313,7 +2419,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     const registration = await readRegistration(sessionStub);
     expect(registration?.sandboxId).toBe(providedSandboxId);
     expect(registration?.sandboxSelection).toMatchObject({
-      provider: 'vercel',
+      provider: 'aws-ec2',
       allocationName: 'alloc_test',
     });
     // Low: the raw Kilo token never reaches the route spec.
@@ -2328,10 +2434,10 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       messages: [{ messageId: firstMessageId, state: 'queued' }],
     });
 
-    // Vercel pins each physical allocation under its own immutable name.
+    // AWS pins each physical allocation under its own immutable name.
     const allocation = await sandboxStub.getAllocationState();
     expect(allocation.allocationId).toEqual(expect.any(String));
-    expect(allocation.provider).toBe('vercel');
+    expect(allocation.provider).toBe('aws-ec2');
     const pin = await runInDurableObject(sandboxStub, (_instance, state) =>
       readProviderPinJson(drizzle(state.storage, { logger: false }))
     );
@@ -2358,7 +2464,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     const identityPath = getWorktreeWorkspacePath(ORG_ID, USER_ID, worktreeId);
     const sandboxId = await generateSandboxId(sessionId);
     const provider = createFakeProvider();
-    const sandboxStub = await installSandbox(sandboxId, provider.adapter);
+    const sandboxStub = await installSandbox(sandboxId, provider);
 
     const startStub = sessions.getByName(sessionId);
     await startStub.createSessionWithInitialAdmission({
@@ -2473,7 +2579,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const provider = createFakeProvider();
-    await installSandbox(sandboxId, provider.adapter);
+    await installSandbox(sandboxId, provider);
     const sessionStub = sessions.getByName(sessionId);
     const first = messageId();
     const second = messageId();
@@ -2626,10 +2732,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       sessionStub.createSessionWithInitialAdmission({
         metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
         message: promptPayload(messageId()),
-        sandboxSelection: {
-          provider: 'vercel',
-          byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
-        },
+        sandboxSelection: { provider: 'aws-ec2', byoc: BYOC },
       })
     ).resolves.toEqual({
       success: false,
@@ -2645,7 +2748,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         message: promptPayload(messageId()),
         sandboxSelection: {
           provider: 'cloudflare-containers',
-          configuration: { provider: 'vercel' },
+          configuration: { provider: 'aws-ec2' },
         },
       })
     ).resolves.toMatchObject({
@@ -3175,7 +3278,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       scopeView: {
         scopeId: 'scope_1',
         expectedOrganizationId: ORG_ID,
-        memberRootKiloSessionIds: [kiloSessionId()],
+        memberRoots: [{ kiloSessionId: kiloSessionId(), cloudAgentSessionId: siblingSessionId }],
       },
     };
     readFence.mockResolvedValue({ ...fence });

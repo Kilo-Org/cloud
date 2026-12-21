@@ -1,8 +1,11 @@
-import { drizzle } from 'drizzle-orm/node-postgres';
+import { drizzle, type NodePgClient, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { Logger } from 'drizzle-orm/logger';
 import pg, { types } from 'pg';
 import * as schema from './schema';
 import { getDatabaseClientConfig } from './database-url';
+import { logPoolError, poolErrorFields, type PoolErrorFields } from './pool-error';
+
+export { logPoolError, poolErrorFields, type PoolErrorFields };
 
 /**
  * Per-pool parsers that hand back `int8` (OID 20) as a `BigInt`.
@@ -44,17 +47,19 @@ export type CreateDrizzleClientOptions = {
    * plaintext, and `DATABASE_CA` in the environment would otherwise force TLS on them.
    */
   ssl?: { ca: string } | false;
+  /**
+   * Handles idle-client errors emitted on the pool. The default logs only the sanitized
+   * error name and SQLSTATE code; the message and connection settings are never logged.
+   */
+  onPoolError?: (error: Error) => void;
 };
 
 export type DrizzleClient = ReturnType<typeof createDrizzleClient>;
 
 export function createDrizzleClient(options: CreateDrizzleClientOptions) {
-  const { connectionString, poolConfig = {}, logger = false, ssl } = options;
+  const { connectionString, poolConfig = {}, logger = false, ssl, onPoolError } = options;
 
-  const baseConfig = getDatabaseClientConfig(connectionString);
-  if (ssl !== undefined) {
-    baseConfig.ssl = ssl;
-  }
+  const baseConfig = getDatabaseClientConfig(connectionString, ssl);
 
   // The option type reserves these keys; a value widened to `pg.PoolConfig` is overridden here.
   // pg applies a `connectionString` after the explicit fields, so keep it undefined.
@@ -64,6 +69,9 @@ export function createDrizzleClient(options: CreateDrizzleClientOptions) {
     types: databaseTypeParsers,
     connectionString: undefined,
   });
+  // Without a listener pg's idle-client `error` event is an uncaught exception that
+  // crashes the whole process, for example on a replica FATAL 40001.
+  pool.on('error', onPoolError ?? (error => logPoolError('database', error)));
 
   const db = drizzle(pool, { schema, logger });
 
@@ -151,10 +159,15 @@ function reportConnectionErrors(pool: pg.Pool): void {
   pool.on('connect', client => {
     client.on('error', error => {
       if (released.has(client)) return;
-      console.warn('Worker database connection failed', { error: error.message });
+      console.warn('Worker database connection failed', poolErrorFields(error));
     });
   });
-  pool.on('error', () => undefined);
+  pool.on('error', (error: Error, client?: pg.PoolClient) => {
+    // pg-pool emits this when an idle client closes after its single use; that is the
+    // expected `maxUses: 1` teardown, not a connection failure to report.
+    if (client && released.has(client)) return;
+    logPoolError('worker', error);
+  });
 }
 
 /**
@@ -182,6 +195,40 @@ export type GetWorkerDbOptions = Omit<
  */
 const workerConnectionTimeoutMillis = 15_000;
 
+type WorkerDatabase = NodePgDatabase<typeof schema> & { $client: pg.Pool };
+type WorkerTransaction = Parameters<Parameters<WorkerDatabase['transaction']>[0]>[0];
+type WorkerTransactionCallback = Parameters<WorkerDatabase['transaction']>[0];
+type WorkerTransactionConfig = Parameters<WorkerDatabase['transaction']>[1];
+
+function defineLazyQuery(target: object, createQuery: () => object): void {
+  let relationalQueries: object | undefined;
+  Object.defineProperty(target, 'query', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      relationalQueries ??= createQuery();
+      return relationalQueries;
+    },
+  });
+}
+
+function defineLazyTransactionQuery(tx: WorkerTransaction): void {
+  // Drizzle constructs relational query builders from the session's client. Build them against
+  // the transaction's checked-out connection so tx.query stays inside the transaction instead of
+  // routing through the pool's max: 1 connection.
+  defineLazyQuery(tx, () => {
+    const { session } = tx as unknown as { session: { client: NodePgClient } };
+    return drizzle(session.client, { schema }).query;
+  });
+
+  const transaction = tx.transaction.bind(tx);
+  tx.transaction = ((callback: WorkerTransactionCallback) =>
+    transaction(async nested => {
+      defineLazyTransactionQuery(nested);
+      return callback(nested);
+    })) as WorkerTransaction['transaction'];
+}
+
 /**
  * Convenience wrapper for Cloudflare Workers using Hyperdrive. Pass
  * env.HYPERDRIVE.connectionString directly. Return a fresh wrapper per call so request/DO-bound
@@ -198,7 +245,18 @@ export function getWorkerDb(connectionString: string, options: GetWorkerDbOption
   });
   pool.on('connect', boundTransactionStarts);
   reportConnectionErrors(pool);
-  return drizzle(pool, { schema });
+
+  const db = drizzle(pool) as unknown as WorkerDatabase;
+  defineLazyQuery(db, () => drizzle(pool, { schema }).query);
+
+  const transaction = db.transaction.bind(db);
+  db.transaction = ((callback: WorkerTransactionCallback, config?: WorkerTransactionConfig) =>
+    transaction(async tx => {
+      defineLazyTransactionQuery(tx);
+      return callback(tx);
+    }, config)) as WorkerDatabase['transaction'];
+
+  return db;
 }
 
 export type WorkerDb = ReturnType<typeof getWorkerDb>;

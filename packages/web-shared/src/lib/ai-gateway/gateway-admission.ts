@@ -22,11 +22,9 @@ import {
   isFreeModel,
 } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isOwnerByokModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/owner-byok-model-id';
+import type { AdmissionModel } from '@kilocode/web-shared/lib/ai-gateway/model-admission';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
-import type {
-  OrganizationPlan,
-  OrganizationSettings,
-} from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { EffectiveModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
   composeProviderPreferences,
@@ -80,18 +78,9 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   getGatewaySettingsRefusal,
-  getOrganizationGatewaySettings,
-  NO_ORGANIZATION_GATEWAY_SETTINGS,
   type GatewayPolicyRoute,
   type OrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
-import {
-  OrganizationFeaturesUnavailableError,
-  getRuntimeOrganizationFeatures,
-  isOrganizationFeatureEnabled,
-  organizationFeaturesRefreshFailed,
-  organizationFeaturesServedColdDefault,
-} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 
 type GatewayAuthResult = Awaited<ReturnType<typeof getUserFromAuth>>;
 
@@ -111,8 +100,6 @@ export type GatewayCaller = SignedInGatewayCaller | AnonymousGatewayCaller | Rej
  * Caps one account's inference request rate across every source address. Routes
  * call this before reading the account. The key comes from the signed legacy
  * token or the verified UTS subject, so a flooded request costs no database query.
- * Autocomplete routes skip it; see `packages/web-shared/AGENTS.md`.
- *
  * A bot grant or bot runtime lease counts against the source address here, not
  * the linked account: its live link is only rechecked during authorization, so
  * until that passes a revoked grant must not spend the account's allowance.
@@ -126,7 +113,9 @@ export async function gatewayAccountRateLimitRejection(
   let accountKey: string;
   try {
     if (gatewayBearer?.kind === 'uts-org-bot') {
-      accountKey = gatewayBearer.organizationId;
+      accountKey = gatewayBearer.botUserId
+        ? `${gatewayBearer.organizationId}:${gatewayBearer.botUserId}`
+        : gatewayBearer.organizationId;
     } else if (
       gatewayBearer?.kind === 'uts' ||
       gatewayBearer?.kind === 'uts-cimd' ||
@@ -151,9 +140,23 @@ export async function gatewayAccountRateLimitRejection(
   } catch {
     return temporarilyUnavailableResponse();
   }
-  if (!(await isGatewayAccountRateLimited(request, accountKey))) return null;
+  const rateLimited = await gatewayAccountRateLimitExceeded(request, accountKey);
+  if (rateLimited === null) return temporarilyUnavailableResponse();
+  if (!rateLimited) return null;
   console.warn(`Gateway account rate limit exceeded, user: ${accountKey}`);
   return gatewayAccountRateLimitResponse();
+}
+
+async function gatewayAccountRateLimitExceeded(
+  request: Pick<Request, 'headers' | 'url'>,
+  accountKey: string
+): Promise<boolean | null> {
+  try {
+    return await isGatewayAccountRateLimited(request, accountKey);
+  } catch {
+    console.warn('Gateway account rate limit check failed');
+    return null;
+  }
 }
 
 /**
@@ -167,9 +170,23 @@ export async function gatewayValidatedBotRateLimitRejection(
   gatewayBearer?: GatewayBearer
 ): Promise<NextResponse | null> {
   if (gatewayBearer?.kind !== 'uts-bot' && gatewayBearer?.kind !== 'uts-bot-runtime') return null;
-  if (!(await isGatewayAccountRateLimited(request, gatewayBearer.subject))) return null;
+  const rateLimited = await gatewayAccountRateLimitExceeded(request, gatewayBearer.subject);
+  if (rateLimited === null) return temporarilyUnavailableResponse();
+  if (!rateLimited) return null;
   console.warn(`Gateway account rate limit exceeded, user: ${gatewayBearer.subject}`);
   return gatewayAccountRateLimitResponse();
+}
+
+/** Check the alias before spending the caller's free-model allowance. */
+export async function modelAdmissionRejection(params: {
+  request: NextRequest;
+  caller: SignedInGatewayCaller | AnonymousGatewayCaller;
+  model: AdmissionModel;
+  feature: string | null;
+}): Promise<NextResponse | null> {
+  const { model } = params;
+  if (model.rejection || !model.isFree) return model.rejection;
+  return freeModelRateLimitRejection({ ...params, model: model.requestedModel });
 }
 
 /**
@@ -200,7 +217,15 @@ export async function freeModelRateLimitRejection(params: {
   // every free model it measures, and the anti-abuse limit would otherwise
   // throttle the measurement itself. A benchmark user override is not exempt.
   const isExempt = subject.kind === 'account' && subject.kiloUserId === DEFAULT_BENCHMARK_USER_ID;
-  if (isExempt || !(await isFreeModelRateLimited(params.request, subject))) return null;
+  if (isExempt) return null;
+  let rateLimited: boolean;
+  try {
+    rateLimited = await isFreeModelRateLimited(params.request, subject);
+  } catch {
+    console.warn('Free model rate limit check failed');
+    return temporarilyUnavailableResponse();
+  }
+  if (!rateLimited) return null;
   console.warn(
     `Model rate limit exceeded, ${freeModelRateLimitKey(subject)}, model: ${params.model}, feature: ${params.feature ?? 'none'}`
   );
@@ -222,35 +247,6 @@ export function gatewaySettingsRejection(
   return refusal.kind === 'inference-region'
     ? inferenceRegionRefusedResponse(refusal.region)
     : managedGatewayDisabledResponse(refusal.kind);
-}
-
-/**
- * The gateway settings that apply to a request: the organization's, when its plan and the
- * organization feature let them take effect, and none outside an organization.
- */
-export async function resolveOrganizationGatewaySettings(params: {
-  organizationId: string | undefined;
-  plan: OrganizationPlan | undefined;
-  settings: OrganizationSettings | undefined;
-}): Promise<OrganizationGatewaySettings> {
-  const { organizationId, plan, settings } = params;
-  if (!organizationId || !settings) return NO_ORGANIZATION_GATEWAY_SETTINGS;
-  const features = await getRuntimeOrganizationFeatures();
-  const restricted =
-    plan === 'enterprise' && Boolean(settings.disable_openrouter || settings.data_region);
-  if (
-    restricted &&
-    (organizationFeaturesServedColdDefault() ||
-      (organizationFeaturesRefreshFailed() &&
-        !isOrganizationFeatureEnabled(features, 'gateway_settings', organizationId)))
-  ) {
-    throw new OrganizationFeaturesUnavailableError();
-  }
-  return getOrganizationGatewaySettings(features, {
-    id: organizationId,
-    plan,
-    settings,
-  });
 }
 
 /**
@@ -484,7 +480,7 @@ export function gatewayUsageContextBase(
       caller.kind === 'signed-in' && !organizationBot ? caller.user.google_user_email : undefined,
     prior_microdollar_usage: organizationBot ? 0 : caller.user.microdollars_used,
     requestStartedAt: opts.requestStartedAt,
-    custom_llm_pricing: null,
+    pricing: null,
     promptInfo: { system_prompt_kind: null },
     reasoning_setting: null,
     inference_region: null,

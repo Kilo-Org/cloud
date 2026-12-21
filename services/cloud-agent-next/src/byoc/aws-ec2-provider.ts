@@ -1,11 +1,13 @@
 import { z } from 'zod';
 import {
   AWS_EC2_INSTANCE_TYPE,
+  AWS_EC2_ROOT_VOLUME_GIB,
   AWS_EC2_TAGS,
   awsEc2ImageIdSchema,
   type AwsEc2ByocConfiguration,
   type AwsEc2InstanceType,
 } from '@kilocode/worker-utils/aws-ec2';
+import type { AwsEc2Image } from '@kilocode/worker-utils/aws-ec2-client';
 import {
   awsStackProxyEgress,
   type AwsStackProxyEgressPolicy,
@@ -32,9 +34,27 @@ import type { ByocSource } from './owner.js';
 
 const STARTUP_WINDOW_MS = 10 * 60_000;
 
+const AWS_EC2_FILESYSTEM_BASE_PREFIX = 'aws-ec2-image:v1:';
+
+const awsEc2FilesystemBaseFields = z.object({
+  connectionId: z.uuid(),
+  installation: z.uuid(),
+  imageId: awsEc2ImageIdSchema,
+});
+
+export type AwsEc2FilesystemBase = z.infer<typeof awsEc2FilesystemBaseFields>;
+
 /** A captured image carries the host image's launcher, so a new host image invalidates it. */
 export function awsEc2FilesystemBase(connectionId: string, config: AwsEc2ByocConfiguration) {
-  return `aws-ec2-image:v1:${connectionId}/${config.installation}/${config.imageId}`;
+  return `${AWS_EC2_FILESYSTEM_BASE_PREFIX}${connectionId}/${config.installation}/${config.imageId}`;
+}
+
+export function parseAwsEc2FilesystemBase(baseImage: string): AwsEc2FilesystemBase | undefined {
+  if (!baseImage.startsWith(AWS_EC2_FILESYSTEM_BASE_PREFIX)) return undefined;
+  const parts = baseImage.slice(AWS_EC2_FILESYSTEM_BASE_PREFIX.length).split('/');
+  if (parts.length !== 3) return undefined;
+  const [connectionId, installation, imageId] = parts;
+  return awsEc2FilesystemBaseFields.safeParse({ connectionId, installation, imageId }).data;
 }
 
 function parseRef(ref: string) {
@@ -54,6 +74,11 @@ export function createByocAwsEc2ProviderAdapter(input: {
   instanceType?: AwsEc2InstanceType;
   storage: AwsEc2WorkspaceStorage;
   egress: Omit<AwsStackProxyEgressPolicy, 'build'>;
+  /**
+   * Serializes storage operations across every adapter of one workspace. The
+   * adapters are created per allocation and their own locks are not shared.
+   */
+  serialize?: <T>(run: () => Promise<T>) => Promise<T>;
 }): ProviderAdapter {
   const configuration = () => resolveAwsEc2ByocConfiguration(input.env, input.source, input.ctx);
   const runtime = createAwsEc2RuntimeAccess(input.env, input.ctx);
@@ -65,15 +90,20 @@ export function createByocAwsEc2ProviderAdapter(input: {
     runtime,
     instanceType,
     egress: awsStackProxyEgress(input.env, input.egress),
+    ...(input.serialize === undefined ? {} : { serialize: input.serialize }),
   });
-  async function restoreId(snapshot: SnapshotRestoreRequest, config: AwsEc2ByocConfiguration) {
+  async function restoreId(
+    snapshot: SnapshotRestoreRequest,
+    config: AwsEc2ByocConfiguration,
+    image: Promise<AwsEc2Image | null> | undefined
+  ) {
     if (snapshot.provider !== 'aws-ec2') throw new ProviderSnapshotCreationError('provenance');
     if (snapshot.baseImage !== awsEc2FilesystemBase(input.source.credentialId, config))
       throw new ProviderSnapshotCreationError('image_mismatch');
     const id = awsEc2ImageIdSchema.safeParse(snapshot.snapshotId).data;
     if (!id) throw new ProviderSnapshotCreationError('provenance');
-    const { ec2 } = await runtime(config);
-    const source = await ec2.findImage(config, { id });
+    if (!image) throw new ProviderSnapshotCreationError('provenance');
+    const source = await image;
     if (!source || source.state === 'deregistered')
       throw new ProviderSnapshotCreationError('missing');
     if (source.state === 'pending') throw new ProviderSnapshotCreationError('transient');
@@ -95,14 +125,27 @@ export function createByocAwsEc2ProviderAdapter(input: {
       if (!intent.containment?.kilocode || !intent.containment.github)
         throw new ProviderCreationError('invalid_configuration');
       const stored = await configuration();
-      const { config, approvedImages } = await (await runtime(stored)).verifyLaunch();
-      const retained = await controller.read();
+      const rt = await runtime(stored);
+      const snapshot = intent.snapshot;
+      const snapshotId =
+        snapshot?.provider === 'aws-ec2'
+          ? awsEc2ImageIdSchema.safeParse(snapshot.snapshotId).data
+          : undefined;
+      const verifying = rt.verifyLaunch();
+      const retainedRead = controller.read();
+      const imageRead =
+        snapshotId === undefined ? undefined : rt.ec2.findImage(stored, { id: snapshotId });
+      // An earlier failure must not leave a later overlapped rejection unhandled.
+      void retainedRead.catch(() => undefined);
+      void imageRead?.catch(() => undefined);
+      const { config, approvedImages } = await verifying;
+      const retained = await retainedRead;
       if (
         retained?.phase === 'retained' &&
         !isApprovedAwsEc2Image(approvedImages, retained.config.imageId)
       )
         throw new ByocAwsProviderError('byoc_aws_not_ready');
-      const imageId = intent.snapshot && (await restoreId(intent.snapshot, config));
+      const imageId = snapshot && (await restoreId(snapshot, config, imageRead));
       return { providerRef: await controller.reserve(intent.intentId, imageId, config) };
     },
     async launch(ref, startup, options) {
@@ -146,6 +189,7 @@ export function createByocAwsEc2ProviderAdapter(input: {
       return '';
     },
     retainedWorkspace: {
+      diskSizeGiB: AWS_EC2_ROOT_VOLUME_GIB,
       async available(verifiedRef) {
         if (verifiedRef === undefined) return controller.hasRetainedWorkspace();
         const parsed = parseRef(verifiedRef);
@@ -155,9 +199,11 @@ export function createByocAwsEc2ProviderAdapter(input: {
       verifyCurrentDisk: ref => controller.verifyCurrentDisk(ref),
       stopVerified: async ref =>
         (await controller.stopVerified(ref)) === 'ready' ? 'terminal' : 'retryable',
-      generation: async () => (await controller.read())?.generation,
-      destroy: async generation =>
-        (await controller.destroy(generation)) === 'ready' ? 'terminal' : 'retryable',
+      target: () => controller.retainedDisk(),
+      destroy: async disk => {
+        const result = await controller.destroy(disk);
+        return result === 'pending' ? 'retryable' : result;
+      },
     },
     environmentSnapshots: { provider: 'aws-ec2', phase: 'create' },
     workspaceSnapshots: {

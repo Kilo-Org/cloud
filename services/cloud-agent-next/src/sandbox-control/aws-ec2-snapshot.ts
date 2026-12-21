@@ -58,8 +58,12 @@ export function createAwsEc2SnapshotCapture(deps: {
       return { ...operation, imageId };
     });
   }
-  async function find(captureId: string, operation: AwsEc2SnapshotOperation) {
-    const ec2 = await deps.client(operation.source.config);
+  async function find(
+    captureId: string,
+    operation: AwsEc2SnapshotOperation,
+    resolved?: ImageClient
+  ) {
+    const ec2 = resolved ?? (await deps.client(operation.source.config));
     const found = await ec2.findImage(
       operation.source.config,
       operation.imageId ? { id: operation.imageId } : { captureId }
@@ -100,19 +104,20 @@ export function createAwsEc2SnapshotCapture(deps: {
       // Resolve credentials before claiming the one non-idempotent request.
       const ec2 = await deps.client(checked.config);
       let reserved = false;
+      let existing: AwsEc2SnapshotOperation | undefined;
       await deps.storage.update(captureId, raw => {
         const previous = awsEc2SnapshotOperationSchema.optional().parse(raw);
         reserved = previous === undefined;
         if (!previous) return operation;
         if (JSON.stringify(previous.source) !== JSON.stringify(checked))
           throw new AwsRequestError(422, 'Ec2ImageIdentityMismatch');
+        existing = previous;
         return previous;
       });
       if (!reserved) {
-        const current = await read(captureId);
-        if (!current) throw new AwsRequestError(422, 'Ec2ImageIdentityMismatch');
-        if (current.imageId) return 'accepted';
-        const { found } = await find(captureId, current);
+        if (!existing) throw new AwsRequestError(422, 'Ec2ImageIdentityMismatch');
+        if (existing.imageId) return 'accepted';
+        const { found } = await find(captureId, existing, ec2);
         if (!found) return 'uncertain';
         await accepted(captureId, found.id);
         return 'accepted';

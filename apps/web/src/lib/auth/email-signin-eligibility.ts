@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { checkFirewallRateLimit } from '@/lib/auth/firewall-rate-limit';
+import type { WebFirewallRateLimitId } from '@kilocode/web-shared/lib/firewall-rate-limit-manifest';
 import { findUserByNormalizedEmail, getWorkOSOrganization } from '@/lib/user';
 import { validateMagicLinkSignupEmail } from '@/lib/schemas/email';
 import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
@@ -13,7 +14,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
-import type { AuthErrorType } from '@kilocode/web-shared/lib/auth/constants';
+import { isGmailDomain, type AuthErrorType } from '@kilocode/web-shared/lib/auth/constants';
 
 const MAGIC_LINK_EMAIL_RATE_LIMIT_ID = 'magic-link-email';
 const SIGN_IN_CODE_EMAIL_IP_RATE_LIMIT_ID = 'sign-in-code-email-ip';
@@ -42,9 +43,14 @@ async function getMagicLinkEmailRateLimitKey(email: string): Promise<string> {
  * an email leaves only when the budget was confirmed. Rules run in order so a
  * per-address refusal never spends the caller's IP allowance.
  * Runs before the eligibility rules: these refusals cost nothing downstream.
+ *
+ * Exported so a caller can run this budget check before an expensive
+ * pre-eligibility step (the native OTP route runs it before device-proof
+ * admission) and then pass `sendBudgetAlreadyChecked` below, so the firewall
+ * allowance is spent exactly once per request.
  */
-async function isSendBudgetRefused(email: string, request: Request): Promise<boolean> {
-  const rules: Array<[string, string]> = [
+export async function isSendBudgetRefused(email: string, request: Request): Promise<boolean> {
+  const rules: Array<[WebFirewallRateLimitId, string]> = [
     [MAGIC_LINK_EMAIL_RATE_LIMIT_ID, await getMagicLinkEmailRateLimitKey(email)],
     [
       SIGN_IN_CODE_EMAIL_IP_RATE_LIMIT_ID,
@@ -131,7 +137,7 @@ export async function checkDomainSignInEligibility(
   const speculativeSso: Promise<SsoDomainAuthority | undefined> =
     preloadedForSpeculative !== undefined
       ? Promise.resolve(preloadedForSpeculative)
-      : speculativeDomain !== null && speculativeDomain !== 'gmail.com'
+      : speculativeDomain !== null && !isGmailDomain(speculativeDomain)
         ? resolveSsoAuthorityForDomain(speculativeDomain)
         : Promise.resolve(undefined);
 
@@ -162,7 +168,7 @@ export async function checkDomainSignInEligibility(
 
   const domainToCheck = getLowerDomainFromEmail(existingUser?.google_user_email ?? email);
 
-  if (domainToCheck && domainToCheck !== 'gmail.com') {
+  if (domainToCheck && !isGmailDomain(domainToCheck)) {
     const normalizedDomainToCheck = normalizeSsoDomain(domainToCheck);
     let ssoAuthority: SsoDomainAuthority;
     if (
@@ -250,9 +256,10 @@ export async function isNewAccountEligibleForMagicLink(email: string): Promise<b
  */
 export async function checkEmailSignInEligibility(
   email: string,
-  request: Request
+  request: Request,
+  options: { sendBudgetAlreadyChecked?: boolean } = {}
 ): Promise<EmailSignInEligibility> {
-  if (await isSendBudgetRefused(email, request)) {
+  if (!options.sendBudgetAlreadyChecked && (await isSendBudgetRefused(email, request))) {
     return {
       ok: false,
       status: 429,

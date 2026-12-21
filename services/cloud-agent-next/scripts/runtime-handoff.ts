@@ -1,8 +1,9 @@
 import { z } from 'zod';
-import type { ArtifactObjectStore } from '../src/sandbox-control/runtime-artifact-keys.js';
 import {
+  runtimeArtifactHandoffKey,
   runtimeArtifactObjectKey,
   runtimeArtifactReleaseKey,
+  type ArtifactObjectStore,
 } from '../src/sandbox-control/runtime-artifact-keys.js';
 import {
   parseRuntimeRelease,
@@ -44,12 +45,7 @@ export const runtimeHandoffSchema = z
   })
   .strict();
 export type RuntimeHandoff = z.infer<typeof runtimeHandoffSchema>;
-export const runtimeHandoffKey = (sourceSha: string) => {
-  z.string()
-    .regex(/^[a-f0-9]{40}$/)
-    .parse(sourceSha);
-  return 'runtime-artifacts/v1/handoffs/' + sourceSha + '.json';
-};
+export const runtimeHandoffKey = runtimeArtifactHandoffKey;
 
 export async function verifyStoredRuntime(
   store: ArtifactObjectStore,

@@ -228,8 +228,8 @@
   },
   "login": {
     "welcome": "Bem-vindo",
+    "subtitle": "Inicie sessão para continuar no Kilo.",
     "logo": "Logótipo do Kilo",
-    "openSignInPageInBrowser": "Abrir a página de início de sessão no navegador",
     "organizationUsesSso": "A tua organização utiliza início de sessão único.",
     "continueWithSso": "Continuar com SSO",
     "useDifferentEmail": "Utilizar um e-mail diferente",
@@ -243,11 +243,6 @@
     "codeArrivalHint": "Se este endereço cumprir os requisitos, o código chega no prazo de um minuto.",
     "verifyCode": "Verificar código",
     "resendCode": "Reenviar código",
-    "termsPrefix": "Ao continuar, aceitas os nossos ",
-    "termsInSentence": "Termos de serviço",
-    "terms": "Termos",
-    "termsConnector": " e ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Mais opções de início de sessão",
     "passkeyCancelled": "O início de sessão com chave de acesso foi cancelado. Tenta novamente.",
     "passkeyNotFound": "Não há nenhuma chave de acesso guardada para este dispositivo. Inicia sessão com a Apple, a Google ou o teu email.",
@@ -260,7 +255,8 @@
     "codeSent": "Código enviado",
     "pleaseEnterEmail": "Introduz o teu endereço de e-mail.",
     "signInCodeField": "Código de início de sessão",
-    "or": "ou"
+    "or": "ou",
+    "termsLeadIn": "Ao continuar, aceitas:"
   },
   "pendingLink": {
     "description": "Já existe uma conta que utiliza {{email}}. Inicia sessão com um dos métodos dessa conta para adicionar {{provider}}.",
@@ -379,13 +375,6 @@
     },
     "signInMethods": {
       "title": "Métodos de início de sessão",
-      "unlink": "Desassociar",
-      "unlinkProvider": "Desassociar {{provider}}",
-      "unlinkTitle": "Desassociar {{provider}}?",
-      "unlinkMessage": "Deixarás de poder iniciar sessão com {{provider}}. Os teus outros métodos mantêm-se inalterados.",
-      "unlinked": "{{provider}} desassociado",
-      "lastMethod": "Não podes desassociar o teu único método de início de sessão. Associa outro método primeiro.",
-      "notLinked": "{{provider}} já não está associado à tua conta.",
       "linkAnother": "Associar outro fornecedor",
       "linkAnotherSubtitle": "Abre a página de contas ligadas em kilo.ai",
       "emptyTitle": "Sem métodos de início de sessão",
@@ -433,7 +422,6 @@
       "testIncomplete": "O fornecedor terminou o teste antes de este estar concluído. Tenta novamente.",
       "testUnsupportedProvider": "Este fornecedor já não é suportado. Remove a chave.",
       "testUnreadableKey": "Não foi possível ler a chave guardada. Tenta novamente mais tarde.",
-      "testDeprecatedProvider": "Este fornecedor está obsoleto, pelo que a chave não pode ser testada.",
       "keyManagedByCodingPlan": "O plano de programação gere a chave deste fornecedor e a chave é só de leitura. Cancela o plano de programação para adicionares a tua própria chave.",
       "providerUnavailable": "Este fornecedor ainda não está disponível, por isso não podes adicionar uma chave.",
       "testFailed": "O teste da chave falhou. Tenta novamente.",
@@ -450,7 +438,6 @@
       "privateKeyBlockRequired": "Cola o bloco completo da chave, desde a linha BEGIN até à linha END.",
       "privateKeyEncrypted": "Este bloco da chave está protegido por uma frase-passe. Cola uma chave de conta de serviço que não tenha frase-passe.",
       "names": {
-        "codestral": "Apenas Codestral antigo",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Iniciar sessão com ChatGPT)",
         "xiaomi": "Xiaomi (pagamento conforme a utilização)",
@@ -3463,11 +3450,9 @@
     "aiProvidersTitle": "Fornecedores de modelos de IA",
     "gatewayTitle": "Kilo Gateway (o nosso servidor)",
     "crashReportingTitle": "Relatórios de falhas",
-    "crashReportingNote": "Os relatórios de falhas só incluem capturas de ecrã se a partilha opcional estiver ativada (ver abaixo). Nunca recolhemos a hierarquia dos elementos do seu ecrã.",
+    "crashReportingNote": "Os relatórios de falhas nunca incluem capturas de ecrã nem a hierarquia dos elementos do seu ecrã.",
     "productAnalyticsTitle": "Análise de utilização do produto",
     "productAnalyticsNote": "Não enviamos o conteúdo dos pedidos nem das conversas para a análise de utilização do produto.",
-    "errorScreenshotsTitle": "Capturas de ecrã de erros e reprodução de sessões",
-    "errorScreenshotsNote": "O texto e as imagens são ocultados no seu dispositivo antes de qualquer envio.",
     "installAttributionTitle": "Origem da instalação",
     "voiceTranscriptionTitle": "Transcrição de voz",
     "retentionPrefix": "Os prazos de conservação dos dados, os seus direitos e as informações de contacto estão na",
@@ -3505,12 +3490,6 @@
     "productAnalyticsWhat": "Eventos da aplicação (abertura, ecrãs consultados, utilização de funcionalidades), tipo de dispositivo e versão da aplicação.",
     "productAnalyticsWhy": "Medir o desempenho da aplicação e compreender como as funcionalidades são usadas.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Capturas de ecrã quando ocorre um erro e gravações de uma pequena amostra de sessões, com o texto e as imagens ocultados.",
-    "errorScreenshotsWhy": "Ver o que a aplicação apresentou quando algo falhou.",
-    "performanceProfilingTitle": "Criação de perfis de desempenho",
-    "performanceProfilingWhat": "Perfis de CPU de uma pequena amostra de sessões, com nomes de funções e pilhas de chamadas.",
-    "performanceProfilingWhy": "Encontrar e corrigir o código que torna a aplicação lenta.",
-    "performanceProfilingNote": "Os perfis capturam nomes de funções e pilhas de chamadas, nunca os seus pedidos nem o conteúdo das conversas.",
     "installAttributionWhat": "Origem da instalação e identificadores de campanhas.",
     "installAttributionWhy": "Saber através de que canais chegam os novos utilizadores.",
     "installAttributionWho": "AppsFlyer.",
@@ -4037,7 +4016,8 @@
     "signInTimedOut": "O tempo para iniciar sessão esgotou-se. Tenta novamente.",
     "tooManySignInAttempts": "Demasiadas tentativas de início de sessão. Aguarda um momento e tenta novamente.",
     "emailLinkSent": "Enviamos um link de início de sessão para o teu email. Abre-o para iniciares sessão ou usa '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Os códigos de início de sessão estão temporariamente indisponíveis para este email. Usa o link de início de sessão na tua caixa de entrada ou '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Os códigos de início de sessão estão temporariamente indisponíveis para este email. Usa o link de início de sessão na tua caixa de entrada ou '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Demasiados inícios de sessão ativos. Termina a sessão num dispositivo em app.kilo.ai/account/sessions e tenta novamente daqui a cerca de 20 minutos."
   },
   "models": {
     "auto": {
@@ -5166,7 +5146,23 @@
     "historyPartialNotice": "A utilização antes de {{date}} ainda não está disponível, pelo que estes totais podem estar incompletos.",
     "historyNotBuiltNotice": "O histórico de utilização ainda não está disponível.",
     "viewDetails": "Ver detalhes de utilização",
-    "orgSelfEntryTitle": "A sua utilização"
+    "orgSelfEntryTitle": "A sua utilização",
+    "viewPicker": "Vista de utilização",
+    "compute": {
+      "title": "Custos de computação",
+      "groupPicker": "Agrupar custos de computação",
+      "byDay": "Por dia",
+      "bySession": "Por sessão",
+      "payerPersonal": "Conta pessoal",
+      "payerNotice": "Pago por: {{payer}}. Os custos dos modelos são indicados separadamente. As datas utilizam UTC.",
+      "emptyTitle": "Sem custos de computação neste período.",
+      "truncated": "Estão disponíveis mais custos. Escolha um período mais curto para os ver.",
+      "sharedSession": "Computação partilhada ou não atribuída",
+      "unassignedMember": "Não atribuído",
+      "page": "Página {{page}} · Até 100 linhas",
+      "previous": "Anterior",
+      "next": "Seguinte"
+    }
   },
   "integrations": {
     "title": "Integrações",
@@ -5366,17 +5362,20 @@
         "description": "Deteta tentativas de substituir instruções ou de contornar as restrições do modelo."
       },
       "pii": {
-        "label": "PII e segredos"
+        "label": "PII e segredos",
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Chaves de API",
+      "contactInformation": "Informações de contacto",
       "personalData": {
         "label": "Dados pessoais",
         "description": "Nomes, endereços de email e números de telefone."
       },
       "secrets": {
         "label": "Segredos",
-        "description": "Chaves de API, tokens e palavras-passe."
+        "description": "Chaves de API, tokens."
       }
     }
   },
@@ -5431,5 +5430,24 @@
       "notifications": "alertas|avisos|notificações",
       "privacy": "análise de dados|rastreio|privacidade"
     }
+  },
+  "codingPlans": {
+    "title": "Planos de Codificação",
+    "profileSubtitle": "Ver suas assinaturas dos Planos de Codificação",
+    "intro": "Planos de provedores pagos com Kilo Credits.",
+    "emptyTitle": "Nenhum plano de codificação",
+    "emptyDescription": "Os Planos de Codificação que você assinar aparecerão aqui.",
+    "sectionLive": "Planos ativos",
+    "sectionEnded": "Planos encerrados",
+    "statusCanceled": "Cancelado",
+    "priceMonthly": "{{amount}} por mês",
+    "priceForDays": "{{amount}} a cada {{days}} dias",
+    "billingDateEndedAt": "Encerrado em",
+    "billingDateGraceExpires": "Carência expira",
+    "billingDateAccessEnds": "Acesso termina",
+    "billingDateRenewsAt": "Renova em",
+    "attentionPastDue": "É necessário regularizar o pagamento antes de {{date}}.",
+    "attentionPendingCancellation": "O acesso permanece ativo até {{date}}.",
+    "staleRefresh": "Não foi possível atualizar seus Planos de Codificação."
   }
 }

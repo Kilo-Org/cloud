@@ -52,15 +52,15 @@ describe('resolveSecurityAgentModels', () => {
     ).toEqual({
       triageModel: 'triage/model',
       analysisModel: 'analysis/model',
-      remediationModel: 'analysis/model',
+      remediationModel: 'kilo-auto/efficient',
     });
   });
 
-  it('uses legacy model_slug as fallback for both Worker launch phases', () => {
+  it('uses legacy model_slug as fallback for triage and analysis without affecting remediation', () => {
     expect(resolveSecurityAgentModels({ model_slug: 'legacy/model' })).toEqual({
       triageModel: 'legacy/model',
       analysisModel: 'legacy/model',
-      remediationModel: 'legacy/model',
+      remediationModel: 'kilo-auto/efficient',
     });
   });
 });

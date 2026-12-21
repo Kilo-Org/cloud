@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { formatPrice, formatContextLength } from './util';
+import { formatModelPrices, formatContextLength } from './util';
 
 interface ModelCardProps {
   model: OpenRouterModel;
@@ -19,8 +19,7 @@ interface ModelCardProps {
 export function ModelCard({ model, isSelected, onToggle, readonly = false }: ModelCardProps) {
   const [showDescription, setShowDescription] = useState(false);
   const endpoint = model.endpoint;
-  const promptPrice = endpoint?.pricing?.prompt || '0';
-  const completionPrice = endpoint?.pricing?.completion || '0';
+  const prices = endpoint && formatModelPrices(endpoint.pricing, model.output_modalities);
 
   const handleCardClick = (e: React.MouseEvent) => {
     // Don't toggle selection if clicking on the model name (description toggle) or checkbox
@@ -105,12 +104,12 @@ export function ModelCard({ model, isSelected, onToggle, readonly = false }: Mod
             ))}
           </div>
 
-          {endpoint && (
+          {endpoint && prices && (
             <div className="flex items-center justify-between text-xs">
               <span className="text-muted-foreground">{endpoint.provider_display_name}</span>
               <div className="flex gap-2">
-                <span>In: {formatPrice(promptPrice)}</span>
-                <span>Out: {formatPrice(completionPrice)}</span>
+                <span>In: {prices.promptPrice}</span>
+                <span>Out: {prices.completionPrice}</span>
               </div>
             </div>
           )}

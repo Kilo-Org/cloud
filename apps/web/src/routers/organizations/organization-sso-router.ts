@@ -31,8 +31,15 @@ import {
   setAdminAuditTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  findIneligibleHumanMembersForSsoDomains,
+  formatIneligibleHumanMembersMessage,
+  resolveSsoAuthorityForDomain,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  advanceOrganizationAuthorityVersion,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { lockOrganizationWorkosLink, WORKOS_LINK_BUDGET } from '@/lib/organizations/link-workos';
 import { isWorkosNotFound, lookupSso } from '@/lib/organizations/workos-authority';
@@ -40,6 +47,10 @@ import {
   WorkOsOrganizationLinkError,
   linkWorkOsOrganization,
 } from '@/lib/organizations/workos-organization-link';
+import {
+  invalidateAllSsoDiscoveryWorkosFallback,
+  invalidateSsoDiscoveryWorkosFallbackDomain,
+} from '@/lib/auth/sso-discovery-workos-fallback';
 
 const OrgIdSchema = OrganizationIdInputSchema;
 
@@ -150,6 +161,7 @@ async function releaseSsoDomains(
   await tx
     .delete(organization_sso_domains)
     .where(eq(organization_sso_domains.organization_id, organizationId));
+  await advanceOrganizationAuthorityVersion(tx, organizationId);
 
   for (const domain of domains) {
     await createAuditLog({
@@ -361,6 +373,7 @@ export const organizationSsoRouter = createTRPCRouter({
                 eq(organizations.external_org_id, workOSOrg.id)
               )
             );
+          await advanceOrganizationAuthorityVersion(tx, organizationId);
         } else if (staleBinding !== null) {
           // No provider record is left to clear the binding it set, and the locked read above
           // proved WorkOS no longer names this organization, so the local delete clears it.
@@ -374,10 +387,12 @@ export const organizationSsoRouter = createTRPCRouter({
                 isNull(organizations.directory_id)
               )
             );
+          await advanceOrganizationAuthorityVersion(tx, organizationId);
         }
       });
 
       if (!workOSOrg) await recordLocalDeletion();
+      invalidateAllSsoDiscoveryWorkosFallback();
 
       return successResult({ message: 'SSO configuration deleted successfully' });
     }),
@@ -431,7 +446,6 @@ export const organizationSsoRouter = createTRPCRouter({
     .input(DomainSchema)
     .mutation(async opts => {
       const { organizationId, domain } = opts.input;
-      await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
 
       // An organization bound to a WorkOS SSO organization only claims domains WorkOS verified for
       // it, so a local add never grants sign-in authority the provider never confirmed. The binding
@@ -518,6 +532,23 @@ export const organizationSsoRouter = createTRPCRouter({
           });
         }
 
+        // Enabling SSO for the first time requires all existing non-bot human
+        // members (of the org and its direct children) to match the new domain.
+        // Adding a domain to an already-enforced org only widens the allowed set.
+        if (claimedDomains.length === 0) {
+          const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
+            organizationId,
+            allowedDomains: [domain],
+            includeDirectChildren: true,
+          });
+          if (ineligible.count > 0) {
+            throw new TRPCError({
+              code: 'PRECONDITION_FAILED',
+              message: formatIneligibleHumanMembersMessage(ineligible, [domain]),
+            });
+          }
+        }
+
         // The authority read answered `unmatched` when the only row belongs to a
         // soft-deleted organization, so the insert's unique conflict is the
         // remaining evidence of another owner. Re-read it rather than trusting a
@@ -546,6 +577,7 @@ export const organizationSsoRouter = createTRPCRouter({
           return;
         }
 
+        await advanceOrganizationAuthorityVersion(tx, organizationId);
         await createAuditLog({
           action: 'organization.sso.set_domain',
           actor_email: opts.ctx.user.google_user_email,
@@ -559,6 +591,7 @@ export const organizationSsoRouter = createTRPCRouter({
       };
 
       await withWebAuthorityWriter(apply);
+      invalidateSsoDiscoveryWorkosFallbackDomain(domain);
 
       return successResult({ message: 'SSO domain added successfully' });
     }),
@@ -573,7 +606,6 @@ export const organizationSsoRouter = createTRPCRouter({
     .input(RemovableDomainSchema)
     .mutation(async opts => {
       const { organizationId, domain } = opts.input;
-      await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
 
       const apply = async (tx: DrizzleTransaction) => {
         const [organization] = await tx
@@ -587,6 +619,21 @@ export const organizationSsoRouter = createTRPCRouter({
         if (organization.deleted_at) return;
 
         await lockSsoDomainAuthorities(tx, [domain]);
+        const claimedDomains = await readSsoDomains(tx, organizationId);
+        const remainingDomains = claimedDomains.filter(claimed => claimed !== domain);
+        if (claimedDomains.includes(domain) && remainingDomains.length > 0) {
+          const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
+            organizationId,
+            allowedDomains: remainingDomains,
+            includeDirectChildren: true,
+          });
+          if (ineligible.count > 0) {
+            throw new TRPCError({
+              code: 'PRECONDITION_FAILED',
+              message: formatIneligibleHumanMembersMessage(ineligible, remainingDomains),
+            });
+          }
+        }
         const removed = await tx
           .delete(organization_sso_domains)
           .where(
@@ -598,6 +645,7 @@ export const organizationSsoRouter = createTRPCRouter({
           .returning({ domain: organization_sso_domains.domain });
         if (removed.length === 0) return;
 
+        await advanceOrganizationAuthorityVersion(tx, organizationId);
         await createAuditLog({
           action: 'organization.sso.remove_domain',
           actor_email: opts.ctx.user.google_user_email,
@@ -611,6 +659,7 @@ export const organizationSsoRouter = createTRPCRouter({
       };
 
       await withWebAuthorityWriter(apply);
+      invalidateSsoDiscoveryWorkosFallbackDomain(domain);
 
       return successResult({ message: 'SSO domain removed successfully' });
     }),

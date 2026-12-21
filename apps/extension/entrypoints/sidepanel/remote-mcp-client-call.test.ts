@@ -1,5 +1,6 @@
-/* eslint-disable max-classes-per-file */
-import { describe, expect, it, vi } from 'vitest';
+/* eslint-disable max-lines, max-classes-per-file, vitest/max-expects, vitest/no-hooks -- shared-connect scenarios cover one pooled-session contract, and pool/mock resets must run before every test */
+import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteMcpServer } from '../../src/shared/remote-mcp';
 import type { RemoteMcpToolRoute } from '../../src/shared/remote-mcp-tools';
 
@@ -38,8 +39,13 @@ vi.mock('#imports', () => ({
   browser: {
     identity: {
       getRedirectURL: () => 'https://abc.chromiumapp.org/remote-mcp',
-      // eslint-disable-next-line promise/prefer-await-to-then
-      launchWebAuthFlow: () => Promise.resolve('https://abc.chromiumapp.org/remote-mcp?code=x'),
+      launchWebAuthFlow: ({ url }: { url: string }) => {
+        const state = new URL(url).searchParams.get('state');
+        // eslint-disable-next-line promise/prefer-await-to-then
+        return Promise.resolve(
+          `https://abc.chromiumapp.org/remote-mcp?code=x&state=${state ?? ''}`
+        );
+      },
     },
   },
 }));
@@ -53,14 +59,18 @@ vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => {
       this.url = url;
     }
   }
-  return {
-    StreamableHTTPClientTransport,
-    StreamableHTTPError: class StreamableHTTPError extends Error {},
-  };
+  class MockStreamableHTTPError extends Error {
+    readonly code: number | undefined;
+    constructor(code: number | undefined, message: string) {
+      super(message);
+      this.code = code;
+    }
+  }
+  return { StreamableHTTPClientTransport, StreamableHTTPError: MockStreamableHTTPError };
 });
 
 // eslint-disable-next-line import/first
-import { callRemoteMcpTool } from './remote-mcp-client';
+import { callRemoteMcpTool, clearRemoteMcpSessionPool } from './remote-mcp-client';
 
 // eslint-disable-next-line promise/prefer-await-to-then, @typescript-eslint/no-unsafe-type-assertion
 const noopFetch = (() => Promise.resolve(new Response('{}'))) as unknown as typeof fetch;
@@ -90,6 +100,168 @@ const route: RemoteMcpToolRoute = {
 const server = baseServer();
 
 describe('remote MCP tool call', () => {
+  beforeEach(() => {
+    clearRemoteMcpSessionPool();
+    mocks.connect.mockReset();
+    mocks.callTool.mockReset();
+    mocks.close.mockReset();
+  });
+
+  it('shares one connect and one client across concurrent calls', async () => {
+    const result = { content: [{ text: 'shared', type: 'text' }], isError: false };
+    const connectGate = Promise.withResolvers<void>();
+    mocks.connect.mockReturnValueOnce(connectGate.promise);
+    mocks.callTool.mockResolvedValue(result);
+
+    const first = callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+    const second = callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+    await vi.waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-once -- explicit call count documents the shared handshake.
+      expect(mocks.connect).toHaveBeenCalledTimes(1);
+    });
+    connectGate.resolve();
+
+    await expect(Promise.all([first, second])).resolves.toStrictEqual([result, result]);
+    // eslint-disable-next-line vitest/prefer-called-once -- explicit call count documents the shared handshake.
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+    expect(mocks.close).not.toHaveBeenCalled();
+  });
+
+  it('detaches an aborted caller without aborting a shared connect', async () => {
+    const result = { content: [{ text: 'ok', type: 'text' }], isError: false };
+    const connectGate = Promise.withResolvers<void>();
+    mocks.connect.mockReturnValueOnce(connectGate.promise);
+    mocks.callTool.mockResolvedValue(result);
+    const controller = new AbortController();
+
+    const aborted = callRemoteMcpTool({
+      arguments: {},
+      fetch: noopFetch,
+      route,
+      server,
+      signal: controller.signal,
+    });
+    const surviving = callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+    await vi.waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-once
+      expect(mocks.connect).toHaveBeenCalledTimes(1);
+    });
+    controller.abort();
+    await expect(aborted).resolves.toMatchObject({ isError: true });
+    connectGate.resolve();
+
+    await expect(surviving).resolves.toStrictEqual(result);
+    // eslint-disable-next-line vitest/prefer-called-once
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+    expect(mocks.close).not.toHaveBeenCalled();
+  });
+
+  it('discards a broken session after a tool call error', async () => {
+    const result = { content: [{ text: 'ok', type: 'text' }], isError: false };
+    mocks.connect.mockResolvedValue();
+    mocks.callTool.mockRejectedValueOnce(new Error('transport failed'));
+    mocks.callTool.mockResolvedValueOnce(result);
+
+    await expect(
+      callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server })
+    ).resolves.toMatchObject({ isError: true });
+    await expect(
+      callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server })
+    ).resolves.toStrictEqual(result);
+
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    // eslint-disable-next-line vitest/prefer-called-once
+    expect(mocks.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a shared session open for siblings when one call finds a stale 404', async () => {
+    const result = { content: [{ text: 'ok', type: 'text' }], isError: false };
+    const stale = Promise.withResolvers<unknown>();
+    const siblingResult = Promise.withResolvers<unknown>();
+    mocks.connect.mockResolvedValue();
+    mocks.callTool.mockResolvedValueOnce(result);
+    await callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+
+    mocks.callTool.mockReturnValueOnce(stale.promise);
+    mocks.callTool.mockReturnValueOnce(siblingResult.promise);
+    mocks.callTool.mockResolvedValueOnce(result);
+    const staleCall = callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+    const sibling = callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+    await vi.waitFor(() => {
+      expect(mocks.callTool).toHaveBeenCalledTimes(3);
+    });
+    stale.reject(new StreamableHTTPError(404, 'Session not found'));
+
+    await expect(staleCall).resolves.toStrictEqual(result);
+    expect(mocks.close).not.toHaveBeenCalled();
+    siblingResult.resolve(result);
+    await expect(sibling).resolves.toStrictEqual(result);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    // eslint-disable-next-line vitest/prefer-called-once
+    expect(mocks.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes idle sessions when the pool is cleared', async () => {
+    const result = { content: [{ text: 'ok', type: 'text' }], isError: false };
+    mocks.connect.mockResolvedValue();
+    mocks.callTool.mockResolvedValue(result);
+
+    await callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+    clearRemoteMcpSessionPool();
+    // eslint-disable-next-line vitest/prefer-called-once
+    expect(mocks.close).toHaveBeenCalledTimes(1);
+    await callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('reuses an idle session across serial calls including isError results', async () => {
+    const firstResult = { content: [{ text: 'first', type: 'text' }], isError: false };
+    const secondResult = { content: [{ text: 'second', type: 'text' }], isError: true };
+    mocks.connect.mockResolvedValueOnce();
+    mocks.callTool.mockResolvedValueOnce(firstResult);
+    mocks.callTool.mockResolvedValueOnce(secondResult);
+
+    const first = await callRemoteMcpTool({
+      arguments: {},
+      fetch: noopFetch,
+      route,
+      server,
+    });
+    const second = await callRemoteMcpTool({
+      arguments: {},
+      fetch: noopFetch,
+      route,
+      server,
+    });
+
+    expect(first).toStrictEqual(firstResult);
+    expect(second).toStrictEqual(secondResult);
+    // eslint-disable-next-line vitest/prefer-called-once -- explicit call count documents the connect count.
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+    expect(mocks.close).not.toHaveBeenCalled();
+  });
+
+  it('reconnects and retries once when a pooled session answers HTTP 404', async () => {
+    const staleResult = { content: [{ text: 'after retry', type: 'text' }], isError: false };
+    mocks.connect.mockResolvedValueOnce();
+    mocks.callTool.mockResolvedValueOnce({
+      content: [{ text: 'cached', type: 'text' }],
+      isError: false,
+    });
+    mocks.callTool.mockRejectedValueOnce(new StreamableHTTPError(404, 'Session not found'));
+    mocks.connect.mockResolvedValueOnce();
+    mocks.callTool.mockResolvedValueOnce(staleResult);
+
+    await callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+    const retried = await callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+
+    expect(retried).toStrictEqual(staleResult);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    // eslint-disable-next-line vitest/prefer-called-once
+    expect(mocks.close).toHaveBeenCalledTimes(1);
+  });
+
   it('returns SDK result as-is on success', async () => {
     const sdkResult = {
       content: [{ text: '{"temp": 72}', type: 'text' }],

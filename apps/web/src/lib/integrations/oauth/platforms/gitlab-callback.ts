@@ -20,9 +20,12 @@ import {
 import { getGitLabOAuthCredentials } from '@/lib/integrations/platforms/gitlab/oauth-credentials';
 import {
   appendIntegrationOAuthRedirectQuery,
+  assertOAuthOrganizationSso,
+  oauthCallbackActorSsoContext,
   oauthCallbackRedirectPath,
   organizationAccessDenialErrorCode,
   resolveOAuthCallbackActor,
+  signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
 import { storeGitLabOAuthIntegration } from '@/lib/integrations/platforms/gitlab/oauth-integration-writer';
 import { oauthStateHash } from '@/lib/integrations/oauth/callback-safety';
@@ -90,6 +93,7 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
       return NextResponse.redirect(new URL(oauthCallbackRedirectPath(request, '/'), APP_URL));
     }
     const user = actor.user;
+    const ssoContext = oauthCallbackActorSsoContext(actor);
 
     if (!verifiedState) {
       captureMessage('GitLab callback invalid or tampered state signature', {
@@ -116,12 +120,21 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
     const { owner, instanceUrl, customCredentialsRef } = verifiedState;
     const normalizedInstanceUrl = normalizeGitLabInstanceUrl(instanceUrl);
 
+    if (actor.status === 'web_session') {
+      const scopeMismatch = signedOrganizationScopeMismatchResponse(
+        actor.auth,
+        owner.type === 'org' ? owner.id : undefined
+      );
+      if (scopeMismatch) return scopeMismatch;
+    }
+
     if (owner.type === 'org') {
       // Fresh authorization check: the organization's stored credential is
       // shared, so the callback asks for the same governing role set the start
       // asked for, and refuses before exchanging a code or writing a row when
       // the caller's role changed in between.
       await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      await assertOAuthOrganizationSso(ssoContext, owner.id);
     } else if (user.id !== owner.id) {
       return NextResponse.redirect(
         new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)

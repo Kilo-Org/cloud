@@ -1,0 +1,367 @@
+import {
+  AutoRoutingModeResponseSchema,
+  CreateCustomRouterRequestSchema,
+  CustomRouterClientEntryIdSchema,
+  CustomRouterListResponseSchema,
+  CustomRouterResponseSchema,
+  PlatformMeasurementsResponseSchema,
+  RegisterClientEntryRequestSchema,
+  UpdateCustomRouterRequestSchema,
+  type AutoRoutingModeResponse,
+  type OwnerType,
+} from '@kilocode/auto-routing-contracts';
+import {
+  ORGANIZATION_BILLING_ROLES,
+  canManageOrganizationBilling,
+} from '@kilocode/app-shared/organizations';
+import {
+  addAdminAuditMetadata,
+  adminActionContextFromHeaders,
+  runElevatedOrganizationWrite,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import {
+  getAutoRoutingMode,
+  updateAutoRoutingMode,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
+import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
+import {
+  baseProcedure,
+  createTRPCRouter,
+  type TRPCContext,
+} from '@kilocode/web-shared/lib/trpc/init';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { TRPCError } from '@trpc/server';
+import * as z from 'zod';
+import {
+  CustomRouterApiError,
+  CustomRouterStaffRefusal,
+  createCustomRouterCore,
+  deleteCustomRouterCore,
+  getCustomRouterCore,
+  listCustomRoutersCore,
+  platformMeasurements,
+  registerClientEntryCore,
+  removeClientEntryCore,
+  updateCustomRouterCore,
+  type CustomRouterRequestContext,
+} from '@/lib/auto-routing-custom-routers';
+
+const OwnerTypeInput = z.enum(['user', 'org']);
+const AutoRouterInput = z.enum(['efficient', 'frontier']);
+const AutoRoutingModeInput = z.enum(['cost_per_accuracy', 'best_accuracy', 'cheapest']);
+
+const OrganizationIdInput = z.object({ organizationId: z.uuid().toLowerCase().optional() });
+
+const RouterParamInput = OrganizationIdInput.extend({
+  scope: OwnerTypeInput,
+  slug: z.string(),
+});
+
+const ListCustomRoutersInput = OrganizationIdInput;
+const GetCustomRouterInput = RouterParamInput;
+const DeleteCustomRouterInput = RouterParamInput;
+const CreateCustomRouterInput = RouterParamInput.extend({
+  name: z.string(),
+  baseRouter: AutoRouterInput,
+  mode: AutoRoutingModeInput,
+  entries: z.unknown(),
+  defaultEntryKey: z.string(),
+});
+const UpdateCustomRouterInput = RouterParamInput.extend({
+  name: z.string().optional(),
+  baseRouter: AutoRouterInput.optional(),
+  mode: AutoRoutingModeInput.optional(),
+  entries: z.unknown().optional(),
+  defaultEntryKey: z.string().optional(),
+});
+const RegisterClientEntryInput = RouterParamInput.extend({ entry: z.unknown() });
+const RemoveClientEntryInput = RouterParamInput.extend({
+  provider: z.string(),
+  model: z.string(),
+});
+const GetPlatformMeasurementsInput = OrganizationIdInput.extend({
+  router: AutoRouterInput,
+});
+const GetModeInput = OrganizationIdInput;
+const SetModeInput = OrganizationIdInput.extend({ mode: AutoRoutingModeInput.nullable() });
+
+function parseContractInput<T>(schema: z.ZodType<T>, value: unknown): T {
+  const parsed = schema.safeParse(value);
+  if (parsed.success) return parsed.data;
+  const issue = parsed.error.issues[0];
+  const path = issue?.path.join('.');
+  const message = issue ? (path ? `${path}: ${issue.message}` : issue.message) : 'Invalid request';
+  throw new TRPCError({ code: 'BAD_REQUEST', message });
+}
+
+type ModeOwner = { ownerType: OwnerType; ownerId: string };
+
+function requestHeaders(ctx: TRPCContext): Headers {
+  return ctx.headersList ?? new Headers();
+}
+
+function assertScopeMatchesOrganization(
+  scope: OwnerType,
+  organizationId: string | undefined
+): void {
+  if (scope === 'org' && organizationId === undefined) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'organizationId is required for organization scope',
+    });
+  }
+  if (scope === 'user' && organizationId !== undefined) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'organizationId is not allowed for user scope',
+    });
+  }
+}
+
+function customRouterError(error: unknown): never {
+  if (error instanceof CustomRouterApiError) {
+    const codes: Record<CustomRouterApiError['code'], TRPCError['code']> = {
+      unauthorized: 'UNAUTHORIZED',
+      forbidden: 'FORBIDDEN',
+      router_not_found: 'NOT_FOUND',
+      invalid_request: 'BAD_REQUEST',
+      insufficient_balance: 'PRECONDITION_FAILED',
+      quota_exceeded: 'TOO_MANY_REQUESTS',
+      custom_router_unavailable: 'PRECONDITION_FAILED',
+      stale_engine_identity: 'CONFLICT',
+      internal_error: 'INTERNAL_SERVER_ERROR',
+    };
+    throw new TRPCError({ code: codes[error.code], message: error.message });
+  }
+  if (error instanceof CustomRouterStaffRefusal) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Staff admission refused' });
+  }
+  throw error;
+}
+
+async function runCustomRouter<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    return customRouterError(error);
+  }
+}
+
+async function resolveCustomRouterContext(
+  ctx: TRPCContext,
+  organizationId: string | undefined,
+  access: 'read' | 'write'
+): Promise<CustomRouterRequestContext> {
+  const canonicalOrganizationId = organizationId?.toLowerCase();
+  assertSignedOrganizationScope(ctx, canonicalOrganizationId);
+  let organization: CustomRouterRequestContext['organization'] = null;
+  if (canonicalOrganizationId !== undefined) {
+    const role =
+      access === 'write'
+        ? await ensureOrganizationAccess(ctx, canonicalOrganizationId, ORGANIZATION_BILLING_ROLES)
+        : await ensureOrganizationAccess(ctx, canonicalOrganizationId);
+    organization = {
+      id: canonicalOrganizationId,
+      canEdit: access === 'write' || canManageOrganizationBilling(role),
+      access: ctx,
+    };
+  }
+  const verifiedOrganizationId =
+    (ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId)?.toLowerCase() ?? null;
+  return {
+    user: ctx.user,
+    organization,
+    headers: requestHeaders(ctx),
+    bearerFamily: ctx.userBearerFamily === 'uts' ? 'uts' : 'legacy',
+    verifiedOrganizationId,
+  };
+}
+
+async function resolveModeOwner(
+  ctx: TRPCContext,
+  organizationId: string | undefined,
+  access: 'read' | 'write'
+): Promise<ModeOwner> {
+  const canonicalOrganizationId = organizationId?.toLowerCase();
+  assertSignedOrganizationScope(ctx, canonicalOrganizationId);
+  if (canonicalOrganizationId === undefined) {
+    return { ownerType: 'user', ownerId: ctx.user.id };
+  }
+  if (access === 'write') {
+    await ensureOrganizationAccess(ctx, canonicalOrganizationId, ORGANIZATION_BILLING_ROLES);
+  } else {
+    await ensureOrganizationAccess(ctx, canonicalOrganizationId);
+  }
+  return { ownerType: 'org', ownerId: canonicalOrganizationId };
+}
+
+function modeResult(result: { status: number; body: unknown }): AutoRoutingModeResponse {
+  if (result.status >= 400) {
+    const message =
+      typeof result.body === 'object' &&
+      result.body !== null &&
+      'error' in result.body &&
+      typeof result.body.error === 'string'
+        ? result.body.error
+        : 'Auto-routing mode request failed';
+    const code: TRPCError['code'] =
+      result.status === 400
+        ? 'BAD_REQUEST'
+        : result.status === 401
+          ? 'UNAUTHORIZED'
+          : result.status === 402
+            ? 'PRECONDITION_FAILED'
+            : result.status === 403
+              ? 'FORBIDDEN'
+              : result.status === 404
+                ? 'NOT_FOUND'
+                : result.status === 429
+                  ? 'TOO_MANY_REQUESTS'
+                  : result.status === 503
+                    ? 'SERVICE_UNAVAILABLE'
+                    : result.status === 504
+                      ? 'TIMEOUT'
+                      : 'INTERNAL_SERVER_ERROR';
+    throw new TRPCError({ code, message });
+  }
+  return AutoRoutingModeResponseSchema.parse(result.body);
+}
+
+export const autoRoutingRouter = createTRPCRouter({
+  listCustomRouters: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingRead, utsOrganizationBound: true })
+    .input(ListCustomRoutersInput)
+    .output(CustomRouterListResponseSchema)
+    .query(async ({ ctx, input }) => {
+      const context = await resolveCustomRouterContext(ctx, input.organizationId, 'read');
+      return runCustomRouter(() => listCustomRoutersCore(context));
+    }),
+
+  getCustomRouter: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingRead, utsOrganizationBound: true })
+    .input(GetCustomRouterInput)
+    .output(CustomRouterResponseSchema)
+    .query(async ({ ctx, input }) => {
+      assertScopeMatchesOrganization(input.scope, input.organizationId);
+      const context = await resolveCustomRouterContext(ctx, input.organizationId, 'read');
+      return runCustomRouter(() =>
+        getCustomRouterCore(context, { scope: input.scope, slug: input.slug })
+      );
+    }),
+
+  createCustomRouter: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .input(CreateCustomRouterInput)
+    .output(CustomRouterResponseSchema)
+    .mutation(async ({ ctx, input }) => {
+      assertScopeMatchesOrganization(input.scope, input.organizationId);
+      const context = await resolveCustomRouterContext(ctx, input.organizationId, 'write');
+      const createInput = parseContractInput(CreateCustomRouterRequestSchema, input);
+      return runCustomRouter(() => createCustomRouterCore(context, createInput));
+    }),
+
+  updateCustomRouter: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .input(UpdateCustomRouterInput)
+    .output(CustomRouterResponseSchema)
+    .mutation(async ({ ctx, input }) => {
+      assertScopeMatchesOrganization(input.scope, input.organizationId);
+      const context = await resolveCustomRouterContext(ctx, input.organizationId, 'write');
+      const update = parseContractInput(UpdateCustomRouterRequestSchema, input);
+      return runCustomRouter(() =>
+        updateCustomRouterCore(context, { scope: input.scope, slug: input.slug }, update)
+      );
+    }),
+
+  // Deleting a pool stays available to MCP callers: it mirrors the REST route,
+  // enforces the same owner/editor membership and audit path, pauses any live
+  // benchmark before removing the row, and has no in-app-only consent step.
+  deleteCustomRouter: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .input(DeleteCustomRouterInput)
+    .output(z.void())
+    .mutation(async ({ ctx, input }) => {
+      assertScopeMatchesOrganization(input.scope, input.organizationId);
+      const context = await resolveCustomRouterContext(ctx, input.organizationId, 'write');
+      return runCustomRouter(() =>
+        deleteCustomRouterCore(context, { scope: input.scope, slug: input.slug })
+      );
+    }),
+
+  registerClientEntry: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .input(RegisterClientEntryInput)
+    .output(CustomRouterResponseSchema)
+    .mutation(async ({ ctx, input }) => {
+      assertScopeMatchesOrganization(input.scope, input.organizationId);
+      const context = await resolveCustomRouterContext(ctx, input.organizationId, 'write');
+      const parsed = parseContractInput(RegisterClientEntryRequestSchema, input);
+      return runCustomRouter(() =>
+        registerClientEntryCore(context, { scope: input.scope, slug: input.slug }, parsed)
+      );
+    }),
+
+  removeClientEntry: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .input(RemoveClientEntryInput)
+    .output(CustomRouterResponseSchema)
+    .mutation(async ({ ctx, input }) => {
+      assertScopeMatchesOrganization(input.scope, input.organizationId);
+      const context = await resolveCustomRouterContext(ctx, input.organizationId, 'write');
+      const parsed = parseContractInput(CustomRouterClientEntryIdSchema, {
+        provider: input.provider,
+        model: input.model,
+      });
+      return runCustomRouter(() =>
+        removeClientEntryCore(context, { scope: input.scope, slug: input.slug }, parsed)
+      );
+    }),
+
+  getMode: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingRead, utsOrganizationBound: true })
+    .input(GetModeInput)
+    .output(AutoRoutingModeResponseSchema)
+    .query(async ({ ctx, input }) => {
+      const owner = await resolveModeOwner(ctx, input.organizationId, 'read');
+      return modeResult(await getAutoRoutingMode(owner));
+    }),
+
+  setMode: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .input(SetModeInput)
+    .output(AutoRoutingModeResponseSchema)
+    .mutation(async ({ ctx, input }) => {
+      const owner = await resolveModeOwner(ctx, input.organizationId, 'write');
+      const write = async () => {
+        addAdminAuditMetadata({ mode: input.mode });
+        return modeResult(await updateAutoRoutingMode({ ...owner, mode: input.mode }));
+      };
+      if (owner.ownerType === 'user') return write();
+      await requireActiveSubscriptionOrTrial(owner.ownerId);
+      return runElevatedOrganizationWrite(
+        adminActionContextFromHeaders(ctx.user, requestHeaders(ctx)),
+        {
+          organizationId: owner.ownerId,
+          requiredRoles: ORGANIZATION_BILLING_ROLES,
+          action: 'organization.auto_routing_mode.set',
+          message: 'Set the auto-routing mode',
+        },
+        write
+      );
+    }),
+
+  getPlatformMeasurements: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingRead, utsOrganizationBound: true })
+    .input(GetPlatformMeasurementsInput)
+    .output(PlatformMeasurementsResponseSchema)
+    .query(async ({ ctx, input }) => {
+      await resolveCustomRouterContext(ctx, input.organizationId, 'read');
+      return runCustomRouter(async () =>
+        PlatformMeasurementsResponseSchema.parse(await platformMeasurements(input.router))
+      );
+    }),
+});

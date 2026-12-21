@@ -13,6 +13,10 @@ import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import {
+  isOpenRouterChatOutput,
+  isOpenRouterSystemOneOutput,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/output-modalities';
+import {
   formatModelIds,
   getOpenRouterAliasTarget,
   isLatestAliasId,
@@ -28,6 +32,7 @@ import {
 import {
   applyLatestAliasTargets,
   getLatestAliasTargets,
+  type LatestAliasTargets,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 
@@ -38,19 +43,14 @@ const TTL_MS = 300_000;
  * are not stored yet keeps its previous entry, or is left out until the refresh job stores them. A
  * list or joined catalog that looks truncated throws, so callers keep the last good map.
  */
-function createGatewayModelsFetcher(
-  gateway: Provider,
-  source: GatewayModelsSource,
-  name: string,
-  finalize: (models: GatewayModelMap) => Promise<GatewayModelMap> = async models => models
-) {
+function createGatewayModelsFetcher(gateway: Provider, source: GatewayModelsSource, name: string) {
   let previous: GatewayModelMap = {};
   return createCachedFetch<GatewayModelMap>(
     async () => {
       const stored = await readStoredGatewayModels(gateway, source, readDb);
       if (!stored) {
         console.debug(`[getGatewayModels] no ${name} models found in the database`);
-        return {};
+        throw new Error(`No stored ${name} gateway models found`);
       }
       const joined = joinGatewayModelEndpoints(gateway, stored);
       if (joined.withoutStoredEndpoints.length > 0) {
@@ -59,7 +59,7 @@ function createGatewayModelsFetcher(
         );
       }
       previous = retainPreviousEntries(joined, previous);
-      return finalize(previous);
+      return previous;
     },
     TTL_MS,
     {},
@@ -73,12 +73,39 @@ export const getVercelModelsMetadataFromDatabase = createGatewayModelsFetcher(
   'Vercel'
 );
 
-/** Latest aliases resolve to their stored targets, falling back to OpenRouter's live targets. */
-export const getOpenRouterModelsMetadataFromDatabase = createGatewayModelsFetcher(
-  OPENROUTER,
-  openRouterGatewayModelsSource,
-  'OpenRouter',
-  async models => applyLatestAliasTargets(models, await getLatestAliasTargets())
+// Pins can recover before the catalog refreshes. Derive the map from both snapshots without
+// adding a TTL of its own, just like the model-id projections below.
+function withAliasTargets(
+  fetchModels: CachedFetchGetter<GatewayModelMap>,
+  fetchTargets: CachedFetchGetter<LatestAliasTargets>
+): CachedFetchGetter<GatewayModelMap> {
+  const byCatalog = new WeakMap<
+    GatewayModelMap,
+    { targets: LatestAliasTargets; value: GatewayModelMap }
+  >();
+
+  async function getWithSource(): Promise<CachedFetchResult<GatewayModelMap>> {
+    const [models, targets] = await Promise.all([
+      readCachedWithSource(fetchModels),
+      readCachedWithSource(fetchTargets),
+    ]);
+    const cached = byCatalog.get(models.value);
+    const coldDefault = models.coldDefault || targets.coldDefault;
+    if (cached?.targets === targets.value) return { value: cached.value, coldDefault };
+
+    const value = applyLatestAliasTargets(models.value, targets.value);
+    byCatalog.set(models.value, { targets: targets.value, value });
+    return { value, coldDefault };
+  }
+
+  const get: CachedFetchGetter<GatewayModelMap> = async () => (await getWithSource()).value;
+  get.getWithSource = getWithSource;
+  return get;
+}
+
+export const getOpenRouterModelsMetadataFromDatabase = withAliasTargets(
+  createGatewayModelsFetcher(OPENROUTER, openRouterGatewayModelsSource, 'OpenRouter'),
+  getLatestAliasTargets
 );
 
 export async function resolveOpenRouterModelAlias(modelId: string): Promise<string> {
@@ -98,17 +125,12 @@ export function getVercelLanguageModelIds(models: GatewayModelMap): string[] {
 }
 
 /**
- * The ids of models OpenRouter serves on its chat APIs, including those with no endpoints: models
- * that output text or images. Vercel rejects image models on its chat APIs, so this is
- * OpenRouter-only.
+ * OpenRouter chat candidates, including models with no endpoints. Vercel rejects
+ * image models on its chat APIs, so this is OpenRouter-only.
  */
 export function getOpenRouterChatModelIds(models: GatewayModelMap): string[] {
   return Object.values(models)
-    .filter(model =>
-      model.architecture?.output_modalities.some(
-        modality => modality === 'text' || modality === 'image'
-      )
-    )
+    .filter(model => model.architecture?.output_modalities.some(isOpenRouterChatOutput))
     .map(model => model.id);
 }
 
@@ -120,7 +142,8 @@ export function getSystemOneModelIds(models: GatewayModelMap): string[] {
   return Object.values(models)
     .filter(
       model =>
-        model.type === 'evaluation' || model.architecture?.output_modalities.includes('decisions')
+        model.type === 'evaluation' ||
+        model.architecture?.output_modalities.some(isOpenRouterSystemOneOutput)
     )
     .map(model => model.id);
 }

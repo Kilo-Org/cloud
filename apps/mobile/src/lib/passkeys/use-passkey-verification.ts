@@ -372,6 +372,16 @@ export function usePasskeyVerification(options: {
           }, 0);
           return;
         }
+        if (result.reported) {
+          // The admission read already showed the retryable message.
+          setState({
+            phase: 'choose',
+            operation: attempt.operation,
+            notice: null,
+            passkeyOffered: hasPasskeyRef.current,
+          });
+          return;
+        }
         refuse(attempt, result.failure, hasPasskeyRef.current);
       } catch {
         refuseRejection(attempt);

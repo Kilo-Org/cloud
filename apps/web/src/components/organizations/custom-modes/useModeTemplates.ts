@@ -39,14 +39,20 @@ export type ModeTemplate = {
   };
 };
 
-async function fetchModeTemplates(): Promise<ModeTemplate[]> {
+export async function fetchModeTemplates(): Promise<ModeTemplate[]> {
   const response = await fetch('/api/marketplace/modes');
   if (!response.ok) {
     throw new Error(`Failed to fetch mode templates: ${response.statusText}`);
   }
 
   const yamlText = await response.text();
-  const yamlParsed = load(yamlText);
+  let yamlParsed: unknown;
+  try {
+    yamlParsed = load(yamlText);
+  } catch (error) {
+    console.error('Failed to parse modes.yaml:', error);
+    throw new Error('Invalid modes.yaml structure');
+  }
 
   // Validate the YAML structure
   const yamlResult = ModeTemplatesYamlSchema.safeParse(yamlParsed);
@@ -59,7 +65,13 @@ async function fetchModeTemplates(): Promise<ModeTemplate[]> {
 
   for (const item of yamlResult.data.items) {
     // Parse the content field which contains the actual mode config
-    const contentYaml = load(item.content);
+    let contentYaml: unknown;
+    try {
+      contentYaml = load(item.content);
+    } catch (error) {
+      console.error(`Failed to parse content for template ${item.id}:`, error);
+      continue;
+    }
 
     // Validate the content structure
     const contentResult = ModeConfigContentSchema.safeParse(contentYaml);

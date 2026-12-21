@@ -7,12 +7,17 @@ import {
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import {
+  authorityAnswerVersion,
   orgAuthorityUnavailable,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
-  subjectAuthorityHeld,
 } from '../subjects/selected-sso';
-import { byteaParameter, subjectNotRevoked } from './session-queries';
+import {
+  BROWSER_SESSION_TOUCH_SECONDS,
+  browserSessionIdleInterval,
+  browserSessionTouchInterval,
+  byteaParameter,
+} from './session-queries';
 
 /**
  * The selected organization the request names. `requireSso` makes the SSO proof unconditional
@@ -36,7 +41,7 @@ export async function touchLiveSession(
     .update(b)
     .set({
       lastSeenAt: sql`now()`,
-      idleExpiresAt: sql`least(${b.expiresAt}, now() + interval '14 days')`,
+      idleExpiresAt: sql`least(${b.expiresAt}, now() + ${browserSessionIdleInterval})`,
     })
     .where(
       and(
@@ -44,7 +49,7 @@ export async function touchLiveSession(
         eq(b.status, 'active'),
         gt(b.expiresAt, sql`now()`),
         gt(b.idleExpiresAt, sql`now()`),
-        lt(b.lastSeenAt, sql`now() - interval '5 minutes'`)
+        lt(b.lastSeenAt, sql`now() - ${browserSessionTouchInterval}`)
       )
     );
 }
@@ -59,6 +64,102 @@ export async function touchLiveSession(
  */
 export type IssuerSessionRead = { renew?: boolean; sessionSso?: OrgAuthority | null };
 
+type IssuerSessionRow = {
+  sessionId: string;
+  accountId: string;
+  primaryEmail: string;
+  authTime: string;
+  amr: typeof browserSessions.$inferSelect.amr;
+  ssoConnectionId: string | null;
+  ssoOrganizationId: string | null;
+  refresh: boolean;
+  hasHandle: boolean;
+};
+
+type SelectedIssuerSessionRow = {
+  fenced: boolean;
+  session_id: string | null;
+  account_id: string | null;
+  primary_email: string | null;
+  auth_time: string | null;
+  amr: typeof browserSessions.$inferSelect.amr | null;
+  sso_connection_id: string | null;
+  sso_organization_id: string | null;
+  refresh: boolean | null;
+  has_handle: boolean | null;
+};
+
+// The live-session match as compact raw SQL with only the token hash bound, so repeated reads do
+// not rebuild a Drizzle expression tree per request. It mirrors `subjectNotRevoked` over
+// `browser_sessions.account_id`/`created_at`, matching the candidate lookup and live snapshot.
+const liveSessionMatchAfterToken = `
+          and uts.browser_sessions.status = 'active'
+          and uts.browser_sessions.idle_expires_at > now()
+          and uts.browser_sessions.expires_at > now()
+          and not exists (
+            select 1 from uts.revocations
+            where kind = 'subject'
+              and subject_id = uts.browser_sessions.account_id
+              and revoked_before >= uts.browser_sessions.created_at
+          )
+          and not exists (
+            select 1 from uts.accounts as subject_cutoff
+            where subject_cutoff.id = uts.browser_sessions.account_id
+              and subject_cutoff.revoked_before >= uts.browser_sessions.created_at
+          )`;
+const liveSessionMatchPrefix = sql.raw(`(uts.browser_sessions.token_hash = `);
+const liveSessionMatchSuffix = sql.raw(`${liveSessionMatchAfterToken})`);
+
+const selectedSnapshotBody = `
+      SELECT
+        fence.fenced,
+        live.session_id,
+        live.account_id,
+        live.primary_email,
+        live.auth_time,
+        live.amr,
+        live.sso_connection_id,
+        live.sso_organization_id,
+        live.refresh,
+        live.has_handle
+      FROM fence
+      LEFT JOIN LATERAL (
+        SELECT
+          uts.browser_sessions.id AS session_id,
+          uts.browser_sessions.account_id AS account_id,
+          uts.accounts.primary_email AS primary_email,
+          uts.browser_sessions.auth_time::text AS auth_time,
+          uts.browser_sessions.amr::text[] AS amr,
+          uts.browser_sessions.sso_connection_id AS sso_connection_id,
+          uts.browser_sessions.sso_organization_id AS sso_organization_id,
+          (uts.browser_sessions.last_seen_at < now() - make_interval(secs => ${BROWSER_SESSION_TOUCH_SECONDS})) AS refresh,
+          (uts.browser_sessions.handle_hash is not null) AS has_handle
+        FROM uts.browser_sessions
+        INNER JOIN uts.accounts ON uts.accounts.id = uts.browser_sessions.account_id
+        WHERE (uts.browser_sessions.token_hash = `;
+const selectedSnapshotHoldHead = sql.raw(`
+      WITH fence AS (
+        SELECT (EXISTS (
+          SELECT 1 FROM uts.authority_holds
+          WHERE subject = `);
+const selectedSnapshotHoldTail = sql.raw(
+  ` AND state = 'prepared')) AS fenced)${selectedSnapshotBody}`
+);
+const selectedSnapshotVersionHead = sql.raw(`
+      WITH fence AS (
+        SELECT ((EXISTS (
+          SELECT 1 FROM uts.authority_holds
+          WHERE subject = `);
+const selectedSnapshotVersionMid = sql.raw(` AND state = 'prepared') OR EXISTS (
+          SELECT 1 FROM uts.subject_operations
+          WHERE target = `);
+const selectedSnapshotVersionAfterSubject = sql.raw(` AND source_version > `);
+const selectedSnapshotVersionTail = sql.raw(`::bigint))) AS fenced)${selectedSnapshotBody}`);
+const selectedSnapshotAfterToken = sql.raw(`${liveSessionMatchAfterToken})
+          and uts.accounts.status = 'active'
+        LIMIT 1
+      ) AS live ON true`);
+
 export async function readIssuerBrowserSession(
   tx: UtsDb,
   tokenHash: Uint8Array,
@@ -67,37 +168,72 @@ export async function readIssuerBrowserSession(
   { renew = true, sessionSso }: IssuerSessionRead = {}
 ) {
   const selectedOrganizationId = selected?.organizationId;
-  const match = and(
-    eq(browserSessions.tokenHash, byteaParameter(tokenHash)),
-    eq(browserSessions.status, 'active'),
-    gt(browserSessions.idleExpiresAt, sql`now()`),
-    gt(browserSessions.expiresAt, sql`now()`),
-    // A session committed while a revocation of its subject ran is dated before the cut-off.
-    subjectNotRevoked(tx, browserSessions.accountId, browserSessions.createdAt)
-  );
+  const match = sql`${liveSessionMatchPrefix}${byteaParameter(tokenHash)}${liveSessionMatchSuffix}`;
+  let live: IssuerSessionRow | undefined;
   if (selectedOrganizationId !== undefined) {
+    // The candidate lookup acquires the shared subject lock in the same statement. A contended
+    // lock refuses retryably without reading holds or accounts.
     const [candidate] = await tx
-      .select({ subject: browserSessions.accountId })
+      .select({
+        subject: browserSessions.accountId,
+        locked: sql<boolean>`pg_try_advisory_xact_lock_shared(
+          hashtextextended('uts.subject:' || ${browserSessions.accountId}::text, 0)
+        )`,
+      })
       .from(browserSessions)
       .where(match);
     if (!candidate) return null;
-    if (await subjectAuthorityHeld(tx, candidate.subject)) orgAuthorityUnavailable();
+    if (!candidate.locked) orgAuthorityUnavailable();
+    // The fence probe and live snapshot run in one second statement so PostgreSQL's READ
+    // COMMITTED snapshot sees both strictly after the shared lock is held. The fence is evaluated
+    // even when the joined account is blocked, because a prepared hold stays retryable.
+    const token = byteaParameter(tokenHash);
+    const fenceVersion = authorityAnswerVersion(authority);
+    const { rows } = await tx.execute<SelectedIssuerSessionRow>(
+      fenceVersion === undefined
+        ? sql`${selectedSnapshotHoldHead}${candidate.subject}${selectedSnapshotHoldTail}${token}${selectedSnapshotAfterToken}`
+        : sql`${selectedSnapshotVersionHead}${candidate.subject}${selectedSnapshotVersionMid}${candidate.subject}${selectedSnapshotVersionAfterSubject}${String(fenceVersion)}${selectedSnapshotVersionTail}${token}${selectedSnapshotAfterToken}`
+    );
+    const row = rows[0];
+    if (row?.fenced === true) orgAuthorityUnavailable();
+    if (
+      row === undefined ||
+      row.session_id === null ||
+      row.account_id === null ||
+      row.primary_email === null ||
+      row.auth_time === null ||
+      row.amr === null
+    )
+      return null;
+    live = {
+      sessionId: row.session_id,
+      accountId: row.account_id,
+      primaryEmail: row.primary_email,
+      authTime: row.auth_time,
+      amr: row.amr,
+      ssoConnectionId: row.sso_connection_id,
+      ssoOrganizationId: row.sso_organization_id,
+      refresh: row.refresh ?? false,
+      hasHandle: row.has_handle ?? false,
+    };
+  } else {
+    const [row] = await tx
+      .select({
+        sessionId: browserSessions.id,
+        accountId: browserSessions.accountId,
+        primaryEmail: accounts.primaryEmail,
+        authTime: browserSessions.authTime,
+        amr: browserSessions.amr,
+        ssoConnectionId: browserSessions.ssoConnectionId,
+        ssoOrganizationId: browserSessions.ssoOrganizationId,
+        refresh: sql<boolean>`${browserSessions.lastSeenAt} < now() - interval '5 minutes'`,
+        hasHandle: sql<boolean>`${browserSessions.handleHash} is not null`,
+      })
+      .from(browserSessions)
+      .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
+      .where(and(match, eq(accounts.status, 'active')));
+    live = row;
   }
-  const [live] = await tx
-    .select({
-      sessionId: browserSessions.id,
-      accountId: browserSessions.accountId,
-      primaryEmail: accounts.primaryEmail,
-      authTime: browserSessions.authTime,
-      amr: browserSessions.amr,
-      ssoConnectionId: browserSessions.ssoConnectionId,
-      ssoOrganizationId: browserSessions.ssoOrganizationId,
-      refresh: sql<boolean>`${browserSessions.lastSeenAt} < now() - interval '5 minutes'`,
-      hasHandle: sql<boolean>`${browserSessions.handleHash} is not null`,
-    })
-    .from(browserSessions)
-    .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
-    .where(and(match, eq(accounts.status, 'active')));
   if (!live) return null;
   if (live.ssoConnectionId !== null && sessionSso !== undefined) {
     // The pre-read saw no proof (null) or the live read failed: neither proves the connection.

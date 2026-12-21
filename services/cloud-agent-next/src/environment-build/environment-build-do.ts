@@ -1,8 +1,13 @@
 import type { AwsScmAdmission } from '../egress/aws-scm-admission.js';
 import type { ControlPlaneScmForwardAdmissionResult } from '../shared/control-plane-protocol.js';
-import { createAwsBuildEndpoints } from './aws-build-endpoints.js';
 import { createBuilderPreparation } from './builder-preparation.js';
-import { createAwsEnvironmentBuildServices } from './aws-build.js';
+import {
+  createAwsEnvironmentBuildServices,
+  type AwsEnvironmentBuildServices,
+} from './aws-build.js';
+import { createNativeBuildScm, type NativeBuildScm } from './native-build-scm.js';
+import { createBuildAuthority, type BuildAuthorityChecker } from './build-authority.js';
+import type { BuilderRefusal } from './builder-errors.js';
 import type { AwsEgressProof } from '../egress/aws-scoped-admission.js';
 import type { StartupFailureCode } from '../sandbox-control/startup-failure.js';
 import { assertContainerAccountAvailable } from '../container-account-admission.js';
@@ -11,6 +16,7 @@ import { markRetryable } from '../utils/retryable-registry.js';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { timingSafeEqual } from '@kilocode/encryption';
+import { shouldReplaceAlarm } from '@kilocode/worker-utils';
 import {
   loadEnvironmentBuildInput,
   readEnvironmentReference,
@@ -19,8 +25,8 @@ import {
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { getPgDb } from '../db/pg.js';
 import { logger } from '../logger.js';
-import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../utils/encryption.js';
-import type { Env } from '../types.js';
+import { cloudAgentEnvelopeKeys, openStoredSecrets } from '../kms-envelope.js';
+import type { Env, SandboxId } from '../types.js';
 import type {
   EnvironmentBuildEvents,
   EnvironmentBuildEventsReply,
@@ -57,7 +63,7 @@ import { admitLiveEnvironmentBuildTarget, sandboxV1Enabled } from '../v1/admissi
 import migrations from './drizzle/migrations';
 import { ENVIRONMENT_SECRET_READ_TTL_MS } from '../environment-secret-reads.js';
 import { networkSecretInfrastructureUrls } from '../network-secrets/grants.js';
-import { builderNetworkSecretEnvironmentId } from '../network-secrets/builder-scope.js';
+import { builderCredentialEnvironmentId } from '../network-secrets/builder-scope.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
 import { resolveBuilderNetworkSecret } from './network-secrets.js';
 import type { NetworkSecretResolution } from '../network-secrets/contract.js';
@@ -104,7 +110,9 @@ export class EnvironmentBuild extends DurableObject<Env> {
   private readonly store: BuildStore;
   private readonly initialized: Promise<void>;
   private coordinator: EnvironmentBuildCoordinator | undefined;
-  private awsEndpoints: ReturnType<typeof createAwsBuildEndpoints> | undefined;
+  private aws: AwsEnvironmentBuildServices | undefined;
+  private nativeScm: NativeBuildScm | undefined;
+  private buildAuthority: BuildAuthorityChecker | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -123,17 +131,54 @@ export class EnvironmentBuild extends DurableObject<Env> {
       throw new Error('Environment build coordinator serves another environment');
     }
     const sandboxId = await builderSandboxId(environmentId);
-    this.coordinator = new EnvironmentBuildCoordinator(environmentId, this.createDeps(sandboxId));
+    const nativeScm = await this.nativeScmFor(environmentId);
+    // A concurrent first caller may have finished meanwhile; its coordinator owns the AWS queue.
+    this.coordinator ??= new EnvironmentBuildCoordinator(
+      environmentId,
+      this.createDeps(sandboxId, nativeScm)
+    );
     return this.coordinator;
+  }
+
+  private authorityFor(): BuildAuthorityChecker {
+    return (this.buildAuthority ??= createBuildAuthority({
+      reference: id => readEnvironmentReference(getPgDb(this.env), id),
+      actorAccess: (owner, userId) => environmentActorAccess(getPgDb(this.env), owner, userId),
+    }));
+  }
+
+  private async refuseBuild(
+    environmentId: string,
+    buildId: string,
+    reason: BuilderRefusal
+  ): Promise<void> {
+    await (await this.coordinatorFor(environmentId)).refuseBuild(buildId, reason);
+  }
+
+  /** Repository aliases of this environment's Cloudflare builders; needs no coordinator. */
+  private async nativeScmFor(environmentId: string): Promise<NativeBuildScm> {
+    await this.initialized;
+    // Await before the check: concurrent first callers must share one instance and its queue.
+    const physicalSandboxId = await builderSandboxId(environmentId);
+    this.nativeScm ??= createNativeBuildScm({
+      env: this.env,
+      store: this.store,
+      transaction: write => this.ctx.storage.transactionSync(write),
+      environmentId,
+      physicalSandboxId,
+      authority: (subject, options) => this.authorityFor().authority(subject, options),
+      refuse: (buildId, reason) => this.refuseBuild(environmentId, buildId, reason),
+    });
+    return this.nativeScm;
   }
 
   /** One alarm slot: an earlier reminder wins, and a later one never replaces it. */
   private async armAlarm(at: number): Promise<void> {
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || at < current) await this.ctx.storage.setAlarm(at);
+    if (shouldReplaceAlarm(current, at)) await this.ctx.storage.setAlarm(at);
   }
 
-  private createDeps(sandboxId: string): CoordinatorDeps {
+  private createDeps(sandboxId: SandboxId, nativeScm: NativeBuildScm): CoordinatorDeps {
     const env = this.env;
     const storage = this.ctx.storage;
     const signingSecret = async (): Promise<string> => {
@@ -157,13 +202,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
       },
       this.ctx
     );
-    this.awsEndpoints = createAwsBuildEndpoints({
-      aws,
-      authorizePreparing: auth => {
-        if (!this.coordinator) throw new Error('Environment build coordinator is unavailable');
-        return this.coordinator.authorizeRunner(auth, ['preparing']);
-      },
-    });
+    this.aws = aws;
     return {
       networkSecretExcludedUrls: () => networkSecretInfrastructureUrls(env),
       now: () => Date.now(),
@@ -217,7 +256,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
         const secret = await signingSecret();
         return timingSafeEqual(await deriveRunnerCredential(secret, claims), credential);
       },
-      sandboxV1Admission: async ({ build, target }) => {
+      sandboxV1Admission: async ({ build, target, recordedAdmission }) => {
         const reference = parseBuildInput(build).reference;
         const owner = reference.owner;
         const principal =
@@ -227,23 +266,18 @@ export class EnvironmentBuild extends DurableObject<Env> {
         if (!sandboxV1Enabled(env, principal)) {
           return { ok: false as const, reason: 'sandbox_v1_not_enabled', retryable: false };
         }
-        return await admitLiveEnvironmentBuildTarget(env, principal, target);
+        return await admitLiveEnvironmentBuildTarget(env, principal, target, {
+          recordedAdmission,
+        });
       },
       preparation: createBuilderPreparation({
-        aws,
-        gitSource: input => resolveBuilderGitSource(env, input),
-        decryptSecrets: async encrypted =>
-          mergeEnvVarsWithSecrets(
-            {},
-            encrypted as EncryptedSecrets,
-            await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', this.ctx).catch(
-              () => undefined
-            )
-          ),
+        scm: { 'aws-ec2': aws, 'cloudflare-containers': nativeScm },
+        decryptSecrets: encrypted =>
+          openStoredSecrets(encrypted, cloudAgentEnvelopeKeys(env, 'cloud-agent-env')),
       }),
       billingInput: ({ owner, actorUserId, sandboxId: billingSandboxId, buildId }) => {
         return {
-          sandboxId: billingSandboxId as never,
+          sandboxId: billingSandboxId,
           sandboxKind: 'isolated',
           subject: billingSubject(owner),
           actor: { type: 'user', id: actorUserId },
@@ -257,10 +291,10 @@ export class EnvironmentBuild extends DurableObject<Env> {
     };
   }
 
-  private async endpointsFor(environmentId: string) {
+  private async awsFor(environmentId: string): Promise<AwsEnvironmentBuildServices> {
     await this.coordinatorFor(environmentId);
-    if (!this.awsEndpoints) throw new Error('Environment build endpoints are unavailable');
-    return this.awsEndpoints;
+    if (!this.aws) throw new Error('AWS environment build services are unavailable');
+    return this.aws;
   }
 
   // --- public operations (authorized by the Worker handler) -------------------
@@ -325,7 +359,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
     environmentId: string;
     buildId: string;
   }): Promise<EnvironmentBuildCancelResult> {
-    return (await this.coordinatorFor(input.environmentId)).cancel(input.buildId);
+    return await (await this.coordinatorFor(input.environmentId)).cancel(input.buildId);
   }
 
   async environmentDeleted(input: { environmentId: string }): Promise<void> {
@@ -374,7 +408,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
   // --- builder callbacks (authenticated Worker routes) ------------------------
 
   async runnerStartupFailure(auth: RunnerAuth, code: StartupFailureCode) {
-    return (await this.coordinatorFor(auth.environmentId)).runnerStartupFailure(auth, code);
+    return await (await this.coordinatorFor(auth.environmentId)).runnerStartupFailure(auth, code);
   }
   async recordAwsBuildEgressAudit(
     environmentId: string,
@@ -382,7 +416,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
     proof: AwsEgressProof,
     value: unknown
   ): Promise<Response> {
-    return (await this.endpointsFor(environmentId)).audit(buildId, proof, value);
+    return (await this.awsFor(environmentId)).audit(buildId, proof, value);
   }
   async admitAwsBuildScm(
     environmentId: string,
@@ -390,15 +424,15 @@ export class EnvironmentBuild extends DurableObject<Env> {
     proof: AwsEgressProof,
     request: AwsScmAdmission
   ): Promise<ControlPlaneScmForwardAdmissionResult> {
-    return (await this.endpointsFor(environmentId)).admitScm(buildId, proof, request);
+    return (await this.awsFor(environmentId)).admitScm(buildId, proof, request);
   }
 
   async runnerRetireScm(auth: RunnerAuth): Promise<'ok' | RunnerRefusal> {
-    return (await this.endpointsFor(auth.environmentId)).retireScm(auth);
+    return (await this.coordinatorFor(auth.environmentId)).runnerRetireScm(auth);
   }
 
   async runnerInput(auth: RunnerAuth): Promise<EnvironmentBuildInput | RunnerRefusal> {
-    return (await this.coordinatorFor(auth.environmentId)).runnerInput(auth);
+    return await (await this.coordinatorFor(auth.environmentId)).runnerInput(auth);
   }
 
   async resolveCredential(input: {
@@ -406,21 +440,39 @@ export class EnvironmentBuild extends DurableObject<Env> {
     outboundContainerId: string;
     url: string;
     method: string;
-  }): Promise<NetworkSecretResolution | null> {
+  }): Promise<NetworkSecretResolution | { credential: string } | null> {
     await this.initialized;
     const alias = parseControlPlaneCredential(input.credential);
-    const environmentId =
-      alias?.purpose === 'secret' ? builderNetworkSecretEnvironmentId(alias.sandboxId) : null;
-    if (environmentId === null || this.store.environment()?.environmentId !== environmentId)
+    const environmentId = alias ? builderCredentialEnvironmentId(alias.sandboxId) : null;
+    if (
+      !alias ||
+      environmentId === null ||
+      this.store.environment()?.environmentId !== environmentId
+    )
       return null;
+    // A builder holds no Kilo credential; repository aliases resolve to SCM capabilities.
+    if (alias.purpose === 'kilo') return null;
+    if (alias.purpose !== 'secret') {
+      try {
+        return await (await this.nativeScmFor(environmentId)).resolveCredential(input);
+      } catch (error) {
+        if (error instanceof Error && Reflect.get(error, 'retryable') === true) {
+          throw Object.assign(new Error('Repository credential resolution unavailable'), {
+            retryable: true,
+          });
+        }
+        return null;
+      }
+    }
     try {
       return await resolveBuilderNetworkSecret({
         env: this.env,
-        ctx: this.ctx,
         store: this.store,
         environmentId,
         physicalSandboxId: await builderSandboxId(environmentId),
         request: input,
+        authority: (subject, options) => this.authorityFor().authority(subject, options),
+        refuse: (buildId, reason) => this.refuseBuild(environmentId, buildId, reason),
       });
     } catch (error) {
       throw Object.assign(new Error('Network secret resolution unavailable'), {
@@ -433,14 +485,14 @@ export class EnvironmentBuild extends DurableObject<Env> {
     auth: RunnerAuth,
     events: EnvironmentBuildEvents
   ): Promise<EnvironmentBuildEventsReply | RunnerRefusal> {
-    return (await this.coordinatorFor(auth.environmentId)).runnerEvents(auth, events);
+    return await (await this.coordinatorFor(auth.environmentId)).runnerEvents(auth, events);
   }
 
   async runnerResult(
     auth: RunnerAuth,
     result: EnvironmentBuildResult
   ): Promise<'ok' | RunnerRefusal> {
-    return (await this.coordinatorFor(auth.environmentId)).runnerResult(auth, result);
+    return await (await this.coordinatorFor(auth.environmentId)).runnerResult(auth, result);
   }
 
   async alarm(): Promise<void> {

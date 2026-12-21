@@ -1,16 +1,31 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
+import { createScanner, parse, parseTree, visit } from 'jsonc-parser';
+import type * as JsoncParser from 'jsonc-parser';
 import { kiloCommandCreateInputSchema } from '../contracts/kilo-commands';
 import { MAX_SKILL_DESCRIPTION_LENGTH } from '../contracts/skills';
 import { collectImportItems, parseLocalConfigArchive, type ImportPreview } from './index';
 import { RUNTIME_AGENT_CONFIG_KEYS, RUNTIME_KILO_COMMAND_KEYS } from './runtime-contract';
 import { buildRepresentativeImportArchive, buildStoredZip, buildZip } from './test-fixtures';
 import {
+  MAX_IMPORT_CONFIG_DUPLICATE_ISSUES,
   MAX_IMPORT_CONFIG_NESTING_DEPTH,
+  MAX_IMPORT_CONFIG_SECTION_ENTRIES,
   MAX_IMPORT_ENTRY_EXPANDED_BYTES,
   MAX_IMPORT_INSTRUCTION_GLOB_LENGTH,
   MAX_IMPORT_INSTRUCTION_GLOB_WILDCARDS,
   MAX_IMPORT_INSTRUCTION_GLOBS,
 } from './limits';
+
+vi.mock('jsonc-parser', async importOriginal => {
+  const actual = await importOriginal<typeof JsoncParser>();
+  return {
+    ...actual,
+    createScanner: vi.fn(actual.createScanner),
+    parse: vi.fn(actual.parse),
+    parseTree: vi.fn(actual.parseTree),
+    visit: vi.fn(actual.visit),
+  };
+});
 
 function parseFiles(files: Record<string, string | Uint8Array>): ImportPreview {
   return parseLocalConfigArchive(buildZip(files));
@@ -631,6 +646,116 @@ describe('parseLocalConfigArchive', () => {
     expect(issue?.message).toContain('"agent.list.0.prompt"');
   });
 
+  test('parses JSONC config sections in one visit pass without scanning or building a tree', () => {
+    vi.mocked(createScanner).mockClear();
+    vi.mocked(parse).mockClear();
+    vi.mocked(parseTree).mockClear();
+    vi.mocked(visit).mockClear();
+
+    const preview = parseFiles({
+      'kilo.json': JSON.stringify({ agent: { reviewer: { prompt: 'Review.' } } }),
+    });
+
+    expect(preview.issues).toEqual([]);
+    expect(preview.config.agents.map(agent => agent.slug)).toEqual(['reviewer']);
+    expect(visit).toHaveBeenCalledTimes(1);
+    expect(createScanner).not.toHaveBeenCalled();
+    expect(parse).not.toHaveBeenCalled();
+    expect(parseTree).not.toHaveBeenCalled();
+  });
+
+  test('bounds echoed duplicate paths under long ancestor keys', () => {
+    const ancestor = 'a'.repeat(2000);
+    const repeats = Array.from({ length: 60 }, () => '"dup":1').join(',');
+    const preview = parseFiles({ 'kilo.json': `{"${ancestor}":{${repeats}}}` });
+
+    const issues = preview.issues.filter(issue => issue.code === 'duplicate-definition');
+    expect(issues).toHaveLength(59);
+    for (const issue of issues) {
+      expect(issue.path?.length ?? 0).toBeLessThan(250);
+      expect(issue.message.length).toBeLessThan(400);
+    }
+    expect(issues[0]?.message).toContain('...');
+  });
+
+  test('caps duplicate-property issues and summarizes the omitted ones', () => {
+    const ancestor = 'a'.repeat(2000);
+    const repeats = Array.from({ length: 500 }, () => '"dup":1').join(',');
+    const preview = parseFiles({ 'kilo.json': `{"${ancestor}":{${repeats}}}` });
+
+    const issues = preview.issues.filter(issue => issue.code === 'duplicate-definition');
+    expect(issues).toHaveLength(MAX_IMPORT_CONFIG_DUPLICATE_ISSUES + 1);
+    for (const issue of issues.slice(0, MAX_IMPORT_CONFIG_DUPLICATE_ISSUES)) {
+      expect(issue.path?.startsWith('kilo.json#')).toBe(true);
+      expect(issue.path?.length ?? 0).toBeLessThan(250);
+      expect(issue.message.length).toBeLessThan(400);
+    }
+    const summary = issues.at(-1);
+    expect(summary?.path).toBe('kilo.json');
+    expect(summary?.field).toBeNull();
+    expect(summary?.message).toContain('Additional duplicate properties');
+    expect(summary?.message).toContain(`first ${MAX_IMPORT_CONFIG_DUPLICATE_ISSUES}`);
+    expect(preview.config.agents).toEqual([]);
+    expect(preview.hasErrors).toBe(true);
+  });
+
+  test('reports every duplicate when the count is exactly at the cap', () => {
+    const entries = Array.from(
+      { length: MAX_IMPORT_CONFIG_DUPLICATE_ISSUES + 1 },
+      () => '"dup":1'
+    ).join(',');
+    const preview = parseFiles({ 'kilo.json': `{${entries}}` });
+
+    const issues = preview.issues.filter(issue => issue.code === 'duplicate-definition');
+    expect(issues).toHaveLength(MAX_IMPORT_CONFIG_DUPLICATE_ISSUES);
+    expect(issues.every(issue => issue.path === 'kilo.json#dup')).toBe(true);
+  });
+
+  test('reports a later syntax error instead of duplicates after the cap', () => {
+    const entries = Array.from({ length: 250 }, () => '"dup":1').join(',');
+    const preview = parseFiles({ 'kilo.json': `{${entries} "broken"}` });
+
+    expect(issueCodes(preview)).toEqual(['invalid-config-json']);
+  });
+
+  test('keeps nesting-depth precedence when duplicates exceed the cap', () => {
+    const entries = Array.from({ length: 250 }, () => '"dup":1').join(',');
+    const deepDepth = MAX_IMPORT_CONFIG_NESTING_DEPTH + 2;
+    const deep = `${'['.repeat(deepDepth)}${']'.repeat(deepDepth)}`;
+    const preview = parseFiles({
+      'kilo.json': `{${entries},"deep":${deep}}`,
+    });
+
+    expect(issueCodes(preview)).toEqual(['invalid-config-json']);
+  });
+
+  test('keeps the duplicate property name when an ancestor key ends with dots', () => {
+    const preview = parseFiles({
+      'kilo.json': '{"section...":{"dup":1,"dup":2}}',
+    });
+    const issue = preview.issues.find(candidate => candidate.code === 'duplicate-definition');
+    expect(issue?.message).toContain('"section....dup"');
+    expect(issue?.path).toBe('kilo.json#section....dup');
+  });
+
+  test('detects duplicate __proto__ keys without mutating prototypes', () => {
+    const preview = parseFiles({
+      'kilo.json':
+        '{"agent":{"reviewer":{"prompt":"A","__proto__":{"polluted":true},"__proto__":{"polluted":false}}}}',
+    });
+    const issue = preview.issues.find(candidate => candidate.code === 'duplicate-definition');
+    expect(issue?.message).toContain('agent.reviewer.__proto__');
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  test('reports empty, comment-only, and non-object config roots as not JSON objects', () => {
+    for (const content of ['', '// comment\n', '[]', '"text"', '42']) {
+      const preview = parseFiles({ 'kilo.json': content });
+      const issue = preview.issues.find(candidate => candidate.code === 'invalid-config-json');
+      expect(issue?.message).toBe('kilo.json is not a JSON object');
+    }
+  });
+
   test('reports malformed config sections instead of silently skipping them', () => {
     const preview = parseFiles({
       'kilo.json': JSON.stringify({ agent: [], command: 'bad', instructions: 42 }),
@@ -832,6 +957,75 @@ describe('instruction glob import limits', () => {
       expect.objectContaining({ code: 'instruction-globs-exceeded', field: 'instructions' })
     );
     expect(preview.config.instructions).toEqual([{ name: 'style', content: 'Directory body' }]);
+  });
+
+  test('skips instruction globs when unreadable entry paths are over the import limit', () => {
+    const glob = `rules/${'*a'.repeat(15)}*.md`;
+    const files: Record<string, string | Uint8Array> = {
+      'kilo.json': JSON.stringify({ instructions: Array.from({ length: 32 }, () => glob) }),
+    };
+    for (let index = 0; index < 999; index += 1) {
+      files[`rules/${'a'.repeat(80)}-${index}.md`] = new Uint8Array([0xff, 0xfe, 0x00, 0x01]);
+    }
+
+    const preview = parseFiles(files);
+    expect(preview.issues).toContainEqual(
+      expect.objectContaining({ code: 'instruction-globs-exceeded', field: 'instructions' })
+    );
+    expect(issueCodes(preview)).not.toContain('unreadable-entry');
+    expect(preview.config.instructions).toEqual([]);
+  });
+
+  test('reads at most the allowed number of agent entries across agent and agents', () => {
+    const singular = Object.fromEntries(
+      Array.from({ length: MAX_IMPORT_CONFIG_SECTION_ENTRIES }, (_, index) => [
+        `a${index}`,
+        { prompt: 'P' },
+      ])
+    );
+    const plural = Object.fromEntries(
+      Array.from({ length: 5 }, (_, index) => [`b${index}`, { prompt: 'P' }])
+    );
+    const preview = parseFiles({
+      'kilo.json': JSON.stringify({ agent: singular, agents: plural }),
+    });
+
+    const issues = preview.issues.filter(issue => issue.code === 'config-entries-exceeded');
+    expect(issues).toHaveLength(1);
+    expect(issues[0]?.message).toContain('5');
+    expect(preview.hasErrors).toBe(true);
+    expect(preview.config.agents).toHaveLength(MAX_IMPORT_CONFIG_SECTION_ENTRIES);
+    expect(preview.config.agents.some(agent => agent.slug.startsWith('b'))).toBe(false);
+  });
+
+  test('reads configs at the allowed number of command entries without an issue', () => {
+    const commands = Object.fromEntries(
+      Array.from({ length: MAX_IMPORT_CONFIG_SECTION_ENTRIES }, (_, index) => [
+        `c${index}`,
+        { template: 'Do it' },
+      ])
+    );
+    const preview = parseFiles({ 'kilo.json': JSON.stringify({ commands }) });
+
+    expect(issueCodes(preview)).not.toContain('config-entries-exceeded');
+    expect(preview.config.commands).toHaveLength(MAX_IMPORT_CONFIG_SECTION_ENTRIES);
+  });
+
+  test('counts non-object entries toward the family entry cap', () => {
+    const entries = Object.fromEntries(
+      Array.from({ length: MAX_IMPORT_CONFIG_SECTION_ENTRIES + 10 }, (_, index) => [
+        `c${index}`,
+        null,
+      ])
+    );
+    const preview = parseFiles({ 'kilo.json': JSON.stringify({ command: entries }) });
+
+    const unmapped = preview.issues.filter(issue => issue.code === 'unmapped-entry');
+    expect(unmapped).toHaveLength(MAX_IMPORT_CONFIG_SECTION_ENTRIES);
+    const exceeded = preview.issues.filter(issue => issue.code === 'config-entries-exceeded');
+    expect(exceeded).toHaveLength(1);
+    expect(exceeded[0]?.message).toContain('10');
+    expect(preview.config.commands).toEqual([]);
   });
 
   test('parses an archive whose instruction glob spans many directories', () => {

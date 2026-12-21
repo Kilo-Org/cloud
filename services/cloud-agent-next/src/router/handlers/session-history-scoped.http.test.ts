@@ -4,21 +4,24 @@ import { trpcServer } from '@hono/trpc-server';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { HonoContext } from '../../hono-context.js';
 import type { Env } from '../../types.js';
 
-const { sessionAccess, validateKiloTokenMock, pageStub, logger } = vi.hoisted(() => ({
-  sessionAccess: vi.fn(),
-  validateKiloTokenMock: vi.fn(),
-  pageStub: vi.fn(),
-  logger: {
-    setTags: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    withFields: vi.fn(),
-  },
-}));
+const { sessionAccess, validateKiloTokenMock, pageStub, logger, admitsOrganizationCredential } =
+  vi.hoisted(() => ({
+    sessionAccess: vi.fn(),
+    validateKiloTokenMock: vi.fn(),
+    pageStub: vi.fn(),
+    admitsOrganizationCredential: vi.fn(),
+    logger: {
+      setTags: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      withFields: vi.fn(),
+    },
+  }));
 logger.withFields.mockReturnValue(logger);
 
 vi.mock('../../session-access.js', () => ({
@@ -30,6 +33,10 @@ vi.mock('../../validate-kilo-token.js', () => ({
 }));
 vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({
   findKiloUserPepper: vi.fn(async () => ({ pepper: null, blocked: false })),
+}));
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential: admitsOrganizationCredential,
 }));
 vi.mock('../../logger.js', () => ({
   logger,
@@ -126,6 +133,7 @@ async function env(overrides: Partial<Env> = {}) {
 beforeEach(() => {
   vi.clearAllMocks();
   logger.withFields.mockReturnValue(logger);
+  admitsOrganizationCredential.mockReset().mockResolvedValue(true);
   validateKiloTokenMock.mockResolvedValue({ success: false, error: 'Invalid token' });
   sessions.clear();
   sessions.set(sessionId, {

@@ -153,44 +153,60 @@ export default async function spawnCloudAgentSession(
   const kilocodeOrganizationId = owner.type === 'org' ? owner.id : undefined;
 
   if (args.gitlabProject) {
-    const gitLabActorUserId =
-      owner.type === 'org' ? await getBotUserId(owner.id, 'code-review') : owner.id;
-    if (!gitLabActorUserId) {
-      return { response: 'Error: No acting user is configured for this GitLab organization.' };
+    // Start the instance lookup before awaiting the bot user so the two
+    // independent reads overlap; normalize here so URL errors are captured.
+    const instanceUrlResultPromise = (
+      owner.type === 'org'
+        ? getGitLabInstanceUrlForOrganization(owner.id).then(url => {
+            normalizeGitLabInstanceUrl(url);
+            return url;
+          })
+        : getGitLabInstanceUrlForUser(owner.id)
+    )
+      .then(url => ({ ok: true as const, url }))
+      .catch(error => ({ ok: false as const, error }));
+
+    let gitLabActorUserId: string;
+    if (owner.type === 'org') {
+      const actorResult = await getBotUserId(owner.id, 'code-review').then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error })
+      );
+      if (!actorResult.ok) {
+        throw actorResult.error;
+      }
+      if (!actorResult.value) {
+        return { response: 'Error: No acting user is configured for this GitLab organization.' };
+      }
+      gitLabActorUserId = actorResult.value;
+    } else {
+      gitLabActorUserId = owner.id;
     }
 
-    let instanceUrl: string;
-    try {
-      let projectResolved: boolean;
-      if (owner.type === 'org') {
-        instanceUrl = await getGitLabInstanceUrlForOrganization(owner.id);
-        normalizeGitLabInstanceUrl(instanceUrl);
-        projectResolved = await validateGitLabRepoAccessForOrganization(
-          owner.id,
-          gitLabActorUserId,
-          args.gitlabProject
-        );
-      } else {
-        instanceUrl = await getGitLabInstanceUrlForUser(owner.id);
-        projectResolved = await validateGitLabRepoAccessForUser(owner.id, args.gitlabProject);
-      }
-      if (!projectResolved) {
-        return {
-          response:
-            "Error: That GitLab project is not available through this account's GitLab integration.",
-        };
-      }
+    const validationResultPromise = (
+      owner.type === 'org'
+        ? validateGitLabRepoAccessForOrganization(owner.id, gitLabActorUserId, args.gitlabProject)
+        : validateGitLabRepoAccessForUser(owner.id, args.gitlabProject)
+    ).then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error })
+    );
+    const tokenResultPromise = (
+      owner.type === 'org'
+        ? getGitLabTokenForOrganization(owner.id, gitLabActorUserId)
+        : getGitLabTokenForUser(owner.id)
+    ).then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error })
+    );
 
-      const projectAuthorization = await authorizeGitLabProject({
-        project: args.gitlabProject,
-        projectInstanceUrl: instanceUrl,
-        organizationOwned: owner.type === 'org',
-        requesterUserId: options?.requesterUserId ?? (owner.type === 'user' ? owner.id : undefined),
-      });
-      if (!projectAuthorization.allowed) {
-        return { response: projectAuthorization.markdown };
-      }
-    } catch (error) {
+    const [instanceUrlResult, validationResult, tokenResult] = await Promise.all([
+      instanceUrlResultPromise,
+      validationResultPromise,
+      tokenResultPromise,
+    ]);
+
+    const gitLabProjectErrorResponse = (error: unknown) => {
       if (error instanceof GitLabInstanceUrlError) {
         return {
           response:
@@ -204,13 +220,42 @@ export default async function spawnCloudAgentSession(
       return {
         response: 'Error: Could not verify access to that GitLab project. Please try again.',
       };
+    };
+
+    if (!instanceUrlResult.ok) {
+      return gitLabProjectErrorResponse(instanceUrlResult.error);
+    }
+    if (!validationResult.ok) {
+      return gitLabProjectErrorResponse(validationResult.error);
+    }
+    if (!validationResult.value) {
+      return {
+        response:
+          "Error: That GitLab project is not available through this account's GitLab integration.",
+      };
     }
 
-    // GitLab path: get token, build the clone URL from the resolved instance
-    const gitlabToken =
-      owner.type === 'org'
-        ? await getGitLabTokenForOrganization(owner.id, gitLabActorUserId)
-        : await getGitLabTokenForUser(owner.id);
+    const instanceUrl = instanceUrlResult.url;
+    let projectAuthorization;
+    try {
+      projectAuthorization = await authorizeGitLabProject({
+        project: args.gitlabProject,
+        projectInstanceUrl: instanceUrl,
+        organizationOwned: owner.type === 'org',
+        requesterUserId: options?.requesterUserId ?? (owner.type === 'user' ? owner.id : undefined),
+      });
+    } catch (error) {
+      return gitLabProjectErrorResponse(error);
+    }
+    if (!projectAuthorization.allowed) {
+      return { response: projectAuthorization.markdown };
+    }
+
+    // GitLab path: use the token lookup started alongside access validation
+    if (!tokenResult.ok) {
+      throw tokenResult.error;
+    }
+    const gitlabToken = tokenResult.value;
 
     if (!gitlabToken) {
       return {

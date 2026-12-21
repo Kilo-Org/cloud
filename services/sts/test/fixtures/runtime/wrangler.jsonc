@@ -12,7 +12,7 @@
   "name": "secrets-broker-rpc-test",
   "main": "worker.ts",
   "compatibility_date": "2026-06-10",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "observability": { "traces": { "enabled": false } },
   "rules": [
     {
@@ -28,6 +28,7 @@
   ],
   "vars": {
     "STS_ENVIRONMENT": "development",
+    "STS_BROKER_CALLER_HMAC_KEYS": "{\"o11y\":\"synthetic-sts-runtime-o11y-broker-key\",\"sts-runtime-probe\":\"synthetic-sts-runtime-minter-broker-key\"}",
     "STS_ISSUER": "https://sts.sts-test.invalid",
     "MANAGER_BASE_URL": "https://manager.sts-test.invalid",
     "MANAGER_PROJECT_ID": "test-project-id",

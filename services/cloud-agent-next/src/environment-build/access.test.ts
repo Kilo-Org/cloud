@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { resolveBuilderGitSource } from './access.js';
+import { environmentActorAccess, resolveBuilderGitSource } from './access.js';
+import type { WorkerDb } from '@kilocode/db/client';
 import type { GitTokenService } from '../types.js';
 import type { EnvironmentScope } from './reference.js';
 
@@ -11,6 +12,80 @@ const reference: EnvironmentScope = {
   configurationRevision: 1,
   repository,
 };
+
+const member = { identity: repository, repoFullName: repository.repoFullName, leaf: 'tools' };
+
+function dbWithMembershipRole(role: string | undefined): WorkerDb {
+  return {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => (role === undefined ? [] : [{ role }]),
+        }),
+      }),
+    }),
+  } as unknown as WorkerDb;
+}
+
+it.each([
+  { role: 'owner', access: 'manage' },
+  { role: 'admin', access: 'manage' },
+  { role: 'member', access: 'read' },
+  { role: 'billing_manager', access: 'read' },
+  { role: undefined, access: 'none' },
+] as const)(
+  'derives organization environment access from the shared role authority ($role)',
+  async ({ role, access }) => {
+    await expect(
+      environmentActorAccess(
+        dbWithMembershipRole(role),
+        { type: 'organization', id: orgId },
+        'actor'
+      )
+    ).resolves.toBe(access);
+  }
+);
+
+it('restricts personal environment access to the owner', async () => {
+  const owner = { type: 'user', id: 'actor' } as const;
+  await expect(environmentActorAccess({} as WorkerDb, owner, 'actor')).resolves.toBe('manage');
+  await expect(environmentActorAccess({} as WorkerDb, owner, 'other')).resolves.toBe('none');
+});
+
+function envWith(getCloudAgentAuthForRepo: GitTokenService['getCloudAgentAuthForRepo']) {
+  const unexpected = async () => {
+    throw new Error('Unexpected Git token service call');
+  };
+  return {
+    GIT_TOKEN_SERVICE: {
+      getCloudAgentAuthForRepo,
+      getTokenForRepo: unexpected,
+      getToken: unexpected,
+      issueGitHubSessionCapability: unexpected,
+      redeemGitHubSessionCapability: unexpected,
+      getGitLabToken: unexpected,
+      issueGitLabSessionCapability: unexpected,
+      redeemGitLabSessionCapability: unexpected,
+    },
+  } satisfies { GIT_TOKEN_SERVICE: GitTokenService };
+}
+
+it.each([
+  { rejectionProvenance: 'ambiguous_eligible_installations', reason: 'unavailable' },
+  { rejectionProvenance: 'managed_lookup_miss', reason: 'repository_unauthorized' },
+] as const)(
+  'retries a GitHub lookup only when more than one installation is eligible ($rejectionProvenance)',
+  async ({ rejectionProvenance, reason }) => {
+    const env = envWith(async () => ({
+      success: false,
+      reason: 'no_installation_found',
+      rejectionProvenance,
+    }));
+    await expect(
+      resolveBuilderGitSource(env, { reference, member, actorUserId: 'fixture-actor' })
+    ).resolves.toEqual({ ok: false, reason });
+  }
+);
 
 it.each([
   { ownedByOrganizationId: null, source: 'installation', allowed: false },
@@ -24,33 +99,19 @@ it.each([
 ] as const)(
   'checks GitHub installation provenance ($source, $ownedByOrganizationId)',
   async ({ ownedByOrganizationId, source, allowed }) => {
-    const unexpected = async () => {
-      throw new Error('Unexpected Git token service call');
-    };
-    const env = {
-      GIT_TOKEN_SERVICE: {
-        getCloudAgentAuthForRepo: async () => ({
-          success: true,
-          githubToken: 'fixture-token',
-          installationId: '123',
-          accountLogin: 'acme',
-          appType: 'standard',
-          gitAuthor: { name: 'builder', email: 'builder@example.test' },
-          source,
-          ownedByOrganizationId,
-        }),
-        getTokenForRepo: unexpected,
-        getToken: unexpected,
-        issueGitHubSessionCapability: unexpected,
-        redeemGitHubSessionCapability: unexpected,
-        getGitLabToken: unexpected,
-        issueGitLabSessionCapability: unexpected,
-        redeemGitLabSessionCapability: unexpected,
-      },
-    } satisfies { GIT_TOKEN_SERVICE: GitTokenService };
+    const env = envWith(async () => ({
+      success: true,
+      githubToken: 'fixture-token',
+      installationId: '123',
+      accountLogin: 'acme',
+      appType: 'standard',
+      gitAuthor: { name: 'builder', email: 'builder@example.test' },
+      source,
+      ownedByOrganizationId,
+    }));
     const result = await resolveBuilderGitSource(env, {
       reference,
-      member: { identity: repository, repoFullName: repository.repoFullName, leaf: 'tools' },
+      member,
       actorUserId: 'fixture-actor',
     });
     expect(result).toEqual(

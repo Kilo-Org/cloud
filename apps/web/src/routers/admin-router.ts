@@ -87,6 +87,7 @@ import { bulkUserCreditsRouter } from '@/routers/admin/bulk-user-credits-router'
 import { creditCampaignsRouter } from '@/routers/admin/credit-campaigns-router';
 import { pullAnthropicUserProfileStatus } from '@/lib/admin/anthropic-user-profile-status';
 import { adminInternalBotUsersRouter } from '@/routers/admin/internal-bot-users-router';
+import { adminServiceAccountsRouter } from '@/routers/admin/service-accounts-router';
 import { cloudBillingSkusRouter } from '@/routers/admin/cloud-billing-skus-router';
 import { emailTestingRouter } from '@/routers/admin/email-testing-router';
 import { extendClawTrialRouter } from '@/routers/admin/extend-claw-trial-router';
@@ -100,6 +101,7 @@ import { adminPreferredProviderOrderRouter } from '@/routers/admin/preferred-pro
 import { adminByokOnlyProvidersRouter } from '@/routers/admin/byok-only-providers-router';
 import { adminCustomPricingRouter } from '@/routers/admin/custom-pricing-router';
 import { adminBlacklistDomainsRouter } from '@/routers/admin/blacklist-domains-router';
+import { adminChatGptReservationsRouter } from '@/routers/admin/chatgpt-reservations-router';
 import { adminRequestLoggingOptInsRouter } from '@/routers/admin/request-logging-opt-ins-router';
 import { adminBulkBlockRouter } from '@/routers/admin/bulk-block-router';
 import { adminKiloPassRouter } from '@/routers/admin/kilo-pass-router';
@@ -155,6 +157,7 @@ import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { blockUser } from '@/lib/user/block';
 import {
   isRetryableRecoveryError,
+  RecoveryMailboxOwnedElsewhereError,
   resetAccountToMagicLink,
   type MagicLinkRecoveryResult,
 } from '@/lib/user/account-recovery';
@@ -216,8 +219,13 @@ import {
   getKilocodeRepoRecentlyClosedExternalPRs,
   getKilocodeRepoRecentlyMergedExternalPRs,
   ALL_REPO_IDS,
+  type RepoId,
 } from '@/lib/github/open-pull-request-counts';
 import { GitHubOrganizationInstallationLookupInputSchema } from '@/lib/admin/github-installation-lookup-input';
+import { safetyIdentifierInput } from '@/lib/admin/safety-identifier-input';
+import { lookupSafetyIdentifier } from '@/lib/admin/safety-identifier-lookup';
+import { sanitizedExceptionName } from '@kilocode/worker-utils/scheduled-job-observability';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { lookupGitHubOrganizationInstallation } from '@/lib/admin/github-installation-lookup';
 import { GitHubInstallationUninstallInputSchema } from '@/lib/admin/github-installation-uninstall-input';
 import { uninstallGitHubOrganizationInstallation } from '@/lib/admin/github-installation-uninstall';
@@ -226,6 +234,8 @@ const SyncResponseSchema = z.object({
   success: z.boolean(),
   message: z.string().optional(),
 });
+
+const AdminGitHubReposSchema = z.array(z.enum(ALL_REPO_IDS as [RepoId, ...RepoId[]]));
 
 type SyncResponse = z.infer<typeof SyncResponseSchema>;
 
@@ -713,6 +723,28 @@ export const adminRouter = createTRPCRouter({
       canUseInternalReadProxy: userCanUseInternalReadProxy(ctx.user),
     };
   }),
+  lookupSafetyIdentifier: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'exempt',
+        reason: 'Mutation-typed read to keep IPs and safety identifiers out of request URLs',
+      },
+    })
+    .input(safetyIdentifierInput)
+    .mutation(async ({ input }) => {
+      try {
+        return await lookupSafetyIdentifier(input);
+      } catch (error) {
+        console.error('Safety identifier lookup failed', {
+          exception_name: sanitizedExceptionName(error),
+          database_error_code: getPostgresErrorCode(error),
+        });
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Safety identifier lookup failed',
+        });
+      }
+    }),
   utsAccount: adminUtsAccountRouter,
   utsRecovery: adminUtsRecoveryRouter,
   signingKeys: adminUtsSigningKeysRouter,
@@ -770,9 +802,7 @@ export const adminRouter = createTRPCRouter({
         z
           .object({
             includeDrafts: z.boolean().optional(),
-            repos: z
-              .array(z.enum(['kilocode', 'cloud', 'kilo-marketplace', 'kilocode-legacy']))
-              .optional(),
+            repos: AdminGitHubReposSchema.optional(),
           })
           .optional()
       )
@@ -793,9 +823,7 @@ export const adminRouter = createTRPCRouter({
       .input(
         z
           .object({
-            repos: z
-              .array(z.enum(['kilocode', 'cloud', 'kilo-marketplace', 'kilocode-legacy']))
-              .optional(),
+            repos: AdminGitHubReposSchema.optional(),
           })
           .optional()
       )
@@ -1074,6 +1102,14 @@ export const adminRouter = createTRPCRouter({
         try {
           recovery = await resetAccountToMagicLink(input.userId);
         } catch (error) {
+          if (error instanceof RecoveryMailboxOwnedElsewhereError) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message:
+                "Account recovery did not run: another account already signs in with this user's email address. Resolve the duplicate before resetting.",
+              cause: error,
+            });
+          }
           // The reset runs in one transaction, so a failed revocation also
           // keeps the provider rows: never report a recovery that left the
           // prior holder signed in. A transient failure is a CONFLICT, which
@@ -3535,6 +3571,7 @@ export const adminRouter = createTRPCRouter({
   bulkUserCredits: bulkUserCreditsRouter,
   creditCampaigns: creditCampaignsRouter,
   internalBotUsers: adminInternalBotUsersRouter,
+  serviceAccounts: adminServiceAccountsRouter,
   cloudBillingSkus: cloudBillingSkusRouter,
   emailTesting: emailTestingRouter,
   botRequests: adminBotRequestsRouter,
@@ -3549,6 +3586,7 @@ export const adminRouter = createTRPCRouter({
   byokOnlyProviders: adminByokOnlyProvidersRouter,
   customPricing: adminCustomPricingRouter,
   blacklistDomains: adminBlacklistDomainsRouter,
+  chatGptReservations: adminChatGptReservationsRouter,
   requestLoggingOptIns: adminRequestLoggingOptInsRouter,
   bulkBlock: adminBulkBlockRouter,
   kiloPass: adminKiloPassRouter,

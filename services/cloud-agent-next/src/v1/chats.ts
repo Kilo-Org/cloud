@@ -4,21 +4,23 @@ import {
   RuntimeAuthorizationRevokedError,
 } from '@kilocode/worker-utils/runtime-authorization';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { hasLegacyRsaProfileEnvelope } from '../kms-envelope.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
+import { sessionIngest } from '../session-ingest-auth.js';
 import { runtimeAuthorizationLifetime } from '../session/runtime-authorization-lifetime.js';
-import {
-  runtimeTokenAudienceMode,
-  runtimeTokenAuth,
-} from '../session/runtime-authorization-persistence.js';
+import { runtimeTokenAuth } from '../session/runtime-authorization-persistence.js';
 import {
   generateKiloSessionId,
   workspaceAnchorSessionId,
   cloudAgentWorktreeIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
-import { readPendingInteractions } from '../sandbox-session/session-rpc.js';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
+import { getSandboxControlStub } from '../sandbox-control/stub.js';
+import { readFactoryQuestions, readPendingInteractions } from '../sandbox-session/session-rpc.js';
 import { answerWithAdmission, type AnswerAdmissionOutcome } from '../session/answer-admission.js';
 import { generateSessionId } from '../session-identity.js';
+import { fetchSessionMetadata, InvalidSessionMetadataError } from '../session/metadata.js';
 import { createMessageId } from '../session/message-id.js';
 import { requestHash } from './idempotency.js';
 import { buildControlPlaneSandboxSelection } from '../session/control-plane-session-input.js';
@@ -29,7 +31,13 @@ import {
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from '../types.js';
-import { internalWorktreeProvider, requireSandbox, type SandboxHandle } from './workspaces.js';
+import { internalProviderOf } from '../sandbox-v1-catalog.js';
+import {
+  adoptedProvider,
+  internalWorktreeProvider,
+  requireSandbox,
+  type SandboxHandle,
+} from './workspaces.js';
 import type { WorkspaceSpecPayload } from '../control-plane/sandbox/workspace-spec.js';
 import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
 import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
@@ -42,12 +50,13 @@ import {
 import {
   V1Failure,
   authenticationUnavailable,
+  conflict,
   forbidden,
   invalid,
   notFound,
   unavailable,
 } from './errors.js';
-import type { ChatInfo } from './schemas.js';
+import type { ChatInfo, SendMessageResponse } from './schemas.js';
 import type { V1Auth } from './auth.js';
 import type { SessionEnvironmentReference } from '../environment-build/reference.js';
 import type { SessionProfileBundle } from '../session-profile.js';
@@ -61,6 +70,7 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import { environmentOwner, loadChatEnvironment } from './sandbox-layers.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import { assertFactoryRequestLive } from './factory-workflow.js';
 
 type SessionStub = ReturnType<typeof getSandboxSessionStub>;
 
@@ -156,7 +166,7 @@ export function chatMetadata(input: {
 }): SessionMetadata {
   const row = input.handle.row;
   const spec = input.spec;
-  const provider = spec.provider === 'kilo-managed' ? 'cloudflare-containers' : spec.provider;
+  const provider = internalProviderOf(spec.provider);
   const allocation = sandboxAllocationSchema.parse(spec.allocation);
   const binding = SandboxProviderBindingSchema.parse(spec.providerBinding);
   const repository = metadataRepository(spec, row);
@@ -171,6 +181,7 @@ export function chatMetadata(input: {
     },
     auth: {
       kiloSessionId: input.kiloSessionId,
+      ...(input.auth.factory ? { factoryGrantId: input.auth.factory.grantId } : {}),
       ...input.runtimeAuth,
     },
     agent: {
@@ -264,9 +275,17 @@ export async function resolveChatLayers(
     }
     throw error;
   }
+  const profile = chatProfileBundle(merged);
+  if (env.KMS_GCP && hasLegacyRsaProfileEnvelope(profile)) {
+    throw new V1Failure(
+      400,
+      'invalid_configuration',
+      'Legacy RSA credential envelopes are not accepted for new chats'
+    );
+  }
   return {
     ...(spec.environment === null ? {} : { environment: spec.environment }),
-    profile: chatProfileBundle(merged),
+    profile,
   };
 }
 
@@ -294,6 +313,10 @@ export async function createChat(
   const spec = handle.runtime?.workspace?.spec;
   if (spec === undefined)
     throw unavailable('workspace_not_ready', 'The workspace is unavailable', 2);
+  if (spec.factoryGrantId !== auth.factory?.grantId) throw notFound('No such sandbox');
+  if (auth.factory && input.messageId === undefined) {
+    throw invalid('invalid_idempotency_key', 'Workflow requests require an Idempotency-Key');
+  }
   // A profile or environment the workspace was created with is pinned here, so a
   // chat merges the same configuration and the workspace pin cannot conflict.
   const layers = await resolveChatLayers(env, auth, spec);
@@ -307,13 +330,17 @@ export async function createChat(
     input.messageId === undefined
       ? generateKiloSessionId()
       : `ses_${(0xffffffffffffn - BigInt(`0x${initialMessageId.slice(4, 16)}`)).toString(16).padStart(12, '0')}${initialMessageId.slice(16)}`;
-  const uid = input.messageId === undefined ? null : await requestHash(kiloSessionId);
-  const proposedId =
-    uid === null
+  const anchor = workspaceAnchorSessionId(handle.row.worktreeId);
+  const uid =
+    auth.factory || input.messageId === undefined ? null : await requestHash(kiloSessionId);
+  const proposedId = auth.factory
+    ? anchor
+    : uid === null
       ? generateSessionId()
       : `workspace_${uid.slice(0, 8)}-${uid.slice(8, 12)}-4${uid.slice(13, 16)}-8${uid.slice(17, 20)}-${uid.slice(20, 32)}`;
-  const anchor = workspaceAnchorSessionId(handle.row.worktreeId);
+  if (proposedId === undefined) throw notFound('No such sandbox');
   const preferWorkspaceAnchor =
+    !auth.factory &&
     anchor !== undefined &&
     (await sessionStub(env, auth.principal.userId, anchor).getSession()).type ===
       'session-not-found';
@@ -321,7 +348,28 @@ export async function createChat(
     () => null
   );
   if (secret === null) throw authenticationUnavailable();
-  const ownership = await env.SESSION_INGEST.createSessionForCloudAgent({
+  const authorizeRuntime = async (cloudAgentSessionId: string) => {
+    const runtime = await createRuntimeAuthorization({
+      token: auth.token,
+      secret,
+      connectionString: env.HYPERDRIVE.connectionString,
+      resourceKind: 'cloud-agent-next',
+      resourceId: cloudAgentSessionId,
+      environment: resolveRuntimeEnvironment(env.ENVIRONMENT),
+      ...runtimeAuthorizationLifetime(env),
+      audienceMode: 'per-destination',
+      ...(auth.principal.orgId === null ? {} : { organizationId: auth.principal.orgId }),
+    }).catch((error: unknown) => {
+      if (error instanceof RuntimeAuthorizationRevokedError)
+        throw forbidden('runtime_authorization_denied', 'Runtime authorization denied');
+      throw error;
+    });
+    return {
+      runtimeAuth: runtimeTokenAuth(runtime.tokens),
+      runtimeAuthorizationSeal: await sealRuntimeAuthorization(runtime.authorization, secret),
+    };
+  };
+  const ownershipInput = {
     sessionId: kiloSessionId,
     kiloUserId: auth.principal.userId,
     cloudAgentSessionId: proposedId,
@@ -329,43 +377,56 @@ export async function createChat(
     cloudAgentWorktreeId: cloudAgentWorktreeIdSchema.parse(handle.row.worktreeId),
     cloudAgentWorktreeLocation: {
       sandboxId: handle.sandboxId,
-      provider: internalWorktreeProvider(spec.provider),
+      provider: internalWorktreeProvider(adoptedProvider(spec)),
     },
     ...(auth.principal.orgId === null ? {} : { organizationId: auth.principal.orgId }),
     createdOnPlatform: 'sandbox-v1',
     ...(handle.row.gitUrl === null ? {} : { gitUrl: handle.row.gitUrl }),
     ...(handle.row.gitBranch === null ? {} : { gitBranch: handle.row.gitBranch }),
-  });
+  };
+  const ingest = sessionIngest(env, executionCtx);
+  const claim = auth.factory && {
+    grantId: auth.factory.grantId,
+    sessionId: proposedId,
+    kiloSessionId,
+    rollbackToken: crypto.randomUUID(),
+  };
+  const factoryRuntime = claim && (await authorizeRuntime(proposedId));
+  if (claim) {
+    const reservation = await handle.control.claimFactoryChat(claim);
+    if (reservation === 'workspace_not_found') throw notFound('No such sandbox');
+    if (reservation === 'chat_conflict') {
+      throw conflict('workspace_chat_exists', 'This Factory sandbox already has a chat');
+    }
+  }
+  const ownership = await ingest.createSessionForCloudAgent(ownershipInput);
   if (ownership.status !== 'ready') {
+    // These non-clone refusals happen before the ownership transaction commits.
+    if (
+      claim &&
+      ownership.status === 'rejected' &&
+      (ownership.code === 'organization_access_denied' || ownership.code === 'session_retired')
+    ) {
+      await handle.control.releaseFactoryChat(claim).catch(() => {
+        logControlDiagnostic('cloud_agent_sandbox_v1_chat_claim_release_failed', {}, 'warn');
+      });
+    }
     throw invalid('chat_not_created', 'The chat ownership row was refused');
   }
 
   const cloudAgentSessionId = ownership.cloudAgentSessionId;
-  if (cloudAgentSessionId === undefined) {
+  if (cloudAgentSessionId === undefined || (auth.factory && cloudAgentSessionId !== proposedId)) {
     throw unavailable('chat_registration_unavailable', 'Chat registration is unavailable', 2);
   }
-  const runtime = await createRuntimeAuthorization({
-    token: auth.token,
-    secret,
-    connectionString: env.HYPERDRIVE.connectionString,
-    resourceKind: 'cloud-agent-next',
-    resourceId: cloudAgentSessionId,
-    environment: resolveRuntimeEnvironment(env.ENVIRONMENT),
-    ...runtimeAuthorizationLifetime(env),
-    audienceMode: runtimeTokenAudienceMode(),
-    ...(auth.principal.orgId === null ? {} : { organizationId: auth.principal.orgId }),
-  }).catch((error: unknown) => {
-    if (error instanceof RuntimeAuthorizationRevokedError)
-      throw forbidden('runtime_authorization_denied', 'Runtime authorization denied');
-    throw error;
-  });
+  const { runtimeAuth, runtimeAuthorizationSeal } =
+    factoryRuntime ?? (await authorizeRuntime(cloudAgentSessionId));
   const metadata = chatMetadata({
     auth,
     handle,
     spec,
     cloudAgentSessionId,
     kiloSessionId,
-    runtimeAuth: runtimeTokenAuth(runtime.tokens),
+    runtimeAuth,
     agent: input.agent,
     model: input.model,
     effort: input.effort,
@@ -374,7 +435,7 @@ export async function createChat(
   const stub = sessionStub(env, auth.principal.userId, cloudAgentSessionId);
   const registered = await stub.registerSessionFromMetadata({
     metadata,
-    runtimeAuthorizationSeal: await sealRuntimeAuthorization(runtime.authorization, secret),
+    runtimeAuthorizationSeal,
     sandboxSelection: buildControlPlaneSandboxSelection(metadata, env, handle.sandboxId),
   });
   if (!registered.success) {
@@ -427,6 +488,7 @@ export type ChatHandle = {
   cloudAgentSessionId: string;
   worktreeId: string;
   stub: SessionStub;
+  factorySandbox?: SandboxHandle;
 };
 
 /** One chat for its exact owner and tenant, with its Session DO stub. */
@@ -434,11 +496,46 @@ export async function requireChat(env: Env, auth: V1Auth, id: string): Promise<C
   const { loadChat } = await import('./workspaces.js');
   const row = await loadChat(env, auth, id);
   if (row === null || row.cloudAgentSessionId === '') throw notFound('No such chat');
+  const stub = sessionStub(env, auth.principal.userId, row.cloudAgentSessionId);
+  let factorySandbox: SandboxHandle | undefined;
+  if (auth.factory) {
+    factorySandbox = await requireSandbox(env, auth, row.worktreeId);
+    const { sandboxId } = factorySandbox;
+    const deadlineAt = Date.now() + 5_000;
+    const [metadata, claim] = await Promise.all([
+      fetchSessionMetadata(env, auth.principal.userId, row.cloudAgentSessionId, { deadlineAt }),
+      withCallScope({ deadlineAt }, () =>
+        getSandboxControlStub(env, sandboxId, {
+          retry: stubRetryForDeadline(deadlineAt),
+        }).getFactoryChatClaim()
+      ),
+    ]).catch((error: unknown) => {
+      if (error instanceof InvalidSessionMetadataError) throw error;
+      throw unavailable('chat_unavailable', 'The chat could not be read; retry the request', 1);
+    });
+    if (
+      claim?.grantId !== auth.factory.grantId ||
+      claim.sessionId !== row.cloudAgentSessionId ||
+      claim.kiloSessionId !== row.sessionId ||
+      metadata?.auth.factoryGrantId !== auth.factory.grantId ||
+      metadata.auth.kiloSessionId !== row.sessionId ||
+      metadata.identity.sessionId !== row.cloudAgentSessionId ||
+      metadata.identity.userId !== auth.principal.userId ||
+      metadata.identity.orgId !== auth.principal.orgId ||
+      metadata.workspace?.sandboxId !== sandboxId ||
+      metadata.workspace?.worktreeId !== row.worktreeId ||
+      metadata.repository?.type !== 'github' ||
+      metadata.repository.repo.toLowerCase() !== auth.factory.repository
+    )
+      throw notFound('No such chat');
+    await assertFactoryRequestLive(auth);
+  }
   return {
     sessionId: row.sessionId,
     cloudAgentSessionId: row.cloudAgentSessionId,
     worktreeId: row.worktreeId,
-    stub: sessionStub(env, auth.principal.userId, row.cloudAgentSessionId),
+    stub,
+    factorySandbox,
   };
 }
 
@@ -511,7 +608,22 @@ function interactionId(value: unknown, keys: readonly string[]): string | null {
   return null;
 }
 
-export async function getInteractions(chat: ChatHandle): Promise<InteractionInfo[]> {
+export async function getInteractions(
+  chat: ChatHandle,
+  factoryGrantId?: string
+): Promise<InteractionInfo[]> {
+  if (factoryGrantId !== undefined) {
+    const questions = await readFactoryQuestions(chat.stub, factoryGrantId).catch(() => {
+      throw unavailable('chat_unavailable', 'The chat could not be read; retry the request', 1);
+    });
+    if (questions === null) throw notFound('No such chat');
+    return questions.map(question => ({
+      id: question.id,
+      kind: 'question',
+      createdAt: null,
+      payload: question,
+    }));
+  }
   const pending = await readPendingInteractions(chat.stub);
   const items: InteractionInfo[] = [];
   for (const question of pending.questions) {
@@ -544,6 +656,8 @@ function interactionRefusal(
   outcome: Exclude<AnswerAdmissionOutcome, { outcome: 'sent' }>
 ): V1Failure {
   switch (outcome.outcome) {
+    case 'not_found':
+      return notFound('No such chat');
     case 'not_pending':
       return invalid('interaction_not_accepted', 'The interaction is no longer pending');
     case 'queue-full':
@@ -661,6 +775,8 @@ export async function rejectInteraction(
         : { action: 'reject', questionId: id },
     beforeContinuation: async () => {
       assertSandboxV1Enabled(env, auth.principal);
+      // The account-health gate stays ahead of the sandbox lookup so an
+      // unhealthy account never triggers Sandbox DO activity.
       await assertAccountHealthy(env, auth.principal.userId);
       const handle = await requireSandbox(env, auth, chat.worktreeId);
       await assertWorkspaceEntitled(env, auth.principal, handle.runtime?.workspace ?? null);
@@ -691,7 +807,7 @@ export async function sendMessage(
   chat: ChatHandle,
   input: CreateChatInput,
   executionCtx?: SecretsExecutionContext
-): Promise<{ messageId: string | null; delivery: string }> {
+): Promise<SendMessageResponse> {
   const queued = await preflightAndQueuePromptMessage(
     {
       cloudAgentSessionId: chat.cloudAgentSessionId,

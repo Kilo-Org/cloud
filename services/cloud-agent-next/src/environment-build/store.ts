@@ -10,6 +10,8 @@ import {
   environmentRecord,
   publishedSnapshot,
   secretReads,
+  BUILD_OUTCOMES,
+  BUILD_STATES,
   type BuildOutcome,
   type BuildState,
 } from './sqlite-schema.js';
@@ -23,6 +25,7 @@ import {
 } from './policy.js';
 import { environmentBuildTargetSchema } from './target.js';
 import { environmentScopeV1Schema, environmentScopeV2Schema } from './reference.js';
+import { recordedBillingAdmissionSchema } from '../shared/recorded-billing-admission.js';
 
 /**
  * Synchronous Durable SQLite access for one `EnvironmentBuild` DO. Every write
@@ -32,19 +35,23 @@ import { environmentScopeV1Schema, environmentScopeV2Schema } from './reference.
 export type BuildRow = typeof builds.$inferSelect;
 export type BuildPatch = Partial<Omit<BuildRow, 'id' | 'request_id' | 'created_at'>>;
 
-export const TERMINAL_STATES: readonly BuildState[] = [
-  'succeeded',
-  'failed',
-  'canceled',
-  'obsolete',
-];
-const ACTIVE_STATES: readonly BuildState[] = [
-  'queued',
-  'preparing',
-  'capturing',
-  'publishing',
-  'stopping',
-];
+export const buildBillingAdmissionSchema = recordedBillingAdmissionSchema;
+export type BuildBillingAdmission = z.infer<typeof recordedBillingAdmissionSchema>;
+
+export function parseBuildBillingAdmission(value: string | null): BuildBillingAdmission | null {
+  if (value === null) return null;
+  try {
+    const parsed = buildBillingAdmissionSchema.safeParse(JSON.parse(value));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+export const TERMINAL_STATES: readonly BuildState[] = BUILD_OUTCOMES;
+export const ACTIVE_STATES: readonly BuildState[] = BUILD_STATES.filter(
+  state => !isTerminal(state)
+);
 const snapshotCleanupSchema = z.object({
   snapshot: publishedSnapshotSchema,
   nextAt: z.number().int().nonnegative(),
@@ -88,6 +95,20 @@ export type BuildInputRecord = z.infer<typeof buildInputRecordSchema>;
 
 const LOG_TRUNCATED_MARKER = '[build log truncated: later output was not kept]';
 const LOG_ROWS_PER_INSERT = 30;
+
+/**
+ * Parses a stored provider state value with the same semantics as
+ * {@link BuildStore.providerState}: absent is undefined, and malformed JSON is
+ * returned as its raw text so the provider's own schema rejects it.
+ */
+export function parseProviderState(value: string | null): unknown {
+  if (value == null) return undefined;
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return value;
+  }
+}
 
 export class BuildStore {
   constructor(private readonly db: DrizzleSqliteDODatabase) {}
@@ -180,12 +201,7 @@ export class BuildStore {
       .from(builds)
       .where(eq(builds.id, buildId))
       .get();
-    if (row?.value == null) return undefined;
-    try {
-      return JSON.parse(row.value) as unknown;
-    } catch {
-      return row.value;
-    }
+    return parseProviderState(row?.value ?? null);
   }
 
   setProviderState(buildId: string, value: unknown): void {

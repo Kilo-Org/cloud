@@ -4,6 +4,8 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { ORGANIZATION_AUTO_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
+import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 export { MAX_ORGANIZATION_AUTO_ROUTES } from '@kilocode/db/schema-types';
 
 export function hasOrganizationAutoRoute(
@@ -42,10 +44,16 @@ export function isOrganizationCustomRouterTarget(modelId: string): boolean {
   return organizationCustomRouterTargetReference(modelId) !== null;
 }
 
+/** Saved controls, independent of catalog freshness. A pending addition isn't an opt-out;
+ * an explicit exclusion remains configured even while the model is retired. */
 export function hasActiveOrganizationModelPolicy(
   settings: OrganizationSettings | undefined
 ): boolean {
-  return (
-    settings?.provider_allow_list !== undefined || (settings?.model_deny_list?.length ?? 0) > 0
-  );
+  if (!settings) return false;
+  if (settings.disable_new_models || settings.provider_allow_list !== undefined) return true;
+  const list = readModelAllowList(settings);
+  if (list?.length === 0) return true;
+  if (!settings.model_deny_list?.length) return false;
+  const allowed = new Set(list?.map(normalizeModelId));
+  return settings.model_deny_list.some(id => !allowed.has(normalizeModelId(id)));
 }

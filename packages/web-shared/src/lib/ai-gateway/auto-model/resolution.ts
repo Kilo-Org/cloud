@@ -47,7 +47,6 @@ import {
   type AutoFreeStickiness,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { getOpenRouterChatModelIdsFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import {
   isVercelModel,
   isVercelRoutingEnabledForModel,
@@ -102,7 +101,8 @@ async function getEligibleAutoFreeModels(
     getOpenRouterChatModelIdsFromDatabase(),
     getCustomLlmsById(),
   ]);
-  const isEligible = async (model: string) => {
+  const isEligible = async ({ model, weight }: AutoFreeModel) => {
+    if (weight === 0) return false;
     const customLlm = customLlmsById.get(model.toLowerCase());
     if (!(await isAutoFreeEligibleModelId(model, customLlm))) return false;
     if (customLlm) {
@@ -113,7 +113,7 @@ async function getEligibleAutoFreeModels(
       ((await isVercelRoutingEnabledForModel(model)) && (await isVercelModel(model)))
     );
   };
-  const eligible = await Promise.all(configuredModels.map(({ model }) => isEligible(model)));
+  const eligible = await Promise.all(configuredModels.map(isEligible));
   const eligibleModels = configuredModels.filter((_model, index) => eligible[index]);
   return eligibleModels.length > 0 ? eligibleModels : [AUTO_FREE_FALLBACK_MODEL];
 }
@@ -346,7 +346,6 @@ export async function resolveAutoModel(
     return await resolveCustomRouterModel(params, parseCustomRouterModelId(model));
   }
   if (model === KILO_AUTO_FREE_MODEL.id) {
-    // One identity seeds the weighted pick and keys the sticky model.
     const routingIdentityPromise = sessionId
       ? Promise.resolve(sessionId)
       : userPromise.then(user => user?.id ?? clientIp);
@@ -384,11 +383,8 @@ export async function resolveAutoModel(
     // Stay on the model that last answered while it is still a candidate.
     const sticky = await stickyPromise;
     const selectedCandidate =
-      candidates.find(candidate => candidate.weight > 0 && candidate.model === sticky?.model) ??
-      selectAutoFreeCandidate(
-        candidates.toSorted((a, b) => a.model.localeCompare(b.model)),
-        'free_routing_' + (await routingIdentityPromise)
-      );
+      candidates.find(candidate => candidate.model === sticky?.model) ??
+      selectAutoFreeCandidate(candidates);
     return selectedCandidate
       ? {
           kind: 'ok',
@@ -419,8 +415,7 @@ export async function resolveAutoModel(
     if (params.efficientDecision) {
       try {
         decision = await params.efficientDecision();
-      } catch (error) {
-        if (error instanceof OrganizationFeaturesUnavailableError) throw error;
+      } catch {
         return { kind: 'auto_routing_unavailable' };
       }
     }
@@ -444,8 +439,7 @@ export async function resolveAutoModel(
     let decision: AutoRoutingDecision | null = null;
     try {
       decision = await params.frontierDecision();
-    } catch (error) {
-      if (error instanceof OrganizationFeaturesUnavailableError) throw error;
+    } catch {
       return { kind: 'auto_routing_unavailable' };
     }
     if (decision && !isVirtualAutoModelId(decision.model)) {

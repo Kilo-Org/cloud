@@ -1,3 +1,4 @@
+import { stsBrokerProof, type StsBrokerEnv } from '../secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE } from '@kilocode/sts-contracts';
 import {
@@ -18,7 +19,7 @@ import { readStsToken, type StsBinding } from '@kilocode/worker-utils/sts-sender
  */
 const SESSION_SYNC_ORIGIN = 'https://session-sync';
 
-export type SessionSyncLifecycleEnv = {
+export type SessionSyncLifecycleEnv = StsBrokerEnv & {
   /**
    * The STS broker. The secret bundle alone is not enough to mint a service token, so a test
    * that holds only the bundle degrades to the PostgreSQL-only behavior.
@@ -79,7 +80,8 @@ async function readToken(
       audience: STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE.audience,
       scope: STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE.scope,
     },
-    ctx
+    ctx,
+    { brokerProof: stsBrokerProof(env) }
   );
   if (read.kind !== 'token') {
     logLifecycleUnavailable(operation, read.reason);

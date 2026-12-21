@@ -28,6 +28,8 @@ export class Kilo2HttpError extends Error {
   }
 }
 
+export const KILO2_REQUEST_TIMEOUT_MS = 20_000;
+
 export function createKilo2Api(server: KiloServer) {
   async function request(
     path: string,
@@ -38,7 +40,7 @@ export function createKilo2Api(server: KiloServer) {
       readRpcUnavailable?: { onAbort?: () => void };
     } = {}
   ): Promise<unknown> {
-    const signal = options.signal ?? AbortSignal.timeout(20_000);
+    const signal = options.signal ?? AbortSignal.timeout(KILO2_REQUEST_TIMEOUT_MS);
     const response = await fetchKiloServer(server, path, {
       method: options.method ?? 'GET',
       signal,

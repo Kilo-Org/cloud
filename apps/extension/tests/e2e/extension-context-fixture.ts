@@ -328,6 +328,7 @@ export const extensionUtsAccessToken = (identity: ExtensionUtsIdentity, scope: s
 
 interface UtsRouteState {
   identity: ExtensionUtsIdentity;
+  ready: Promise<void>;
 }
 
 const utsRouteStates = new WeakMap<BrowserContext, UtsRouteState>();
@@ -402,18 +403,21 @@ export const clearExtensionStorage = async (
   );
 };
 
-const installUtsRoutes = (context: BrowserContext, identity: ExtensionUtsIdentity): void => {
+const installUtsRoutes = (
+  context: BrowserContext,
+  identity: ExtensionUtsIdentity
+): Promise<void> => {
   const existing = utsRouteStates.get(context);
 
   if (existing !== undefined) {
     existing.identity = identity;
-    return;
+    return existing.ready;
   }
 
-  const state: UtsRouteState = { identity };
+  const state: UtsRouteState = { identity, ready: Promise.resolve() };
   utsRouteStates.set(context, state);
 
-  void context.route(`${UTS_PRODUCTION_ORIGIN}/token`, async route => {
+  const tokenRoute = context.route(`${UTS_PRODUCTION_ORIGIN}/token`, async route => {
     const fields = new URLSearchParams(route.request().postData() ?? '');
     const scopes = (fields.get('scope') ?? '').split(' ').filter(Boolean);
     const tokens = issuedTokens(state.identity, scopes);
@@ -438,17 +442,20 @@ const installUtsRoutes = (context: BrowserContext, identity: ExtensionUtsIdentit
       status: 200,
     });
   });
-
-  void context.route(`${UTS_PRODUCTION_ORIGIN}/revoke`, route =>
+  const revokeRoute = context.route(`${UTS_PRODUCTION_ORIGIN}/revoke`, route =>
     route.fulfill({ body: '', status: 200 })
   );
-
-  void context.route(`${KILO_API_PRODUCTION_ORIGIN}/api/profile`, route =>
+  const profileRoute = context.route(`${KILO_API_PRODUCTION_ORIGIN}/api/profile`, route =>
     route.fulfill({
       json: { user: { email: state.identity.email, id: state.identity.subject } },
       status: 200,
     })
   );
+  state.ready = (async () => {
+    await Promise.all([tokenRoute, revokeRoute, profileRoute]);
+  })();
+
+  return state.ready;
 };
 
 /** Seeds storage and reloads in the same page task, so the live panel cannot write its own
@@ -471,6 +478,10 @@ export const seedExtensionStorageAndReload = async (
     for (const [key, value] of Object.entries(storageItems)) {
       if (scoped.has(key)) {
         mirrored[`${key}:${subject}`] = value;
+      } else if (key.startsWith('kiloAgentConversationItem::')) {
+        mirrored[
+          `kiloAgentConversationItem:${encodeURIComponent(subject)}${key.slice('kiloAgentConversationItem'.length)}`
+        ] = value;
       } else {
         mirrored[key] = value;
       }
@@ -531,6 +542,10 @@ export const setExtensionStorage = async (
         for (const [key, value] of Object.entries(storageItems)) {
           if (scoped.has(key)) {
             mirrored[`${key}:${subject}`] = value;
+          } else if (key.startsWith('kiloAgentConversationItem::')) {
+            mirrored[
+              `kiloAgentConversationItem:${encodeURIComponent(subject)}${key.slice('kiloAgentConversationItem'.length)}`
+            ] = value;
           } else {
             mirrored[key] = value;
           }
@@ -560,7 +575,7 @@ export const seedExtensionAuth = async (
   page: Page,
   identity: ExtensionUtsIdentity = DEFAULT_UTS_IDENTITY
 ): Promise<void> => {
-  installUtsRoutes(page.context(), identity);
+  await installUtsRoutes(page.context(), identity);
   await page.evaluate(
     async ({
       account,
@@ -769,7 +784,7 @@ export const waitForStoredConversationText = async (page: Page, text: string): P
                     storage?: {
                       local?: {
                         get: (
-                          keys: string[],
+                          keys: string[] | null,
                           callback: (items: Record<string, unknown>) => void
                         ) => void;
                       };
@@ -786,29 +801,24 @@ export const waitForStoredConversationText = async (page: Page, text: string): P
                 return;
               }
 
-              storage.get(
-                [
-                  'kiloAgentConversation',
-                  'kiloAgentConversations',
-                  'kiloAgentConversations:user-1',
-                ],
-                items => {
-                  const message = runtime.lastError?.message;
+              storage.get(null, items => {
+                const message = runtime.lastError?.message;
 
-                  if (message !== undefined && message !== '') {
-                    reject(new Error(message));
-                    return;
-                  }
-
-                  resolve(
-                    JSON.stringify({
-                      conversations: items['kiloAgentConversations'] ?? null,
-                      legacyConversation: items['kiloAgentConversation'] ?? null,
-                      scopedConversations: items['kiloAgentConversations:user-1'] ?? null,
-                    }).includes(expectedText)
-                  );
+                if (message !== undefined && message !== '') {
+                  reject(new Error(message));
+                  return;
                 }
-              );
+
+                resolve(
+                  JSON.stringify(
+                    Object.fromEntries(
+                      Object.entries(items).filter(([key]) =>
+                        key.startsWith('kiloAgentConversation')
+                      )
+                    )
+                  ).includes(expectedText)
+                );
+              });
             }),
           text
         ),

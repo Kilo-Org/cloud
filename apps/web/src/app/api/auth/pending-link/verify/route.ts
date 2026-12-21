@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import { eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { magic_link_tokens } from '@kilocode/db/schema';
@@ -13,6 +14,7 @@ import {
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { accountHasVerifiedPrimaryAddress } from '@/lib/user';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import {
@@ -22,7 +24,7 @@ import {
   readPendingLinkSecret,
 } from '@/lib/auth/pending-link';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
-import { isSameOrigin } from '@/lib/auth/same-origin';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import {
   auditAuthRoute,
   authAuditRequestFromHeaders,
@@ -59,7 +61,7 @@ async function verifyPendingLinkCode(
   request: Request,
   attempt: AuthAuditAttempt
 ): Promise<Response> {
-  if (!isSameOrigin(request)) {
+  if (!isSameOriginSubmission(request)) {
     return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
   }
   const body: unknown = await request.json().catch(() => undefined);
@@ -71,7 +73,7 @@ async function verifyPendingLinkCode(
   const secret = await readPendingLinkSecret();
   const row = secret ? await getPendingLinkBySecret(secret) : null;
   if (!secret || !row) {
-    return NextResponse.json({ error: 'EXPIRED' }, { status: 404 });
+    return NextResponse.json({ error: PENDING_LINK_FAILURES.expired }, { status: 404 });
   }
   attempt.userId = row.kilo_user_id;
   attempt.method = row.provider;
@@ -81,11 +83,14 @@ async function verifyPendingLinkCode(
 
   const user = await findUserById(row.kilo_user_id);
   if (!user) {
-    return NextResponse.json({ error: 'EXPIRED' }, { status: 404 });
+    return NextResponse.json({ error: PENDING_LINK_FAILURES.expired }, { status: 404 });
   }
   attempt.email = user.google_user_email;
   if (isBlockedAccount(user)) {
     return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
+  }
+  if (!(await accountHasVerifiedPrimaryAddress(row.kilo_user_id))) {
+    return NextResponse.json({ error: 'EMAIL_CODE_NOT_ALLOWED' }, { status: 403 });
   }
   const eligibility = await checkDomainSignInEligibility(user.google_user_email);
   if (!eligibility.ok) {
@@ -134,8 +139,8 @@ async function verifyPendingLinkCode(
   const completed = await completePendingLink(secret, row.kilo_user_id);
   if (completed.status === 'failed') {
     // The code is already settled, so there is no reservation left to release.
-    if (completed.reason === 'EXPIRED') {
-      return NextResponse.json({ error: 'EXPIRED' }, { status: 404 });
+    if (completed.reason === PENDING_LINK_FAILURES.expired) {
+      return NextResponse.json({ error: PENDING_LINK_FAILURES.expired }, { status: 404 });
     }
     return NextResponse.json({ error: completed.reason }, { status: 403 });
   }

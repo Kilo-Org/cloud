@@ -1,5 +1,7 @@
 import type { ToolPart } from '../opencode';
 
+export * from '../web-search-proxy';
+
 export type ToolDetailField = { key: string; value: string };
 
 export type ToolDetailSummary = {
@@ -28,6 +30,130 @@ const labelKeys = ['description', 'query', 'url', 'filePath', 'path', 'pattern',
 
 const DEFAULT_VALUE_MAX_LENGTH = 4000;
 const MAX_JSON_OUTPUT_LENGTH = 20000;
+const TOOL_DETAIL_CACHE_TTL_MS = 60_000;
+const TOOL_DETAIL_CACHE_MAX_ENTRIES = 64;
+const TOOL_DETAIL_OUTPUT_CACHE_MAX_ENTRIES = 64;
+// Completed tool outputs can span multiple megabytes, so only compact states
+// are retained; large payloads are recomputed cheaply on render instead of
+// being pinned in memory until their TTL or eviction.
+const TOOL_DETAIL_CACHE_MAX_PAYLOAD_LENGTH = 10_000;
+const TOOL_DETAIL_CACHE_MAX_PAYLOAD_DEPTH = 32;
+
+type ToolDetailOutput = { text: string; isJson: boolean };
+
+type ToolDetailCacheEntry = {
+  tool: string;
+  maxLength: number;
+  status: ToolPart['state']['status'];
+  input: Record<string, unknown>;
+  output?: string | undefined;
+  error?: string | undefined;
+  expiresAt: number;
+  detail: ToolDetail;
+};
+
+type ToolDetailOutputCacheEntry = {
+  result: ToolDetailOutput;
+  expiresAt: number;
+};
+
+type ExpiringCacheEntry = { expiresAt: number };
+
+type PayloadBudget = { remaining: number };
+
+// States are keyed by an opaque id held in a WeakMap so the cache never keeps
+// a whole `ToolPart['state']` alive through its map keys.
+const toolDetailCache = new Map<number, ToolDetailCacheEntry>();
+const toolDetailStateIds = new WeakMap<ToolPart['state'], number>();
+let nextToolDetailStateId = 1;
+const toolDetailOutputCache = new Map<string, ToolDetailOutputCacheEntry>();
+
+/**
+ * Drops every memoized tool-detail and formatted-output entry. Repeated
+ * renders reuse entries until the TTL or size bound evicts them; callers that
+ * need a clean slate (tests, or an explicit cache reset) use this instead.
+ */
+export function clearToolDetailCache(): void {
+  toolDetailCache.clear();
+  toolDetailOutputCache.clear();
+}
+
+function setBoundedCache<K, V extends ExpiringCacheEntry>(
+  cache: Map<K, V>,
+  key: K,
+  value: V,
+  maxEntries: number,
+  now: number
+): void {
+  // Prune entries whose TTL elapsed even if they are never looked up again, so
+  // expired states do not stay pinned until the LRU bound turns over.
+  for (const [existingKey, entry] of cache) {
+    if (entry.expiresAt <= now) cache.delete(existingKey);
+  }
+  // Deleting first moves a refreshed key to the newest end of Map order, so
+  // the oldest untouched entry is always the one evicted.
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > maxEntries) {
+    const oldest = cache.keys().next();
+    if (oldest.done) break;
+    cache.delete(oldest.value);
+  }
+}
+
+function subtractPayloadSize(
+  value: unknown,
+  budget: PayloadBudget,
+  seen: Set<object>,
+  depth: number
+): void {
+  if (budget.remaining < 0) return;
+  if (typeof value === 'string') {
+    budget.remaining -= value.length;
+    return;
+  }
+  if (value === null || typeof value !== 'object') {
+    budget.remaining -= 1;
+    return;
+  }
+  if (depth > TOOL_DETAIL_CACHE_MAX_PAYLOAD_DEPTH) {
+    budget.remaining = -1;
+    return;
+  }
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    // Charge for the element count up front so a huge array is rejected in
+    // O(1) without reading or walking its elements.
+    budget.remaining -= value.length * 4 + 1;
+    if (budget.remaining < 0) return;
+    for (let index = 0; index < value.length; index += 1) {
+      subtractPayloadSize(value[index], budget, seen, depth + 1);
+      if (budget.remaining < 0) return;
+    }
+    return;
+  }
+  for (const key in value) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+    budget.remaining -= key.length + 2;
+    if (budget.remaining < 0) return;
+    subtractPayloadSize((value as Record<string, unknown>)[key], budget, seen, depth + 1);
+    if (budget.remaining < 0) return;
+  }
+}
+
+function exceedsCachePayloadBudget(
+  input: Record<string, unknown>,
+  output: string | undefined,
+  error: string | undefined
+): boolean {
+  const budget: PayloadBudget = {
+    remaining: TOOL_DETAIL_CACHE_MAX_PAYLOAD_LENGTH - (output?.length ?? 0) - (error?.length ?? 0),
+  };
+  if (budget.remaining < 0) return true;
+  subtractPayloadSize(input, budget, new Set<object>(), 0);
+  return budget.remaining < 0;
+}
 /**
  * The row projection truncates the summary to 60 characters, so the whitespace
  * collapse only ever needs a short prefix of each candidate. Bounding it before
@@ -60,8 +186,8 @@ function resolveName(
   isLabel: boolean;
 } {
   if (tool === 'mcp') {
-    const serverName = typeof input.server_name === 'string' ? input.server_name : undefined;
-    const toolName = typeof input.tool_name === 'string' ? input.tool_name : undefined;
+    const serverName = typeof input['server_name'] === 'string' ? input['server_name'] : undefined;
+    const toolName = typeof input['tool_name'] === 'string' ? input['tool_name'] : undefined;
     if (serverName?.trim() && toolName?.trim()) {
       return { name: `${serverName}/${toolName}`, isLabel: false };
     }
@@ -71,27 +197,27 @@ function resolveName(
 }
 
 function resolveArguments(tool: string, input: Record<string, unknown>): Record<string, unknown> {
-  if (tool === 'mcp' && isRecord(input.arguments)) {
-    return input.arguments;
+  if (tool === 'mcp' && isRecord(input['arguments'])) {
+    return input['arguments'];
   }
   return input;
 }
 
 function questionSummary(input: Record<string, unknown>): string | undefined {
-  const questions = input.questions;
+  const questions = input['questions'];
   let question: string | undefined;
   if (Array.isArray(questions) && isRecord(questions[0])) {
-    const firstQuestion = questions[0].question;
+    const firstQuestion = questions[0]['question'];
     if (typeof firstQuestion === 'string' && firstQuestion.trim().length > 0) {
       question = firstQuestion;
     }
   }
   if (
     question === undefined &&
-    typeof input.question === 'string' &&
-    input.question.trim().length > 0
+    typeof input['question'] === 'string' &&
+    input['question'].trim().length > 0
   ) {
-    question = input.question;
+    question = input['question'];
   }
   return question === undefined ? undefined : capSummarySource(question);
 }
@@ -130,7 +256,7 @@ function summaryArguments(
   input: Record<string, unknown>,
   args: Record<string, unknown>
 ): Record<string, unknown> {
-  if (tool === 'mcp' && !isRecord(input.arguments)) return {};
+  if (tool === 'mcp' && !isRecord(input['arguments'])) return {};
   return args;
 }
 
@@ -164,9 +290,9 @@ export function buildToolDetailSummary(part: Pick<ToolPart, 'tool' | 'state'>): 
 }
 
 function formatQuestionOption(option: unknown): string | undefined {
-  if (!isRecord(option) || typeof option.label !== 'string') return undefined;
-  const description = typeof option.description === 'string' ? option.description : '';
-  return description.trim().length > 0 ? `${option.label} — ${description}` : option.label;
+  if (!isRecord(option) || typeof option['label'] !== 'string') return undefined;
+  const description = typeof option['description'] === 'string' ? option['description'] : '';
+  return description.trim().length > 0 ? `${option['label']} — ${description}` : option['label'];
 }
 
 function formatQuestionOptions(options: unknown): string | undefined {
@@ -179,7 +305,7 @@ function formatQuestionOptions(options: unknown): string | undefined {
 
 function buildQuestionFields(input: Record<string, unknown>): ToolDetailField[] {
   const fields: ToolDetailField[] = [];
-  const questions = input.questions;
+  const questions = input['questions'];
   if (Array.isArray(questions)) {
     // The sheet renders one flat label/value list, so with two or more
     // questions an unprefixed `options` row reads as if it belonged to every
@@ -190,34 +316,315 @@ function buildQuestionFields(input: Record<string, unknown>): ToolDetailField[] 
       const entry: unknown = questions[index];
       if (!isRecord(entry)) continue;
       const ordinal = numbered ? ` ${index + 1}` : '';
-      if (typeof entry.header === 'string' && entry.header.trim().length > 0) {
-        fields.push({ key: `header${ordinal}`, value: entry.header });
+      if (typeof entry['header'] === 'string' && entry['header'].trim().length > 0) {
+        fields.push({ key: `header${ordinal}`, value: entry['header'] });
       }
-      if (typeof entry.question === 'string' && entry.question.trim().length > 0) {
-        fields.push({ key: `question${ordinal}`, value: entry.question });
+      if (typeof entry['question'] === 'string' && entry['question'].trim().length > 0) {
+        fields.push({ key: `question${ordinal}`, value: entry['question'] });
       }
-      const options = formatQuestionOptions(entry.options);
+      const options = formatQuestionOptions(entry['options']);
       if (options !== undefined) {
         fields.push({ key: `options${ordinal}`, value: options });
       }
     }
     return fields;
   }
-  if (typeof input.question === 'string' && input.question.trim().length > 0) {
-    fields.push({ key: 'question', value: input.question });
+  if (typeof input['question'] === 'string' && input['question'].trim().length > 0) {
+    fields.push({ key: 'question', value: input['question'] });
   }
-  const options = formatQuestionOptions(input.options);
+  const options = formatQuestionOptions(input['options']);
   if (options !== undefined) {
     fields.push({ key: 'options', value: options });
   }
   return fields;
 }
 
-function formatFieldValue(value: unknown): string {
-  if (value !== null && typeof value === 'object') {
-    return JSON.stringify(value, null, 2);
+const OMIT_JSON_VALUE = Symbol('omit-json-value');
+
+class BoundedJsonWriter {
+  private readonly chunks: string[] = [];
+  private readonly maxLength: number;
+  private length = 0;
+  aborted = false;
+
+  constructor(maxLength: number) {
+    this.maxLength = maxLength;
   }
-  return String(value);
+
+  push(text: string): void {
+    if (this.aborted || text.length === 0) return;
+    this.chunks.push(text);
+    this.length += text.length;
+    if (this.length > this.maxLength) this.aborted = true;
+  }
+
+  /** Pushes a slice of a possibly huge source string without copying past the cap. */
+  pushSlice(source: string, start: number, end: number): void {
+    if (this.aborted || end <= start) return;
+    const budget = this.maxLength - this.length + 1;
+    if (budget <= 0) {
+      this.aborted = true;
+      return;
+    }
+    const sliceEnd = Math.min(end, start + budget);
+    this.chunks.push(source.slice(start, sliceEnd));
+    this.length += sliceEnd - start;
+    if (this.length > this.maxLength) this.aborted = true;
+  }
+
+  /** How many more characters can be written before the cap is exceeded. */
+  remaining(): number {
+    return this.maxLength - this.length;
+  }
+
+  finish(): string {
+    const output = this.chunks.join('');
+    return output.length <= this.maxLength ? output : `${output.slice(0, this.maxLength)}…`;
+  }
+}
+
+function pushIndent(writer: BoundedJsonWriter, level: number): void {
+  for (let index = 0; index < level; index += 1) {
+    writer.push('  ');
+    if (writer.aborted) return;
+  }
+}
+
+/**
+ * Writes one JSON string quoting the same way JSON.stringify does, including
+ * control characters and lone surrogates, and stops as soon as the cap is
+ * exceeded so a multi-MB scalar is not scanned or copied in full.
+ */
+function pushJsonString(writer: BoundedJsonWriter, input: string): void {
+  writer.push('"');
+  if (writer.aborted) return;
+  let segmentStart = 0;
+  for (let index = 0; index < input.length; index += 1) {
+    const code = input.charCodeAt(index);
+    let escape: string | undefined;
+    switch (code) {
+      case 0x22:
+        escape = '\\"';
+        break;
+      case 0x5c:
+        escape = '\\\\';
+        break;
+      case 0x08:
+        escape = '\\b';
+        break;
+      case 0x09:
+        escape = '\\t';
+        break;
+      case 0x0a:
+        escape = '\\n';
+        break;
+      case 0x0c:
+        escape = '\\f';
+        break;
+      case 0x0d:
+        escape = '\\r';
+        break;
+      default:
+        if (code < 0x20) {
+          escape = `\\u${code.toString(16).padStart(4, '0')}`;
+        } else if (code >= 0xd800 && code <= 0xdbff) {
+          const next = index + 1 < input.length ? input.charCodeAt(index + 1) : -1;
+          if (next >= 0xdc00 && next <= 0xdfff) {
+            index += 1;
+            if (index + 1 - segmentStart > writer.remaining()) {
+              writer.pushSlice(input, segmentStart, index + 1);
+              return;
+            }
+            continue;
+          }
+          escape = `\\u${code.toString(16)}`;
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+          escape = `\\u${code.toString(16)}`;
+        }
+    }
+    if (escape === undefined) {
+      if (index + 1 - segmentStart > writer.remaining()) {
+        writer.pushSlice(input, segmentStart, index + 1);
+        return;
+      }
+      continue;
+    }
+    if (index > segmentStart) {
+      writer.pushSlice(input, segmentStart, index);
+      if (writer.aborted) return;
+    }
+    writer.push(escape);
+    if (writer.aborted) return;
+    segmentStart = index + 1;
+  }
+  if (input.length > segmentStart) {
+    writer.pushSlice(input, segmentStart, input.length);
+    if (writer.aborted) return;
+  }
+  writer.push('"');
+}
+
+function unboxJsonValue(value: object): unknown {
+  if (value instanceof Number) return Number(value);
+  if (value instanceof String) return String(value);
+  if (value instanceof Boolean) return value.valueOf();
+  return value;
+}
+
+/**
+ * Applies the same toJSON/unboxing/serializability rules JSON.stringify uses
+ * before deciding whether a property or array element is emitted.
+ */
+function resolveJsonValue(value: unknown, key: string): unknown {
+  let current = value;
+  if (
+    current !== null &&
+    (typeof current === 'object' || typeof current === 'function' || typeof current === 'bigint')
+  ) {
+    const toJSON =
+      typeof current === 'bigint'
+        ? (BigInt.prototype as unknown as { toJSON?: unknown }).toJSON
+        : (current as unknown as { toJSON?: unknown }).toJSON;
+    if (typeof toJSON === 'function') {
+      current = (toJSON as unknown as (this: unknown, key: string) => unknown).call(current, key);
+    }
+  }
+  if (current !== null && typeof current === 'object') {
+    const unboxed = unboxJsonValue(current);
+    if (unboxed !== current) current = unboxed;
+  }
+  if (current === undefined || typeof current === 'function' || typeof current === 'symbol') {
+    return OMIT_JSON_VALUE;
+  }
+  return current;
+}
+
+function writeArray(
+  array: unknown[],
+  level: number,
+  writer: BoundedJsonWriter,
+  seen: Set<object>
+): void {
+  const length = array.length;
+  writer.push('[');
+  if (writer.aborted) return;
+  if (length === 0) {
+    writer.push(']');
+    return;
+  }
+  const nextLevel = level + 1;
+  for (let index = 0; index < length; index += 1) {
+    if (index > 0) writer.push(',');
+    writer.push('\n');
+    pushIndent(writer, nextLevel);
+    if (writer.aborted) return;
+    const resolved = resolveJsonValue(array[index], String(index));
+    if (resolved === OMIT_JSON_VALUE) {
+      writer.push('null');
+    } else {
+      writeJsonValue(resolved, nextLevel, writer, seen);
+    }
+    if (writer.aborted) return;
+  }
+  writer.push('\n');
+  pushIndent(writer, level);
+  writer.push(']');
+}
+
+function writeObject(
+  record: Record<string, unknown>,
+  level: number,
+  writer: BoundedJsonWriter,
+  seen: Set<object>
+): void {
+  writer.push('{');
+  if (writer.aborted) return;
+  const nextLevel = level + 1;
+  let wroteProperty = false;
+  for (const key in record) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+    const resolved = resolveJsonValue(record[key], key);
+    if (resolved === OMIT_JSON_VALUE) continue;
+    if (wroteProperty) writer.push(',');
+    writer.push('\n');
+    pushIndent(writer, nextLevel);
+    if (writer.aborted) return;
+    pushJsonString(writer, key);
+    writer.push(': ');
+    if (writer.aborted) return;
+    writeJsonValue(resolved, nextLevel, writer, seen);
+    if (writer.aborted) return;
+    wroteProperty = true;
+  }
+  if (writer.aborted) return;
+  if (!wroteProperty) {
+    writer.push('}');
+    return;
+  }
+  writer.push('\n');
+  pushIndent(writer, level);
+  writer.push('}');
+}
+
+function writeJsonValue(
+  value: unknown,
+  level: number,
+  writer: BoundedJsonWriter,
+  seen: Set<object>
+): void {
+  if (writer.aborted) return;
+  if (typeof value === 'string') {
+    pushJsonString(writer, value);
+    return;
+  }
+  if (typeof value === 'number') {
+    writer.push(Number.isFinite(value) ? String(value) : 'null');
+    return;
+  }
+  if (typeof value === 'boolean') {
+    writer.push(value ? 'true' : 'false');
+    return;
+  }
+  if (typeof value === 'bigint') {
+    throw new TypeError('Do not know how to serialize a BigInt');
+  }
+  if (typeof value !== 'object') return;
+  if (value === null) {
+    writer.push('null');
+    return;
+  }
+  const object = value;
+  if (seen.has(object)) throw new TypeError('Converting circular structure to JSON');
+  seen.add(object);
+  try {
+    if (Array.isArray(object)) {
+      writeArray(object, level, writer, seen);
+    } else {
+      writeObject(object as Record<string, unknown>, level, writer, seen);
+    }
+  } finally {
+    seen.delete(object);
+  }
+}
+
+/**
+ * The same 2-space-indented JSON `JSON.stringify(value, null, 2)` produces,
+ * capped at `maxLength` with a trailing ellipsis, but traversal, string
+ * escaping, and allocation stop once the cap is exceeded.
+ */
+function stringifyBounded(value: object, maxLength: number): string {
+  const writer = new BoundedJsonWriter(maxLength);
+  const resolved = resolveJsonValue(value, '');
+  if (resolved === OMIT_JSON_VALUE) return '';
+  writeJsonValue(resolved, 0, writer, new Set());
+  return writer.finish();
+}
+
+function formatFieldValue(value: unknown, maxLength: number): string {
+  if (value !== null && typeof value === 'object') {
+    return stringifyBounded(value, maxLength);
+  }
+  return capValue(String(value), maxLength);
 }
 
 function capValue(value: string, maxLength: number): string {
@@ -233,7 +640,7 @@ function buildArgumentFields(args: Record<string, unknown>, maxLength: number): 
   ];
   return orderedKeys.map(key => ({
     key,
-    value: capValue(formatFieldValue(args[key]), maxLength),
+    value: formatFieldValue(args[key], maxLength),
   }));
 }
 
@@ -263,22 +670,53 @@ export function formatToolDetailOutput(text: string): { text: string; isJson: bo
   // and parsing, regex-scanning and re-stringifying a multi-MB result only to
   // throw the work away is the worst case for the most common large output.
   if (trimmed.length > MAX_JSON_OUTPUT_LENGTH) return { text, isJson: false };
+  // Cache only keys that are themselves within the cap, so padded oversized
+  // inputs are not retained as map keys just because their trimmed form fits.
+  const cacheable = text.length <= MAX_JSON_OUTPUT_LENGTH;
+  const now = Date.now();
+  if (cacheable) {
+    const cached = toolDetailOutputCache.get(text);
+    if (cached !== undefined) {
+      if (cached.expiresAt > now) {
+        setBoundedCache(
+          toolDetailOutputCache,
+          text,
+          cached,
+          TOOL_DETAIL_OUTPUT_CACHE_MAX_ENTRIES,
+          now
+        );
+        return cached.result;
+      }
+      toolDetailOutputCache.delete(text);
+    }
+  }
+  let result: ToolDetailOutput;
   try {
     const parsed: unknown = JSON.parse(trimmed);
     if (parsed === null || typeof parsed !== 'object') {
-      return { text, isJson: false };
+      result = { text, isJson: false };
+    } else if (hasImpreciseNumberLiteral(trimmed)) {
+      result = { text, isJson: false };
+    } else {
+      const pretty = JSON.stringify(parsed, null, 2);
+      result =
+        pretty === undefined || pretty.length > MAX_JSON_OUTPUT_LENGTH
+          ? { text, isJson: false }
+          : { text: pretty, isJson: true };
     }
-    if (hasImpreciseNumberLiteral(trimmed)) {
-      return { text, isJson: false };
-    }
-    const pretty = JSON.stringify(parsed, null, 2);
-    if (pretty === undefined || pretty.length > MAX_JSON_OUTPUT_LENGTH) {
-      return { text, isJson: false };
-    }
-    return { text: pretty, isJson: true };
   } catch {
-    return { text, isJson: false };
+    result = { text, isJson: false };
   }
+  if (cacheable) {
+    setBoundedCache(
+      toolDetailOutputCache,
+      text,
+      { result, expiresAt: now + TOOL_DETAIL_CACHE_TTL_MS },
+      TOOL_DETAIL_OUTPUT_CACHE_MAX_ENTRIES,
+      now
+    );
+  }
+  return result;
 }
 
 export function buildToolDetail(
@@ -287,9 +725,29 @@ export function buildToolDetail(
 ): ToolDetail {
   const { tool, state } = part;
   const input = state.input;
-  const args = resolveArguments(tool, input);
   const maxLength = options?.valueMaxLength ?? DEFAULT_VALUE_MAX_LENGTH;
+  const output = state.status === 'completed' ? state.output : undefined;
+  const error = state.status === 'error' ? state.error : undefined;
+  const now = Date.now();
+  const existingStateId = toolDetailStateIds.get(state);
+  const cached = existingStateId === undefined ? undefined : toolDetailCache.get(existingStateId);
+  if (existingStateId !== undefined && cached !== undefined) {
+    if (
+      cached.expiresAt > now &&
+      cached.tool === tool &&
+      cached.maxLength === maxLength &&
+      cached.status === state.status &&
+      cached.input === input &&
+      cached.output === output &&
+      cached.error === error
+    ) {
+      setBoundedCache(toolDetailCache, existingStateId, cached, TOOL_DETAIL_CACHE_MAX_ENTRIES, now);
+      return cached.detail;
+    }
+    toolDetailCache.delete(existingStateId);
+  }
 
+  const args = resolveArguments(tool, input);
   const projectedFields =
     tool === 'question'
       ? buildQuestionFields(input).map(field => ({
@@ -322,6 +780,30 @@ export function buildToolDetail(
   }
   if (state.status === 'error') {
     detail.error = state.error;
+  }
+  if (!exceedsCachePayloadBudget(input, output, error)) {
+    let stateId = existingStateId;
+    if (stateId === undefined) {
+      stateId = nextToolDetailStateId;
+      nextToolDetailStateId += 1;
+      toolDetailStateIds.set(state, stateId);
+    }
+    setBoundedCache(
+      toolDetailCache,
+      stateId,
+      {
+        tool,
+        maxLength,
+        status: state.status,
+        input,
+        output,
+        error,
+        expiresAt: now + TOOL_DETAIL_CACHE_TTL_MS,
+        detail,
+      },
+      TOOL_DETAIL_CACHE_MAX_ENTRIES,
+      now
+    );
   }
   return detail;
 }

@@ -8,8 +8,15 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  UTS_BROWSER_HANDOFF_PROOF_SECONDS,
+  UTS_BROWSER_SESSION_ABSOLUTE_SECONDS,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
+import {
+  goneOrDeletingBlockedReasonSql,
+  isGoneOrDeletingBlockedReason,
+} from '@kilocode/db/user-soft-delete';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
@@ -38,10 +45,11 @@ import {
   SCOPED_AUTHORITY_COOKIE_PREFIX,
 } from './browser-session-config';
 
-const COOKIE_LIFETIME_SECONDS = 30 * 24 * 60 * 60;
-const PROOF_LIFETIME_SECONDS = 120;
+const COOKIE_LIFETIME_SECONDS = UTS_BROWSER_SESSION_ABSOLUTE_SECONDS;
+const PROOF_LIFETIME_SECONDS = UTS_BROWSER_HANDOFF_PROOF_SECONDS;
 const ISSUE_LEASE_SECONDS = 600;
-const BINDING_COOKIE_PREFIX = 'kilo-web-binding-';
+const BINDING_COOKIE_BASE = 'kilo-web-binding';
+const BINDING_COOKIE_PREFIX = `${BINDING_COOKIE_BASE}-`;
 const LEGACY_BOOTSTRAP_COOKIE_SUFFIX = '-bootstrap';
 const INITIAL_BINDING_LIFETIME_SECONDS = 600 + PROOF_LIFETIME_SECONDS;
 const LEGACY_BINDING_LIFETIME_SECONDS = 15 * 60;
@@ -49,15 +57,19 @@ const BINDING_LIFETIME_SECONDS = 400 * 24 * 60 * 60;
 const SESSION_COOKIE_PREFIX = SCOPED_AUTHORITY_COOKIE_PREFIX;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 const GENERATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const BINDING_MARKER = /(?:^|;)\s*(?:__Host-)?kilo-web-binding(?=[-=;\s]|$)/i;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BINDING_MARKER = new RegExp(
+  `(?:^|;)\\s*(?:__Host-)?${BINDING_COOKIE_BASE}(?=[-=;\\s]|$)`,
+  'i'
+);
 // Exact-case per-pair form for presence detection: the authority parser
 // accepts only the exact `__Host-` prefix and lowercase name, so presence
 // must agree with it or a planted spelling selects a refusal-only branch
 // over a real session (mirrors `SCOPED_AUTHORITY_PAIR` in
 // `browser-session-config.ts`).
-const BINDING_PAIR = /^\s*(__Host-)?kilo-web-binding(?=[-=;\s]|$)/;
+const BINDING_PAIR = new RegExp(`^\\s*(__Host-)?${BINDING_COOKIE_BASE}(?=[-=;\\s]|$)`);
 // Per-pair form for the cookie parser; the exported detector matches a whole header.
-const SESSION_MARKER = /(?:^|;)\s*(?:__Host-)?kilo-web-authority-/i;
+const SESSION_MARKER = new RegExp(`(?:^|;)\\s*(?:__Host-)?${SCOPED_AUTHORITY_COOKIE_PREFIX}`, 'i');
 const MAX_COOKIE_HEADER_LENGTH = 32 * 1024;
 const MAX_BINDING_CANDIDATES = 8;
 const MAX_LIVE_SIGN_OUT_CONTINUATIONS = 4;
@@ -76,53 +88,70 @@ type BrowserReservation =
   | { kind: 'issue' | 'end'; hash: string; expiresAt: number }
   | { kind: 'end_all'; hash: string; expiresAt: number; phase: 'rotate' | 'retire' };
 
+/**
+ * `superseded` names the presented ended bindings a read did not select. They carry no session
+ * and no publication in flight, so `staleBrowserAuthorityCookies` expires their cookies.
+ */
 export type BrowserAuthorityRead =
   | { kind: 'unbound' }
   | { kind: 'initial'; authority: BrowserAuthority }
-  | { kind: 'ended'; authority: BrowserAuthority }
-  | { kind: 'recoverable'; authority: BrowserAuthority; retirement: 'expired' | 'local' }
-  | { kind: 'missing_credential'; authority: BrowserAuthority }
-  | { kind: 'unavailable' }
+  | { kind: 'ended'; authority: BrowserAuthority; superseded?: readonly string[] }
+  | {
+      kind: 'recoverable';
+      authority: BrowserAuthority;
+      retirement: 'expired' | 'local';
+      superseded?: readonly string[];
+    }
+  | { kind: 'missing_credential'; authority: BrowserAuthority; superseded?: readonly string[] }
+  /**
+   * `competing`: the presented bindings hold more than one session (or one that may still
+   * publish beside a live one). No retry can choose between them; only a browser reset can.
+   */
+  | { kind: 'unavailable'; competing?: true }
   /**
    * The presented authority cookies can never name a session: their rows are absent, their
    * bindings expired, or they are only unused bindings that competing sign-in starts left behind.
    * The browser is signed out, not unchecked; the caller clears the presented cookies.
    */
   | { kind: 'stale' }
-  | { kind: 'current'; authority: BrowserAuthority; credential: string };
+  | {
+      kind: 'current';
+      authority: BrowserAuthority;
+      credential: string;
+      superseded?: readonly string[];
+    };
 
 /**
  * Why a read selected no authority. Only `stale` reasons describe a browser that is signed out;
  * every other reason is a transient failure or a row no writer produces, and stays a retry answer.
  */
-type BrowserAuthorityRejectionReason =
-  | 'cookie_parse'
-  | 'absent_row'
-  | 'expired_binding'
-  | 'expired_binding_reserved'
-  | 'unused_candidates'
-  | 'unused_credential'
-  | 'partial_row'
-  | 'competing_established'
-  | 'competing_initial'
-  | 'row_shape'
-  | 'invalid_reservation'
-  | 'expiry'
-  | 'ended_shape'
-  | 'live_shape'
-  | 'credential_mismatch'
-  | 'no_candidate'
-  | 'database';
-
-type BrowserAuthorityRejection = {
-  kind: 'unavailable' | 'stale';
-  reason: BrowserAuthorityRejectionReason;
-};
+type BrowserAuthorityRejection =
+  | {
+      kind: 'stale';
+      reason: 'absent_row' | 'expired_binding' | 'unused_candidates' | 'unused_credential';
+    }
+  | {
+      kind: 'unavailable';
+      reason:
+        | 'cookie_parse'
+        | 'expired_binding_reserved'
+        | 'partial_row'
+        | 'competing_established'
+        | 'competing_initial'
+        | 'row_shape'
+        | 'invalid_reservation'
+        | 'expiry'
+        | 'ended_shape'
+        | 'live_shape'
+        | 'credential_mismatch'
+        | 'no_candidate'
+        | 'database';
+    };
 
 type BrowserAuthorityClassification<T extends { authority: BrowserAuthority }> =
   | Exclude<BrowserAuthorityRead, { kind: 'unavailable' | 'stale' | 'current' }>
   | BrowserAuthorityRejection
-  | { kind: 'current'; chosen: T; credential: string };
+  | { kind: 'current'; chosen: T; credential: string; superseded?: readonly string[] };
 
 /**
  * Reports why a read selected no authority, at most once per reason per report window in this
@@ -130,20 +159,21 @@ type BrowserAuthorityClassification<T extends { authority: BrowserAuthority }> =
  */
 const pendingAuthorityOutcomes = new Map<string, number>();
 
-function reportAuthorityRejection(rejection: BrowserAuthorityRejection): void {
-  const key = `browser-authority:${rejection.kind}:${rejection.reason}`;
-  pendingAuthorityOutcomes.set(key, (pendingAuthorityOutcomes.get(key) ?? 0) + 1);
-  if (!claimReportWindow(key, Date.now())) return;
-  const count = pendingAuthorityOutcomes.get(key) ?? 1;
-  pendingAuthorityOutcomes.set(key, 0);
-  console.warn(
-    JSON.stringify({
-      event: 'browser_authority_unreadable',
-      outcome: rejection.kind,
-      reason: rejection.reason,
-      count,
-    })
-  );
+function rejectBrowserAuthority(
+  rejection: BrowserAuthorityRejection
+): Extract<BrowserAuthorityRead, { kind: 'unavailable' | 'stale' }> {
+  const { kind, reason } = rejection;
+  const key = `browser-authority:${kind}:${reason}`;
+  const count = (pendingAuthorityOutcomes.get(key) ?? 0) + 1;
+  if (claimReportWindow(key, Date.now())) {
+    pendingAuthorityOutcomes.set(key, 0);
+    console.warn(
+      JSON.stringify({ event: 'browser_authority_unreadable', outcome: kind, reason, count })
+    );
+  } else {
+    pendingAuthorityOutcomes.set(key, count);
+  }
+  return reason === 'competing_established' ? { kind: 'unavailable', competing: true } : { kind };
 }
 
 /** Tests start from clean counters; the report window resets separately. */
@@ -345,10 +375,10 @@ async function lockConnectUser(
 // cookie use distinct MAC domains; a new random generation never reuses stale cookie bytes.
 async function getOrCreateLegacyBrowserBinding(
   tx: DrizzleTransaction,
-  session: VerifiedBrowserBindingSession
+  session: VerifiedBrowserBindingSession,
+  signingSecret: string
 ) {
   const { userId, webSessionId, webSessionPepper } = session;
-  const signingSecret = await readNextAuthSecret();
   const key = createHmac('sha256', signingSecret)
     .update(`kilo-web:legacy-bootstrap:v1:${JSON.stringify([userId, webSessionId])}`)
     .digest('hex');
@@ -429,8 +459,9 @@ export async function createLegacyBrowserBinding(
   secure: boolean,
   session: VerifiedBrowserBindingSession
 ): Promise<string> {
+  const signingSecret = await readNextAuthSecret();
   const { authority, binding, expiry } = await db.transaction(tx =>
-    getOrCreateLegacyBrowserBinding(tx, session)
+    getOrCreateLegacyBrowserBinding(tx, session, signingSecret)
   );
   return bindingCookie(secure, authority.binding_hash, binding, expiry, true);
 }
@@ -498,6 +529,7 @@ export type BrowserAuthorityWithUserRead =
       kind: 'current';
       authority: BrowserAuthority;
       credential: string;
+      superseded?: readonly string[];
       user: User | null;
       /** The live SSO authority of the user's email domain, read in the same SELECT. */
       ssoAuthority?: SsoDomainAuthority;
@@ -528,6 +560,7 @@ function classifySelectedAuthority<T extends { authority: BrowserAuthority }>(
   let initialCount = 0;
   let expired = false;
   let liveReservation = false;
+  let ended: T[] | undefined;
   for (const row of rows) {
     const { authority } = row;
     const bindingExpiry = Date.parse(authority.binding_expires_at);
@@ -538,9 +571,11 @@ function classifySelectedAuthority<T extends { authority: BrowserAuthority }>(
     const reservation = browserReservation(authority);
     if (reservation.kind === 'invalid')
       return { kind: 'unavailable', reason: 'invalid_reservation' };
-    if ('expiresAt' in reservation && reservation.expiresAt > now) liveReservation = true;
-    // An independently delayed bootstrap has no session authority. Never pick among competing
-    // established bindings, even if one credential is absent or one session has since ended.
+    const reserved = 'expiresAt' in reservation && reservation.expiresAt > now;
+    if (reserved) liveReservation = true;
+    // An independently delayed bootstrap has no session authority. Never pick among bindings
+    // that hold a session or may still publish one, even if one credential is absent. An ended
+    // binding with no reservation in flight holds neither, so it competes with none of them.
     if (authority.state === 'initial') {
       if (bindingExpiry > now) {
         initial = row;
@@ -550,12 +585,38 @@ function classifySelectedAuthority<T extends { authority: BrowserAuthority }>(
       }
     } else if (bindingExpiry <= now) {
       expired = true;
+    } else if (authority.state === 'ended' && !reserved) {
+      if (
+        authority.family !== null ||
+        authority.user_id !== null ||
+        authority.credential_hash !== null
+      ) {
+        return { kind: 'unavailable', reason: 'ended_shape' };
+      }
+      (ended ??= []).push(row);
     } else if (established !== undefined) {
       return { kind: 'unavailable', reason: 'competing_established' };
     } else {
       established = row;
     }
   }
+  if (established === undefined && ended !== undefined) {
+    // With no session among them, the most recently ended binding is selected as a sole one is.
+    let newest = 0;
+    for (let index = 1; index < ended.length; index++) {
+      if (
+        Date.parse(ended[index].authority.expires_at) >
+        Date.parse(ended[newest].authority.expires_at)
+      ) {
+        newest = index;
+      }
+    }
+    [established] = ended.splice(newest, 1);
+  }
+  const pruned =
+    ended === undefined || ended.length === 0
+      ? {}
+      : { superseded: ended.map(row => row.authority.binding_hash) };
   if (established === undefined && initialCount === 0) {
     // No live row, no credential and no flow: every presented binding is past its deadline. A
     // publication can still commit just after the deadline it was admitted before, so a live
@@ -595,7 +656,7 @@ function classifySelectedAuthority<T extends { authority: BrowserAuthority }>(
     ) {
       return { kind: 'unavailable', reason: 'ended_shape' };
     }
-    return { kind: 'ended', authority };
+    return { kind: 'ended', authority, ...pruned };
   }
   if (
     authority.state !== 'live' ||
@@ -608,11 +669,11 @@ function classifySelectedAuthority<T extends { authority: BrowserAuthority }>(
   const credential = credentials.get(authority.generation);
   if (credential !== undefined && hash(credential) !== authority.credential_hash)
     return { kind: 'unavailable', reason: 'credential_mismatch' };
-  if (expiry <= now) return { kind: 'recoverable', authority, retirement: 'expired' };
-  if (credential !== undefined) return { kind: 'current', chosen, credential };
+  if (expiry <= now) return { kind: 'recoverable', authority, retirement: 'expired', ...pruned };
+  if (credential !== undefined) return { kind: 'current', chosen, credential, ...pruned };
   return authority.family === 'nextauth'
-    ? { kind: 'recoverable', authority, retirement: 'local' }
-    : { kind: 'missing_credential', authority };
+    ? { kind: 'recoverable', authority, retirement: 'local', ...pruned }
+    : { kind: 'missing_credential', authority, ...pruned };
 }
 
 /**
@@ -626,10 +687,8 @@ export async function readBrowserAuthorityWithUser(
 ): Promise<BrowserAuthorityWithUserRead> {
   if (cookieHeader === null) return { kind: 'unbound' };
   const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
-  if (parsed === null) {
-    reportAuthorityRejection({ kind: 'unavailable', reason: 'cookie_parse' });
-    return { kind: 'unavailable' };
-  }
+  if (parsed === null)
+    return rejectBrowserAuthority({ kind: 'unavailable', reason: 'cookie_parse' });
   const { bindings, credentials } = parsed;
   if (bindings.size === 0) return { kind: 'unbound' };
 
@@ -659,25 +718,18 @@ export async function readBrowserAuthorityWithUser(
       .where(inArray(web_browser_authorities.binding_hash, [...bindings.keys()]))
       .limit(bindings.size);
     const classified = classifySelectedAuthority(rows, bindings, credentials);
-    if (classified.kind === 'unavailable' || classified.kind === 'stale') {
-      reportAuthorityRejection(classified);
-      return { kind: classified.kind };
-    }
+    if (classified.kind === 'unavailable' || classified.kind === 'stale')
+      return rejectBrowserAuthority(classified);
     if (classified.kind !== 'current') return classified;
+    const { chosen, ...current } = classified;
     return {
-      kind: 'current',
-      authority: classified.chosen.authority,
-      credential: classified.credential,
-      user: classified.chosen.user,
-      ssoAuthority: ssoAuthorityForUser(
-        classified.chosen.user,
-        classified.chosen.ssoClaims,
-        classified.chosen.ssoDomain
-      ),
+      ...current,
+      authority: chosen.authority,
+      user: chosen.user,
+      ssoAuthority: ssoAuthorityForUser(chosen.user, chosen.ssoClaims, chosen.ssoDomain),
     };
   } catch {
-    reportAuthorityRejection({ kind: 'unavailable', reason: 'database' });
-    return { kind: 'unavailable' };
+    return rejectBrowserAuthority({ kind: 'unavailable', reason: 'database' });
   }
 }
 
@@ -689,10 +741,8 @@ async function selectBrowserAuthority(
 ): Promise<BrowserAuthorityRead> {
   if (cookieHeader === null) return { kind: 'unbound' };
   const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
-  if (parsed === null) {
-    reportAuthorityRejection({ kind: 'unavailable', reason: 'cookie_parse' });
-    return { kind: 'unavailable' };
-  }
+  if (parsed === null)
+    return rejectBrowserAuthority({ kind: 'unavailable', reason: 'cookie_parse' });
   const { bindings, credentials } = parsed;
   // An authority cookie whose binding cookie is gone can never be selected again: signed out.
   if (bindings.size === 0) return { kind: 'unbound' };
@@ -710,19 +760,13 @@ async function selectBrowserAuthority(
       bindings,
       credentials
     );
-    if (classified.kind === 'unavailable' || classified.kind === 'stale') {
-      reportAuthorityRejection(classified);
-      return { kind: classified.kind };
-    }
+    if (classified.kind === 'unavailable' || classified.kind === 'stale')
+      return rejectBrowserAuthority(classified);
     if (classified.kind !== 'current') return classified;
-    return {
-      kind: 'current',
-      authority: classified.chosen.authority,
-      credential: classified.credential,
-    };
+    const { chosen, ...current } = classified;
+    return { ...current, authority: chosen.authority };
   } catch {
-    reportAuthorityRejection({ kind: 'unavailable', reason: 'database' });
-    return { kind: 'unavailable' };
+    return rejectBrowserAuthority({ kind: 'unavailable', reason: 'database' });
   }
 }
 
@@ -811,6 +855,59 @@ export async function storeBrowserContinuation(
       throw new Error('Browser continuation authority is no longer current');
     return true;
   }
+  // A `sign_out` preparation with a subject locks the user first (the account-deletion order)
+  // and the authority second, then counts live receipts and inserts, all parameterized. The
+  // live-receipt count and insert are a second statement because under READ COMMITTED one
+  // statement's snapshot predates the authority lock wait and would miss a concurrent
+  // preparation's committed receipt; the transaction holds both row locks across both.
+  if (init.kind === 'sign_out' && init.user_id != null && init.captcha_guid == null) {
+    const userId = init.user_id;
+    const facts = init.facts == null ? null : JSON.stringify(init.facts);
+    return db.transaction(async tx => {
+      const {
+        rows: [locked],
+      } = await tx.execute<{ authorized: boolean }>(sql`
+        WITH locked_user AS MATERIALIZED (
+          SELECT id
+          FROM kilocode_users
+          WHERE id = ${userId}
+            AND NOT COALESCE(${goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)}, false)
+          FOR SHARE
+        ), locked_auth AS MATERIALIZED (
+          SELECT a.binding_hash, a.generation
+          FROM web_browser_authorities a
+          WHERE a.binding_hash = ${authority.binding_hash}
+            AND a.generation = ${authority.generation}::uuid
+            AND a.binding_expires_at > now()
+            AND EXISTS (SELECT 1 FROM locked_user)
+          FOR NO KEY UPDATE OF a
+        )
+        SELECT EXISTS (SELECT 1 FROM locked_user)
+          AND EXISTS (SELECT 1 FROM locked_auth) AS authorized
+      `);
+      if (locked?.authorized !== true) {
+        throw new Error('Browser continuation authority is no longer current');
+      }
+      const stored = await tx.execute<{ proof_hash: string }>(sql`
+        WITH live AS (
+          SELECT count(*)::int AS count
+          FROM web_browser_continuations c
+          WHERE c.binding_hash = ${authority.binding_hash}
+            AND c.generation = ${authority.generation}::uuid
+            AND c.kind = 'sign_out'
+            AND c.expires_at > now()
+        )
+        INSERT INTO web_browser_continuations
+          (proof_hash, binding_hash, generation, kind, user_id, captcha_guid, facts, expires_at)
+        SELECT ${hash(proof)}, ${authority.binding_hash}, ${authority.generation}::uuid, 'sign_out',
+          ${userId}, NULL, ${facts}::jsonb, ${deadline(lifetimeSeconds)}::timestamptz
+        FROM live
+        WHERE live.count < ${MAX_LIVE_SIGN_OUT_CONTINUATIONS}
+        RETURNING proof_hash
+      `);
+      return stored.rows.length > 0;
+    });
+  }
   return db.transaction(async tx => {
     if (
       !(await continuationSubjectsAvailable(tx, init.user_id, init.captcha_guid)) ||
@@ -882,16 +979,23 @@ export async function registerOpenAiConnectIntent(input: {
     throw new Error('ChatGPT connection needs a current browser binding');
   }
 
-  const legacy = unboundSession.family === 'nextauth';
+  const legacy =
+    unboundSession.family === 'nextauth'
+      ? { session: unboundSession, signingSecret: await readNextAuthSecret() }
+      : undefined;
   const { authority, binding, expiry } = await db.transaction(async tx => {
     // Preserve bootstrap for an untagged UTS session without keying it as NextAuth.
-    if (!legacy && !(await lockConnectUser(tx, userId, unboundSession.webSessionPepper, 'share'))) {
+    if (
+      legacy === undefined &&
+      !(await lockConnectUser(tx, userId, unboundSession.webSessionPepper, 'share'))
+    ) {
       throw new Error('ChatGPT connection owner is no longer available');
     }
-    const initial = legacy
-      ? await getOrCreateLegacyBrowserBinding(tx, unboundSession)
-      : initialBrowserBinding(lifetimeSeconds);
-    if (!legacy) await tx.insert(web_browser_authorities).values(initial.authority);
+    const initial =
+      legacy === undefined
+        ? initialBrowserBinding(lifetimeSeconds)
+        : await getOrCreateLegacyBrowserBinding(tx, legacy.session, legacy.signingSecret);
+    if (legacy === undefined) await tx.insert(web_browser_authorities).values(initial.authority);
     await tx.insert(web_browser_continuations).values({
       proof_hash: hash(proof),
       binding_hash: initial.authority.binding_hash,
@@ -903,7 +1007,7 @@ export async function registerOpenAiConnectIntent(input: {
     return initial;
   });
   return {
-    name: `${secure ? '__Host-' : ''}${bindingCookieName(authority.binding_hash, legacy)}`,
+    name: `${secure ? '__Host-' : ''}${bindingCookieName(authority.binding_hash, legacy !== undefined)}`,
     value: binding,
     expires: expiry,
   };
@@ -1056,26 +1160,39 @@ export function browserReservationIsLive(authority: BrowserAuthority): boolean {
   );
 }
 
-function claimableReservation(action: BrowserAuthorityAction, protectRotatedEndAll = true) {
-  return or(
-    isNull(web_browser_authorities.reservation_hash),
-    and(
-      lte(web_browser_authorities.reservation_expires_at, sql`now()`),
-      // A sign-out everywhere that already rotated the pepper has not been confirmed by UTS, so
-      // only another end-all may continue it; a plain end would erase it. Outside production Web
-      // has no subject-end grant, so callers may opt out to let a this-browser sign-out finish.
-      action === 'end'
-        ? protectRotatedEndAll
-          ? eq(web_browser_authorities.reservation_rotated, false)
-          : undefined
-        : or(
-            eq(web_browser_authorities.reservation_action, 'issue'),
-            action === 'end_all'
-              ? eq(web_browser_authorities.reservation_action, 'end_all')
-              : undefined
-          )
+/**
+ * The single reservation-claimability rule shared by the Drizzle query-builder paths and the raw
+ * continuation-claim CTEs: an idle reservation, or an expired one the effective action may take
+ * over. A sign-out everywhere that already rotated the pepper has not been confirmed by UTS, so
+ * only another end-all may continue it; a plain end would erase it. Outside production Web has no
+ * subject-end grant, so callers may opt out to let a this-browser sign-out finish. An expired
+ * end-all that never rotated the pepper changed nothing; a sign-in may take it over, while a
+ * rotated one stays reserved for its UTS confirmation.
+ */
+function claimableReservationSql(
+  effectiveAction: SQL,
+  protectRotatedEndAll: boolean,
+  authority: SQL = sql`web_browser_authorities`
+): SQL {
+  const column = (name: string) => sql`${authority}.${sql.identifier(name)}`;
+  return sql`(${column('reservation_hash')} IS NULL OR (
+    ${column('reservation_expires_at')} <= now() AND (
+      CASE ${effectiveAction}
+        WHEN 'end' THEN ${
+          protectRotatedEndAll ? sql`${column('reservation_rotated')} = ${false}` : sql`true`
+        }
+        WHEN 'end_all' THEN (${column('reservation_action')} = 'issue'
+          OR ${column('reservation_action')} = 'end_all')
+        WHEN 'issue' THEN (${column('reservation_action')} = 'issue'
+          OR (${column('reservation_action')} = 'end_all' AND NOT ${column('reservation_rotated')}))
+        ELSE false
+      END
     )
-  );
+  ))`;
+}
+
+function claimableReservation(action: BrowserAuthorityAction, protectRotatedEndAll = true): SQL {
+  return claimableReservationSql(sql`${action}`, protectRotatedEndAll);
 }
 
 const idleReservation = {
@@ -1304,40 +1421,32 @@ export async function consumeOpenAiConnectIntent(
 }
 
 /**
- * The reservation-claimability predicate over the locked authority row `a`, for the effective
- * action expression `effectiveAction` — the exact {@link claimableReservation} branches:
- * an idle reservation, or an expired one the action may take over.
- */
-function claimableReservationSql(effectiveAction: SQL, protectRotatedEndAll: boolean) {
-  return sql`(a.reservation_hash IS NULL OR (
-    a.reservation_expires_at <= now() AND (
-      CASE ${effectiveAction}
-        WHEN 'end' THEN ${protectRotatedEndAll ? sql`NOT a.reservation_rotated` : sql`true`}
-        WHEN 'end_all' THEN (a.reservation_action = 'issue' OR a.reservation_action = 'end_all')
-        WHEN 'issue' THEN a.reservation_action = 'issue'
-        ELSE false
-      END
-    )
-  ))`;
-}
-
-/**
- * Consumes a `sign_out` continuation and reserves its authority in one autocommit statement,
- * deriving the reservation action from the claimed row's own `facts` (`end`/`end_all`).
+ * Consumes a claimed continuation kind and reserves its authority in one autocommit statement.
  * `locked_auth` locks the authority row `FOR NO KEY UPDATE` under the live-binding fence first;
- * `claimed` deletes the continuation `USING locked_auth` only when `facts` names a sign-out scope
- * and the locked row's reservation is claimable for it, so a failed claim deletes nothing;
- * `updated` then writes the reservation `FROM claimed`.
+ * `claimed` deletes the continuation `USING locked_auth` only when `fence` and the shared
+ * claimability predicate allow it, so a failed claim deletes nothing; `updated` then writes the
+ * reservation derived from `updateAction` `FROM claimed`.
  */
-async function consumeSignOutContinuationCte(
-  proof: string,
-  expected: BrowserAuthority,
-  operation: string,
-  protectRotatedEndAll: boolean
-): Promise<BrowserContinuation | undefined> {
-  const claimedAction = sql`(c.facts #>> '{}')`;
-  const updatedAction = sql`(claimed.facts #>> '{}')`;
-  const userFence = expected.user_id !== null ? sql`c.user_id = ${expected.user_id}` : sql`true`;
+async function consumeContinuationCte(options: {
+  proof: string;
+  expected: BrowserAuthority;
+  operation: string;
+  kind: BrowserContinuation['kind'];
+  protectRotatedEndAll: boolean;
+  fence: SQL;
+  claimAction: SQL;
+  updateAction: SQL;
+}): Promise<BrowserContinuation | undefined> {
+  const {
+    proof,
+    expected,
+    operation,
+    kind,
+    protectRotatedEndAll,
+    fence,
+    claimAction,
+    updateAction,
+  } = options;
   const result = await db.execute(sql`
     WITH locked_auth AS (
       SELECT a.binding_hash, a.generation, a.reservation_hash, a.reservation_action,
@@ -1353,18 +1462,17 @@ async function consumeSignOutContinuationCte(
       WHERE c.proof_hash = ${hash(proof)}
         AND c.binding_hash = a.binding_hash
         AND c.generation = a.generation
-        AND c.kind = 'sign_out'
+        AND c.kind = ${kind}
         AND c.expires_at > now()
-        AND ${userFence}
-        AND (c.facts #>> '{}') IN ('end', 'end_all')
-        AND ${claimableReservationSql(claimedAction, protectRotatedEndAll)}
+        AND ${fence}
+        AND ${claimableReservationSql(claimAction, protectRotatedEndAll, sql`a`)}
       RETURNING c.proof_hash, c.binding_hash, c.generation, c.kind, c.user_id,
         c.captcha_guid, c.facts, c.expires_at
     ), updated AS (
       UPDATE web_browser_authorities auth
       SET reservation_hash = ${hash(operation)},
-        reservation_action = ${updatedAction},
-        reservation_rotated = CASE WHEN ${updatedAction} = 'end_all'
+        reservation_action = ${updateAction},
+        reservation_rotated = CASE WHEN ${updateAction} = 'end_all'
           THEN (a.reservation_action IS NOT DISTINCT FROM 'end_all' AND a.reservation_rotated)
           ELSE false END,
         reservation_expires_at = claimed.expires_at
@@ -1387,7 +1495,10 @@ export async function consumeBrowserContinuation(
   expected: BrowserAuthority,
   kind: BrowserContinuation['kind'],
   action: BrowserAuthorityAction | null | 'sign_out_facts',
-  operation: string | { onClaim: (row: BrowserContinuation) => string | null } = proof,
+  operation:
+    | string
+    | { onClaim: (row: BrowserContinuation) => string | null }
+    | { operation: string; facts: null; userId: string | null } = proof,
   replaceOperation?: string,
   protectRotatedEndAll = true
 ): Promise<BrowserContinuation | undefined> {
@@ -1395,7 +1506,41 @@ export async function consumeBrowserContinuation(
     if (kind !== 'sign_out' || typeof operation !== 'string' || replaceOperation !== undefined) {
       throw new Error('sign_out_facts requires kind=sign_out with a string operation');
     }
-    return consumeSignOutContinuationCte(proof, expected, operation, protectRotatedEndAll);
+    const userFence = expected.user_id !== null ? sql`c.user_id = ${expected.user_id}` : sql`true`;
+    return consumeContinuationCte({
+      proof,
+      expected,
+      operation,
+      kind: 'sign_out',
+      protectRotatedEndAll,
+      fence: sql`${userFence} AND (c.facts #>> '{}') IN ('end', 'end_all')`,
+      claimAction: sql`(c.facts #>> '{}')`,
+      updateAction: sql`(claimed.facts #>> '{}')`,
+    });
+  }
+  if (kind === 'uts_start' && action === 'issue' && replaceOperation === undefined) {
+    const claim = (claimedOperation: string, fence: SQL) =>
+      consumeContinuationCte({
+        proof,
+        expected,
+        operation: claimedOperation,
+        kind: 'uts_start',
+        protectRotatedEndAll,
+        fence,
+        claimAction: sql`'issue'`,
+        updateAction: sql`'issue'`,
+      });
+    if (typeof operation === 'string') {
+      return claim(operation, sql`true`);
+    }
+    if (!('onClaim' in operation)) {
+      return claim(
+        operation.operation,
+        operation.userId === null
+          ? sql`c.facts IS NULL AND c.user_id IS NULL`
+          : sql`c.facts IS NULL AND c.user_id = ${operation.userId}`
+      );
+    }
   }
   // Match deletion's user → authority → continuation lock order for owned conversions.
   return db
@@ -1417,8 +1562,17 @@ export async function consumeBrowserContinuation(
       const [claimed] = await tx.delete(web_browser_continuations).where(claimable).returning();
       if (claimed === undefined) throw claimLost;
       // Select the final operation under the same lock; refusal rolls back the claim.
-      const claimedOperation =
-        typeof operation === 'string' ? operation : operation.onClaim(claimed);
+      let claimedOperation: string | null;
+      if (typeof operation === 'string') {
+        claimedOperation = operation;
+      } else if ('onClaim' in operation) {
+        claimedOperation = operation.onClaim(claimed);
+      } else {
+        claimedOperation =
+          claimed.facts === null && claimed.user_id === operation.userId
+            ? operation.operation
+            : null;
+      }
       if (claimedOperation === null) throw claimLost;
       const reservationClaimable = (reservationAction: BrowserAuthorityAction) =>
         replaceOperation === undefined
@@ -1681,11 +1835,16 @@ function observedPredecessors(
 }
 
 /**
- * Expires every authority cookie the request presented: the bindings and the generations the
- * parser recognized. Used only for a `stale` read, where no presented cookie can name a session,
- * so the next request carries none.
+ * Expires authority cookies the request presented. Without `bindings`: every binding and every
+ * generation the parser recognizes, for a `stale` read (no presented cookie can name a session)
+ * and for an explicit browser reset, so the next request carries none. With `bindings`: only the
+ * cookies of those binding hashes, in either name form.
  */
-function observedAuthorityCookies(cookieHeader: string, secure: boolean): string[] {
+export function presentedBrowserAuthorityCookies(
+  cookieHeader: string,
+  secure: boolean,
+  bindings?: ReadonlySet<string>
+): string[] {
   const hostPrefix = secure ? '__Host-' : '';
   const bindingPrefix = `${hostPrefix}${BINDING_COOKIE_PREFIX}`;
   const sessionPrefix = `${hostPrefix}${SESSION_COOKIE_PREFIX}`;
@@ -1694,7 +1853,16 @@ function observedAuthorityCookies(cookieHeader: string, secure: boolean): string
     const separator = pair.indexOf('=');
     if (separator === -1) continue;
     const name = pair.slice(0, separator).trim();
-    if (!name.startsWith(bindingPrefix) && !name.startsWith(sessionPrefix)) continue;
+    if (bindings === undefined) {
+      if (!name.startsWith(bindingPrefix) && !name.startsWith(sessionPrefix)) continue;
+    } else {
+      if (!name.startsWith(bindingPrefix)) continue;
+      const binding = name.slice(bindingPrefix.length);
+      const bindingHash = binding.endsWith(LEGACY_BOOTSTRAP_COOKIE_SUFFIX)
+        ? binding.slice(0, -LEGACY_BOOTSTRAP_COOKIE_SUFFIX.length)
+        : binding;
+      if (!bindings.has(bindingHash)) continue;
+    }
     expired.push(`${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`);
   }
   return expired;
@@ -1711,16 +1879,25 @@ export function staleBrowserAuthorityCookies(
     return [];
   }
   // A stale browser holds no session in any presented cookie, so all of them may be cleared.
-  if (selected.kind === 'stale') return observedAuthorityCookies(cookieHeader, secure);
-  if (!hasScopedBrowserAuthority(cookieHeader)) return [];
+  if (selected.kind === 'stale') return presentedBrowserAuthorityCookies(cookieHeader, secure);
+  const superseded = selected.kind === 'unbound' ? undefined : selected.superseded;
+  if (superseded === undefined && !hasScopedBrowserAuthority(cookieHeader)) return [];
   const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
   if (parsed === null) return [];
   if (selected.kind === 'unbound') {
     return parsed.bindings.size === 0 ? observedPredecessors(parsed.credentials, secure) : [];
   }
   if (!parsed.bindings.has(selected.authority.binding_hash)) return [];
-  if (selected.kind === 'ended' && parsed.credentials.has(selected.authority.generation)) return [];
-  return observedPredecessors(parsed.credentials, secure, selected.authority.generation);
+  // The ended bindings the read did not select carry no session: expire them beside it.
+  const expired: string[] =
+    superseded === undefined
+      ? []
+      : presentedBrowserAuthorityCookies(cookieHeader, secure, new Set(superseded));
+  if (selected.kind === 'ended' && parsed.credentials.has(selected.authority.generation)) {
+    return expired;
+  }
+  expired.push(...observedPredecessors(parsed.credentials, secure, selected.authority.generation));
+  return expired;
 }
 
 export function deletedBrowserCookies(
@@ -1830,7 +2007,7 @@ export async function deleteUserBrowserAuthorities(
   await connection.delete(web_browser_continuations).where(
     or(
       eq(web_browser_continuations.user_id, userId),
-      sql`${web_browser_continuations.captcha_guid}::text = ${userId}`,
+      UUID.test(userId) ? sql`${web_browser_continuations.captcha_guid} = ${userId}` : undefined,
       retired.length === 0
         ? undefined
         : inArray(

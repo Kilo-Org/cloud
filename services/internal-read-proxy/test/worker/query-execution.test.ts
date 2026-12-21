@@ -1,7 +1,7 @@
-import type { AuditEvent } from '@kilocode/sts-contracts';
+import { internalReadProxyAuditSource, type AuditEvent } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import type { ProxyConfig } from '../../src/env';
-import { runAdmittedQuery } from '../../src/query-execution';
+import { buildQueryAuditEvent, runAdmittedQuery } from '../../src/query-execution';
 import { encodeRouteOutput } from '../../src/routes';
 
 const config: ProxyConfig = {
@@ -43,6 +43,21 @@ function executorHarness(
       }),
   };
 }
+
+describe('buildQueryAuditEvent', () => {
+  it('builds the event source from the canonical internal-read-proxy source prefix', () => {
+    const event = buildQueryAuditEvent(
+      config,
+      'ai.kilo.internal_read_proxy.query.executed',
+      'success',
+      { kind: 'user', id: 'user-1' },
+      REQUEST_ATTRIBUTES
+    );
+    expect(event.source).toBe(internalReadProxyAuditSource(config.environment));
+    expect(event.source).toBe('kilo:internal-read-proxy:development');
+    expect(event.type).toBe('ai.kilo.internal_read_proxy.query.executed');
+  });
+});
 
 describe('runAdmittedQuery outcome audit', () => {
   it('answers 503 instead of forbidden when the denied audit cannot be recorded', async () => {

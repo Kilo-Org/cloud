@@ -1,3 +1,5 @@
+import { CONTROL_PLANE_BRANCH_MODES } from './branch-selection.js';
+import { sessionIdSchema } from './kilo-session-id.js';
 import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup-script.js';
 import {
   MAX_MCP_COMMAND_ARGS,
@@ -16,33 +18,6 @@ import {
   RESERVED_ENV_VARS_MESSAGE,
 } from './runtime-environment.js';
 import { z } from 'zod';
-
-export {
-  MAX_WORKTREE_CHANGES_BYTES,
-  MAX_WORKTREE_CHANGES_FILES,
-  WORKTREE_FILE_SCHEMA_VERSION,
-  MAX_WORKTREE_FILE_BYTES,
-  MAX_WORKTREE_SNAPSHOT_BYTES,
-  MAX_WORKTREE_PATCH_LINES,
-  MAX_WORKTREE_CONTENT_BYTES,
-  MAX_WORKTREE_CONTENT_LINES,
-  worktreeChangesFileSchema,
-  worktreeFileOmissionReasonSchema,
-  worktreeFileRecordSchema,
-  worktreeSnapshotCaptureSchema,
-  sessionGitSummaryPayloadSchema,
-  sessionGitSummaryResultSchema,
-  sessionGitSnapshotPayloadSchema,
-  sessionGitSnapshotResultSchema,
-  type WorktreeChangesFile,
-  type WorktreeFileOmissionReason,
-  type WorktreeFileRecord,
-  type WorktreeSnapshotCapture,
-  type SessionGitSummaryPayload,
-  type SessionGitSummaryResult,
-  type SessionGitSnapshotPayload,
-  type SessionGitSnapshotResult,
-} from './worktree-changes-wire.js';
 
 export const MAX_SANDBOX_CONTROL_FRAME_BYTES = 12 * 1024 * 1024;
 
@@ -120,21 +95,21 @@ export const worktreeDeletePayloadSchema = z
   .object({
     worktreeId: z.templateLiteral(['worktree_', z.uuid()]),
     directory: z.string().min(1).max(1024),
-    sessionIds: z.array(z.string().startsWith('ses_').length(30)),
+    sessionIds: z.array(sessionIdSchema),
   })
   .strict();
 
 export const worktreePrepareDeletionResultSchema = z
   .object({
     prepared: z.literal(true),
-    sessionIds: z.array(z.string().startsWith('ses_').length(30)),
+    sessionIds: z.array(sessionIdSchema),
   })
   .strict();
 
 export const worktreeDeleteResultSchema = z
   .object({
     deleted: z.literal(true),
-    sessionIds: z.array(z.string().startsWith('ses_').length(30)),
+    sessionIds: z.array(sessionIdSchema),
   })
   .strict();
 
@@ -200,17 +175,33 @@ const sessionAttachEnvSchema = z
     message: RESERVED_ENV_VARS_MESSAGE,
   });
 
+/**
+ * Branch selection shared by the route spec, a workspace root and an attach
+ * payload. `branch` is absent when the session works on the repository default
+ * branch; `requestedBranch` keeps the branch asked for at admission, so the
+ * auto-commit main/master guard does not treat an observed switch as consent.
+ */
+export const branchSelectionFields = {
+  branch: z.string().min(1).max(256).optional(),
+  requestedBranch: z.string().min(1).max(256).optional(),
+  /** `working`: the generated branch; `default`: the repository default; `observed`: the branch the agent switched to. */
+  branchMode: z.enum(CONTROL_PLANE_BRANCH_MODES).optional(),
+  /** Stacked workspace base branch, when the session starts from one. */
+  baseBranch: z.string().min(1).max(256).optional(),
+  baseSha: z
+    .string()
+    .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+    .optional(),
+};
+
 export const sessionAttachPayloadSchema = z
   .object({
     captureNativeRuntimeId: z.literal(true).optional(),
     snapshotIdentity: z.string().min(1).max(512).optional(),
     directory: z.string().min(1).max(1024).optional(),
-    branch: z.string().min(1).max(256).optional(),
-    branchMode: z.literal('working').optional(),
-    /** Stacked workspace base: the branch the working branch starts from. */
-    baseBranch: z.string().min(1).max(256).optional(),
-    /** The resolved commit the working branch starts from. */
-    baseSha: z
+    ...branchSelectionFields,
+    /** Exact head commit recorded for a synthetic review checkout. */
+    expectedHeadSha: z
       .string()
       .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
       .optional(),

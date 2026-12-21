@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
 import { describe, it, expect } from 'vitest';
 import {
@@ -18,6 +21,12 @@ import {
 } from './user-connection-protocol';
 
 const validSessionId = 'ses_12345678901234567890123456';
+
+it('does not keep a separate legacy ws-protocol module', () => {
+  expect(existsSync(resolve(dirname(fileURLToPath(import.meta.url)), 'ws-protocol.ts'))).toBe(
+    false
+  );
+});
 
 describe('CLIOutboundMessageSchema', () => {
   it('parses valid heartbeat', () => {

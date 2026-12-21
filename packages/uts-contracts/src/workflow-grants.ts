@@ -1,3 +1,9 @@
+import {
+  STS_UTS_FACTORY_WORKFLOW_MANAGE,
+  STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE,
+  STS_UTS_WORKFLOW_GRANT_VERIFY,
+  STS_UTS_WORKFLOW_TOKEN_MINT,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import type { UtsEnvironment } from './environment';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
@@ -5,6 +11,10 @@ import { KILO_WEB_CLIENT_ID } from './clients';
 import {
   BFF_RESOURCE_SCOPES,
   BITBUCKET_CODE_REVIEW_SCOPES,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+  GITHUB_USER_TOKEN_SCOPE,
+  GITLAB_CREDENTIALS_READ_SCOPE,
+  SANDBOX_V1_SCOPES,
   UTS_ACCOUNT_AUDIENCE,
   UTS_CREDENTIAL_SCOPES,
   type UtsScopeEntry,
@@ -39,6 +49,44 @@ import { UtsWorkGrantTargetSchema } from './work-grants';
 /** The BFF create route, and the STS mint route. */
 export const UTS_WORKFLOW_GRANTS_PATH = '/account/workflow-grants';
 export const UTS_WORKFLOW_TOKENS_PATH = '/internal/workflow-tokens';
+export const UTS_FACTORY_WORKFLOW_VERIFY_PATH = '/internal/workflow-grants/verify-factory';
+export const UTS_FACTORY_WORKFLOW_VERIFY_SCOPE = STS_UTS_WORKFLOW_GRANT_VERIFY.scope;
+export const UTS_FACTORY_WORKFLOW_RECOVER_PATH = '/internal/workflow-grants/recover-factory';
+export const UTS_FACTORY_WORKFLOW_REVOKE_PATH = '/internal/workflow-grants/revoke-factory';
+export const UTS_FACTORY_WORKFLOW_INACTIVE_HEADER = 'X-Kilo-Factory-Grant-Inactive';
+export const UTS_FACTORY_WORKFLOW_MANAGE_SCOPE = STS_UTS_FACTORY_WORKFLOW_MANAGE.scope;
+
+const canonicalUuid = z.uuid().transform(value => value.toLowerCase());
+
+export const FactoryWorkflowBindingSchema = z.strictObject({
+  workspaceId: canonicalUuid,
+  workflowId: canonicalUuid,
+  activationVersion: canonicalUuid,
+  repository: z
+    .string()
+    .regex(/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9._-]{1,100}$/)
+    .refine(value => {
+      const [owner] = value.split('/');
+      return owner !== undefined && !owner.includes('--') && !/\/(?:\.|\.\.)$|\.git$/.test(value);
+    }),
+});
+export type FactoryWorkflowBinding = z.infer<typeof FactoryWorkflowBindingSchema>;
+
+export const FactoryWorkflowVerifyRequestSchema = z.strictObject({
+  grant_id: z.uuid(),
+  user_id: z.string().min(1).max(255),
+  org: z.uuid(),
+});
+export const FactoryWorkflowVerifyResponseSchema = z.strictObject({
+  factory: FactoryWorkflowBindingSchema,
+});
+
+export const FactoryWorkflowManageRequestSchema = z.strictObject({
+  idempotency_key: canonicalUuid,
+  user_id: z.string().min(1).max(255),
+  org: canonicalUuid,
+  factory: FactoryWorkflowBindingSchema,
+});
 /**
  * The audited server-side migration mint the web app's checkpointed backfill calls: an existing
  * forge connection that predates the `git-forge` cutover gains the grant a fresh connection gets
@@ -55,7 +103,8 @@ export const UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH =
 export const UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH =
   '/internal/workflow-grants/migrate-git-forge/revoke';
 /** The STS scope the Web migration caller presents. Production Web only. */
-export const UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE = 'uts:workflow-grant.migrate-git-forge';
+export const UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE =
+  STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE.scope;
 /**
  * Ends the exact `git-forge` grant the web app created for one organization's Bitbucket
  * workspace access token. The caller presents the STS mint scope, as it does to mint, and the
@@ -84,7 +133,7 @@ export function bitbucketCodeReviewerSubject(organizationId: string): string {
 }
 
 /** The STS scope (audience `uts`) a caller's service token must carry to mint. */
-export const UTS_WORKFLOW_TOKEN_MINT_SCOPE = 'uts:workflow-token.mint';
+export const UTS_WORKFLOW_TOKEN_MINT_SCOPE = STS_UTS_WORKFLOW_TOKEN_MINT.scope;
 
 /** A workflow access token lives at most 5 minutes; the workload mints again. */
 export const UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS = 300;
@@ -114,7 +163,7 @@ export const UTS_WORKFLOW_GRANT_MAX_SCOPES = 8;
 export const WorkflowGrantMigrateGitForgeRequestSchema = z.strictObject({
   user_id: z.string().min(1).max(255),
   scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
-  org: z.uuid().nullable().optional(),
+  org: canonicalUuid.nullable().optional(),
   /** When the connection's owner last authorized it; the grant dies with a later revocation. */
   authorized_at: z.iso.datetime(),
   /**
@@ -131,14 +180,14 @@ export const WorkflowGrantMigrateGitForgeResponseSchema = z.strictObject({ grant
  */
 export const WorkflowGrantMigrateGitForgeRevokeRequestSchema = z.union([
   z.strictObject({
-    grant_id: z.uuid(),
+    grant_id: canonicalUuid,
     user_id: z.string().min(1).max(255),
   }),
   z.strictObject({
     idempotency_key: z.string().min(1).max(255),
     user_id: z.string().min(1).max(255),
     scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
-    org: z.uuid().nullable().optional(),
+    org: canonicalUuid.nullable().optional(),
   }),
 ]);
 export const WorkflowGrantMigrateGitForgeRevokeResponseSchema = z.strictObject({
@@ -151,9 +200,9 @@ export const WorkflowGrantMigrateGitForgeRevokeResponseSchema = z.strictObject({
  * scope its live code does not use.
  */
 export const UTS_GIT_FORGE_GRANT_SCOPES: readonly string[] = [
-  'git-token-service:gitlab.credentials.read',
-  'git-token-service:github-user-authorizations.read',
-  'git-token-service:bitbucket.workspace-access-token',
+  GITLAB_CREDENTIALS_READ_SCOPE,
+  GITHUB_USER_TOKEN_SCOPE,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
   ...Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
 ];
 
@@ -180,10 +229,29 @@ export async function deriveMigratedGitForgeGrantId(input: {
     MIGRATED_GIT_FORGE_GRANT_DOMAIN,
     input.environment,
     input.accountId,
-    input.org ?? '',
+    input.org?.toLowerCase() ?? '',
     [...input.scopes].sort().join(','),
     input.idempotencyKey,
   ]);
+  return workflowGrantId(canonical);
+}
+
+export function deriveFactoryWorkflowGrantId(input: {
+  environment: UtsEnvironment;
+  accountId: string;
+  idempotencyKey: string;
+}): Promise<string> {
+  return workflowGrantId(
+    JSON.stringify([
+      'kilo:uts:factory-consent:v1',
+      input.environment,
+      input.accountId,
+      input.idempotencyKey.toLowerCase(),
+    ])
+  );
+}
+
+async function workflowGrantId(canonical: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
   const bytes = new Uint8Array(digest).slice(0, 16);
   bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
@@ -198,10 +266,6 @@ export async function deriveMigratedGitForgeGrantId(input: {
   ].join('-');
 }
 
-const GIT_FORGE_GITHUB_USER_AUTHORIZATIONS_SCOPE =
-  'git-token-service:github-user-authorizations.read';
-const GIT_FORGE_GITLAB_CREDENTIALS_SCOPE = 'git-token-service:gitlab.credentials.read';
-const GIT_FORGE_BITBUCKET_WORKSPACE_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
 const GIT_FORGE_BITBUCKET_CODE_REVIEW_SCOPE_KEY = [...Object.values(BITBUCKET_CODE_REVIEW_SCOPES)]
   .sort()
   .join(' ');
@@ -218,11 +282,11 @@ export function isCanonicalGitForgeGrantScopeSet(
 ): boolean {
   if (new Set(scopes).size !== scopes.length) return false;
   switch ([...scopes].sort().join(' ')) {
-    case GIT_FORGE_GITHUB_USER_AUTHORIZATIONS_SCOPE:
+    case GITHUB_USER_TOKEN_SCOPE:
       return org === null;
-    case GIT_FORGE_GITLAB_CREDENTIALS_SCOPE:
+    case GITLAB_CREDENTIALS_READ_SCOPE:
       return true;
-    case GIT_FORGE_BITBUCKET_WORKSPACE_SCOPE:
+    case BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE:
       return org !== null;
     case GIT_FORGE_BITBUCKET_CODE_REVIEW_SCOPE_KEY:
       return org !== null;
@@ -243,6 +307,7 @@ export const UTS_WORKFLOW_PURPOSES = {
   'webhook-trigger': 'webhook-agent-ingest',
   'slack-bot': 'web',
   'discord-bot': 'web',
+  'factory-workflow': 'factory',
   'git-forge': 'web',
   'github-bot': 'web',
   'kiloclaw-instance': 'kiloclaw',
@@ -254,12 +319,24 @@ export const UtsWorkflowPurposeSchema = z.enum(
 );
 
 /** The grant the BFF asks for: the automation's purpose, its exact scopes and its organization. */
-export const WorkflowGrantRequestSchema = z.strictObject({
-  purpose: UtsWorkflowPurposeSchema,
-  scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
-  org: z.uuid().optional(),
-  target: UtsWorkGrantTargetSchema.optional(),
-});
+export const WorkflowGrantRequestSchema = z.discriminatedUnion('purpose', [
+  z.strictObject({
+    purpose: UtsWorkflowPurposeSchema.exclude(['factory-workflow']),
+    scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
+    org: z.uuid().optional(),
+    target: UtsWorkGrantTargetSchema.optional(),
+    factory: z.never().optional(),
+    idempotency_key: z.never().optional(),
+  }),
+  z.strictObject({
+    purpose: z.literal('factory-workflow'),
+    scopes: z.tuple([z.literal(SANDBOX_V1_SCOPES.use)]),
+    org: canonicalUuid,
+    target: z.never().optional(),
+    factory: FactoryWorkflowBindingSchema,
+    idempotency_key: canonicalUuid,
+  }),
+]);
 export type WorkflowGrantRequest = z.infer<typeof WorkflowGrantRequestSchema>;
 
 export const WorkflowGrantResponseSchema = z.strictObject({ grant_id: z.uuid() });

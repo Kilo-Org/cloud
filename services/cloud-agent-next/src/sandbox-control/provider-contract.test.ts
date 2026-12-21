@@ -14,43 +14,27 @@ import type {
   ContainersStartSource,
   SandboxContainers,
 } from '../sandbox-containers/SandboxContainers.js';
-import {
-  VercelSandboxRestError,
-  type ExecuteCommandInput,
-  type VercelSandboxCommand,
-  type VercelSandboxCreateEnvelope,
-  type VercelSandboxSession,
-} from '../agent-sandbox/vercel/vercel-sandbox-rest-client.js';
-import type { VercelSandboxRuntimeConfig } from '../agent-sandbox/vercel/vercel-runtime-config.js';
 import { encodeCloudflareProviderRef } from './provider-ref.js';
 import {
   createCloudflareContainersProviderAdapter,
   NativeStartupProbeTimeoutError,
 } from './cloudflare-containers-provider.js';
 import {
-  createVercelProviderAdapter,
-  encodeVercelProviderRef,
-  type VercelControlRestClient,
-} from './vercel-provider.js';
-import {
   ProviderCreationError,
   type ProviderAdapter,
   type ProviderCreateIntent,
 } from './provider.js';
-import type { SessionCredentialGrant } from './session-credentials.js';
-import { buildControlNetworkPolicy } from './session-credentials.js';
-import { CONTROL_SUPERVISOR_PATH, CONTROL_WRAPPER_LOG_PATH } from './container-paths.js';
+import { CONTROL_WRAPPER_LOG_PATH } from './container-paths.js';
 import { LEGACY_CONTROL_WRAPPER_LOG_PATH } from './control-wrapper-log.js';
 import { leaseAtLeastMs } from './deadlines.js';
 import type { CloudAgentRunContainer } from '@kilocode/worker-utils/cloud-agent-queue-report';
 
 /**
- * The shared provider-adapter contract, exercised against the two real
- * control-plane adapters (cloudflare-containers, vercel) over hand-written fake
- * backends. Nothing here adapts a provider for the test: the production
- * `createCloudflareContainersProviderAdapter` and friends are the code under
- * test, and the fakes stand in only for the `SandboxContainers` Durable Object
- * and the Vercel REST client. That means each assertion drives the adapter's
+ * The shared provider-adapter contract, exercised against the real
+ * cloudflare-containers control-plane adapter over a hand-written fake backend.
+ * Nothing here adapts a provider for the test: the production
+ * `createCloudflareContainersProviderAdapter` is the code under test, and the
+ * fake stands in only for the `SandboxContainers` Durable Object. That means each assertion drives the adapter's
  * real ref encoding, ownership check, status mapping and backend call shape,
  * which no mock-call-only test does.
  *
@@ -73,17 +57,6 @@ const billing = parseSandboxBillingInput({
 });
 /** `createdAt: 0` keeps the create-settle window out of every observe. */
 const intent: ProviderCreateIntent = { intentId: 'attempt-1', createdAt: 0, billing };
-
-const vercelConfig: VercelSandboxRuntimeConfig = {
-  accessToken: 'token',
-  teamId: 'team',
-  projectId: 'project',
-  snapshotId: 'snapshot',
-  runtimeBuildId: 'build',
-  runtime: 'node24',
-  initialTimeoutMs: 60_000,
-  extendDurationMs: 60_000,
-};
 
 /**
  * The provider-neutral operations the shared cases use. Each concrete harness
@@ -121,18 +94,13 @@ type ContractHarness = {
   setStopOutcome?(outcome: 'terminal' | 'retryable'): void;
   /** Containers-only: set the outcome the container DO reports from `ensureLeaseAtLeast`. */
   setLeaseResult?(result: 'renewed' | 'not_owner' | 'not_running'): void;
-  /** Vercel-only: authoritative contained-grant reads observed by the adapter. */
-  grantReads?(): number;
-  /** Vercel-only: policy bodies the adapter sent to the backend. */
-  appliedPolicies?(): unknown[];
   /** Container providers: set the backend's stored billing block. */
   billingBlock?(blocked: boolean): void;
   /** Container providers: how many backend billing reads the adapter made. */
   billingReads?(): number;
-  launchSudo?(): boolean | undefined;
-  /** Container and Vercel providers: paths the adapter asked the backend to read. */
+  /** Container providers: paths the adapter asked the backend to read. */
   logReadPaths?(): string[];
-  /** Container and Vercel providers: override one path's body, or make it throw. */
+  /** Container providers: override one path's body, or make it throw. */
   setLogResult?(path: string, result: string | Error): void;
 };
 
@@ -273,140 +241,19 @@ function containersHarness(
     },
   };
 }
-function vercelHarness(): ContractHarness {
-  const startedAt = Date.now();
-  const state = {
-    status: 'running' as VercelSandboxSession['status'],
-    stopStatus: 'stopped' as VercelSandboxSession['status'],
-    observeThrows: false,
-    stopThrows: false,
-    createError: undefined as Error | undefined,
-    commands: [] as ExecuteCommandInput[],
-    extendedMs: [] as number[],
-    policies: [] as unknown[],
-    grantReads: 0,
-    logReads: [] as string[],
-    logsByPath: new Map<string, string | Error>(),
-  };
-  const session = (status: VercelSandboxSession['status']): VercelSandboxSession => ({
-    id: 'session-1',
-    sourceSandboxName: SANDBOX,
-    projectId: 'project',
-    runtime: 'node24',
-    status,
-    memory: 4096,
-    vcpus: 2,
-    region: 'fra1',
-    timeout: 1_000,
-    requestedAt: startedAt,
-    startedAt,
-    cwd: '/',
-    createdAt: startedAt,
-    updatedAt: startedAt,
-  });
-  const restClient: VercelControlRestClient = {
-    createSandbox: async input => {
-      if (state.createError) throw state.createError;
-      return {
-        sandbox: {} as never,
-        session: session('running'),
-        routes: [],
-        runtime: { sandboxName: input.name, sessionId: 'session-1' },
-      } satisfies VercelSandboxCreateEnvelope;
-    },
-    inspectByName: async () => null,
-    getSession: async () => {
-      if (state.observeThrows) throw new Error('vercel observe failed');
-      return { session: session(state.status), routes: [] };
-    },
-    executeCommand: async (_sessionId, input) => {
-      state.commands.push(input);
-      return {
-        id: 'command-1',
-        name: input.command,
-        args: input.args,
-        cwd: input.cwd ?? '/',
-        sessionId: 'session-1',
-        exitCode: null,
-        startedAt,
-      } satisfies VercelSandboxCommand;
-    },
-    extendSessionTimeout: async (_sessionId, _sandboxName, durationMs) => {
-      state.extendedMs.push(durationMs);
-      return session('running');
-    },
-    stopSession: async () => {
-      if (state.stopThrows) throw new Error('vercel stop failed');
-      return session(state.stopStatus);
-    },
-    readFile: async (_sessionId, path) => {
-      state.logReads.push(path);
-      const entry = state.logsByPath.get(path);
-      if (entry instanceof Error) throw entry;
-      return new TextEncoder().encode(entry ?? 'vercel-log-body');
-    },
-    updateNetworkPolicy: async (_sessionId, _sandboxName, policy) => {
-      state.policies.push(policy);
-      return session('running');
-    },
-  };
-  const adapter = createVercelProviderAdapter({
-    sandboxName: SANDBOX,
-    config: vercelConfig,
-    restClient,
-    readContainedGrants: async () => {
-      state.grantReads += 1;
-      return [];
-    },
-  });
-  return {
-    name: 'vercel',
-    adapter,
-    create: () => requireRef(adapter),
-    foreignRef: () => encodeVercelProviderRef({ sandboxName: FOREIGN, sessionId: 'session-x' }),
-    setRunning: running => {
-      state.status = running ? 'running' : 'stopped';
-    },
-    failObserve: () => {
-      state.observeThrows = true;
-    },
-    failStop: () => {
-      state.stopThrows = true;
-    },
-    failCreate: () => {
-      state.createError = new VercelSandboxRestError('invalid_request', 'create', 400);
-    },
-    launchedEnv: () => state.commands.at(-1)?.env,
-    launchSupervisor: () => state.commands.at(-1)?.args.at(-1),
-    launchInvocation: () => {
-      const input = state.commands.at(-1);
-      return input ? [input.command, ...input.args] : undefined;
-    },
-    leaseCalls: () => state.extendedMs.length,
-    leaseMs: () => [...state.extendedMs],
-    grantReads: () => state.grantReads,
-    appliedPolicies: () => [...state.policies],
-    launchSudo: () => state.commands.at(-1)?.sudo,
-    logReadPaths: () => [...state.logReads],
-    setLogResult: (path, result) => {
-      state.logsByPath.set(path, result);
-    },
-  };
-}
 
 /**
  * One harness per provider that runs compute. To add a provider, write a
- * harness over its real adapter and a fake backend (like `vercelHarness`) and
+ * harness over its real adapter and a fake backend (like `containersHarness`) and
  * add it here: this Record does not compile without it. Every shared case
- * below then runs against the new adapter. The retired `cloudflare` provider
- * starts no compute and has no harness.
+ * below then runs against the new adapter. The retired `cloudflare` and
+ * `vercel` providers start no compute and have no harness.
  */
 const harnessFactories: Record<
-  Exclude<AgentSandboxProvider, 'cloudflare' | 'aws-ec2'>,
+  Exclude<AgentSandboxProvider, 'cloudflare' | 'vercel' | 'aws-ec2'>,
   () => ContractHarness
 > = {
   'cloudflare-containers': () => containersHarness(),
-  vercel: vercelHarness,
 };
 
 describe.each(Object.values(harnessFactories).map(factory => [factory().name, factory] as const))(
@@ -422,16 +269,8 @@ describe.each(Object.values(harnessFactories).map(factory => [factory().name, fa
         harness.expectedRuntime ?? {
           provider: harness.name,
           sandboxId: SANDBOX,
-          instanceId: harness.name === 'vercel' ? 'session-1' : intent.intentId,
-          ...(harness.name === 'vercel'
-            ? {
-                region: 'fra1',
-                instanceType: 'small',
-                snapshotId: 'snapshot',
-                runtimeBuildId: 'build',
-                startSource: 'snapshot',
-              }
-            : { instanceType: 'standard-3' }),
+          instanceId: intent.intentId,
+          instanceType: 'standard-3',
         }
       );
       expect(harness.adapter.describeRuntime?.(harness.foreignRef())).toBeUndefined();
@@ -555,10 +394,7 @@ describe.each(Object.values(harnessFactories).map(factory => [factory().name, fa
 );
 
 describe('wrapper log fallback', () => {
-  const factories = [
-    ['cloudflare-containers', containersHarness],
-    ['vercel', vercelHarness],
-  ] as const;
+  const factories = [['cloudflare-containers', containersHarness]] as const;
 
   describe.each(factories)('%s', (_name, factory) => {
     it('prefers the current path and never reads the legacy path', async () => {
@@ -587,10 +423,7 @@ describe('wrapper log fallback', () => {
     it('reads the exact legacy path when the current read is rejected', async () => {
       const harness = factory();
       const ref = await harness.create();
-      harness.setLogResult!(
-        CONTROL_WRAPPER_LOG_PATH,
-        new VercelSandboxRestError('request_failed', 'read-file', 404)
-      );
+      harness.setLogResult!(CONTROL_WRAPPER_LOG_PATH, new Error('current read rejected'));
       harness.setLogResult!(LEGACY_CONTROL_WRAPPER_LOG_PATH, 'legacy-body');
 
       await expect(harness.adapter.logs(ref)).resolves.toBe('legacy-body');
@@ -627,6 +460,19 @@ describe('wrapper log fallback', () => {
 });
 
 describe('provider-specific contract differences', () => {
+  it('converts a container cleanup refusal to a permanent provider failure without renewing the lease', async () => {
+    const harness = containersHarness({
+      launchResult: { started: false, startSource: 'image', startupFailure: 'cleanup_required' },
+    });
+    const ref = await harness.create();
+    await expect(
+      harness.adapter.launch(ref, { command: supervisorStartup(), env: {} })
+    ).rejects.toMatchObject({
+      permanentReason: 'provider_cleanup_required',
+    });
+    expect(harness.leaseCalls()).toBe(0);
+  });
+
   it('sends a native startup timeout to allocation recovery without renewing the lease', async () => {
     const harness = containersHarness({
       launchResult: {
@@ -860,44 +706,5 @@ describe('provider-specific contract differences', () => {
     await expect(harness.adapter.getBillingProjection?.()).resolves.toMatchObject({
       blocked: true,
     });
-  });
-
-  it('runs the trusted downloaded installer as root on Vercel', async () => {
-    const harness = vercelHarness();
-    const ref = await harness.create();
-    await harness.adapter.launch(ref, {
-      command: { argv: ['/bin/sh', '-c', 'installer'], user: 'root' },
-      env: {},
-    });
-    expect(harness.launchSudo?.()).toBe(true);
-  });
-
-  it('reads Vercel grants on every create and applies a contained-credential policy', async () => {
-    const harness = vercelHarness();
-    const ref = await harness.create();
-    // Creation reads the authoritative grants exactly once, even when empty.
-    expect(harness.grantReads!()).toBe(1);
-
-    await harness.adapter.launch(ref, { command: supervisorStartup(), env: {} });
-    expect(harness.launchSupervisor()).toBe(CONTROL_SUPERVISOR_PATH);
-    expect(harness.launchSudo?.()).toBe(false);
-    expect('applyContainedCredentials' in harness.adapter).toBe(true);
-    // A foreign ref is refused before any Vercel request.
-    const leases = harness.leaseMs().length;
-    await harness.adapter.ensureLeaseAtLeast(harness.foreignRef(), OWNED_LEASE_MS);
-    expect(harness.leaseMs()).toHaveLength(leases);
-    expect(harness.adapter.environmentSnapshots).toEqual({ provider: 'vercel', phase: 'create' });
-
-    await expect(
-      harness.adapter.applyContainedCredentials!(ref, [] as readonly SessionCredentialGrant[])
-    ).resolves.toBeUndefined();
-    // The policy the adapter sent is the one built from the grants.
-    expect(harness.appliedPolicies!()).toEqual([buildControlNetworkPolicy([])]);
-    await expect(
-      harness.adapter.applyContainedCredentials!(
-        harness.foreignRef(),
-        [] as readonly SessionCredentialGrant[]
-      )
-    ).rejects.toThrow(/Invalid Vercel sandbox provider reference/);
   });
 });

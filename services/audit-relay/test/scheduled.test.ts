@@ -44,19 +44,12 @@ it('finds direct streams hourly and treats legacy archive keys as covered', asyn
   expect(http.requests).toEqual([]);
 });
 
-it('raises a stream floor from the configured pre-cutover override', async () => {
+it('starts above a persisted floor when no scan state exists', async () => {
   freezeClock();
-  const stream = uniqueStream('legacy-floor-override');
+  const stream = uniqueStream('legacy-floor-persisted');
   await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(201, 201, stream));
   const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
-  await runInDurableObject(stub, async instance => {
-    Object.defineProperty(instance, 'env', {
-      value: {
-        ...env,
-        AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 200 }),
-      },
-    });
-  });
+  await runInDurableObject(stub, (_instance, state) => state.storage.put('legacy_floor', 200));
 
   await stub.check(stream);
 
@@ -68,21 +61,13 @@ it('raises a stream floor from the configured pre-cutover override', async () =>
   expect(state).toMatchObject({ legacyFloor: 200, highSeq: 201, holes: [] });
 });
 
-it('never lowers a stored legacy floor to the configured override', async () => {
+it('retains the higher floor from the stored scan state', async () => {
   freezeClock();
-  const stream = uniqueStream('legacy-floor-override-lower');
+  const stream = uniqueStream('legacy-floor-from-state');
   const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
-  await runInDurableObject(stub, async instance => {
-    Object.defineProperty(instance, 'env', {
-      value: {
-        ...env,
-        AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 100 }),
-      },
-    });
-  });
   await runInDurableObject(stub, (_instance, storage) =>
     storage.storage.put({
-      legacy_floor: 300,
+      legacy_floor: 100,
       sequence_holes: {
         legacyFloor: 300,
         highSeq: 300,
@@ -92,6 +77,7 @@ it('never lowers a stored legacy floor to the configured override', async () => 
     })
   );
 
+  await expect(stub.legacyFloor()).resolves.toBe(300);
   await stub.check(stream);
 
   const [floor, state] = await runInDurableObject(stub, async (_instance, storage) => [
@@ -104,22 +90,14 @@ it('never lowers a stored legacy floor to the configured override', async () => 
 
 it('preserves the age of a post-cutover hole above a raised floor', async () => {
   freezeClock();
-  const stream = uniqueStream('legacy-floor-override-hole');
+  const stream = uniqueStream('legacy-floor-hole');
   await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(202, 300, stream));
   const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
-  await runInDurableObject(stub, async instance => {
-    Object.defineProperty(instance, 'env', {
-      value: {
-        ...env,
-        AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 200 }),
-      },
-    });
-  });
   const start = Date.now();
   const firstSeenAtMs = start - 25 * HOUR;
   await runInDurableObject(stub, (_instance, storage) =>
     storage.storage.put({
-      legacy_floor: 100,
+      legacy_floor: 200,
       sequence_holes: {
         legacyFloor: 100,
         highSeq: 300,
@@ -148,10 +126,136 @@ it('preserves the age of a post-cutover hole above a raised floor', async () => 
   ]);
 });
 
+it('reconciles holes atomically when a pre-page legacy-floor listing advances', async () => {
+  freezeClock();
+  const stream = uniqueStream('legacy-floor-prepage-advance');
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  const start = Date.now();
+  await runInDurableObject(stub, (_instance, state) =>
+    state.storage.put({
+      legacy_floor: 0,
+      scan_complete: true,
+      sequence_holes: {
+        legacyFloor: 0,
+        highSeq: 5,
+        holes: [{ fromSeq: 1, toSeq: 4, firstSeenAtMs: start - 25 * HOUR }],
+        next: 'recheck',
+      } satisfies HoleScanState,
+    })
+  );
+  await env.AUDIT_ARCHIVE.put(archiveObjectKey(stream, 4), 'opaque archive fixture');
+  const http = recordingFetch(axiomOk);
+  vi.stubGlobal('fetch', http.impl);
+
+  const custody = await stub.check(stream);
+
+  expect(custody).toMatchObject({
+    complete: false,
+    unresolvedHoles: 0,
+    highSeq: 5,
+    legacyFloor: 4,
+  });
+  const [floor, state, retired] = await runInDurableObject(stub, async (_instance, storage) => [
+    await storage.storage.get<number>('legacy_floor'),
+    await storage.storage.get<HoleScanState>('sequence_holes'),
+    await storage.storage.get<boolean>('scan_complete'),
+  ]);
+  expect(floor).toBe(4);
+  expect(state).toMatchObject({
+    legacyFloor: 4,
+    highSeq: 5,
+    holes: [],
+    forwardScanUnfinished: true,
+  });
+  expect(retired).toBeUndefined();
+  expect(pageTexts(http.requests)).toEqual([]);
+});
+
+it('keeps a truncated pre-page legacy-floor listing incomplete and resumes it next check', async () => {
+  freezeClock();
+  const stream = uniqueStream('legacy-floor-prepage-truncated');
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  const legacyPrefix = archiveStreamPrefix(stream);
+  const start = Date.now();
+  const hole = { fromSeq: 6, toSeq: 6, firstSeenAtMs: start - 25 * HOUR };
+  await runInDurableObject(stub, (_instance, state) =>
+    state.storage.put({
+      legacy_floor: 0,
+      sequence_holes: {
+        legacyFloor: 0,
+        highSeq: 10,
+        holes: [hole],
+        next: 'recheck',
+      } satisfies HoleScanState,
+    })
+  );
+  let truncate = true;
+  const legacyListCalls: Array<{ prefix?: string; startAfter?: string }> = [];
+  const archive = {
+    list: async (options: R2ListOptions) => {
+      if (options.prefix === legacyPrefix && options.delimiter === '/') {
+        legacyListCalls.push({ prefix: options.prefix, startAfter: options.startAfter });
+        if (truncate) {
+          return {
+            objects: [{ key: archiveObjectKey(stream, 4) }],
+            truncated: true,
+            cursor: 'next',
+          };
+        }
+      }
+      return env.AUDIT_ARCHIVE.list(options);
+    },
+  } as unknown as typeof env.AUDIT_ARCHIVE;
+  await runInDurableObject(stub, async instance => {
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: { ...env, AUDIT_ARCHIVE: archive },
+    });
+  });
+  const http = recordingFetch(axiomOk);
+  vi.stubGlobal('fetch', http.impl);
+
+  const truncated = await stub.check(stream);
+
+  expect(truncated).toMatchObject({
+    complete: false,
+    unresolvedHoles: 1,
+    highSeq: 10,
+    legacyFloor: 4,
+  });
+  const stored = await runInDurableObject(stub, (_instance, storage) =>
+    storage.storage.get<HoleScanState>('sequence_holes')
+  );
+  expect(stored).toMatchObject({
+    legacyFloor: 4,
+    highSeq: 10,
+    holes: [hole],
+    forwardScanUnfinished: true,
+    legacyFloorUnfinished: true,
+  });
+  expect(pageTexts(http.requests)).toEqual([]);
+
+  truncate = false;
+  const resumed = await stub.check(stream);
+
+  expect(resumed.complete).toBe(true);
+  const after = await runInDurableObject(stub, (_instance, storage) =>
+    storage.storage.get<HoleScanState>('sequence_holes')
+  );
+  expect(after?.legacyFloorUnfinished).toBeUndefined();
+  expect(after?.holes).toEqual([hole]);
+  const resumedLegacyList = legacyListCalls.at(-1);
+  expect(resumedLegacyList?.startAfter).toBe(archiveObjectKey(stream, 4));
+  expect(pageTexts(http.requests)).toEqual([
+    expect.stringContaining(`audit stream ${stream}: seq 6..6`),
+  ]);
+});
+
 it('keeps the initial listing checkpoint and resumes beyond it on the next check', async () => {
   freezeClock();
   const stream = uniqueStream('legacy-floor-resume');
   const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  await runInDurableObject(stub, (_instance, state) => state.storage.put('legacy_floor', 200));
   let page = 200;
   const truncatedArchive = {
     list: async () => {
@@ -168,7 +272,6 @@ it('keeps the initial listing checkpoint and resumes beyond it on the next check
       configurable: true,
       value: {
         ...env,
-        AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 200 }),
         AUDIT_ARCHIVE: truncatedArchive,
       },
     });
@@ -181,7 +284,7 @@ it('keeps the initial listing checkpoint and resumes beyond it on the next check
   );
   expect(checkpoint).toBe(208);
 
-  // The next check resumes above the eight scanned pages instead of restarting at the override.
+  // The next check resumes above the eight scanned pages instead of restarting at the old floor.
   await env.AUDIT_ARCHIVE.put(archiveObjectKey(stream, 300), 'opaque archive fixture');
   const legacyListCalls: Array<{ prefix?: string; startAfter?: string }> = [];
   const recordingArchive = {
@@ -196,7 +299,6 @@ it('keeps the initial listing checkpoint and resumes beyond it on the next check
       value: {
         ...env,
         AUDIT_ARCHIVE: recordingArchive,
-        AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 200 }),
       },
     });
   });

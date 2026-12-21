@@ -1,6 +1,29 @@
 import * as z from 'zod';
+import {
+  PR_OBSERVATION_LIMIT,
+  getPrObservationSummary,
+  type prCheckSchema,
+  prMergeabilitySchema,
+  prObservationSummarySchema,
+  prObservationsSchema,
+  resolvePrCheckOutcome,
+  type PrCheckOutcome,
+  type PrMergeability,
+  type PrObservationSummary,
+  type PrObservations,
+} from '@kilocode/app-shared/cloud-agent';
 
-export const PR_OBSERVATION_LIMIT = 200;
+export {
+  PR_OBSERVATION_LIMIT,
+  getPrObservationSummary,
+  prMergeabilitySchema,
+  prObservationSummarySchema,
+  prObservationsSchema,
+  type PrMergeability,
+  type PrObservationSummary,
+  type PrObservations,
+};
+
 const id = z
   .union([z.number().int().nonnegative(), z.string().max(20).regex(/^\d+$/)])
   .transform(String);
@@ -10,65 +33,6 @@ const sha = z
   .regex(/^[a-f\d]{40}$/i)
   .transform(value => value.toLowerCase());
 const timestamp = z.iso.datetime({ offset: true });
-const checkOutcomeSchema = z.enum(['passed', 'failed', 'pending', 'skipped', 'unknown']);
-const checkSchema = z.object({
-  key: z.string().max(1050),
-  id,
-  attempt: z.number().int().positive(),
-  at: timestamp.nullable(),
-  phase: z.number().int().min(0).max(2),
-  failed: z.boolean(),
-  outcome: checkOutcomeSchema.optional(),
-});
-const threadSchema = z.object({
-  rootId: id,
-  threadId: text.nullable(),
-  state: z.enum(['unresolved', 'resolved', 'unknown']),
-});
-const unavailableSchema = z.enum(['checks', 'statuses', 'reviews']);
-export const prMergeabilitySchema = z.object({
-  headSha: sha,
-  baseSha: sha,
-  baseRef: z.string().min(1).max(512),
-  mergeable: z.boolean().nullable(),
-  state: z.string().max(100).nullable(),
-  observedAt: timestamp,
-});
-export type PrMergeability = z.infer<typeof prMergeabilitySchema>;
-export const prObservationsSchema = z.object({
-  version: z.literal(1),
-  headSha: sha.nullable(),
-  checks: z.array(checkSchema).max(PR_OBSERVATION_LIMIT),
-  threads: z.array(threadSchema).max(PR_OBSERVATION_LIMIT),
-  threadsObserved: z.boolean(),
-  threadsUnknown: z.boolean(),
-  checksTruncated: z.boolean(),
-  threadsTruncated: z.boolean(),
-  checksObserved: z.boolean().optional(),
-  checksComplete: z.boolean().optional(),
-  threadsComplete: z.boolean().optional(),
-  unavailable: z.array(unavailableSchema).optional(),
-  mergeability: prMergeabilitySchema.optional(),
-});
-export type PrObservations = z.infer<typeof prObservationsSchema>;
-const summaryCheckSchema = z.object({
-  total: z.number().int().nonnegative(),
-  failed: z.number().int().nonnegative(),
-  passed: z.number().int().nonnegative().optional(),
-  pending: z.number().int().nonnegative().optional(),
-  skipped: z.number().int().nonnegative().optional(),
-  unknown: z.number().int().nonnegative().optional(),
-  complete: z.boolean().optional(),
-});
-export const prObservationSummarySchema = z.object({
-  checks: summaryCheckSchema.nullable(),
-  unresolvedThreads: z.number().int().nonnegative().nullable(),
-  truncated: z.boolean(),
-  threadsComplete: z.boolean().optional(),
-  mergeability: prMergeabilitySchema.nullable().optional(),
-  unavailable: z.array(unavailableSchema).optional(),
-});
-export type PrObservationSummary = z.infer<typeof prObservationSummarySchema>;
 const envelope = z.object({
   installation: z.object({ id }),
   repository: z.object({ id, full_name: text }),
@@ -115,7 +79,7 @@ const FAILED_CONCLUSIONS = new Set([
 type EventIdentity = { installationId: string; repositoryId: string; repository: string };
 export type PrObservationEvent = EventIdentity &
   (
-    | { kind: 'check'; sha: string; check: z.infer<typeof checkSchema> }
+    | { kind: 'check'; sha: string; check: z.infer<typeof prCheckSchema> }
     | {
         kind: 'thread';
         prNumber: number;
@@ -143,20 +107,7 @@ export function createEmptyPrObservations(): PrObservations {
   };
 }
 
-function checkOutcome(check: {
-  failed: boolean;
-  phase: number;
-  outcome?: z.infer<typeof checkOutcomeSchema>;
-}): z.infer<typeof checkOutcomeSchema> {
-  if (check.outcome) return check.outcome;
-  if (check.failed) return 'failed';
-  return check.phase >= 2 ? 'unknown' : 'pending';
-}
-
-function checkRunOutcome(
-  status: string,
-  conclusion: string | null
-): z.infer<typeof checkOutcomeSchema> {
+function checkRunOutcome(status: string, conclusion: string | null): PrCheckOutcome {
   if (status !== 'completed') return 'pending';
   if (conclusion === 'success') return 'passed';
   if (conclusion === 'neutral' || conclusion === 'skipped') return 'skipped';
@@ -260,6 +211,179 @@ export function normalizePrObservationEvent(
   return null;
 }
 
+export function reducePrObservations(
+  raw: unknown,
+  currentHeadSha: string | null,
+  events: readonly PrObservationEvent[]
+): PrObservations | null {
+  const parsed = prObservationsSchema.safeParse(raw);
+  if (events.length === 0) return parsed.success ? parsed.data : null;
+  let state: PrObservations | null = parsed.success
+    ? parsed.data
+    : {
+        ...createEmptyPrObservations(),
+        threadsUnknown: raw != null,
+        checksTruncated: raw != null,
+        threadsTruncated: raw != null,
+      };
+  let stateIsValid = parsed.success;
+
+  const checkIndexByKey = new Map<string, number>();
+  const rootIndex = new Map<string, number>();
+  const threadIndexById = new Map<string, number[]>();
+
+  const indexState = () => {
+    checkIndexByKey.clear();
+    rootIndex.clear();
+    threadIndexById.clear();
+    if (!state) return;
+    state.checks.forEach((check, index) => {
+      if (!checkIndexByKey.has(check.key)) checkIndexByKey.set(check.key, index);
+    });
+    state.threads.forEach((thread, index) => {
+      if (!rootIndex.has(thread.rootId)) rootIndex.set(thread.rootId, index);
+      if (thread.threadId !== null) {
+        const bucket = threadIndexById.get(thread.threadId);
+        if (bucket) bucket.push(index);
+        else threadIndexById.set(thread.threadId, [index]);
+      }
+    });
+  };
+  indexState();
+
+  const resetIfNull = () => {
+    if (state !== null) return;
+    state = createEmptyPrObservations();
+    stateIsValid = true;
+    indexState();
+  };
+
+  const addThreadId = (threadId: string, index: number) => {
+    const bucket = threadIndexById.get(threadId);
+    if (bucket) bucket.push(index);
+    else threadIndexById.set(threadId, [index]);
+  };
+
+  const removeThreadId = (threadId: string, index: number) => {
+    const bucket = threadIndexById.get(threadId);
+    if (!bucket) return;
+    const position = bucket.indexOf(index);
+    if (position !== -1) bucket.splice(position, 1);
+    if (bucket.length === 0) threadIndexById.delete(threadId);
+  };
+
+  for (const event of events) {
+    if (event.kind === 'check') {
+      if (event.sha !== currentHeadSha?.toLowerCase()) {
+        if (!stateIsValid) state = null;
+        continue;
+      }
+      resetIfNull();
+      const current = state as PrObservations;
+      if (current.headSha !== event.sha) {
+        current.headSha = event.sha;
+        current.checks = [];
+        current.checksTruncated = false;
+        current.checksObserved = false;
+        current.checksComplete = false;
+        if (current.mergeability?.headSha !== event.sha) current.mergeability = undefined;
+        checkIndexByKey.clear();
+      }
+      const index = checkIndexByKey.get(event.check.key);
+      const old = index === undefined ? undefined : current.checks[index];
+      const next = { ...event.check };
+      next.outcome ??= resolvePrCheckOutcome(next);
+      next.failed = next.outcome === 'failed';
+      if (old && index !== undefined) {
+        const nextId = BigInt(next.id);
+        const oldId = BigInt(old.id);
+        if (nextId < oldId || (nextId === oldId && next.attempt < old.attempt)) {
+          stateIsValid = true;
+          continue;
+        }
+        if (nextId === oldId && next.attempt === old.attempt) {
+          if (old.at && (!next.at || Date.parse(next.at) < Date.parse(old.at))) {
+            stateIsValid = true;
+            continue;
+          }
+          if (next.at === old.at && next.phase < old.phase) {
+            stateIsValid = true;
+            continue;
+          }
+          if (next.at === old.at && next.phase === old.phase) {
+            next.failed ||= old.failed;
+            if (old.failed || old.outcome === 'failed') {
+              next.failed = true;
+              next.outcome = 'failed';
+            }
+          }
+        }
+        current.checks[index] = next;
+      } else if (current.checks.length < PR_OBSERVATION_LIMIT) {
+        checkIndexByKey.set(event.check.key, current.checks.length);
+        current.checks.push(next);
+      } else current.checksTruncated = true;
+      stateIsValid = true;
+      continue;
+    }
+
+    resetIfNull();
+    const current = state as PrObservations;
+    current.threadsObserved = true;
+    let oldIndex: number | undefined;
+    if (event.rootId !== null) oldIndex = rootIndex.get(event.rootId);
+    if (event.threadId !== null) {
+      const bucket = threadIndexById.get(event.threadId);
+      if (bucket) {
+        for (const index of bucket) {
+          if (
+            current.threads[index]?.threadId === event.threadId &&
+            (oldIndex === undefined || index < oldIndex)
+          ) {
+            oldIndex = index;
+          }
+        }
+      }
+    }
+    const old = oldIndex === undefined ? undefined : current.threads[oldIndex];
+    if (!event.rootId && !old) {
+      current.threadsUnknown = true;
+      stateIsValid = true;
+      continue;
+    }
+    if (old && oldIndex !== undefined) {
+      if (event.fromComment) {
+        if (event.state === 'unknown') {
+          old.state = 'unknown';
+          current.threadsTruncated = true;
+        }
+        stateIsValid = true;
+        continue;
+      }
+      if (event.threadId && old.threadId !== event.threadId) {
+        if (old.threadId !== null) removeThreadId(old.threadId, oldIndex);
+        old.threadId = event.threadId;
+        addThreadId(event.threadId, oldIndex);
+      }
+      // GitHub supplies no resolution revision; this cache reflects the last received action.
+      old.state = event.state;
+    } else if (event.rootId) {
+      if (current.threads.length < PR_OBSERVATION_LIMIT) {
+        const newIndex = current.threads.length;
+        current.threads.push({
+          rootId: event.rootId,
+          threadId: event.threadId,
+          state: event.state,
+        });
+        if (!rootIndex.has(event.rootId)) rootIndex.set(event.rootId, newIndex);
+        if (event.threadId !== null) addThreadId(event.threadId, newIndex);
+      } else current.threadsTruncated = true;
+    }
+    stateIsValid = true;
+  }
+  return state;
+}
+
 export function reducePrObservation(
   raw: unknown,
   currentHeadSha: string | null,
@@ -287,7 +411,7 @@ export function reducePrObservation(
     const index = state.checks.findIndex(check => check.key === event.check.key);
     const old = state.checks[index];
     const next = { ...event.check };
-    next.outcome ??= checkOutcome(next);
+    next.outcome ??= resolvePrCheckOutcome(next);
     next.failed = next.outcome === 'failed';
     if (old) {
       const nextId = BigInt(next.id);
@@ -336,72 +460,4 @@ export function reducePrObservation(
     else state.threadsTruncated = true;
   }
   return state;
-}
-
-export function getPrObservationSummary(
-  raw: unknown,
-  currentHeadSha: string | null
-): PrObservationSummary | null {
-  const parsed = prObservationsSchema.safeParse(raw);
-  if (!parsed.success) return null;
-  const state = parsed.data;
-  const headMatches = state.headSha === currentHeadSha?.toLowerCase();
-  const checksUnavailable =
-    state.unavailable?.includes('checks') || state.unavailable?.includes('statuses');
-  const reviewsUnavailable = state.unavailable?.includes('reviews');
-  const checksObserved = headMatches && (state.checksObserved === true || state.checks.length > 0);
-  let checks: PrObservationSummary['checks'] = null;
-  if (checksObserved) {
-    const counts = {
-      total: state.checks.length,
-      failed: 0,
-      passed: 0,
-      pending: 0,
-      skipped: 0,
-      unknown: 0,
-    };
-    for (const check of state.checks) {
-      const outcome = checkOutcome(check);
-      if (outcome === 'failed') counts.failed += 1;
-      else if (outcome === 'passed') counts.passed += 1;
-      else if (outcome === 'pending') counts.pending += 1;
-      else if (outcome === 'skipped') counts.skipped += 1;
-      else counts.unknown += 1;
-    }
-    checks = {
-      ...counts,
-      complete: state.checksComplete === true && !state.checksTruncated && !checksUnavailable,
-    };
-  }
-  const mergeability =
-    state.mergeability === undefined
-      ? undefined
-      : state.mergeability.headSha === currentHeadSha?.toLowerCase()
-        ? state.mergeability
-        : null;
-  if (checks === null && !state.threadsObserved && !mergeability && !state.unavailable?.length)
-    return null;
-  const unknownThreads =
-    state.threadsUnknown || state.threads.some(thread => thread.state === 'unknown');
-  const summary: PrObservationSummary = {
-    checks,
-    unresolvedThreads:
-      state.threadsObserved && !unknownThreads
-        ? state.threads.filter(thread => thread.state === 'unresolved').length
-        : null,
-    truncated:
-      (headMatches && state.checksTruncated) ||
-      state.threadsTruncated ||
-      unknownThreads ||
-      (state.unavailable?.length ?? 0) > 0,
-  };
-  if (state.threadsObserved)
-    summary.threadsComplete =
-      state.threadsComplete === true &&
-      !unknownThreads &&
-      !state.threadsTruncated &&
-      !reviewsUnavailable;
-  if (mergeability !== undefined) summary.mergeability = mergeability;
-  if (state.unavailable && state.unavailable.length > 0) summary.unavailable = state.unavailable;
-  return summary;
 }

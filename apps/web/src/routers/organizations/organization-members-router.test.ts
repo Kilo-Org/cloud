@@ -30,13 +30,18 @@ import {
   type User,
   type Organization,
 } from '@kilocode/db/schema';
-import { TRPCError } from '@trpc/server';
-import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
+
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
+
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
-import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import {
+  createAuditLog,
+  createAuditLogs,
+} from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type * as OrganizationAuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
   bumpOrganizationGroupPolicyRevision,
@@ -45,13 +50,12 @@ import {
 import { sendOrganizationInviteEmail } from '@kilocode/web-shared/lib/email';
 import { dispatchQueuedInviteEmails } from '@/lib/organizations/dispatch-invite-email-outbox';
 import { resetInviteEmailForResend } from '@kilocode/db/external-side-effect-outbox';
-import { getOrganizationSeatUsage } from '@/lib/organizations/organization-seats';
+import {
+  assertInviteSeatCapacity,
+  getOrganizationSeatUsage,
+  lockOrganizationInvites,
+} from '@/lib/organizations/organization-seats';
 import { ORGANIZATION_INVITE_SEAT_LIMIT_REACHED } from '@kilocode/app-shared/organizations';
-
-function enableSupportAccess(enabled: boolean) {
-  if (enabled) process.env.SUPPORT_ACCESS_ENABLED = 'true';
-  else delete process.env.SUPPORT_ACCESS_ENABLED;
-}
 
 /**
  * Runs `run` with the fixture organization's plan and seat state overridden,
@@ -126,8 +130,36 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () =
   const actual = jest.requireActual<typeof OrganizationAuditLogsModule>(
     '@kilocode/web-shared/lib/organizations/organization-audit-logs'
   );
-  return { ...actual, createAuditLog: jest.fn(actual.createAuditLog) };
+  return {
+    ...actual,
+    createAuditLog: jest.fn(actual.createAuditLog),
+    createAuditLogs: jest.fn(actual.createAuditLogs),
+  };
 });
+
+function wrapCapturedQuery(builder: object, statements: string[]): object {
+  return new Proxy(builder, {
+    get(target, property) {
+      const value: unknown = Reflect.get(target, property, target);
+      if (property === 'then') {
+        const sqlValue =
+          typeof (target as { toSQL?: () => { sql: string } }).toSQL === 'function'
+            ? (target as { toSQL: () => { sql: string } }).toSQL().sql
+            : null;
+        if (sqlValue !== null) statements.push(sqlValue);
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]) => (value as (...a: unknown[]) => unknown).apply(target, args);
+      }
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        const result: unknown = (value as (...a: unknown[]) => unknown).apply(target, args);
+        return result !== null && typeof result === 'object'
+          ? wrapCapturedQuery(result, statements)
+          : result;
+      };
+    },
+  });
+}
 
 // Mock the email service to prevent actual API calls during tests
 jest.mock('@kilocode/web-shared/lib/email', () => ({
@@ -248,6 +280,41 @@ describe('organizations members trpc router', () => {
       expect(invitedMember).not.toHaveProperty('dailyUsageLimitUsd');
       expect(invitedMember).not.toHaveProperty('currentDailyUsageUsd');
     });
+
+    it('reads public members from readDb without limit or usage joins', async () => {
+      const caller = await createCallerForUser(memberUser.id);
+      const readStatements: string[] = [];
+      const actualReadSelect = readDb.select.bind(readDb) as unknown as (
+        ...args: unknown[]
+      ) => object;
+      const captureReadSelect = (...args: unknown[]) =>
+        wrapCapturedQuery(actualReadSelect(...args), readStatements);
+      const selectSpy = jest.spyOn(readDb, 'select');
+      selectSpy.mockImplementation(captureReadSelect as unknown as typeof readDb.select);
+      try {
+        const result = await caller.organizations.members.listPublic({
+          organizationId: testOrganization.id,
+        });
+        expect(result).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id: regularUser.id, status: 'active' }),
+            expect.objectContaining({ id: memberUser.id, status: 'active' }),
+          ])
+        );
+      } finally {
+        selectSpy.mockRestore();
+      }
+
+      const publicMemberStatements = readStatements.filter(statement =>
+        /external_side_effect_outbox|"kilocode_users"\."is_bot"/.test(statement)
+      );
+      expect(publicMemberStatements).toHaveLength(2);
+      const text = publicMemberStatements.join('\n');
+      expect(text).toMatch(/organization_memberships/);
+      expect(text).toMatch(/organization_invitations/);
+      expect(text).not.toMatch(/organization_user_limits/);
+      expect(text).not.toMatch(/organization_user_usage/);
+    });
   });
 
   describe('search procedure', () => {
@@ -347,124 +414,6 @@ describe('organizations members trpc router', () => {
         );
     }
 
-    it('records role changes and self-invites by a non-member Kilo admin', async () => {
-      const owner = await insertTestUser({ is_admin: false });
-      const organization = await createOrganizationWithSeats('Elevated Audit Org', owner.id);
-      const member = await insertTestUser({ is_admin: false });
-      await addUserToOrganization(organization.id, member.id, 'member');
-      const caller = await createSessionCallerForUser(adminUser.id);
-
-      await caller.organizations.members.update({
-        organizationId: organization.id,
-        memberId: member.id,
-        role: 'admin',
-      });
-      await caller.organizations.members.invite({
-        organizationId: organization.id,
-        email: adminUser.google_user_email,
-        role: 'owner',
-      });
-
-      const audits = await elevatedAudits(adminUser.id, organization.id);
-      expect(
-        audits.find(audit => audit.action === 'organization.member.role.update')
-      ).toMatchObject({
-        target_type: 'organization',
-        metadata: {
-          memberKiloUserId: member.id,
-          previousRole: 'member',
-          role: 'admin',
-          heldRoles: [],
-        },
-      });
-      const invite = audits.find(audit => audit.action === 'organization.member.invite');
-      expect(invite?.metadata).toMatchObject({
-        role: 'owner',
-        invitedSelf: true,
-        invitedEmailDomain: 'admin.example.com',
-      });
-      expect(JSON.stringify([invite?.message, invite?.metadata])).not.toContain(
-        adminUser.google_user_email
-      );
-    });
-
-    it('records owner-authority actions by a Kilo admin who only holds the admin role', async () => {
-      const owner = await insertTestUser({ is_admin: false });
-      const organization = await createOrganizationWithSeats('Owner Authority Org', owner.id);
-      const member = await insertTestUser({ is_admin: false });
-      await addUserToOrganization(organization.id, member.id, 'member');
-      const kiloAdmin = await insertTestUser({
-        is_admin: true,
-        google_user_email: `kilo-admin-${crypto.randomUUID()}@admin.example.com`,
-      });
-      await addUserToOrganization(organization.id, kiloAdmin.id, 'admin');
-      const caller = await createSessionCallerForUser(kiloAdmin.id);
-
-      await caller.organizations.members.update({
-        organizationId: organization.id,
-        memberId: member.id,
-        role: 'owner',
-      });
-      const [, domain] = kiloAdmin.google_user_email.split('@');
-      await caller.organizations.members.invite({
-        organizationId: organization.id,
-        email: `new-owner-${crypto.randomUUID()}@${domain}`,
-        role: 'owner',
-      });
-
-      const audits = await elevatedAudits(kiloAdmin.id, organization.id);
-      expect(
-        audits.find(a => a.action === 'organization.member.role.update')?.metadata
-      ).toMatchObject({ role: 'owner', heldRoles: ['admin'] });
-      expect(audits.find(a => a.action === 'organization.member.invite')?.metadata).toMatchObject({
-        role: 'owner',
-        invitedSelf: false,
-      });
-    });
-
-    it('records owner-authority invite actions by a Kilo admin who only holds the admin role', async () => {
-      const owner = await insertTestUser({ is_admin: false });
-      const organization = await createOrganizationWithSeats(
-        'Owner Invite Authority Org',
-        owner.id
-      );
-      const kiloAdmin = await insertTestUser({
-        is_admin: true,
-        google_user_email: `kilo-admin-invites-${crypto.randomUUID()}@admin.example.com`,
-      });
-      await addUserToOrganization(organization.id, kiloAdmin.id, 'admin');
-      const ownerCaller = await createSessionCallerForUser(owner.id);
-      const caller = await createSessionCallerForUser(kiloAdmin.id);
-
-      const revoked = await ownerCaller.organizations.members.invite({
-        organizationId: organization.id,
-        email: `owner-invite-${crypto.randomUUID()}@example.com`,
-        role: 'owner',
-      });
-      await caller.organizations.members.deleteInvite({
-        organizationId: organization.id,
-        inviteId: revoked.invitationId,
-      });
-
-      const resent = await ownerCaller.organizations.members.invite({
-        organizationId: organization.id,
-        email: `owner-resend-${crypto.randomUUID()}@example.com`,
-        role: 'owner',
-      });
-      await caller.organizations.members.resendInvite({
-        organizationId: organization.id,
-        inviteId: resent.invitationId,
-      });
-
-      const audits = await elevatedAudits(kiloAdmin.id, organization.id);
-      expect(audits).toHaveLength(2);
-      expect(audits.map(audit => audit.action)).toEqual([
-        'organization.owner_authority.elevate',
-        'organization.owner_authority.elevate',
-      ]);
-      expect(audits.map(audit => audit.target_id)).toEqual([organization.id, organization.id]);
-    });
-
     it('refuses a support write grant acting on an owner invitation', async () => {
       const owner = await insertTestUser({ is_admin: false });
       const organization = await createOrganizationWithSeats('Support Owner Invite Org', owner.id);
@@ -513,9 +462,7 @@ describe('organizations members trpc router', () => {
         verified_at: now.toISOString(),
         expires_at: new Date(now.getTime() + 5 * 60_000).toISOString(),
       });
-      const originalStepUp = process.env.ADMIN_STEP_UP_ENABLED;
-      process.env.ADMIN_STEP_UP_ENABLED = 'true';
-      enableSupportAccess(true);
+      setAdminStepUpEnabledForTest(true);
       try {
         const caller = await createSessionCallerForUser(staff.id, { webSessionId });
         await expect(
@@ -528,10 +475,9 @@ describe('organizations members trpc router', () => {
           message: 'You do not have the required organizational role to access this feature',
         });
       } finally {
-        enableSupportAccess(false);
-        if (originalStepUp === undefined) delete process.env.ADMIN_STEP_UP_ENABLED;
-        else process.env.ADMIN_STEP_UP_ENABLED = originalStepUp;
+        setAdminStepUpEnabledForTest(undefined);
         const grantRows = await db
+
           .select({ id: support_access_grants.id })
           .from(support_access_grants)
           .where(eq(support_access_grants.actor_kilo_user_id, staff.id));
@@ -564,34 +510,6 @@ describe('organizations members trpc router', () => {
       expect(await elevatedAudits(owner.id, organization.id)).toHaveLength(0);
     });
 
-    it('records one row for a non-member Kilo admin acting on an owner invitation', async () => {
-      const owner = await insertTestUser({ is_admin: false });
-      const organization = await createOrganizationWithSeats('Nonmember Invite Org', owner.id);
-      const ownerCaller = await createSessionCallerForUser(owner.id);
-      const invite = await ownerCaller.organizations.members.invite({
-        organizationId: organization.id,
-        email: `owner-invite-nonmember-${crypto.randomUUID()}@example.com`,
-        role: 'owner',
-      });
-      const platformAdmin = await insertTestUser({
-        is_admin: true,
-        google_user_email: `kilo-admin-nonmember-${crypto.randomUUID()}@admin.example.com`,
-      });
-      const caller = await createSessionCallerForUser(platformAdmin.id);
-
-      await caller.organizations.members.deleteInvite({
-        organizationId: organization.id,
-        inviteId: invite.invitationId,
-      });
-
-      const audits = await elevatedAudits(platformAdmin.id, organization.id);
-      expect(audits).toHaveLength(1);
-      expect(audits[0]).toMatchObject({
-        action: 'organization.owner_authority.elevate',
-        metadata: { procedure: 'members.deleteInvite', inviteRole: 'owner' },
-      });
-    });
-
     it('refuses owner authority to a Kilo admin holding the admin role when support access is on', async () => {
       const owner = await insertTestUser({ is_admin: false });
       const organization = await createOrganizationWithSeats('Owner Authority On Org', owner.id);
@@ -603,28 +521,24 @@ describe('organizations members trpc router', () => {
       await addUserToOrganization(organization.id, kiloAdmin.id, 'admin');
       const caller = await createSessionCallerForUser(kiloAdmin.id);
 
-      enableSupportAccess(true);
-      try {
-        // Both halves of owner authority: granting owner, and changing an owner.
-        for (const change of [
-          { memberId: member.id, role: 'owner' as const },
-          { memberId: coOwner.id, role: 'member' as const },
-        ]) {
-          await expect(
-            caller.organizations.members.update({
-              organizationId: organization.id,
-              ...change,
-              dailyUsageLimitUsd: 10,
-            })
-          ).rejects.toMatchObject({
-            code: 'FORBIDDEN',
-            message: 'Only an organization owner can manage owners',
-          });
-        }
-      } finally {
-        enableSupportAccess(false);
+      // Both halves of owner authority: granting owner, and changing an owner.
+      for (const change of [
+        { memberId: member.id, role: 'owner' as const },
+        { memberId: coOwner.id, role: 'member' as const },
+      ]) {
+        await expect(
+          caller.organizations.members.update({
+            organizationId: organization.id,
+            ...change,
+            dailyUsageLimitUsd: 10,
+          })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Only an organization owner can manage owners',
+        });
       }
       const memberships = await db
+
         .select({
           userId: organization_memberships.kilo_user_id,
           role: organization_memberships.role,
@@ -664,26 +578,6 @@ describe('organizations members trpc router', () => {
       expect(await elevatedAudits(kiloAdmin.id, organization.id)).toEqual([]);
     });
 
-    it('records Kilo admin self-removal with the roles held before removal', async () => {
-      const owner = await insertTestUser({ is_admin: false });
-      const organization = await createOrganization('Self Removal Org', owner.id);
-      const kiloAdmin = await insertTestUser({ is_admin: true });
-      await addUserToOrganization(organization.id, kiloAdmin.id, 'admin');
-
-      await (
-        await createSessionCallerForUser(kiloAdmin.id)
-      ).organizations.members.remove({
-        organizationId: organization.id,
-        memberId: kiloAdmin.id,
-      });
-
-      const [audit] = await elevatedAudits(kiloAdmin.id, organization.id);
-      expect(audit).toMatchObject({
-        action: 'organization.member.remove',
-        metadata: { previousRole: 'admin', heldRoles: ['admin'] },
-      });
-    });
-
     it('refuses Kilo admin self-removal over a bearer credential and keeps the membership', async () => {
       const owner = await insertTestUser({ is_admin: false });
       const organization = await createOrganization('Bearer Self Removal Org', owner.id);
@@ -711,17 +605,12 @@ describe('organizations members trpc router', () => {
       const organization = await createOrganization('Enforced Self Removal Org', owner.id);
       const kiloAdmin = await insertTestUser({ is_admin: true });
       await addUserToOrganization(organization.id, kiloAdmin.id, 'admin');
-      enableSupportAccess(true);
-      try {
-        await expect(
-          (await createCallerForUser(kiloAdmin.id)).organizations.members.remove({
-            organizationId: organization.id,
-            memberId: kiloAdmin.id,
-          })
-        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      } finally {
-        enableSupportAccess(false);
-      }
+      await expect(
+        (await createCallerForUser(kiloAdmin.id)).organizations.members.remove({
+          organizationId: organization.id,
+          memberId: kiloAdmin.id,
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     });
 
     it('does not record writes by members acting within their own role', async () => {
@@ -753,12 +642,143 @@ describe('organizations members trpc router', () => {
   });
 
   describe('update procedure', () => {
+    it('requires a free Teams seat to promote a billing manager to member', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Billing Manager Promotion', owner.id);
+      await db
+        .update(organizations)
+        .set({ plan: 'teams', require_seats: true, seat_count: 1 })
+        .where(eq(organizations.id, organization.id));
+      await addUserToOrganization(organization.id, billingManagerUser.id, 'billing_manager');
+      const caller = await createCallerForUser(owner.id);
+      const input = { organizationId: organization.id, memberId: billingManagerUser.id };
+      const readRole = async (memberId = input.memberId) => {
+        const [membership] = await db
+          .select({ role: organization_memberships.role })
+          .from(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, input.organizationId),
+              eq(organization_memberships.kilo_user_id, memberId)
+            )
+          );
+        return membership?.role;
+      };
+
+      await expect(getOrganizationSeatUsage(organization.id)).resolves.toEqual({
+        used: 1,
+        total: 1,
+      });
+      await expect(
+        caller.organizations.members.update({ ...input, role: 'member' })
+      ).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: ORGANIZATION_INVITE_SEAT_LIMIT_REACHED,
+      });
+      await expect(readRole()).resolves.toBe('billing_manager');
+
+      const bot = await insertTestUser({ is_bot: true });
+      await addUserToOrganization(organization.id, bot.id, 'billing_manager');
+      await caller.organizations.members.update({ ...input, memberId: bot.id, role: 'member' });
+      await expect(readRole(bot.id)).resolves.toBe('member');
+      await expect(getOrganizationSeatUsage(organization.id)).resolves.toEqual({
+        used: 1,
+        total: 1,
+      });
+
+      await db
+        .update(organizations)
+        .set({ seat_count: 2 })
+        .where(eq(organizations.id, organization.id));
+      await caller.organizations.members.update({ ...input, role: 'member' });
+      await expect(readRole()).resolves.toBe('member');
+
+      await caller.organizations.members.update({ ...input, role: 'billing_manager' });
+      await expect(readRole()).resolves.toBe('billing_manager');
+    });
+
+    it('waits for a concurrent invitation before trying to take the last Teams seat', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Concurrent Seat Claims', owner.id);
+      const organizationId = organization.id;
+      await db
+        .update(organizations)
+        .set({ plan: 'teams', require_seats: true, seat_count: 2 })
+        .where(eq(organizations.id, organizationId));
+      const memberId = billingManagerUser.id;
+      await addUserToOrganization(organizationId, memberId, 'billing_manager');
+      const caller = await createCallerForUser(owner.id);
+      const email = `${crypto.randomUUID()}@last-seat.example.com`;
+      const { promise: lockHeld, resolve: signalLockHeld } = Promise.withResolvers<number>();
+      const { promise: releaseGate, resolve: finishInvite } = Promise.withResolvers<void>();
+      const invitation = db.transaction(async tx => {
+        await lockOrganizationInvites(tx, organizationId);
+        const backend = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid()::int AS pid`);
+        const pid = backend.rows[0]?.pid;
+        if (pid === undefined) throw new Error('PostgreSQL backend pid unavailable');
+        signalLockHeld(pid);
+        await releaseGate;
+        await assertInviteSeatCapacity(tx, organizationId, 'member');
+        return inviteUserToOrganization(organizationId, owner.id, email, 'member', tx);
+      });
+
+      const holderPid = await Promise.race([
+        lockHeld,
+        invitation.then(() => {
+          throw new Error('Invitation committed before releasing the lock gate');
+        }),
+      ]);
+      const promotion = caller.organizations.members.update({
+        organizationId,
+        memberId,
+        role: 'member',
+      });
+      const outcomes = Promise.allSettled([invitation, promotion]);
+      try {
+        let blocked = false;
+        for (let attempt = 0; attempt < 2000 && !blocked; attempt += 1) {
+          const waiting = await db.execute(sql`
+            SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND wait_event_type = 'Lock'
+              AND wait_event = 'advisory'
+              AND ${holderPid} = ANY(pg_blocking_pids(pid))
+          `);
+          blocked = waiting.rows.length > 0;
+        }
+        expect(blocked).toBe(true);
+      } finally {
+        finishInvite();
+        await outcomes;
+      }
+
+      const [inviteOutcome, promotionOutcome] = await outcomes;
+      expect(inviteOutcome).toMatchObject({ status: 'fulfilled', value: { email } });
+      expect(promotionOutcome).toMatchObject({
+        status: 'rejected',
+        reason: {
+          code: 'PRECONDITION_FAILED',
+          message: ORGANIZATION_INVITE_SEAT_LIMIT_REACHED,
+        },
+      });
+      await expect(getOrganizationSeatUsage(organizationId)).resolves.toEqual({
+        used: 2,
+        total: 2,
+      });
+    }, 20000);
+
     it('should update member role for organization owner', async () => {
+      const targetUser = await insertTestUser({
+        google_user_email: `${crypto.randomUUID()}@owner-promote.example.com`,
+        google_user_name: 'Owner Promote Target',
+        is_admin: false,
+      });
+      await addUserToOrganization(testOrganization.id, targetUser.id, 'member');
       const caller = await createCallerForUser(regularUser.id);
 
       const result = await caller.organizations.members.update({
         organizationId: testOrganization.id,
-        memberId: memberUser.id,
+        memberId: targetUser.id,
         role: 'owner',
       });
 
@@ -859,22 +879,6 @@ describe('organizations members trpc router', () => {
       expect(result).toEqual({
         success: true,
         updated: 'limit',
-      });
-    });
-
-    it('should allow system admin users to update members', async () => {
-      const caller = await createSessionCallerForUser(adminUser.id);
-
-      const result = await caller.organizations.members.update({
-        organizationId: testOrganization.id,
-        memberId: memberUser.id,
-        role: 'member',
-        dailyUsageLimitUsd: 25.0,
-      });
-
-      expect(result).toEqual({
-        success: true,
-        updated: 'role and limit',
       });
     });
 
@@ -1242,7 +1246,6 @@ describe('organizations members trpc router', () => {
       const childOwner = await insertTestUser({ is_admin: false });
       const child = await createChildOrganization('Enforced Child Members', childOwner.id);
       const kiloAdmin = await insertTestUser({ is_admin: true });
-      enableSupportAccess(true);
       try {
         await expect(
           (await createCallerForUser(kiloAdmin.id)).organizations.members.setChildMemberships({
@@ -1252,7 +1255,6 @@ describe('organizations members trpc router', () => {
           })
         ).rejects.toMatchObject({ code: 'FORBIDDEN' });
       } finally {
-        enableSupportAccess(false);
         await cleanupChildOrganizations([child.id]);
       }
     });
@@ -1262,7 +1264,6 @@ describe('organizations members trpc router', () => {
       const child = await createChildOrganization('Enforced Billing Child', childOwner.id);
       const kiloAdmin = await insertTestUser({ is_admin: true });
       await addUserToOrganization(testOrganization.id, kiloAdmin.id, 'billing_manager');
-      enableSupportAccess(true);
       try {
         const result = await (
           await createCallerForUser(kiloAdmin.id)
@@ -1273,7 +1274,6 @@ describe('organizations members trpc router', () => {
         });
         expect(result.added).toEqual([child.id]);
       } finally {
-        enableSupportAccess(false);
         await cleanupChildOrganizations([child.id]);
       }
     });
@@ -1285,7 +1285,6 @@ describe('organizations members trpc router', () => {
       const kiloAdmin = await insertTestUser({ is_admin: true });
       await addUserToOrganization(testOrganization.id, target.id, 'member');
       await addUserToOrganization(testOrganization.id, kiloAdmin.id, 'admin');
-      enableSupportAccess(true);
       try {
         const caller = await createCallerForUser(kiloAdmin.id);
         const input = { organizationId: testOrganization.id, memberId: target.id };
@@ -1311,7 +1310,6 @@ describe('organizations members trpc router', () => {
           );
         expect(audits).toEqual([]);
       } finally {
-        enableSupportAccess(false);
         await cleanupChildOrganizations([child.id]);
       }
     });
@@ -1336,7 +1334,6 @@ describe('organizations members trpc router', () => {
         issued_at: now.toISOString(),
         expires_at: new Date(now.getTime() + 15 * 60 * 1000).toISOString(),
       });
-      enableSupportAccess(true);
       try {
         await expect(
           (await createCallerForUser(kiloAdmin.id)).organizations.members.setChildMemberships({
@@ -1353,7 +1350,6 @@ describe('organizations members trpc router', () => {
         });
         expect(membership).toBeUndefined();
       } finally {
-        enableSupportAccess(false);
         await db
           .delete(support_access_grants)
           .where(eq(support_access_grants.actor_kilo_user_id, kiloAdmin.id));
@@ -1561,70 +1557,6 @@ describe('organizations members trpc router', () => {
       }
     });
 
-    it('records only bypassed Kilo admin child-membership writes', async () => {
-      const childOwner = await insertTestUser({ is_admin: false });
-      const target = await insertTestUser({ is_admin: false });
-      const kiloAdmin = await insertTestUser({ is_admin: true });
-      await addUserToOrganization(testOrganization.id, target.id, 'member');
-      await addUserToOrganization(testOrganization.id, kiloAdmin.id, 'admin');
-      const child = await createChildOrganization('Kilo Admin Child Members', childOwner.id);
-      const input = {
-        organizationId: testOrganization.id,
-        memberId: target.id,
-        childOrganizationIds: [child.id],
-      };
-
-      try {
-        const directAdminCaller = await createCallerForUser(kiloAdmin.id);
-        await expect(
-          directAdminCaller.organizations.members.setChildMemberships(input)
-        ).resolves.toEqual({ success: true, added: [child.id], removed: [] });
-
-        const directAudits = await db
-          .select()
-          .from(admin_action_audit_logs)
-          .where(
-            and(
-              eq(admin_action_audit_logs.actor_id, kiloAdmin.id),
-              eq(admin_action_audit_logs.target_id, testOrganization.id),
-              eq(admin_action_audit_logs.action, 'organization.child_memberships.set')
-            )
-          );
-        expect(directAudits).toEqual([]);
-
-        const elevatedCaller = await createSessionCallerForUser(adminUser.id);
-        await expect(
-          elevatedCaller.organizations.members.setChildMemberships({
-            ...input,
-            childOrganizationIds: [],
-          })
-        ).resolves.toEqual({ success: true, added: [], removed: [child.id] });
-
-        const elevatedAudits = await db
-          .select()
-          .from(admin_action_audit_logs)
-          .where(
-            and(
-              eq(admin_action_audit_logs.actor_id, adminUser.id),
-              eq(admin_action_audit_logs.target_id, testOrganization.id),
-              eq(admin_action_audit_logs.action, 'organization.child_memberships.set')
-            )
-          );
-        expect(elevatedAudits).toEqual([
-          expect.objectContaining({
-            metadata: {
-              memberKiloUserId: target.id,
-              addedOrganizationIds: [],
-              removedOrganizationIds: [child.id],
-              heldRoles: [],
-            },
-          }),
-        ]);
-      } finally {
-        await cleanupChildOrganizations([child.id]);
-      }
-    });
-
     async function childMembershipAdminRows(actorId: string) {
       return db
         .select()
@@ -1636,134 +1568,6 @@ describe('organizations members trpc router', () => {
           )
         );
     }
-
-    describe('legacy staff operation proof', () => {
-      const webSessionId = 'child-memberships-web-session';
-      const originalStepUp = process.env.ADMIN_STEP_UP_ENABLED;
-
-      beforeEach(() => {
-        process.env.ADMIN_STEP_UP_ENABLED = 'true';
-      });
-      afterEach(() => {
-        if (originalStepUp === undefined) delete process.env.ADMIN_STEP_UP_ENABLED;
-        else process.env.ADMIN_STEP_UP_ENABLED = originalStepUp;
-      });
-
-      /** A proof minted for one child-membership write on the test organization. */
-      async function insertChildMembershipsProof(staffId: string): Promise<string> {
-        const [credential] = await db
-          .insert(passkey_credentials)
-          .values({
-            kilo_user_id: staffId,
-            credential_id: `child-memberships-${crypto.randomUUID()}`,
-            public_key: 'unused-public-key',
-          })
-          .returning();
-        const verifiedAt = new Date();
-        const [proof] = await db
-          .insert(session_step_up_proofs)
-          .values({
-            kilo_user_id: staffId,
-            session_id_hash: hashWebSessionId(webSessionId),
-            method: 'webauthn_uv',
-            passkey_credential_id: credential!.id,
-            purpose: 'operation',
-            action_binding_hash: hashStepUpBinding('support_write', {
-              surface: 'trpc',
-              route: 'organizations.members.setChildMemberships',
-              method: 'mutation',
-              target: { kind: 'organization', id: testOrganization.id },
-            }),
-            verified_at: verifiedAt.toISOString(),
-            expires_at: new Date(verifiedAt.getTime() + 5 * 60_000).toISOString(),
-          })
-          .returning({ id: session_step_up_proofs.id });
-        return proof!.id;
-      }
-
-      async function proofConsumedAt(proofId: string) {
-        const [row] = await db
-          .select({ consumedAt: session_step_up_proofs.consumed_at })
-          .from(session_step_up_proofs)
-          .where(eq(session_step_up_proofs.id, proofId));
-        return row?.consumedAt ?? null;
-      }
-
-      it('spends no proof on an invalid target and one on the valid write', async () => {
-        const childOwner = await insertTestUser({ is_admin: false });
-        const target = await insertTestUser({ is_admin: false });
-        const outsider = await insertTestUser({ is_admin: false });
-        const staff = await insertTestUser({ is_admin: true });
-        await addUserToOrganization(testOrganization.id, target.id, 'member');
-        const child = await createChildOrganization('Proof Child Members', childOwner.id);
-        const unrelated = await createOrganization('Proof Unrelated Members', childOwner.id);
-        const proofId = await insertChildMembershipsProof(staff.id);
-        const caller = await createSessionCallerForUser(staff.id, { webSessionId });
-        const input = { organizationId: testOrganization.id, memberId: target.id };
-
-        try {
-          await expect(
-            caller.organizations.members.setChildMemberships({
-              ...input,
-              memberId: outsider.id,
-              childOrganizationIds: [child.id],
-            })
-          ).rejects.toMatchObject({
-            code: 'NOT_FOUND',
-            message: 'User is not a member of the parent organization',
-          });
-          await expect(
-            caller.organizations.members.setChildMemberships({
-              ...input,
-              childOrganizationIds: [unrelated.id],
-            })
-          ).rejects.toMatchObject({
-            code: 'BAD_REQUEST',
-            message: 'Selected organizations must be direct child organizations',
-          });
-          expect(await proofConsumedAt(proofId)).toBeNull();
-
-          await expect(
-            caller.organizations.members.setChildMemberships({
-              ...input,
-              childOrganizationIds: [child.id],
-            })
-          ).resolves.toEqual({ success: true, added: [child.id], removed: [] });
-          expect(await proofConsumedAt(proofId)).not.toBeNull();
-          // Neither refused validation above wrote an admin-action row.
-          expect(await childMembershipAdminRows(staff.id)).toEqual([
-            expect.objectContaining({ outcome: 'success' }),
-          ]);
-
-          // The spent proof covers that one write only.
-          const replay = await caller.organizations.members
-            .setChildMemberships({ ...input, childOrganizationIds: [] })
-            .then(
-              () => null,
-              (rejection: unknown) => rejection
-            );
-          expect(
-            replay instanceof TRPCError && replay.cause instanceof StepUpRequiredError
-              ? replay.cause.code
-              : replay
-          ).toBe('MFA_REQUIRED');
-          const membership = await db.query.organization_memberships.findFirst({
-            where: and(
-              eq(organization_memberships.organization_id, child.id),
-              eq(organization_memberships.kilo_user_id, target.id)
-            ),
-          });
-          expect(membership?.role).toBe('member');
-          // The refused replay writes no admin-action row either.
-          expect(await childMembershipAdminRows(staff.id)).toEqual([
-            expect.objectContaining({ outcome: 'success' }),
-          ]);
-        } finally {
-          await cleanupChildOrganizations([child.id]);
-          await db.delete(organizations).where(eq(organizations.id, unrelated.id));
-        }
-      });
-    });
 
     it('refuses a Kilo admin without a direct billing role over a bearer credential', async () => {
       const childOwner = await insertTestUser({ is_admin: false });
@@ -2087,10 +1891,7 @@ describe('organizations members trpc router', () => {
 
     // The refused change is still an admin-bypass write for a Kilo admin, so it
     // records a failure row; the parent owner acts within their own role.
-    it.each([
-      ['parent owner', () => regularUser.id, []],
-      ['Kilo admin', () => adminUser.id, ['FORBIDDEN']],
-    ])(
+    it.each([['parent owner', () => regularUser.id, []]])(
       'rejects an omitted elevated membership for a %s',
       async (_label, getActorId, expectedFailureCodes) => {
         const childOwner = await insertTestUser({ is_admin: false });
@@ -2356,8 +2157,8 @@ describe('organizations members trpc router', () => {
       await addUserToOrganization(removedChildId, memberUser.id, 'member');
       await addUserToOrganization(elevatedChildId, memberUser.id, 'admin');
       const caller = await createCallerForUser(billingManagerUser.id);
-      const createAudit = jest.mocked(createAuditLog);
-      createAudit.mockClear();
+      const createAudits = jest.mocked(createAuditLogs);
+      createAudits.mockClear();
       jest.mocked(invalidateOrganizationSessionAccess).mockClear();
 
       try {
@@ -2368,21 +2169,7 @@ describe('organizations members trpc router', () => {
             childOrganizationIds: [addedChildId],
           })
         ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-        expect(createAudit).toHaveBeenCalledTimes(2);
-        expect(createAudit).toHaveBeenNthCalledWith(
-          1,
-          expect.objectContaining({
-            action: 'organization.member.admin_add',
-            organization_id: addedChildId,
-          })
-        );
-        expect(createAudit).toHaveBeenNthCalledWith(
-          2,
-          expect.objectContaining({
-            action: 'organization.member.remove',
-            organization_id: removedChildId,
-          })
-        );
+        expect(createAudits).not.toHaveBeenCalled();
 
         const memberships = await db
           .select({
@@ -2743,14 +2530,13 @@ describe('organizations members trpc router', () => {
       const childIds = [existingChildId, newChildId];
       await addUserToOrganization(existingChildId, memberUser.id, 'member');
       const caller = await createCallerForUser(billingManagerUser.id);
-      const createAudit = jest.mocked(createAuditLog);
+      const createAudits = jest.mocked(createAuditLogs);
       const actual = jest.requireActual<typeof OrganizationAuditLogsModule>(
         '@kilocode/web-shared/lib/organizations/organization-audit-logs'
       );
       jest.mocked(invalidateOrganizationSessionAccess).mockClear();
-      createAudit.mockClear();
-      createAudit.mockImplementationOnce(actual.createAuditLog);
-      createAudit.mockRejectedValueOnce(new Error('Audit write failed'));
+      createAudits.mockClear();
+      createAudits.mockRejectedValueOnce(new Error('Audit write failed'));
 
       try {
         await expect(
@@ -2760,7 +2546,8 @@ describe('organizations members trpc router', () => {
             childOrganizationIds: [newChildId],
           })
         ).rejects.toThrow('Audit write failed');
-        expect(createAudit).toHaveBeenCalledTimes(2);
+        expect(createAudits).toHaveBeenCalledTimes(1);
+        expect(createAudits.mock.calls[0]?.[0]).toHaveLength(2);
 
         const rows = await db
           .select({
@@ -2787,11 +2574,238 @@ describe('organizations members trpc router', () => {
         expect(removals).toEqual([]);
         expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalled();
       } finally {
-        createAudit.mockReset();
-        createAudit.mockImplementation(actual.createAuditLog);
+        createAudits.mockReset();
+        createAudits.mockImplementation(actual.createAuditLogs);
         await cleanupChildOrganizations(childIds);
       }
     });
+
+    it('batches child membership locks, row locks, tombstone cleanup, and audits', async () => {
+      const childOwner = await insertTestUser({ is_admin: false });
+      const target = await insertTestUser({ is_admin: false });
+      await addUserToOrganization(testOrganization.id, target.id, 'member');
+      const children = await Promise.all([
+        createChildOrganization('Batch Lock Child 1', childOwner.id),
+        createChildOrganization('Batch Lock Child 2', childOwner.id),
+        createChildOrganization('Batch Lock Child 3', childOwner.id),
+        createChildOrganization('Batch Lock Child 4', childOwner.id),
+      ]);
+      const sorted = [...children].sort((left, right) => left.id.localeCompare(right.id));
+      const addIds = sorted.slice(0, 2).map(child => child.id);
+      const removeIds = sorted.slice(2).map(child => child.id);
+      await Promise.all(
+        removeIds.map(childId => addUserToOrganization(childId, target.id, 'member'))
+      );
+      await db.insert(organization_membership_removals).values(
+        addIds.map(childId => ({
+          organization_id: childId,
+          kilo_user_id: target.id,
+          removed_by: childOwner.id,
+          previous_role: 'member' as const,
+        }))
+      );
+      const caller = await createCallerForUser(billingManagerUser.id);
+      const createAudits = jest.mocked(createAuditLogs);
+      createAudits.mockClear();
+      jest.mocked(createAuditLog).mockClear();
+
+      const executeStatements: string[] = [];
+      const selectStatements: string[] = [];
+      const deleteStatements: string[] = [];
+      const realTransaction = db.transaction.bind(db) as typeof db.transaction;
+      const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(((
+        callback: (tx: object) => Promise<unknown>
+      ) =>
+        realTransaction(async tx => {
+          const wrappedTx = new Proxy(tx, {
+            get(target, property) {
+              const value: unknown = Reflect.get(target, property, target);
+              if (property === 'execute') {
+                return (statement: unknown, ...rest: unknown[]) => {
+                  executeStatements.push(new PgDialect().sqlToQuery(statement as SQL).sql);
+                  return (value as (...a: unknown[]) => unknown).apply(target, [
+                    statement,
+                    ...rest,
+                  ]);
+                };
+              }
+              if (property === 'select' || property === 'delete') {
+                return (...callArgs: unknown[]) => {
+                  const builder = (value as (...a: unknown[]) => object).apply(target, callArgs);
+                  return wrapCapturedQuery(
+                    builder,
+                    property === 'select' ? selectStatements : deleteStatements
+                  );
+                };
+              }
+              return typeof value === 'function'
+                ? (value as (...a: unknown[]) => unknown).bind(target)
+                : value;
+            },
+          }) as typeof tx;
+          return callback(wrappedTx);
+        })) as unknown as typeof db.transaction);
+
+      try {
+        const result = await caller.organizations.members.setChildMemberships({
+          organizationId: testOrganization.id,
+          memberId: target.id,
+          childOrganizationIds: addIds,
+        });
+
+        expect(result).toEqual({ success: true, added: addIds, removed: removeIds });
+        expect(createAudits).toHaveBeenCalledTimes(1);
+        const entries = createAudits.mock.calls[0]?.[0] ?? [];
+        expect(entries).toHaveLength(4);
+        expect(entries).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              action: 'organization.member.admin_add',
+              organization_id: addIds[0],
+            }),
+            expect.objectContaining({
+              action: 'organization.member.admin_add',
+              organization_id: addIds[1],
+            }),
+            expect.objectContaining({
+              action: 'organization.member.remove',
+              organization_id: removeIds[0],
+            }),
+            expect.objectContaining({
+              action: 'organization.member.remove',
+              organization_id: removeIds[1],
+            }),
+          ])
+        );
+        expect(jest.mocked(createAuditLog)).not.toHaveBeenCalled();
+
+        const batchedLocks = executeStatements.filter(statement =>
+          /WITH ordered_locks AS MATERIALIZED/i.test(statement)
+        );
+        expect(batchedLocks).toHaveLength(2);
+        const membershipLock = batchedLocks.find(
+          statement => !/organization-group-policy/.test(statement)
+        );
+        const policyLock = batchedLocks.find(statement =>
+          /organization-group-policy/.test(statement)
+        );
+        expect(membershipLock).toMatch(/WITH ordered_locks AS MATERIALIZED/i);
+        expect(membershipLock).toMatch(/ORDER BY ord/i);
+        expect(membershipLock).toMatch(/hashtextextended/);
+        expect(policyLock).toMatch(/WITH ordered_locks AS MATERIALIZED/i);
+        expect(policyLock).toMatch(/ORDER BY ord/i);
+        expect(policyLock).toMatch(/organization-group-policy:/);
+        expect(policyLock).toMatch(/lower\(/i);
+
+        const rowLocks = selectStatements.filter(
+          statement => /organization_memberships/i.test(statement) && /for update/i.test(statement)
+        );
+        expect(rowLocks).toHaveLength(1);
+        expect(rowLocks[0]).toMatch(/order by .*organization_id/i);
+
+        const tombstoneDeletes = deleteStatements.filter(statement =>
+          /organization_membership_removals/i.test(statement)
+        );
+        expect(tombstoneDeletes).toHaveLength(1);
+
+        const remainingAddedTombstones = await db
+          .select({ id: organization_membership_removals.id })
+          .from(organization_membership_removals)
+          .where(
+            and(
+              eq(organization_membership_removals.kilo_user_id, target.id),
+              inArray(organization_membership_removals.organization_id, addIds)
+            )
+          );
+        expect(remainingAddedTombstones).toEqual([]);
+      } finally {
+        transactionSpy.mockRestore();
+        await cleanupChildOrganizations(children.map(child => child.id));
+      }
+    });
+
+    it('runs post-commit session invalidation with bounded concurrency across removed children', async () => {
+      const childOwner = await insertTestUser({ is_admin: false });
+      const childCount = 12;
+      const children = await Promise.all(
+        Array.from({ length: childCount }, (_, index) =>
+          createChildOrganization(`Concurrent Removal Child ${index}`, childOwner.id)
+        )
+      );
+      const childIds = children.map(child => child.id).sort();
+      await Promise.all(
+        childIds.map(childId => addUserToOrganization(childId, memberUser.id, 'member'))
+      );
+      jest.mocked(invalidateOrganizationSessionAccess).mockClear();
+      let inFlight = 0;
+      let peakInFlight = 0;
+      const invalidatedChildIds: string[] = [];
+      jest
+        .mocked(invalidateOrganizationSessionAccess)
+        .mockImplementation(async (_memberId, childId) => {
+          invalidatedChildIds.push(childId);
+          inFlight += 1;
+          peakInFlight = Math.max(peakInFlight, inFlight);
+          await new Promise(resolve => setTimeout(resolve, 0));
+          inFlight -= 1;
+        });
+      const caller = await createCallerForUser(billingManagerUser.id);
+
+      try {
+        const result = await caller.organizations.members.setChildMemberships({
+          organizationId: testOrganization.id,
+          memberId: memberUser.id,
+          childOrganizationIds: [],
+        });
+
+        expect(result).toEqual({ success: true, added: [], removed: childIds });
+        expect(peakInFlight).toBe(10);
+        expect(invalidatedChildIds.sort()).toEqual(childIds);
+      } finally {
+        jest.mocked(invalidateOrganizationSessionAccess).mockReset();
+        jest.mocked(invalidateOrganizationSessionAccess).mockResolvedValue(undefined);
+        await cleanupChildOrganizations(childIds);
+      }
+    }, 30_000);
+
+    it('continues post-commit invalidation for every removed child when one invalidation fails', async () => {
+      const childOwner = await insertTestUser({ is_admin: false });
+      const children = await Promise.all([
+        createChildOrganization('Failing Invalidation Child 0', childOwner.id),
+        createChildOrganization('Failing Invalidation Child 1', childOwner.id),
+        createChildOrganization('Failing Invalidation Child 2', childOwner.id),
+      ]);
+      const childIds = children.map(child => child.id).sort();
+      await Promise.all(
+        childIds.map(childId => addUserToOrganization(childId, memberUser.id, 'member'))
+      );
+      jest.mocked(invalidateOrganizationSessionAccess).mockClear();
+      const invalidatedChildIds: string[] = [];
+      jest
+        .mocked(invalidateOrganizationSessionAccess)
+        .mockImplementation(async (_memberId, childId) => {
+          invalidatedChildIds.push(childId);
+          if (childId === childIds[0]) {
+            throw new Error('session ingest unavailable');
+          }
+        });
+      const caller = await createCallerForUser(billingManagerUser.id);
+
+      try {
+        const result = await caller.organizations.members.setChildMemberships({
+          organizationId: testOrganization.id,
+          memberId: memberUser.id,
+          childOrganizationIds: [],
+        });
+
+        expect(result).toEqual({ success: true, added: [], removed: childIds });
+        expect(invalidatedChildIds.sort()).toEqual(childIds);
+      } finally {
+        jest.mocked(invalidateOrganizationSessionAccess).mockReset();
+        jest.mocked(invalidateOrganizationSessionAccess).mockResolvedValue(undefined);
+        await cleanupChildOrganizations(childIds);
+      }
+    }, 30_000);
   });
 
   describe('remove procedure', () => {
@@ -2825,7 +2839,8 @@ describe('organizations members trpc router', () => {
       });
       expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
         testMemberUser.id,
-        testOrganization.id
+        testOrganization.id,
+        { allSessions: true }
       );
 
       await addUserToOrganization(testOrganization.id, testMemberUser.id, 'member');
@@ -2859,24 +2874,9 @@ describe('organizations members trpc router', () => {
       expect(remainingMembership).toBeUndefined();
       expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
         user.id,
-        testOrganization.id
+        testOrganization.id,
+        { allSessions: true }
       );
-    });
-
-    it('should allow system admin users to remove any member', async () => {
-      const caller = await createSessionCallerForUser(adminUser.id);
-
-      const result = await caller.organizations.members.remove({
-        organizationId: testOrganization.id,
-        memberId: testMemberUser.id,
-      });
-
-      expect(result).toEqual({
-        success: true,
-        updated: testMemberUser.id,
-      });
-
-      await addUserToOrganization(testOrganization.id, testMemberUser.id, 'member');
     });
 
     it('should throw UNAUTHORIZED error when regular member tries to remove themselves', async () => {
@@ -3661,19 +3661,6 @@ describe('organizations members trpc router', () => {
       ).rejects.toThrow('Only an organization owner can manage owners');
     });
 
-    it('should allow system admin to invite any role', async () => {
-      const caller = await createSessionCallerForUser(adminUser.id);
-
-      const result = await caller.organizations.members.invite({
-        organizationId: testOrganization.id,
-        email: 'system-admin-invite@example.com',
-        role: 'owner',
-      });
-
-      expect(result).toHaveProperty('acceptInviteUrl');
-      expect(result.acceptInviteUrl).toMatch(/^https?:\/\/.+\/users\/accept-invite\/.+$/);
-    });
-
     it('should reject inviting someone who is not a parent organization member', async () => {
       const childOrg = await createOrganizationWithSeats(
         'Child Members Organization',
@@ -3938,46 +3925,6 @@ describe('organizations members trpc router', () => {
         .where(eq(external_side_effect_outbox.invitation_id, result.invitationId));
       expect(outboxRow.status).toBe('failed');
       expect(outboxRow.last_error).toBe('revoked');
-    });
-
-    it('should allow system admin to delete any invitation', async () => {
-      // Create another invitation to delete
-      const ownerCaller = await createCallerForUser(regularUser.id);
-      await ownerCaller.organizations.members.invite({
-        organizationId: testOrganization.id,
-        email: 'system-admin-delete@example.com',
-        role: 'member',
-      });
-
-      // Get the invitation ID from the database
-      const { db } = await import('@kilocode/web-shared/lib/drizzle');
-      const { organization_invitations } = await import('@kilocode/db/schema');
-      const { eq, and } = await import('drizzle-orm');
-
-      const invitation = await db
-        .select()
-        .from(organization_invitations)
-        .where(
-          and(
-            eq(organization_invitations.organization_id, testOrganization.id),
-            eq(organization_invitations.email, 'system-admin-delete@example.com')
-          )
-        )
-        .limit(1);
-
-      const inviteId = invitation[0].id;
-
-      const caller = await createSessionCallerForUser(adminUser.id);
-
-      const result = await caller.organizations.members.deleteInvite({
-        organizationId: testOrganization.id,
-        inviteId: inviteId,
-      });
-
-      expect(result).toEqual({
-        success: true,
-        updated: inviteId,
-      });
     });
 
     it('should allow admin to delete member invitation', async () => {

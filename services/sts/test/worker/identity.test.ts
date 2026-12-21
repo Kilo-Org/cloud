@@ -18,6 +18,7 @@ import {
 } from './support';
 
 const STS_ISSUER = 'https://sts.test';
+const FOREIGN_AUDIENCE = 'https://sts-other.test';
 const FLY_ISSUER = 'https://oidc.fly.io/acme';
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 
@@ -92,6 +93,22 @@ identity:
   events: [push]
 secrets: [APP_SECRET]
 `,
+  // Admits a run only when GitHub reports its ref as protected.
+  'ci-protected.yaml': `
+workload: ci-protected
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: acme/protected
+  repositoryId: '321'
+  repositoryOwnerId: '456'
+  environment: protected
+  refs: [refs/heads/main]
+  requireRefProtected: true
+  jobWorkflowRefs: [acme/protected/.github/workflows/deploy.yml@refs/heads/main]
+  events: [workflow_dispatch]
+secrets: [APP_SECRET]
+`,
 });
 
 type Fixture = {
@@ -100,7 +117,10 @@ type Fixture = {
   provider: (issuer: string) => TestProvider;
 };
 
-async function fixture(environment: 'production' | 'development'): Promise<Fixture> {
+async function fixture(
+  environment: 'production' | 'development',
+  audience: string = STS_ISSUER
+): Promise<Fixture> {
   const providers = [
     await createProvider(FLY_ISSUER, STS_ISSUER),
     await createProvider(GITHUB_ISSUER, STS_ISSUER),
@@ -109,7 +129,7 @@ async function fixture(environment: 'production' | 'development'): Promise<Fixtu
   const verifier = new IdentityVerifier({
     policies: policies.all(),
     environment,
-    audience: STS_ISSUER,
+    audience,
     fetch: local.fetch,
   });
   return {
@@ -180,7 +200,8 @@ const GOOGLE_CLAIMS = {
 
 async function googleFixture(
   environment: 'production' | 'development' = 'production',
-  source = GOOGLE_POLICY
+  source = GOOGLE_POLICY,
+  audience: string = STS_ISSUER
 ) {
   const provider = await createProvider(GOOGLE_ISSUER, STS_ISSUER);
   const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
@@ -189,7 +210,7 @@ async function googleFixture(
   const verifier = new IdentityVerifier({
     policies: source === '' ? [] : loadPolicies({ 'runtime-renewal.yaml': source }).all(),
     environment,
-    audience: STS_ISSUER,
+    audience,
     fetch: fetcher,
   });
   const kid = `${GOOGLE_ISSUER}-key`;
@@ -1075,4 +1096,148 @@ describe('key set caching', () => {
     // Negative cache avoids re-fetching discovery within 30s of failure.
     expect(discoveryCalls).toBe(1);
   });
+});
+
+describe('provider token header', () => {
+  function withHeader(token: string, header: Record<string, unknown>): string {
+    const [, payload, signature] = token.split('.');
+    const encoded = base64url.encode(new TextEncoder().encode(JSON.stringify(header)));
+    return `${encoded}.${payload}.${signature}`;
+  }
+
+  const kid = `${GITHUB_ISSUER}-key`;
+
+  it.each(['JWT', 'jwt'])('accepts a token typed %s', async typ => {
+    const { verify, provider } = await fixture('production');
+    const token = await new SignJWT(GITHUB_CLAIMS)
+      .setProtectedHeader({ alg: 'RS256', kid, typ })
+      .setIssuer(GITHUB_ISSUER)
+      .setAudience(STS_ISSUER)
+      .setIssuedAt()
+      .setExpirationTime('10m')
+      .sign(provider(GITHUB_ISSUER).privateKey);
+    expect(await verify(token)).toMatchObject({ status: 'verified', workload: 'ci-release' });
+  });
+
+  it.each(['at+jwt', 'AT+JWT', 'secevent+jwt', 'dpop+jwt', 'logout+jwt', 'JOSE', ''])(
+    'refuses a token typed %j without any provider fetch',
+    async typ => {
+      const { verify, provider, local } = await fixture('production');
+      const token = await signToken(provider(GITHUB_ISSUER), GITHUB_CLAIMS);
+      expect(await verify(withHeader(token, { alg: 'RS256', kid, typ }))).toEqual({
+        status: 'denied',
+        reason: 'identity_rejected',
+      });
+      expect(local.calls.size).toBe(0);
+    }
+  );
+
+  it.each([
+    ['an unknown extension', { crit: ['urn:example:ext'], 'urn:example:ext': true }],
+    ['b64', { crit: ['b64'], b64: false }],
+    ['an empty list', { crit: [] }],
+  ])('refuses a token with crit naming %s without any provider fetch', async (_, extra) => {
+    const { verify, provider, local } = await fixture('production');
+    const token = await signToken(provider(GITHUB_ISSUER), GITHUB_CLAIMS);
+    expect(await verify(withHeader(token, { alg: 'RS256', kid, typ: 'JWT', ...extra }))).toEqual({
+      status: 'denied',
+      reason: 'identity_rejected',
+    });
+    expect(local.calls.size).toBe(0);
+  });
+});
+
+describe('GitHub protected-ref pin', () => {
+  const PROTECTED_WORKFLOW = 'acme/protected/.github/workflows/deploy.yml@refs/heads/main';
+  const PROTECTED_CLAIMS = {
+    sub: 'repo:acme@456/protected@321:environment:protected',
+    repository_id: '321',
+    repository_owner_id: '456',
+    repository: 'acme/protected',
+    repository_owner: 'acme',
+    environment: 'protected',
+    ref: 'refs/heads/main',
+    ref_protected: 'true',
+    event_name: 'workflow_dispatch',
+    job_workflow_ref: PROTECTED_WORKFLOW,
+    workflow_ref: PROTECTED_WORKFLOW,
+    run_id: '9001',
+  };
+
+  it('accepts a run whose ref GitHub reports as protected', async () => {
+    const { verify, provider } = await fixture('production');
+    const token = await signToken(provider(GITHUB_ISSUER), PROTECTED_CLAIMS);
+    expect(await verify(token)).toMatchObject({ status: 'verified', workload: 'ci-protected' });
+  });
+
+  it.each([
+    ['an unprotected ref', { ref_protected: 'false' }],
+    ['a missing claim', { ref_protected: undefined }],
+    ['a boolean claim', { ref_protected: true }],
+    ['another spelling', { ref_protected: 'TRUE' }],
+  ] satisfies Array<[string, JWTPayload]>)(
+    'refuses %s under the policy workload',
+    async (_, override) => {
+      const { verify, provider } = await fixture('production');
+      const token = await signToken(provider(GITHUB_ISSUER), {
+        ...PROTECTED_CLAIMS,
+        ...override,
+      });
+      expect(await verify(token)).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+        subject: { actor: 'ci-protected' },
+      });
+    }
+  );
+
+  it('does not require the claim of a policy without the pin', async () => {
+    const { verify, provider } = await fixture('production');
+    const token = await signToken(provider(GITHUB_ISSUER), {
+      ...GITHUB_CLAIMS,
+      ref_protected: 'false',
+    });
+    expect(await verify(token)).toMatchObject({ status: 'verified', workload: 'ci-release' });
+  });
+});
+
+describe('single STS audience', () => {
+  it('throws for an empty audience', () => {
+    expect(
+      () =>
+        new IdentityVerifier({
+          policies: policies.all(),
+          environment: 'production',
+          audience: '',
+          fetch: async () => new Response('unused', { status: 500 }),
+        })
+    ).toThrow(/requires an audience/);
+  });
+
+  it.each([
+    ['a foreign audience', FOREIGN_AUDIENCE],
+    ['a singleton foreign audience array', [FOREIGN_AUDIENCE]],
+  ] satisfies Array<[string, string | string[]]>)(
+    'refuses a GitHub token with %s',
+    async (_name, audience) => {
+      const { verify, provider } = await fixture('production');
+      const token = await signToken(provider(GITHUB_ISSUER), GITHUB_CLAIMS, { audience });
+      expect(await verify(token)).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    }
+  );
+
+  it.each([
+    ['a foreign audience', FOREIGN_AUDIENCE],
+    ['an audience array naming both issuers', [STS_ISSUER, FOREIGN_AUDIENCE]],
+    ['a singleton foreign audience array', [FOREIGN_AUDIENCE]],
+  ] satisfies Array<[string, string | string[]]>)(
+    'refuses a GCP token with %s',
+    async (_name, aud) => {
+      const { verify, sign } = await googleFixture('production', GOOGLE_POLICY);
+      expect(await verify(await sign({ aud }))).toEqual({
+        status: 'denied',
+        reason: 'identity_rejected',
+      });
+    }
+  );
 });

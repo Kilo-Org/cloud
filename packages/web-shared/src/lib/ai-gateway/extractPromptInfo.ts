@@ -21,6 +21,69 @@ import {
   extractGenerateContentSystemPromptText,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.generateContent';
 
+export type RequestPromptInfoResolver = {
+  /** The client guessed from the full system prompt without reporting an unreadable body. */
+  getSystemPromptKind(): SystemPromptKind | null;
+  /** Prompt info for usage accounting, reporting an unreadable Chat Completions body once. */
+  getPromptInfo(): PromptInfo;
+};
+
+/**
+ * Resolves prompt info at most once per request, letting fallback detection and usage attribution
+ * share one extraction and classification pass.
+ */
+export function createRequestPromptInfoResolver(
+  requestBodyParsed: GatewayRequest
+): RequestPromptInfoResolver {
+  let kindResolved = false;
+  let kindFailed = false;
+  let kind: SystemPromptKind | null = null;
+  let info: PromptInfo | null = null;
+
+  const getSystemPromptKind = (): SystemPromptKind | null => {
+    if (kindResolved) return kind;
+    if (kindFailed) return null;
+    if (requestBodyParsed.kind === 'messages') {
+      kind = classifySystemPrompt(extractMessagesSystemPromptText(requestBodyParsed.body));
+    } else if (requestBodyParsed.kind === 'responses') {
+      kind = classifySystemPrompt(extractResponsesSystemPromptText(requestBodyParsed.body));
+    } else if (requestBodyParsed.kind === 'generate_content') {
+      kind = classifySystemPrompt(extractGenerateContentSystemPromptText(requestBodyParsed.body));
+    } else {
+      try {
+        kind = classifySystemPrompt(extractSystemPromptText(requestBodyParsed.body));
+      } catch {
+        kindFailed = true;
+        return null;
+      }
+    }
+    kindResolved = true;
+    return kind;
+  };
+
+  const getPromptInfo = (): PromptInfo => {
+    if (info !== null) return info;
+    if (kindResolved) {
+      info = { system_prompt_kind: kind };
+      return info;
+    }
+    if (requestBodyParsed.kind === 'messages') {
+      info = extractMessagesPromptInfo(requestBodyParsed.body);
+    } else if (requestBodyParsed.kind === 'responses') {
+      info = extractResponsesPromptInfo(requestBodyParsed.body);
+    } else if (requestBodyParsed.kind === 'generate_content') {
+      info = extractGenerateContentPromptInfo(requestBodyParsed.body);
+    } else {
+      info = extractChatCompletionsPromptInfo(requestBodyParsed.body);
+    }
+    kind = info.system_prompt_kind;
+    kindResolved = true;
+    return info;
+  };
+
+  return { getSystemPromptKind, getPromptInfo };
+}
+
 export function extractPromptInfo(requestBodyParsed: GatewayRequest): PromptInfo {
   if (requestBodyParsed.kind === 'messages') {
     return extractMessagesPromptInfo(requestBodyParsed.body);
@@ -38,18 +101,5 @@ export function extractPromptInfo(requestBodyParsed: GatewayRequest): PromptInfo
 export function extractSystemPromptKind(
   requestBodyParsed: GatewayRequest
 ): SystemPromptKind | null {
-  if (requestBodyParsed.kind === 'messages') {
-    return classifySystemPrompt(extractMessagesSystemPromptText(requestBodyParsed.body));
-  }
-  if (requestBodyParsed.kind === 'responses') {
-    return classifySystemPrompt(extractResponsesSystemPromptText(requestBodyParsed.body));
-  }
-  if (requestBodyParsed.kind === 'generate_content') {
-    return classifySystemPrompt(extractGenerateContentSystemPromptText(requestBodyParsed.body));
-  }
-  try {
-    return classifySystemPrompt(extractSystemPromptText(requestBodyParsed.body));
-  } catch {
-    return null;
-  }
+  return createRequestPromptInfoResolver(requestBodyParsed).getSystemPromptKind();
 }

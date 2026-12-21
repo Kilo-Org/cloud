@@ -1,8 +1,10 @@
-import { Agent, fetch as undiciFetch } from 'undici';
+import { Agent, Pool, fetch as undiciFetch } from 'undici';
 import type { Dispatcher } from 'undici';
 import { createServer } from 'node:http';
+import type { ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { LookupOptions } from 'node:dns';
+import type * as IpAddressModule from './ip-address';
 import {
   clearUpstreamConnectionCache,
   lookupPinnedUpstreamAddress,
@@ -12,6 +14,16 @@ import {
 } from './upstream-connection';
 
 const mockResolve4 = jest.fn<Promise<string[]>, [string]>();
+let allowLoopbackForConcurrencyTest = false;
+
+jest.mock('./ip-address', () => {
+  const actual = jest.requireActual<typeof IpAddressModule>('./ip-address');
+  return {
+    ...actual,
+    isPublicIp: (address: string) =>
+      (allowLoopbackForConcurrencyTest && address === '127.0.0.1') || actual.isPublicIp(address),
+  };
+});
 
 // The refresh path resolves A and AAAA records through c-ares; the tests answer
 // the A query and leave the AAAA query empty.
@@ -326,6 +338,102 @@ describe('upstreamDispatcherFor', () => {
     expect(other).not.toBe(first);
   });
 
+  it('partitions platform and default dispatchers even for the same hostname', () => {
+    const defaultPool = upstreamDispatcherFor(
+      'shared.example',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'default'
+    );
+    const primaryPool = upstreamDispatcherFor(
+      'shared.example',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'platform-primary'
+    );
+    const primaryAgain = upstreamDispatcherFor(
+      'SHARED.example.',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'platform-primary'
+    );
+    const secondaryPool = upstreamDispatcherFor(
+      'secondary.example',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'platform-secondary'
+    );
+
+    expect(primaryPool).toBeInstanceOf(Pool);
+    expect(primaryPool).not.toBe(defaultPool);
+    expect(primaryAgain).toBe(primaryPool);
+    expect(secondaryPool).not.toBe(primaryPool);
+  });
+
+  it('refuses a platform origin whose hostname does not match the verified hostname', () => {
+    expect(() =>
+      upstreamDispatcherFor(
+        'openrouter.ai',
+        [PUBLIC_IPV4],
+        checkExpiry(),
+        'platform-primary',
+        'https://other.example'
+      )
+    ).toThrow(UpstreamAddressUnverifiedError);
+  });
+
+  it('bounds aggregate elevated platform capacity and falls back to default once full', () => {
+    const primary = upstreamDispatcherFor(
+      'primary.example',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'platform-primary'
+    );
+    const secondary = upstreamDispatcherFor(
+      'secondary.example',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'platform-secondary'
+    );
+    // Combined budget (384 + 128 = 512) is now full, so a third elevated host
+    // must fall back to the bounded default pool instead of allocating more.
+    const overflow = upstreamDispatcherFor(
+      'overflow.example',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'platform-secondary'
+    );
+    const overflowDefault = upstreamDispatcherFor(
+      'overflow.example',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'default'
+    );
+
+    expect(primary).not.toBe(secondary);
+    expect(overflow).toBe(overflowDefault);
+  });
+
+  it('does not evict elevated platform pools when default hosts churn past the LRU bound', () => {
+    const poolCloseSpy = jest.spyOn(Pool.prototype, 'close');
+
+    const primary = upstreamDispatcherFor(
+      'primary.example',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'platform-primary'
+    );
+    for (let index = 0; index < 70; index += 1) {
+      upstreamDispatcherFor(`default-${index}.example`, [PUBLIC_IPV4], checkExpiry(), 'default');
+    }
+
+    const closed = new Set(poolCloseSpy.mock.contexts);
+    expect(closed.has(primary)).toBe(false);
+    expect(
+      upstreamDispatcherFor('primary.example', [PUBLIC_IPV4], checkExpiry(), 'platform-primary')
+    ).toBe(primary);
+  });
+
   it('closes the oldest dispatcher when the pool passes its bound', () => {
     const closeSpy = jest.spyOn(Agent.prototype, 'close');
 
@@ -432,6 +540,213 @@ describe('pinned connections and fetch', () => {
       expect(lookedUpHostnames).toContain('pinned-guard.test');
     } finally {
       await dispatcher.close();
+      const closed = Promise.withResolvers<void>();
+      server.close(() => closed.resolve());
+      await closed.promise;
+    }
+  });
+
+  it('opens more than 64 concurrent connections for a platform pool without queueing', async () => {
+    const concurrentRequests = 65;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let released = false;
+    const pendingResponses: ServerResponse[] = [];
+    const allArrived = Promise.withResolvers<void>();
+
+    const server = createServer((_request, response) => {
+      if (released) {
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('ok');
+        return;
+      }
+      inFlight += 1;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      pendingResponses.push(response);
+      if (inFlight === concurrentRequests) {
+        allArrived.resolve();
+      }
+    });
+    const listening = Promise.withResolvers<void>();
+    server.listen(0, '127.0.0.1', listening.resolve);
+    await listening.promise;
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Expected TCP listening address');
+    }
+    const { port } = address;
+
+    const requestAbort = new AbortController();
+    const releaseResponses = () => {
+      released = true;
+      for (const response of pendingResponses.splice(0)) {
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('ok');
+      }
+    };
+    let requestsSettled: Promise<PromiseSettledResult<number>[]> | undefined;
+
+    try {
+      allowLoopbackForConcurrencyTest = true;
+      const origin = `http://concurrent-platform.test:${port}`;
+      const dispatcher = upstreamDispatcherFor(
+        'concurrent-platform.test',
+        ['127.0.0.1'],
+        checkExpiry(),
+        'platform-primary',
+        origin
+      );
+
+      // Observe every request outcome from launch and enforce an independent
+      // per-fetch deadline so teardown always runs before Jest's timeout.
+      const fetchSignal = AbortSignal.any([requestAbort.signal, AbortSignal.timeout(4_000)]);
+      requestsSettled = Promise.allSettled(
+        Array.from({ length: concurrentRequests }, () =>
+          undiciFetch(`${origin}/`, {
+            dispatcher,
+            signal: fetchSignal,
+          }).then(async response => {
+            await response.text();
+            return response.status;
+          })
+        )
+      );
+
+      // Wait until all 65 connections reach the server simultaneously; a 64-socket
+      // cap stalls the 65th request in undici's queue until the failsafe fires.
+      // Real-clock failsafe is required because the barrier waits on live sockets.
+      const failsafe = Promise.withResolvers<void>();
+      const failsafeSignal = AbortSignal.timeout(2_000);
+      const onFailsafe = () => failsafe.resolve();
+      failsafeSignal.addEventListener('abort', onFailsafe, { once: true });
+      try {
+        await Promise.race([allArrived.promise, failsafe.promise]);
+      } finally {
+        failsafeSignal.removeEventListener('abort', onFailsafe);
+        releaseResponses();
+        if (maxInFlight < concurrentRequests) {
+          requestAbort.abort();
+        }
+      }
+
+      const outcomes = await requestsSettled;
+      const statuses = outcomes.map(outcome =>
+        outcome.status === 'fulfilled' ? outcome.value : outcome.reason
+      );
+      expect(maxInFlight).toBe(concurrentRequests);
+      expect(statuses).toEqual(Array.from({ length: concurrentRequests }, () => 200));
+    } finally {
+      allowLoopbackForConcurrencyTest = false;
+      releaseResponses();
+      requestAbort.abort();
+      if (requestsSettled) await requestsSettled;
+      clearUpstreamConnectionCache();
+      const closed = Promise.withResolvers<void>();
+      server.close(() => closed.resolve());
+      await closed.promise;
+    }
+  });
+
+  it('keeps the default pool capped at 64 concurrent connections per host', async () => {
+    const defaultCap = 64;
+    const concurrentRequests = defaultCap + 1;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let released = false;
+    const pendingResponses: ServerResponse[] = [];
+    const capReached = Promise.withResolvers<void>();
+
+    const server = createServer((_request, response) => {
+      if (released) {
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('ok');
+        return;
+      }
+      inFlight += 1;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      pendingResponses.push(response);
+      if (inFlight === defaultCap) {
+        capReached.resolve();
+      }
+    });
+    const listening = Promise.withResolvers<void>();
+    server.listen(0, '127.0.0.1', listening.resolve);
+    await listening.promise;
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Expected TCP listening address');
+    }
+    const { port } = address;
+
+    const requestAbort = new AbortController();
+    const releaseResponses = () => {
+      released = true;
+      for (const response of pendingResponses.splice(0)) {
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('ok');
+      }
+    };
+    let requestsSettled: Promise<PromiseSettledResult<number>[]> | undefined;
+
+    try {
+      allowLoopbackForConcurrencyTest = true;
+      const dispatcher = upstreamDispatcherFor(
+        'concurrent-default.test',
+        ['127.0.0.1'],
+        checkExpiry(),
+        'default'
+      );
+      const origin = `http://concurrent-default.test:${port}`;
+
+      // Independent fetch deadline ensures `await requestsSettled` always
+      // unwinds into `finally` even if a queued request fails to dispatch.
+      const fetchSignal = AbortSignal.any([requestAbort.signal, AbortSignal.timeout(4_000)]);
+      requestsSettled = Promise.allSettled(
+        Array.from({ length: concurrentRequests }, () =>
+          undiciFetch(`${origin}/`, {
+            dispatcher,
+            signal: fetchSignal,
+          }).then(async response => {
+            await response.text();
+            return response.status;
+          })
+        )
+      );
+
+      // Wait until the 64 open slots fill, then inspect undici's pool stats
+      // while all 64 responses are held open to prove the 65th request is
+      // queued in the dispatcher rather than merely slow to connect.
+      const capFailsafe = Promise.withResolvers<void>();
+      const capSignal = AbortSignal.timeout(2_000);
+      const onCapFailsafe = () => capFailsafe.resolve();
+      capSignal.addEventListener('abort', onCapFailsafe, { once: true });
+      let queuedWhileFull: number | undefined;
+      try {
+        await Promise.race([capReached.promise, capFailsafe.promise]);
+        if (dispatcher instanceof Agent) {
+          const originStats = dispatcher.stats[origin];
+          if (originStats && 'queued' in originStats) {
+            queuedWhileFull = originStats.queued;
+          }
+        }
+      } finally {
+        capSignal.removeEventListener('abort', onCapFailsafe);
+        releaseResponses();
+      }
+
+      const outcomes = await requestsSettled;
+      const statuses = outcomes.map(outcome =>
+        outcome.status === 'fulfilled' ? outcome.value : outcome.reason
+      );
+      expect(queuedWhileFull).toBe(1);
+      expect(maxInFlight).toBe(defaultCap);
+      expect(statuses).toEqual(Array.from({ length: concurrentRequests }, () => 200));
+    } finally {
+      allowLoopbackForConcurrencyTest = false;
+      releaseResponses();
+      requestAbort.abort();
+      if (requestsSettled) await requestsSettled;
+      clearUpstreamConnectionCache();
       const closed = Promise.withResolvers<void>();
       server.close(() => closed.resolve());
       await closed.promise;

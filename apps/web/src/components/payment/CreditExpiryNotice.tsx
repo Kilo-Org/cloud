@@ -3,15 +3,18 @@
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 
-export function usePaidCreditPolicyReady() {
+export function usePaidCreditPolicy() {
   const trpc = useTRPC();
-  const policy = useQuery(trpc.user.getPaidCreditPolicy.queryOptions());
+  return useQuery(trpc.user.getPaidCreditPolicy.queryOptions());
+}
+
+export function usePaidCreditPolicyReady() {
+  const policy = usePaidCreditPolicy();
   return policy.isSuccess && policy.data !== undefined;
 }
 
 export function CreditExpiryNotice({ purchase = 'credits' }: { purchase?: 'credits' | 'pass' }) {
-  const trpc = useTRPC();
-  const policyQuery = useQuery(trpc.user.getPaidCreditPolicy.queryOptions());
+  const policyQuery = usePaidCreditPolicy();
   const policy = policyQuery.data;
   const expiryPolicy = purchase === 'pass' ? policy?.passExpiryPolicy : policy?.creditExpiryPolicy;
 

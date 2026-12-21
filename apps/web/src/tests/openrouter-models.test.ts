@@ -1,11 +1,14 @@
 import { test, expect, describe, afterEach, beforeEach } from '@jest/globals';
 import { inspect } from 'node:util';
+import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
+import type * as ByokOnlyProviders from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import {
   cataloguePayload,
   mockOpenRouterModels,
   createMockResponse,
 } from '@kilocode/web-shared/tests/helpers/openrouter-models.helper';
 import { GET } from '../../../ai-gateway/src/app/api/v1/models/route';
+import { POST as validateModel } from '../../../ai-gateway/src/app/api/v1/models/validate/route';
 import { GET as transcriptionModelsGET } from '../../../ai-gateway/src/app/api/v1/transcription-models/route';
 import {
   getEnhancedOpenRouterModels,
@@ -14,10 +17,15 @@ import {
   resetOpenRouterModelsCaches,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { getProviderSlugsForModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import type * as ProviderIndex from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import { tagClaudeBillingByokModels } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models';
+import { markByokAvailable } from '@kilocode/web-shared/lib/ai-gateway/byok/available-model';
 import type * as FreeModel from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { getGatewayOpenCodeSettings } from '@kilocode/web-shared/lib/ai-gateway/providers/model-settings';
 import type * as ModelSettings from '@kilocode/web-shared/lib/ai-gateway/providers/model-settings';
 import { addAutoRoutingModels } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-models';
+import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import type * as AutoRouting from '@kilocode/web-shared/lib/ai-gateway/auto-routing-models';
 import {
   addUserByokAvailability,
@@ -26,7 +34,12 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { getDirectByokModelsForUser } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
+import {
+  getDirectByokCatalogServing,
+  getDirectByokCatalogServingForKeys,
+  getDirectByokModels,
+  getDirectByokModelsForUser,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import type * as DirectByok from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { getEnkryptBenchmarks } from '@kilocode/web-shared/lib/model-stats/enkrypt';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
@@ -53,7 +66,6 @@ import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/ut
 import type * as ServerUtils from '@kilocode/web-shared/lib/utils.server';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
-let mockPublicationEnabled = true;
 let mockAuth: { user: { id: string } | null; organizationId: string | null };
 const mockRows = jest.fn<
   Promise<ReadonlyMap<string, EnkryptBenchmark & { verification?: unknown; isStealth?: boolean }>>,
@@ -65,23 +77,35 @@ jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
   requireEnv: () => 'http://localhost',
 }));
 
-function snapshotRows(client: 'primary' | 'replica') {
+function snapshotRows(client: 'primary' | 'replica', selection: { stat?: unknown }) {
   const countLoad = client === 'primary' ? mockPrimaryLoads : mockReplicaLoads;
+  const narrow = !('stat' in selection);
   const orderBy = async () => {
     countLoad();
-    return [...(await mockRows())].map(([id, benchmark]) => ({
-      stat: {
-        id,
-        openrouterId: id,
-        slug: id,
-        name: id,
-        isActive: true,
-        isStealth: benchmark.isStealth ?? false,
-        benchmarks: { enkrypt: benchmark },
-        openrouterData: {},
-      } as ModelStats,
-      verification: benchmark.verification,
-    }));
+    return [...(await mockRows())].map(([id, benchmark]) =>
+      narrow
+        ? {
+            openrouterId: id,
+            isActive: true,
+            isStealth: benchmark.isStealth ?? false,
+            enkrypt: benchmark,
+            terminalBench: undefined,
+            verification: benchmark.verification,
+          }
+        : {
+            stat: {
+              id,
+              openrouterId: id,
+              slug: id,
+              name: id,
+              isActive: true,
+              isStealth: benchmark.isStealth ?? false,
+              benchmarks: { enkrypt: benchmark },
+              openrouterData: {},
+            } as ModelStats,
+            verification: benchmark.verification,
+          }
+    );
   };
   return { orderBy, leftJoin: () => ({ orderBy }) };
 }
@@ -90,9 +114,13 @@ const mockPrimaryLoads = jest.fn();
 const mockReplicaLoads = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
-  db: { select: jest.fn(() => ({ from: () => snapshotRows('primary') })) },
+  db: {
+    select: jest.fn((selection: { stat?: unknown }) => ({
+      from: () => snapshotRows('primary', selection),
+    })),
+  },
   readDb: {
-    select: jest.fn(() => ({
+    select: jest.fn((selection: { stat?: unknown }) => ({
       from: (table: unknown) => {
         if (table === ai_gateway_metadata_cache) {
           return { where: () => ({ limit: async () => [] }) };
@@ -100,7 +128,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
         // Other gateway readers also use the replica; only the model-stats
         // snapshot supplies fixture rows here.
         if (table !== modelStats) throw new Error('Unexpected replica query');
-        return snapshotRows('replica');
+        return snapshotRows('replica', selection);
       },
     })),
   },
@@ -120,13 +148,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/unavailable-models', () => ({
         'acme/unavailable-model',
       ])
   ),
-}));
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get ENKRYPT_PUBLICATION_ENABLED() {
-    return mockPublicationEnabled;
-  },
-  ENKRYPT_SYNC_ENABLED: false,
 }));
 
 jest.mock('@sentry/nextjs', () => ({
@@ -177,7 +198,13 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => {
   const actual = jest.requireActual<typeof DirectByok>(
     '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok'
   );
-  return { ...actual, getDirectByokModelsForUser: jest.fn(actual.getDirectByokModelsForUser) };
+  return {
+    ...actual,
+    getDirectByokCatalogServing: jest.fn(actual.getDirectByokCatalogServing),
+    getDirectByokCatalogServingForKeys: jest.fn(actual.getDirectByokCatalogServingForKeys),
+    getDirectByokModels: jest.fn(actual.getDirectByokModels),
+    getDirectByokModelsForUser: jest.fn(actual.getDirectByokModelsForUser),
+  };
 });
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', () => {
@@ -213,6 +240,34 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   getVercelModelsMetadataFromDatabase: jest.fn(async () => ({})),
 }));
 
+jest.mock(
+  '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server',
+  () => {
+    const actual = jest.requireActual<typeof ProviderIndex>(
+      '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server'
+    );
+    return { ...actual, getProviderSlugsForModels: jest.fn(actual.getProviderSlugsForModels) };
+  }
+);
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => {
+  const { TEST_BYOK_ONLY_PROVIDERS_CONFIG } = jest.requireActual<typeof ByokOnlyProvidersHelper>(
+    '@kilocode/web-shared/tests/helpers/byok-only-providers.helper'
+  );
+  const { resolveByokOnlyProviders } = jest.requireActual<typeof ByokOnlyProviders>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers'
+  );
+  return {
+    getByokOnlyProvidersConfig: async () => TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+    getByokOnlyProviders: async (modelId: string, isNonTrialEnterprise: boolean) =>
+      resolveByokOnlyProviders(TEST_BYOK_ONLY_PROVIDERS_CONFIG, modelId, isNonTrialEnterprise),
+  };
+});
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => ({
+  getRuntimeGatewayRoutingConfig: async () => ({ vercelOptOutModels: new Set<string>() }),
+}));
+
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => {
   const actual = jest.requireActual<typeof Byok>('@kilocode/web-shared/lib/ai-gateway/byok');
   return {
@@ -223,16 +278,31 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => {
   };
 });
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing', () => ({
-  tagOpenAiChatGptByokModels: jest.fn(async (_userId: string, models: unknown[]) => models),
-}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing', () => {
+  const tag = jest.fn(async (_owner: unknown, models: unknown[]) => models);
+  return {
+    tagOpenAiChatGptByokModels: tag,
+    prepareOpenAiChatGptByokEligibility: jest.fn(async (owner: unknown) => ({
+      kind: 'active' as const,
+      servedModelIds: async () => new Set<string>(),
+      tagModels: (models: unknown[]) => tag(owner, models),
+    })),
+  };
+});
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models', () => ({
-  tagClaudeBillingByokModels: jest.fn(async (_owner: unknown, models: unknown[]) => models),
-}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models', () => {
+  const tag = jest.fn(async (_owner: unknown, models: unknown[]) => models);
+  return {
+    tagClaudeBillingByokModels: tag,
+    prepareClaudeBillingByokEligibility: jest.fn(async (owner: unknown) => ({
+      kind: 'active' as const,
+      tagModels: (models: unknown[]) => tag(owner, models),
+    })),
+  };
+});
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client', () => ({
-  getBenchmarkRoutingTable: jest.fn(async () => ({ status: 200, body: { table: null } })),
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => ({
+  getCachedRoutingTable: jest.fn(async () => null),
 }));
 
 jest.mock('@kilocode/web-shared/lib/model-stats/terminal-bench', () => ({
@@ -284,7 +354,6 @@ const realDirectByok = jest.requireActual<typeof DirectByok>(
 );
 
 beforeEach(() => {
-  mockPublicationEnabled = true;
   mockAuth = { user: { id: 'test-user-id' }, organizationId: null };
   jest.clearAllMocks();
   jest.mocked(isFreeModel).mockReset().mockImplementation(realFreeModel.isFreeModel);
@@ -301,6 +370,14 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(realByok.addUserByokAvailability);
   jest
+    .mocked(getDirectByokModels)
+    .mockReset()
+    .mockImplementation(realDirectByok.getDirectByokModels);
+  jest
+    .mocked(getDirectByokCatalogServingForKeys)
+    .mockReset()
+    .mockImplementation(realDirectByok.getDirectByokCatalogServingForKeys);
+  jest
     .mocked(getDirectByokModelsForUser)
     .mockReset()
     .mockImplementation(realDirectByok.getDirectByokModelsForUser);
@@ -316,6 +393,135 @@ beforeEach(() => {
 });
 
 describe('GET /api/v1/models', () => {
+  describe('BYOK-only providers', () => {
+    const restricted = 'anthropic/claude-sonnet-4';
+    const alternative = 'openai/gpt-4.1';
+    const unknown = 'anthropic/claude-3.7-sonnet';
+
+    function mockProviders() {
+      jest.mocked(getProviderSlugsForModels).mockResolvedValueOnce(
+        new Map([
+          [restricted, new Set(['anthropic'])],
+          [alternative, new Set(['amazon-bedrock', 'openai'])],
+        ])
+      );
+    }
+
+    beforeEach(() => {
+      global.fetch = jest
+        .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+        .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+    });
+
+    afterEach(() => {
+      jest.mocked(tagClaudeBillingByokModels).mockImplementation(async (_owner, models) => models);
+      jest.mocked(getCachedRoutingTable).mockReset().mockResolvedValue(null);
+      jest
+        .mocked(getDirectByokCatalogServing)
+        .mockReset()
+        .mockImplementation(realDirectByok.getDirectByokCatalogServing);
+      jest
+        .mocked(getDirectByokCatalogServingForKeys)
+        .mockReset()
+        .mockImplementation(realDirectByok.getDirectByokCatalogServingForKeys);
+    });
+
+    async function listModels() {
+      mockProviders();
+      const response = await GET(createTestRequest('/api/v1/models'));
+      expect(response.status).toBe(200);
+      return OpenRouterModelsResponseSchema.parse(await response.json()).data;
+    }
+
+    async function validate(modelId: string) {
+      mockProviders();
+      const response = await validateModel(
+        new NextRequest('http://localhost:3000/api/v1/models/validate', {
+          method: 'POST',
+          body: JSON.stringify({ modelId }),
+        })
+      );
+      expect(response.status).toBe(200);
+      return response.json();
+    }
+
+    test.each(['anonymous', 'personal'])(
+      '%s catalog hides only exhausted models and omits them from auto routing',
+      async caller => {
+        if (caller === 'anonymous') mockAuth = { user: null, organizationId: null };
+        jest.mocked(getCachedRoutingTable).mockResolvedValue({
+          version: 'fixture',
+          generatedAt: enkryptBenchmark.ingestedAt,
+          minAccuracy: 0.8,
+          switchCostFactor: 1,
+          bestAccuracySwitchThreshold: 0.05,
+          source: 'benchmark',
+          routes: {
+            coding: [restricted, alternative].map(model => ({
+              model,
+              accuracy: 1,
+              avgCostUsd: 0.01,
+              meetsThreshold: true,
+            })),
+          },
+        });
+        const models = await listModels();
+        const ids = models.map(model => model.id);
+        expect(ids).not.toContain(restricted);
+        expect(ids).toContain(alternative);
+        expect(ids).toContain(unknown);
+        for (const router of ['kilo-auto/efficient', 'kilo-auto/frontier']) {
+          expect(models.find(model => model.id === router)?.autoRouting?.models).toEqual([
+            alternative,
+          ]);
+        }
+        await expect(validate(restricted)).resolves.toEqual({
+          valid: false,
+          reason: 'unavailable',
+        });
+        await expect(validate(alternative)).resolves.toEqual({ valid: true });
+        await expect(validate(unknown)).resolves.toEqual({ valid: true });
+      }
+    );
+
+    test.each(['OpenRouter key', 'Claude billing connection'])(
+      'personal catalog keeps a restricted model served by a usable %s',
+      async credential => {
+        if (credential === 'OpenRouter key') {
+          jest
+            .mocked(getEnabledByokProviders)
+            .mockResolvedValue([{ providerId: 'openrouter', serveCatalogModels: false }]);
+        } else {
+          jest
+            .mocked(tagClaudeBillingByokModels)
+            .mockImplementation(async (_owner, models) =>
+              models.map(model => (model.id === restricted ? markByokAvailable(model) : model))
+            );
+        }
+        const models = await listModels();
+        expect(models.find(model => model.id === restricted)).toMatchObject({
+          hasUserByokAvailable: true,
+          inference_provider_ids: ['anthropic'],
+        });
+        await expect(validate(restricted)).resolves.toEqual({ valid: true });
+      }
+    );
+
+    test('personal catalog keeps a restricted model served by a direct catalog key', async () => {
+      jest
+        .mocked(getDirectByokCatalogServingForKeys)
+        .mockResolvedValue(
+          new Map([[restricted, [{ chatApis: ['messages'], clientApi: 'messages' }]]])
+        );
+
+      expect((await listModels()).find(model => model.id === restricted)).toMatchObject({
+        hasUserByokAvailable: true,
+        inference_provider_ids: ['anthropic'],
+      });
+      await expect(validate(restricted)).resolves.toEqual({ valid: true });
+    });
+  });
+
   test('should handle OpenRouter API errors', async () => {
     const request = createTestRequest('/api/v1/models');
 
@@ -660,62 +866,31 @@ describe('gateway catalog response', () => {
 });
 
 describe('Enkrypt catalog publication boundaries', () => {
-  test.each([['/api/v1/models', GET]])(
-    'withholds cached and raw upstream scores at %s when publication is disabled',
-    async (path, handler) => {
-      mockPublicationEnabled = false;
-      jest.mocked(mockRows).mockResolvedValue(new Map([['some-other-model', enkryptBenchmark]]));
-      const upstreamModels = mockOpenRouterModels.data.map(model => ({
-        ...model,
-        enkrypt: publishedEnkryptBenchmark,
-      }));
-      const upstream = cataloguePayload(upstreamModels);
-      global.fetch = jest
-        .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-        .mockResolvedValue(createMockResponse({ jsonData: upstream }));
+  test('never trusts raw upstream scores', async () => {
+    const upstreamModels = mockOpenRouterModels.data.map(model => ({
+      ...model,
+      enkrypt: { untrusted: true },
+    }));
+    const upstream = cataloguePayload(upstreamModels);
+    global.fetch = jest
+      .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+      .mockResolvedValue(createMockResponse({ jsonData: upstream }));
 
-      const response = await handler(createTestRequest(path));
-      const data = OpenRouterModelsResponseSchema.parse(await response.json());
-      expect(response.status).toBe(200);
-      expect(data.data.length).toBeGreaterThan(0);
+    const raw = await getRawOpenRouterModels();
+    const catalog = await GET(createTestRequest('/api/v1/models'));
+    const transcription = await transcriptionModelsGET(
+      createTestRequest('/api/v1/transcription-models')
+    );
+    expect(catalog.status).toBe(200);
+    expect(transcription.status).toBe(200);
+    for (const response of [raw, await catalog.json(), await transcription.json()]) {
+      const data = OpenRouterModelsResponseSchema.parse(response);
       for (const model of data.data) expect(model).not.toHaveProperty('enkrypt');
-      expect(data.data.find(model => model.id === 'some-other-model')?.terminalBench).toEqual({
-        overallScore: 0.551,
-        avgAttemptCostUsd: 53.37,
-      });
-      expect(upstreamModels[0]?.enkrypt).toEqual(publishedEnkryptBenchmark);
     }
-  );
+    expect(upstreamModels[0]?.enkrypt).toEqual({ untrusted: true });
+  });
 
-  test.each([true, false])(
-    'never trusts raw upstream scores with publication %s',
-    async enabled => {
-      mockPublicationEnabled = enabled;
-      const upstreamModels = mockOpenRouterModels.data.map(model => ({
-        ...model,
-        enkrypt: { untrusted: true },
-      }));
-      const upstream = cataloguePayload(upstreamModels);
-      global.fetch = jest
-        .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-        .mockResolvedValue(createMockResponse({ jsonData: upstream }));
-
-      const raw = await getRawOpenRouterModels();
-      const catalog = await GET(createTestRequest('/api/v1/models'));
-      const transcription = await transcriptionModelsGET(
-        createTestRequest('/api/v1/transcription-models')
-      );
-      expect(catalog.status).toBe(200);
-      expect(transcription.status).toBe(200);
-      for (const response of [raw, await catalog.json(), await transcription.json()]) {
-        const data = OpenRouterModelsResponseSchema.parse(response);
-        for (const model of data.data) expect(model).not.toHaveProperty('enkrypt');
-      }
-      expect(upstreamModels[0]?.enkrypt).toEqual({ untrusted: true });
-    }
-  );
-
-  test('recomputes freshness and the kill switch on each response from the same cached snapshot', async () => {
+  test('recomputes freshness on each response from the same cached snapshot', async () => {
     const cached = new Map([['some-other-model', enkryptBenchmark]]);
     jest.mocked(mockRows).mockResolvedValue(cached);
     global.fetch = jest
@@ -736,11 +911,6 @@ describe('Enkrypt catalog publication boundaries', () => {
       ...publishedEnkryptBenchmark,
       freshness: 'stale',
     });
-
-    mockPublicationEnabled = false;
-    const disabledResponse = await GET(createTestRequest('/api/v1/models'));
-    const disabled = OpenRouterModelsResponseSchema.parse(await disabledResponse.json());
-    for (const model of disabled.data) expect(model).not.toHaveProperty('enkrypt');
     expect(cached.get('some-other-model')).toEqual(enkryptBenchmark);
   });
 
@@ -782,13 +952,6 @@ describe('Enkrypt catalog publication boundaries', () => {
         ...checked,
         freshness: 'stale',
       });
-      mockPublicationEnabled = false;
-      const disabled = OpenRouterModelsResponseSchema.parse(
-        await (await handler(createTestRequest(path))).json()
-      );
-      expect(disabled.data.find(item => item.id === 'some-other-model')).not.toHaveProperty(
-        'enkrypt'
-      );
       expect(snapshot).toEqual({ ...enkryptBenchmark, verification });
     }
   );
@@ -880,7 +1043,7 @@ describe('shared stats and catalog snapshot', () => {
     expect(mockRows).toHaveBeenCalledTimes(4);
   });
 
-  test.each(['deadline', 'invalidation', 'disabled'] as const)(
+  test.each(['deadline', 'invalidation'] as const)(
     'rechecks %s after an asynchronous sibling benchmark load',
     async boundary => {
       await listStats();
@@ -895,10 +1058,8 @@ describe('shared stats and catalog snapshot', () => {
       await entered.promise;
       if (boundary === 'deadline') {
         jest.mocked(Date.now).mockReturnValue(Date.now() + 300_000);
-      } else if (boundary === 'invalidation') {
-        invalidateModelStatsCache();
       } else {
-        mockPublicationEnabled = false;
+        invalidateModelStatsCache();
       }
       mockRows.mockRejectedValue(new Error('unavailable'));
       pending.resolve(new Map());
@@ -906,7 +1067,7 @@ describe('shared stats and catalog snapshot', () => {
       expect(data.data.find(model => model.id === 'some-other-model')).not.toHaveProperty(
         'enkrypt'
       );
-      expect(mockRows).toHaveBeenCalledTimes(boundary === 'disabled' ? 1 : 2);
+      expect(mockRows).toHaveBeenCalledTimes(2);
     }
   );
 });
@@ -946,13 +1107,13 @@ describe('final Enkrypt serialization boundaries', () => {
         });
         break;
       case 'byokModels':
-        jest.mocked(getDirectByokModelsForUser).mockImplementationOnce(async (...args) => {
+        jest.mocked(getDirectByokModels).mockImplementationOnce(async (...args) => {
           await pause();
-          return realDirectByok.getDirectByokModelsForUser(...args);
+          return realDirectByok.getDirectByokModels(...args);
         });
         break;
       case 'byokProviders':
-        jest.mocked(getUserByokProviderIds).mockImplementationOnce(async () => {
+        jest.mocked(getEnabledByokProviders).mockImplementationOnce(async () => {
           await pause();
           return [];
         });
@@ -1058,27 +1219,11 @@ describe('final Enkrypt serialization boundaries', () => {
           expect(audience).toBe('member');
           expect(options?.fromDb).toBe(readDb);
           expect(result.data.map(model => model.id)).toEqual(['some-other-model']);
-          expect(getDirectByokModelsForUser).not.toHaveBeenCalled();
+          expect(getDirectByokModels).not.toHaveBeenCalled();
         }
       });
     });
   });
-
-  test.each(stages)(
-    '%s response applies a kill switch during %s without another query',
-    async (branch, stage) => {
-      configureBranch(branch);
-      await primeSnapshot(branch);
-      const pending = pauseAt(stage);
-      const response = responseFor(branch);
-      await pending.entered;
-      mockPublicationEnabled = false;
-      pending.release();
-      const result = await response;
-      for (const model of result.data) expect(model).not.toHaveProperty('enkrypt');
-      expect(mockRows).toHaveBeenCalledTimes(branch === 'organization' ? 2 : 1);
-    }
-  );
 
   test.each(['authenticated', 'organization'] as const)(
     'sanitizes appended %s models without changing availability',
@@ -1106,7 +1251,7 @@ describe('final Enkrypt serialization boundaries', () => {
         opencode: { ai_sdk_provider: undefined, variants: undefined },
         enkrypt: publishedEnkryptBenchmark,
       };
-      jest.mocked(getDirectByokModelsForUser).mockResolvedValue([byok]);
+      jest.mocked(getDirectByokModels).mockResolvedValue([byok]);
       const appended = [byok];
       if (branch === 'organization') {
         jest

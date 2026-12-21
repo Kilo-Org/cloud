@@ -303,7 +303,10 @@ export async function findManifestWorkspaceForSession(
 ): Promise<{
   worktreeId: string;
   cloudAgentSessionId: string;
-  workspace: Pick<WorkspaceRegistryRow, 'gitUrl' | 'gitBranch' | 'baseBranch' | 'baseSha'>;
+  workspace: Pick<
+    WorkspaceRegistryRow,
+    'gitUrl' | 'gitBranch' | 'baseBranch' | 'baseSha' | 'manifest'
+  >;
 } | null> {
   const [row] = await database
     .select({
@@ -326,9 +329,8 @@ export async function findManifestWorkspaceForSession(
     )
     .limit(1);
   if (row === undefined) return null;
-  const entry = readWorktreeSessionManifest(row.sessionManifest).find(
-    item => item.sessionId === sessionId
-  );
+  const manifest = readWorktreeSessionManifest(row.sessionManifest);
+  const entry = manifest.find(item => item.sessionId === sessionId);
   if (entry === undefined) return null;
   return {
     worktreeId: row.worktreeId,
@@ -338,6 +340,7 @@ export async function findManifestWorkspaceForSession(
       gitBranch: row.gitBranch,
       baseBranch: row.baseBranch,
       baseSha: row.baseSha,
+      manifest,
     },
   };
 }

@@ -6,6 +6,7 @@ import {
   isGitLabRestSubject,
   sameImportRegistration,
 } from '@kilocode/uts-contracts';
+import { utsProviderIdForWebProvider } from '@kilocode/web-shared/lib/auth/constants';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
 
@@ -210,7 +211,7 @@ function utsPair(
   context: ContinuityContext
 ): UtsPair {
   if (context.uts === undefined) return { status: 'unread' };
-  const result = context.uts[provider === 'claude' ? 'anthropic' : provider];
+  const result = context.uts[utsProviderIdForWebProvider(provider)];
   if (result?.status === 'unavailable')
     return { status: 'refused', reason: 'uts_registration_unavailable' };
   if (result?.status === 'invalid')
@@ -255,7 +256,7 @@ function importedIdentity(
   continuity: ImportContinuityAttestation | undefined
 ): ImportedIdentity {
   return {
-    provider: provider === 'claude' ? 'anthropic' : provider,
+    provider: utsProviderIdForWebProvider(provider),
     provider_subject: subject,
     // Web stores and removes credentials by the exact row key. When normalization changed
     // the exported subject, keep that exact key so UTS stamps its provenance and matches

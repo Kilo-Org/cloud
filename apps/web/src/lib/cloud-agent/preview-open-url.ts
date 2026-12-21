@@ -2,6 +2,7 @@ import 'server-only';
 import { TRPCError } from '@trpc/server';
 import {
   PreviewTicketTargetSchema,
+  UTS_PREVIEW_OPEN_PATH,
   UTS_PREVIEW_TICKET_AUDIENCE,
   UTS_PREVIEW_TICKET_SCOPE,
   previewTicketResource,
@@ -14,14 +15,16 @@ import {
   decodeBrowserSessionCookie,
   existingBrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  isBrowserSessionBindingCurrent,
+  isLiveRequestSession,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   browserReservationIsLive,
   readBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 
-const PREVIEW_OPEN_PATH = '/preview/open';
 const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 
 /** The browser-facing Worker origin, with the WebSocket scheme mapped to HTTP. */
@@ -42,7 +45,7 @@ function browserWorkerUrl(): URL {
  * the browser-facing Worker origin. The Worker validates `path`.
  */
 export function buildPreviewOpenUrl(ticket: string, path?: string): string {
-  const url = new URL(PREVIEW_OPEN_PATH, browserWorkerUrl());
+  const url = new URL(UTS_PREVIEW_OPEN_PATH, browserWorkerUrl());
   const params = new URLSearchParams({ ticket });
   if (path !== undefined) params.set('path', path);
   url.search = params.toString();
@@ -76,8 +79,7 @@ export async function issuePreviewOpen(entry: PreviewEntry, path?: string) {
     auth.user?.id !== entry.userId ||
     auth.browserSessionFamily !== 'uts' ||
     auth.webSessionPepper === undefined ||
-    session === undefined ||
-    session.reservationLive
+    !isLiveRequestSession(session)
   ) {
     throw refused;
   }
@@ -88,6 +90,8 @@ export async function issuePreviewOpen(entry: PreviewEntry, path?: string) {
   // live session now, and the mint uses the handle that authority carries.
   const current = await readBrowserAuthority((await headers()).get('cookie'), SECURE_BROWSER);
   if (current.kind === 'unavailable') throw unavailable;
+  // The session may have expired while the authority read was in flight.
+  if (!isLiveRequestSession(session)) throw refused;
   if (
     current.kind !== 'current' ||
     current.authority.family !== 'uts' ||

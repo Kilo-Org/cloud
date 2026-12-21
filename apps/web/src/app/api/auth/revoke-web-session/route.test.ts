@@ -3,14 +3,45 @@ import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
 
 import { and, eq } from 'drizzle-orm';
-import { auth_audit_logs, kilocode_users } from '@kilocode/db/schema';
+import {
+  auth_audit_logs,
+  kilocode_users,
+  passkey_credentials,
+  session_step_up_proofs,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { isWebSessionRevoked } from '@kilocode/web-shared/lib/web-session-revocation';
 import { NextResponse } from 'next/server';
 import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
 import { POST } from './route';
+
+async function insertProofForSession(userId: string, webSessionId: string) {
+  const [credential] = await db
+    .insert(passkey_credentials)
+    .values({
+      kilo_user_id: userId,
+      credential_id: `local-revoke-credential-${crypto.randomUUID()}`,
+      public_key: 'unused',
+    })
+    .returning();
+  const [proof] = await db
+    .insert(session_step_up_proofs)
+    .values({
+      kilo_user_id: userId,
+      session_id_hash: hashWebSessionId(webSessionId),
+      method: 'webauthn_uv',
+      passkey_credential_id: credential!.id,
+      purpose: 'session',
+      verified_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+    })
+    .returning();
+  return proof!;
+}
 
 const mockAuth = jest.mocked(getUserFromAuth);
 
@@ -143,6 +174,22 @@ describe('POST /api/auth/revoke-web-session audit', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ success: true, revoked: false });
+    expect(response.headers.get('Clear-Site-Data')).toBeNull();
+  });
+
+  it('a session-less local sign-out settles and clears only the HTTP cache', async () => {
+    mockAuth.mockResolvedValue({ user: null, authFailedResponse: null } as never);
+
+    const response = await POST(
+      revokeRequest({ expectedUserId: 'synthetic-account', localOnly: true })
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ success: true, revoked: false });
+    expect(response.headers.get('x-kilo-session-cleared')).toBe('1');
+    expect(response.headers.get('Clear-Site-Data')).toBe('"cache"');
+    // A late answer must not expire a newer tab's replacement cookie.
+    expect(response.headers.getSetCookie()).toEqual([]);
   });
 
   it('localOnly refuses session_changed on mismatch without touching cookies', async () => {
@@ -156,6 +203,7 @@ describe('POST /api/auth/revoke-web-session audit', () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: 'session_changed' });
     expect(response.headers.get('x-kilo-session-cleared')).toBeNull();
+    expect(response.headers.get('Clear-Site-Data')).toBeNull();
     expect(response.headers.getSetCookie()).toEqual([]);
     const [row] = await db
       .select({ pepper: kilocode_users.web_session_pepper })
@@ -173,10 +221,47 @@ describe('POST /api/auth/revoke-web-session audit', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ success: true, revoked: true });
     expect(response.headers.get('x-kilo-session-cleared')).toBe('1');
+    // Only the HTTP cache: `localStorage` preferences and other cookies stay.
+    expect(response.headers.get('Clear-Site-Data')).toBe('"cache"');
     const [row] = await db
       .select({ pepper: kilocode_users.web_session_pepper })
       .from(kilocode_users)
       .where(eq(kilocode_users.id, user.id));
     expect(row?.pepper).toBeNull();
+  });
+
+  it('localOnly with a session id revokes that session and its step-up proofs only', async () => {
+    const user = await insertTestUser();
+    const webSessionId = crypto.randomUUID();
+    const otherWebSessionId = crypto.randomUUID();
+    const revokedProof = await insertProofForSession(user.id, webSessionId);
+    const liveProof = await insertProofForSession(user.id, otherWebSessionId);
+    mockAuth.mockResolvedValue({ user, authFailedResponse: null, webSessionId } as never);
+
+    const response = await POST(revokeRequest({ expectedUserId: user.id, localOnly: true }));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ success: true, revoked: true });
+    expect(response.headers.get('x-kilo-session-cleared')).toBe('1');
+    const [row] = await db
+      .select({ pepper: kilocode_users.web_session_pepper })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, user.id));
+    expect(row?.pepper).toBeNull();
+    await expect(isWebSessionRevoked(webSessionId)).resolves.toBe(true);
+    await expect(isWebSessionRevoked(otherWebSessionId)).resolves.toBe(false);
+    const proofs = await db
+      .select({
+        id: session_step_up_proofs.id,
+        revokedReason: session_step_up_proofs.revoked_reason,
+      })
+      .from(session_step_up_proofs)
+      .where(eq(session_step_up_proofs.kilo_user_id, user.id));
+    expect(proofs).toContainEqual(
+      expect.objectContaining({ id: revokedProof.id, revokedReason: 'session_revoked' })
+    );
+    expect(proofs).toContainEqual(
+      expect.objectContaining({ id: liveProof.id, revokedReason: null })
+    );
   });
 });

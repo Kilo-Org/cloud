@@ -1,9 +1,13 @@
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { glanceableDeliveryDeps } from './glanceable-delivery-deps';
+import {
+  GLANCEABLE_SNAPSHOT_READ_TIMEOUT_MS,
+  glanceableDeliveryDeps,
+} from './glanceable-delivery-deps';
 
 const SECRET = 'internal-fixture-0123456789abcdef';
+const BROKER_KEY = 'synthetic-notifications-test-broker-key';
 const TOKEN = 'minted.web.token';
 const USER_ID = 'user-snapshot-fixture';
 const ORIGIN = 'https://app.kilo.ai';
@@ -51,11 +55,11 @@ function storeSecret(value: string) {
 const lifetime = () => ({ waitUntil: vi.fn() });
 
 /**
- * Runs one snapshot request over a stubbed transport and returns what it sent. The 503 answer is
+ * Starts one snapshot request over a stubbed transport and returns what it sent. The 503 answer is
  * a failed read, so every credential case ends with no cards, which keeps the test on the
  * credential.
  */
-async function snapshot(
+function startSnapshot(
   vars: Record<string, unknown>,
   answer: (init: RequestInit) => Promise<Response> = async () => new Response(null, { status: 503 })
 ) {
@@ -76,17 +80,37 @@ async function snapshot(
     KILO_WEB_API_BASE_URL: ORIGIN,
     INTERNAL_API_SECRET: storeSecret(SECRET),
     WORKER_ENV: 'development',
+    STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
     STS: mintBinding(),
-    GLANCEABLE_SNAPSHOT_SENDER_AUTH: 'sts',
     ...vars,
   };
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-  const result = await glanceableDeliveryDeps(env as never, lifetime()).buildSnapshot(
-    USER_ID,
-    null
-  );
+  const result = glanceableDeliveryDeps(env as never, lifetime()).buildSnapshot(USER_ID, null);
   return { result, requests, warn, env };
 }
+
+async function snapshot(
+  vars: Record<string, unknown>,
+  answer?: (init: RequestInit) => Promise<Response>
+) {
+  const started = startSnapshot(vars, answer);
+  return { ...started, result: await started.result };
+}
+
+/** A snapshot body the route can answer; the read validates these fields. */
+const SNAPSHOT_BODY = {
+  schemaVersion: 1,
+  revision: 7,
+  updatedAt: '2026-12-14T00:00:00.000Z',
+  expiresAt: '2026-12-14T08:00:00.000Z',
+  scopeKey: 'scope-fixture',
+  organizationBound: false,
+  status: 'happy',
+  running: 1,
+  needsInput: 0,
+  idle: 0,
+  needsInputSince: null,
+};
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -102,71 +126,11 @@ describe('the glanceable snapshot credential', () => {
     expect(requests[0].url).toBe(SNAPSHOT_URL);
     expect(requests[0].headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
     expect(requests[0].headers.has('x-internal-secret')).toBe(false);
-    expect(STS.mintTokens).toHaveBeenCalledWith({ tokens: [GLANCEABLE_SNAPSHOT_READ] });
-  });
-
-  it.each([undefined, '', 'legacy', 'secrets-store'])(
-    'pins production to STS whatever the switch is: %s',
-    async GLANCEABLE_SNAPSHOT_SENDER_AUTH => {
-      const STS = mintBinding();
-      const internal = storeSecret(SECRET);
-      const { requests } = await snapshot({
-        WORKER_ENV: 'production',
-        GLANCEABLE_SNAPSHOT_SENDER_AUTH,
-        STS,
-        INTERNAL_API_SECRET: internal,
-      });
-
-      expect(requests[0].headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
-      expect(requests[0].headers.has('x-internal-secret')).toBe(false);
-      expect(STS.mintTokens).toHaveBeenCalledWith({ tokens: [GLANCEABLE_SNAPSHOT_READ] });
-      expect(internal.get).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each([undefined, '', 'legacy'])(
-    'sends the internal secret and never mints when the switch is %j',
-    async GLANCEABLE_SNAPSHOT_SENDER_AUTH => {
-      const STS = mintBinding();
-      const { requests } = await snapshot({ GLANCEABLE_SNAPSHOT_SENDER_AUTH, STS });
-
-      expect(requests[0].headers.get('x-internal-secret')).toBe(SECRET);
-      expect(requests[0].headers.has('authorization')).toBe(false);
-      expect(STS.mintTokens).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each([
-    ['empty', storeSecret('')],
-    ['unbound', undefined],
-  ])('sends nothing with a %s internal secret under legacy', async (_label, secret) => {
-    const { requests, warn } = await snapshot({
-      GLANCEABLE_SNAPSHOT_SENDER_AUTH: 'legacy',
-      INTERNAL_API_SECRET: secret,
-    });
-
-    expect(requests).toEqual([]);
-    expect(warn).toHaveBeenCalledWith(
-      'INTERNAL_API_SECRET missing; skipping glanceable aggregate delivery'
+    expect(STS.mintTokens).toHaveBeenCalledWith(
+      { tokens: [GLANCEABLE_SNAPSHOT_READ] },
+      expect.any(String)
     );
   });
-
-  it.each(['STS', 'Legacy', 'both'])(
-    'refuses the unknown switch value %s without minting or reading the secret',
-    async GLANCEABLE_SNAPSHOT_SENDER_AUTH => {
-      const STS = mintBinding();
-      const internal = storeSecret(SECRET);
-      const { requests } = await snapshot({
-        GLANCEABLE_SNAPSHOT_SENDER_AUTH,
-        STS,
-        INTERNAL_API_SECRET: internal,
-      });
-
-      expect(requests).toEqual([]);
-      expect(STS.mintTokens).not.toHaveBeenCalled();
-      expect(internal.get).not.toHaveBeenCalled();
-    }
-  );
 
   it.each([
     'https://snapshot.test',
@@ -227,14 +191,23 @@ describe('the glanceable snapshot credential', () => {
     const env = {
       HYPERDRIVE: { connectionString: 'postgres://unused' },
       KILO_WEB_API_BASE_URL: ORIGIN,
-      GLANCEABLE_SNAPSHOT_SENDER_AUTH: 'sts',
       STS: mintBinding(),
+      STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
       WORKER_ENV: 'development',
     };
 
     expect(
       await glanceableDeliveryDeps(env as never, lifetime()).buildSnapshot(USER_ID, 'org-fixture')
     ).toBeNull();
+  });
+
+  it('treats a bare 403 (blocked account) as terminal access_denied without a server-error log', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { result, warn } = await snapshot({}, async () => new Response(null, { status: 403 }));
+
+    expect(result).toBe('access_denied');
+    expect(warn).toHaveBeenCalledWith('Glanceable snapshot route failed', { status: 403 });
+    expect(error).not.toHaveBeenCalled();
   });
 
   it('never follows a redirect and keeps the cards on a 3xx', async () => {
@@ -247,8 +220,8 @@ describe('the glanceable snapshot credential', () => {
     const env = {
       HYPERDRIVE: { connectionString: 'postgres://unused' },
       KILO_WEB_API_BASE_URL: ORIGIN,
-      GLANCEABLE_SNAPSHOT_SENDER_AUTH: 'sts',
       STS: mintBinding(),
+      STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
       WORKER_ENV: 'development',
     };
 
@@ -260,15 +233,18 @@ describe('the glanceable snapshot credential', () => {
   });
 
   it('abandons a pending read at the deadline', async () => {
-    let requestedMs = -1;
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
-      requestedMs = ms;
-      const controller = new AbortController();
-      setTimeout(() => controller.abort(new DOMException('deadline', 'TimeoutError')), 20);
-      return controller.signal;
+    // The real deadline timer would hold this test for its whole 10 s. Fire the
+    // callback the read schedules instead, and check the delay it asked for.
+    const deadline = Promise.withResolvers<() => void>();
+    const realSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation((handler, ms, ...args) => {
+      if (ms === GLANCEABLE_SNAPSHOT_READ_TIMEOUT_MS && typeof handler === 'function') {
+        deadline.resolve(() => handler(...args));
+      }
+      return realSetTimeout(handler, ms, ...args);
     });
 
-    const { result, warn } = await snapshot(
+    const { result, warn } = startSnapshot(
       {},
       init =>
         new Promise<Response>((_resolve, reject) => {
@@ -280,9 +256,38 @@ describe('the glanceable snapshot credential', () => {
         })
     );
 
-    expect(requestedMs).toBe(10_000);
-    expect(result).toBeNull();
+    expect(GLANCEABLE_SNAPSHOT_READ_TIMEOUT_MS).toBe(10_000);
+    (await deadline.promise)();
+    expect(await result).toBeNull();
     expect(warn).toHaveBeenCalledWith('Glanceable snapshot read failed', { reason: 'timeout' });
+  });
+
+  it('clears the deadline timer once the read settles', async () => {
+    const timerIds: Array<ReturnType<typeof setTimeout>> = [];
+    const realSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation((handler, ms, ...args) => {
+      const id = realSetTimeout(handler, ms, ...args);
+      if (ms === GLANCEABLE_SNAPSHOT_READ_TIMEOUT_MS) timerIds.push(id);
+      return id;
+    });
+    const clear = vi.spyOn(globalThis, 'clearTimeout');
+
+    const { result } = await snapshot(
+      {},
+      async () =>
+        new Response(JSON.stringify(SNAPSHOT_BODY), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+    );
+
+    expect(result).toMatchObject({ status: 'happy', running: 1 });
+    // The read's deadline must not outlive its work: a timer still pending in
+    // workerd holds the Durable Object invocation to the limit.
+    expect(timerIds.length).toBeGreaterThan(0);
+    for (const id of timerIds) {
+      expect(clear).toHaveBeenCalledWith(id);
+    }
   });
 
   it('reports a transport failure with the same countable event', async () => {

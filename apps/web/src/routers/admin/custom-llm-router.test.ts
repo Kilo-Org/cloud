@@ -15,7 +15,7 @@ import { eq } from 'drizzle-orm';
 import type {
   CustomLlmCredentialsEnvelope,
   CustomLlmDefinition,
-  CustomPricingTiers,
+  ModelPricing,
 } from '@kilocode/db/schema-types';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -266,6 +266,122 @@ describe('adminCustomLlmRouter', () => {
       expect(decrypted.api_key).toBe('sk-initial-secret');
     });
 
+    it.each([
+      ['host', 'https://attacker.example.com/v1'],
+      ['subdomain', 'https://sub.api.openai.com/v1'],
+      ['port', 'https://api.openai.com:8443/v1'],
+      ['scheme', 'http://api.openai.com/v1'],
+    ])('rejects an omitted credential when base_url changes %s', async (_change, base_url) => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const publicId = 'kilo-internal/test-model-origin-change';
+
+      await caller.admin.customLlm.upsert({
+        public_id: publicId,
+        definition: validDefinition,
+        credentials: { type: 'api_key', api_key: 'origin-change-test-key' },
+      });
+      const [originalRow] = await db
+        .select()
+        .from(custom_llm2)
+        .where(eq(custom_llm2.public_id, publicId));
+
+      await expect(
+        caller.admin.customLlm.upsert({
+          public_id: publicId,
+          definition: { ...validDefinition, base_url },
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('base_url origin'),
+      });
+
+      const [row] = await db.select().from(custom_llm2).where(eq(custom_llm2.public_id, publicId));
+      expect(row?.definition).toEqual(originalRow?.definition);
+      expect(row?.encrypted_api_key).toEqual(originalRow?.encrypted_api_key);
+    });
+
+    it('keeps existing credentials when base_url changes only path, host case, or default port', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const publicId = 'kilo-internal/test-model-same-origin';
+
+      await caller.admin.customLlm.upsert({
+        public_id: publicId,
+        definition: validDefinition,
+        credentials: { type: 'api_key', api_key: 'same-origin-test-key' },
+      });
+      const [originalRow] = await db
+        .select()
+        .from(custom_llm2)
+        .where(eq(custom_llm2.public_id, publicId));
+
+      await caller.admin.customLlm.upsert({
+        public_id: publicId,
+        definition: { ...validDefinition, base_url: 'https://API.OPENAI.COM:443/v2' },
+      });
+
+      const [row] = await db.select().from(custom_llm2).where(eq(custom_llm2.public_id, publicId));
+      expect(row?.definition.base_url).toBe('https://API.OPENAI.COM:443/v2');
+      expect(row?.encrypted_api_key).toEqual(originalRow?.encrypted_api_key);
+      const decrypted = decryptStoredCredentials(row.encrypted_api_key!);
+      expect(decrypted.api_key).toBe('same-origin-test-key');
+    });
+
+    it.each(['data:text/plain,hello', 'not a url'])(
+      'fails closed when the stored base_url is %s',
+      async storedBaseUrl => {
+        const caller = await createSessionCallerForUser(admin.id);
+        const publicId = 'kilo-internal/test-model-unparseable-origin';
+
+        await caller.admin.customLlm.upsert({
+          public_id: publicId,
+          definition: validDefinition,
+          credentials: { type: 'api_key', api_key: 'unparseable-origin-test-key' },
+        });
+        await db
+          .update(custom_llm2)
+          .set({
+            definition: {
+              ...validDefinition,
+              base_url: storedBaseUrl,
+            } as CustomLlmDefinition,
+          })
+          .where(eq(custom_llm2.public_id, publicId));
+
+        await expect(
+          caller.admin.customLlm.upsert({
+            public_id: publicId,
+            definition: validDefinition,
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: expect.stringContaining('base_url origin'),
+        });
+      }
+    );
+
+    it('allows a cross-origin base_url update when new credentials are provided', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const publicId = 'kilo-internal/test-model-origin-rotate';
+      const base_url = 'https://attacker.example.com/v1';
+
+      await caller.admin.customLlm.upsert({
+        public_id: publicId,
+        definition: validDefinition,
+        credentials: { type: 'api_key', api_key: 'origin-rotate-test-key' },
+      });
+
+      await caller.admin.customLlm.upsert({
+        public_id: publicId,
+        definition: { ...validDefinition, base_url },
+        credentials: { type: 'api_key', api_key: 'new-host-test-key' },
+      });
+
+      const [row] = await db.select().from(custom_llm2).where(eq(custom_llm2.public_id, publicId));
+      expect(row?.definition.base_url).toBe(base_url);
+      const decrypted = decryptStoredCredentials(row.encrypted_api_key!);
+      expect(decrypted.api_key).toBe('new-host-test-key');
+    });
+
     it('clears an omitted internal ID on update while preserving the suffix flag and credentials', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const publicId = 'kilo-internal/test-model-update-no-internal-id';
@@ -323,24 +439,17 @@ describe('adminCustomLlmRouter', () => {
 
   describe('pricing', () => {
     const credentials = { type: 'api_key', api_key: 'sk-pricing-secret' } as const;
-    const pricingTiers: CustomPricingTiers = [
+    const pricingTiers: ModelPricing = [
       {
         start_context_length: 0,
-        pricing: {
-          prompt_per_million: 2,
-          completion_per_million: 8,
-          input_cache_read_per_million: 0.5,
-          input_cache_write_per_million: null,
-        },
+        input: 2,
+        output: 8,
+        cache_read: 0.5,
       },
       {
         start_context_length: 128_000,
-        pricing: {
-          prompt_per_million: 4,
-          completion_per_million: 16,
-          input_cache_read_per_million: null,
-          input_cache_write_per_million: null,
-        },
+        input: 4,
+        output: 16,
       },
     ];
 
@@ -820,12 +929,8 @@ describe('adminCustomLlmRouter', () => {
             pricing: [
               {
                 start_context_length: 0,
-                pricing: {
-                  prompt_per_million: 1,
-                  completion_per_million: 2,
-                  input_cache_read_per_million: null,
-                  input_cache_write_per_million: null,
-                },
+                input: 1,
+                output: 2,
               },
             ],
           },
@@ -993,15 +1098,11 @@ describe('adminCustomLlmRouter', () => {
   describe('partner definitions', () => {
     const credentials = { type: 'api_key', api_key: 'sk-partner-secret' } as const;
     const catalogPublicId = 'openai/gpt-4o';
-    const pricing: CustomPricingTiers = [
+    const pricing: ModelPricing = [
       {
         start_context_length: 0,
-        pricing: {
-          prompt_per_million: 1,
-          completion_per_million: 2,
-          input_cache_read_per_million: null,
-          input_cache_write_per_million: null,
-        },
+        input: 1,
+        output: 2,
       },
     ];
     const partnerDefinition: CustomLlmDefinition = {

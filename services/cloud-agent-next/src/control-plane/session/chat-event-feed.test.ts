@@ -4,6 +4,7 @@ import {
   chatFeedStatus,
   createChatEventWaiters,
   pollChatEvents,
+  readChatEventPage,
   resolveFeedStart,
   type ChatEventItem,
   type ChatEventPollDeps,
@@ -34,6 +35,22 @@ describe('chat event waiters', () => {
     await vi.advanceTimersByTimeAsync(500);
     await expect(waiter.promise).resolves.toBe('timeout');
     expect(waiters.size).toBe(0);
+  });
+
+  it('coalesces a live delta into one delayed wake', async () => {
+    const waiters = createChatEventWaiters({ max: 8, onEvict: () => {} });
+    const waiter = waiters.register(5000, true);
+    waiters.wake('delta');
+    let settled = false;
+    void waiter.promise.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(CHAT_EVENT_DELTA_COALESCE_MS - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(waiter.promise).resolves.toBe('delta');
+    expect(waiters.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('skips a waiter that does not accept live deltas', async () => {
@@ -228,7 +245,7 @@ function fakeFeed() {
       exists = false;
       waiters.wake('deleted');
     },
-    /** Runs once, right after the first read: a change between the read and the wait. */
+    /** Runs once, right after the first read: a change after the read and before the wait. */
     onFirstRead(hook: () => void) {
       afterFirstRead = hook;
     },
@@ -258,6 +275,32 @@ describe('pollChatEvents', () => {
       cursorExpired: false,
       hasMore: false,
     });
+  });
+
+  it('reads once and never registers a waiter when waitMs is 0', async () => {
+    const feed = fakeFeed();
+    feed.store('a');
+    const read = vi.fn(feed.deps.read);
+    feed.deps.read = read;
+    const register = vi.spyOn(feed.waiters, 'register');
+    const page = await poll(feed.deps, null, 0);
+    expect(page).toMatchObject({ items: [{ data: 'a' }] });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(register).not.toHaveBeenCalled();
+    expect(feed.waiters.size).toBe(0);
+  });
+
+  it('reads once before awaiting a caught-up long poll', async () => {
+    const feed = fakeFeed();
+    feed.store('a');
+    const read = vi.fn(feed.deps.read);
+    feed.deps.read = read;
+    const result = poll(feed.deps, 1, 25_000);
+    // The poll has run up to its wait: one page read and one registered waiter.
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(feed.waiters.size).toBe(1);
+    await vi.advanceTimersByTimeAsync(25_000);
+    await expect(result).resolves.toMatchObject({ items: [] });
   });
 
   it('flushes buffered streamed text before it reads', async () => {
@@ -313,8 +356,8 @@ describe('pollChatEvents', () => {
 
   it('does not lose a change made between its first read and its wait', async () => {
     const feed = fakeFeed();
-    // The change lands after the first read but before the waiter exists: no wake reaches it,
-    // so only the recheck after registration can see it.
+    // The change lands during the first page read: the wake generation changes, so the poll
+    // re-reads instead of waiting on the stale page.
     feed.onFirstRead(() => feed.store('raced'));
     const result = poll(feed.deps, null, 25_000);
     await expect(result).resolves.toMatchObject({ items: [{ data: 'raced' }] });
@@ -358,6 +401,33 @@ describe('pollChatEvents', () => {
     await expect(first).resolves.toMatchObject({ type: 'page', items: [] });
     feed.store('x');
     for (const other of others) await expect(other).resolves.toMatchObject({ items: [{}] });
+  });
+
+  it('does not register or evict a waiter when the initial read throws', async () => {
+    const feed = fakeFeed();
+    feed.deps.read = () => {
+      throw new Error('read failed');
+    };
+    await expect(poll(feed.deps, null, 25_000)).rejects.toThrow('read failed');
+    expect(feed.waiters.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not evict an active waiter for an immediate-return poll at the cap', async () => {
+    const feed = fakeFeed();
+    feed.store('a');
+    const active = Array.from({ length: 8 }, () => poll(feed.deps, 1, 25_000));
+    let firstSettled = false;
+    void active[0]?.then(() => {
+      firstSettled = true;
+    });
+    const immediate = await poll(feed.deps, null, 25_000);
+    expect(immediate).toMatchObject({ items: [{ data: 'a' }] });
+    expect(feed.waiters.size).toBe(8);
+    expect(firstSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(25_000);
+    await Promise.all(active);
+    expect(feed.waiters.size).toBe(0);
   });
 
   it('bounds limit and wait', async () => {
@@ -456,5 +526,112 @@ describe('pollChatEvents across pruned ranges', () => {
       cursor: { mutationCursor: 5 },
       cursorExpired: false,
     });
+  });
+});
+
+function pageRow(cursor: number, payload: string) {
+  return {
+    entity_id: `entity-${cursor}`,
+    stream_event_type: 'other',
+    payload,
+    timestamp: 1000 + cursor,
+    mutation_cursor: cursor,
+  };
+}
+
+function fakePageInput(rows: ReturnType<typeof pageRow>[]) {
+  const limitCalls: number[] = [];
+  const execCalls: { sql: string; params: unknown[] }[] = [];
+  const chain: Record<string, unknown> = {};
+  chain.select = () => chain;
+  chain.from = () => chain;
+  chain.where = () => chain;
+  chain.orderBy = () => chain;
+  chain.limit = (value: number) => {
+    limitCalls.push(value);
+    return chain;
+  };
+  chain.toSQL = () => ({ sql: 'select ... order by mutation_cursor asc limit ?', params: [] });
+  const db = chain as unknown as Parameters<typeof readChatEventPage>[0];
+  const storage = {
+    sql: {
+      exec: (sql: string, ...params: unknown[]) => {
+        execCalls.push({ sql, params });
+        return rows;
+      },
+    },
+  } as unknown as Parameters<typeof readChatEventPage>[1];
+  return { db, storage, limitCalls, execCalls };
+}
+
+function itemBytes(item: ChatEventItem): number {
+  return Buffer.byteLength(JSON.stringify(item), 'utf8');
+}
+
+describe('readChatEventPage', () => {
+  it('bounds the events query to limit + 1 rows and reports hasMore', () => {
+    const { db, storage, limitCalls, execCalls } = fakePageInput([
+      pageRow(1, '"a"'),
+      pageRow(2, '"b"'),
+      pageRow(3, '"c"'),
+    ]);
+    const page = readChatEventPage(db, storage, { after: 0, limit: 2, maxBytes: 1024 });
+    expect(limitCalls).toEqual([3]);
+    expect(execCalls).toHaveLength(1);
+    expect(page).toMatchObject({
+      items: [{ data: 'a' }, { data: 'b' }],
+      lastCursor: 2,
+      hasMore: true,
+    });
+  });
+
+  it('sizes items in UTF-8 without TextEncoder allocations and honors the byte budget', () => {
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      const rows = [pageRow(1, '"héllo😀"'), pageRow(2, '"héllo😀"')];
+      const item: ChatEventItem = {
+        entityId: 'entity-1',
+        type: 'other',
+        timestamp: new Date(1001).toISOString(),
+        data: 'héllo😀',
+      };
+      const size = itemBytes(item);
+      const fits = fakePageInput(rows);
+      const both = readChatEventPage(fits.db, fits.storage, {
+        after: 0,
+        limit: 2,
+        maxBytes: size * 2,
+      });
+      expect(both.items).toHaveLength(2);
+      expect(both.hasMore).toBe(false);
+
+      const overflow = fakePageInput(rows);
+      const one = readChatEventPage(overflow.db, overflow.storage, {
+        after: 0,
+        limit: 2,
+        maxBytes: size * 2 - 1,
+      });
+      expect(one).toMatchObject({ items: [{ data: 'héllo😀' }], lastCursor: 1, hasMore: true });
+      expect(encode).not.toHaveBeenCalled();
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
+  it('returns a single oversized row alone so the feed moves forward', () => {
+    const firstInput = fakePageInput([pageRow(1, '"huge"'), pageRow(2, '"next"')]);
+    const first = readChatEventPage(firstInput.db, firstInput.storage, {
+      after: 0,
+      limit: 2,
+      maxBytes: 1,
+    });
+    expect(first).toMatchObject({ items: [{ data: 'huge' }], lastCursor: 1, hasMore: true });
+    const secondInput = fakePageInput([pageRow(2, '"next"')]);
+    const second = readChatEventPage(secondInput.db, secondInput.storage, {
+      after: 1,
+      limit: 2,
+      maxBytes: 1,
+    });
+    expect(second).toMatchObject({ items: [{ data: 'next' }], lastCursor: 2, hasMore: false });
   });
 });

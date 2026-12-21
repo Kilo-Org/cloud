@@ -46,6 +46,10 @@ import {
   validateAllocation,
 } from './calculations';
 import { getActiveKiloPassSeatSubscription } from './seat-subscription';
+import type {
+  KiloPassCadenceValue,
+  KiloPassTierValue,
+} from '@kilocode/web-shared/lib/kilo-pass/enums';
 
 export type OrganizationKiloPassState =
   | 'unavailable'
@@ -67,8 +71,8 @@ export type OrganizationKiloPassProcessingCondition =
   | 'overallocated'
   | 'failed'
   | 'suspended_for_review';
-type Tier = 'tier_19' | 'tier_49' | 'tier_199';
-type Cadence = 'monthly' | 'yearly';
+type Tier = KiloPassTierValue;
+type Cadence = KiloPassCadenceValue;
 type Allocation = { organizationId: string; passCapacity: number };
 type DisplayTerms = {
   tier: Tier;
@@ -96,7 +100,7 @@ export type OrganizationKiloPassService = {
   }>;
   getSetup(input: { organizationId: string }): Promise<{
     paidSeatCount: number;
-    cadence: 'monthly' | 'yearly';
+    cadence: Cadence;
     renewalAt: string;
     planVersion: number;
     children: { id: string; name: string }[];

@@ -1,11 +1,47 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EnvironmentReference } from '@kilocode/cloud-agent-profile';
 import { EC2_TEST_CONFIG } from '../../test/fixtures/aws-ec2.js';
 import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
+import type { ByocSource } from '../byoc/owner.js';
+import type { AwsEc2Workspace } from '../sandbox-control/aws-ec2-lifecycle.js';
 import type { Env } from '../types.js';
-import { awsBuildEgressContext } from './aws-build.js';
-import { AwsBuildInactiveError, createAwsBuildContexts } from './aws-build-context.js';
-import type { BuildScmGrant } from './scm-credentials.js';
+import type { EnvironmentActorAccess } from './access.js';
+import {
+  awsBuildEgressContext,
+  createAwsByocConfigurationCache,
+  createAwsEnvironmentBuildServices,
+} from './aws-build.js';
+import { createAwsBuildContexts } from './aws-build-context.js';
+import { builderSandboxIdForBuild } from './builder-identity.js';
+import {
+  BuildInactiveError,
+  BuilderRetryableError,
+  type BuilderRefusal,
+} from './builder-errors.js';
+import * as ScmCredentials from './scm-credentials.js';
 import type { BuildInputRecord, BuildRow } from './store.js';
+import type * as AwsCredentialResolver from '../byoc/aws-credential-resolver.js';
+
+const resolveByocConfig = vi.hoisted(() => vi.fn());
+const resolveBuildScmCredential = vi.hoisted(() => vi.fn());
+vi.mock('../byoc/aws-credential-resolver.js', async importOriginal => ({
+  ...(await importOriginal<typeof AwsCredentialResolver>()),
+  resolveAwsEc2ByocConfiguration: resolveByocConfig,
+}));
+vi.mock('./scm-credentials.js', async importOriginal => ({
+  ...(await importOriginal<typeof ScmCredentials>()),
+  resolveBuildScmCredential,
+}));
+
+beforeEach(() => {
+  resolveByocConfig.mockReset();
+  resolveByocConfig.mockResolvedValue(EC2_TEST_CONFIG);
+  resolveBuildScmCredential.mockReset();
+  resolveBuildScmCredential.mockImplementation(async input => ({
+    grant: input.grant,
+    credential: input.grant.scm!.capability!.credential,
+  }));
+});
 
 const credentialId = '11111111-1111-4111-8111-111111111111';
 const environmentId = '22222222-2222-4222-8222-222222222222';
@@ -64,7 +100,7 @@ function contextsFor(row: BuildRow) {
 }
 
 const pinned = contextsFor(buildRow('preparing')).pinned(buildId);
-const grant = { buildId } as unknown as BuildScmGrant;
+const grant = { buildId } as unknown as ScmCredentials.BuildScmGrant;
 const withGrant = { ...pinned, state: { ...pinned.state, scm: grant } };
 const retired = { ...pinned, state: { ...pinned.state, scm: 'retired' as const } };
 
@@ -98,12 +134,559 @@ describe('awsBuildEgressContext', () => {
   it('never claims that build egress is audited', () => {
     expect(awsBuildEgressContext(env, withGrant, true).audit).toBe(false);
   });
+
+  it('includes every build repository host in the compiled allowlist', () => {
+    const repoInput: BuildInputRecord = {
+      reference: {
+        environmentId: input.reference.environmentId,
+        owner: input.reference.owner,
+        configurationRevision: input.reference.configurationRevision,
+        repositories: [
+          {
+            identity: { platform: 'gitlab', cloneUrl: 'https://gitlab.one.example/team/one.git' },
+            repoFullName: 'team/one',
+            leaf: 'one',
+          },
+          {
+            identity: { platform: 'gitlab', cloneUrl: 'https://gitlab.two.example/team/two.git' },
+            repoFullName: 'team/two',
+            leaf: 'two',
+          },
+        ],
+      },
+      commands: input.commands,
+      plainVars: input.plainVars,
+      target: input.target,
+      egressPolicy: {
+        egressMode: 'allowlist',
+        egressAllowlist: ['registry.example.com'],
+      },
+    };
+    const row = { ...buildRow('preparing'), input: JSON.stringify(repoInput) };
+    const context = contextsFor(row).pinned(buildId);
+    const result = awsBuildEgressContext(
+      { WORKER_URL: 'https://worker.test' } as Env,
+      context,
+      true
+    );
+    expect(result.allowlist).toEqual(
+      expect.arrayContaining([
+        'gitlab.one.example',
+        'gitlab.two.example',
+        'registry.example.com',
+        'worker.test',
+      ])
+    );
+  });
 });
 
 describe('createAwsBuildContexts', () => {
   it('treats a build that left preparing as inactive', async () => {
     await expect(contextsFor(buildRow('capturing')).active(buildId)).rejects.toBeInstanceOf(
-      AwsBuildInactiveError
+      BuildInactiveError
     );
+  });
+
+  it('reuses the pinned input and refreshes build and provider state after authority', async () => {
+    let releaseReference = () => {};
+    const referenceGate = new Promise<void>(resolve => {
+      releaseReference = resolve;
+    });
+    const initialRow = buildRow('preparing');
+    const inputJson = initialRow.input;
+    const refreshedRow = { ...initialRow, launched_at: 1_234_567 } as BuildRow;
+    let row = initialRow;
+    let providerState: unknown = { format: 1 };
+    const reads = { build: 0, environment: 0, providerState: 0 };
+    const reference = vi.fn(async () => {
+      await referenceGate;
+      row = refreshedRow;
+      providerState = { format: 1, scm: 'retired' };
+      return input.reference as unknown as EnvironmentReference;
+    });
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      const contexts = createAwsBuildContexts({
+        env: { BYOC_AWS_IDS: input.reference.owner.id } as unknown as Env,
+        store: {
+          build: () => {
+            reads.build += 1;
+            return row;
+          },
+          environment: () => {
+            reads.environment += 1;
+            return { environmentId, deletedAt: null };
+          },
+          providerState: () => {
+            reads.providerState += 1;
+            return providerState;
+          },
+          setProviderState: () => {},
+        },
+        transaction: write => write(),
+        reference,
+        actorAccess: async () => 'manage',
+        refuse: async () => {},
+        now: () => 1_000_000,
+      });
+
+      const pending = contexts.active(buildId);
+      await vi.waitFor(() => expect(reference).toHaveBeenCalledOnce());
+      releaseReference();
+      const context = await pending;
+
+      expect(context.build).toBe(refreshedRow);
+      expect(context.state).toEqual({ format: 1, scm: 'retired' });
+      expect(context.input).toEqual(input);
+      expect(reads).toEqual({ build: 2, environment: 2, providerState: 1 });
+      expect(parse.mock.calls.filter(([value]) => value === inputJson)).toHaveLength(1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('reports an authority verification timeout as retryable', async () => {
+    vi.useFakeTimers();
+    try {
+      const contexts = createAwsBuildContexts({
+        env: { BYOC_AWS_IDS: input.reference.owner.id } as unknown as Env,
+        store: {
+          build: () => buildRow('preparing'),
+          environment: () => ({ environmentId, deletedAt: null }),
+          providerState: () => undefined,
+          setProviderState: () => {},
+        },
+        transaction: write => write(),
+        reference: () => new Promise<null>(() => {}),
+        actorAccess: async () => 'manage',
+        refuse: async () => {},
+        now: () => 1_000_000,
+      });
+      const active = contexts.active(buildId);
+      const rejected = expect(active).rejects.toBeInstanceOf(BuilderRetryableError);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await rejected;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+const activeProof = { instanceId: 'i-0123456789abcdef0', allocationId };
+const publicDownload = {
+  target: {
+    url: 'https://github.com/cli/cli/releases/download/v2.103.3/gh_2.103.3_linux_amd64.tar.gz',
+    method: 'GET' as const,
+  },
+  authorization: {},
+};
+
+async function activeBuildGrant(): Promise<ScmCredentials.BuildScmGrant> {
+  const owner = {
+    environmentId,
+    buildId,
+    allocationId,
+    sandboxId: builderSandboxIdForBuild(buildId),
+    userId: 'user-1',
+    orgId: input.reference.owner.id,
+  };
+  return ScmCredentials.issueBuildScmGrant({
+    env: {
+      GIT_TOKEN_SERVICE: {
+        issueGitHubSessionCapability: vi.fn(async () => ({
+          success: true as const,
+          capability: 'kgh2.synthetic-build',
+          source: 'installation' as const,
+          installationId: '123',
+          appType: 'standard' as const,
+        })),
+      },
+    } as unknown as Env,
+    provider: 'aws-ec2',
+    owner,
+    outboundContainerId: ScmCredentials.awsBuildOutboundContainerId({
+      ...owner,
+      provider: 'aws-ec2',
+    }),
+    members: [
+      {
+        identity: { platform: 'github', repoFullName: 'acme/widgets' },
+        repoFullName: 'acme/widgets',
+        leaf: 'widgets',
+      },
+    ],
+    now: 1_000_000,
+    deadlineAt: 2_000_000,
+  });
+}
+
+function managedRequest(scm: ScmCredentials.BuildScmGrant) {
+  const header = ['Bearer', scm.scm!.alias].join(' ');
+  return {
+    target: { url: 'https://github.com/acme/widgets.git/info/refs', method: 'GET' as const },
+    authorization: { authorization: header },
+  };
+}
+
+function activeServices(
+  options: {
+    now?: () => number;
+    reference?: (environmentId: string) => Promise<EnvironmentReference | null>;
+    actorAccess?: (
+      owner: EnvironmentReference['owner'],
+      userId: string
+    ) => Promise<EnvironmentActorAccess>;
+    refuse?: (buildId: string, reason: BuilderRefusal) => Promise<void>;
+    scm?: ScmCredentials.BuildScmGrant;
+    setProviderState?: (buildId: string, value: unknown) => void;
+  } = {}
+) {
+  const row = buildRow('preparing');
+  const workspace: AwsEc2Workspace = {
+    sandboxId: builderSandboxIdForBuild(row.id),
+    config: EC2_TEST_CONFIG,
+    generation: '66666666-6666-4666-8666-666666666666',
+    createdForAllocation: row.allocation_id!,
+    phase: 'active',
+    instanceId: activeProof.instanceId,
+    allocation: { id: row.allocation_id!, startedAt: 1_000_000, granted: true },
+  };
+  return createAwsEnvironmentBuildServices({
+    env: { BYOC_AWS_IDS: input.reference.owner.id } as unknown as Env,
+    store: {
+      build: () => row,
+      environment: () => ({ environmentId, deletedAt: null }),
+      providerState: () => ({
+        format: 1,
+        workspace,
+        ...(options.scm === undefined ? {} : { scm: options.scm }),
+      }),
+      setProviderState: options.setProviderState ?? (() => {}),
+    },
+    transaction: write => write(),
+    reference:
+      options.reference ?? (async () => input.reference as unknown as EnvironmentReference),
+    actorAccess: options.actorAccess ?? (async () => 'manage' as const),
+    refuse: options.refuse ?? (async () => {}),
+    now: options.now ?? (() => 1_000_000),
+  });
+}
+
+describe('AWS build admission authority', () => {
+  it('checks PostgreSQL authority concurrently once per admission', async () => {
+    let releaseReference = () => {};
+    const referenceGate = new Promise<void>(resolve => {
+      releaseReference = resolve;
+    });
+    const reference = vi.fn(async () => {
+      await referenceGate;
+      return input.reference as unknown as EnvironmentReference;
+    });
+    const actorAccess = vi.fn(async () => 'manage' as const);
+    const services = activeServices({ reference, actorAccess });
+
+    const first = services.admitScm(buildId, activeProof, publicDownload);
+    await vi.waitFor(() => {
+      expect(reference).toHaveBeenCalledOnce();
+      expect(actorAccess).toHaveBeenCalledOnce();
+    });
+
+    releaseReference();
+    await expect(first).resolves.toEqual({
+      ok: true,
+      authority: { type: 'unmanaged', exception: 'public-scm-download' },
+    });
+    expect(reference).toHaveBeenCalledTimes(1);
+    expect(actorAccess).toHaveBeenCalledTimes(1);
+
+    await expect(services.admitScm(buildId, activeProof, publicDownload)).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(reference).toHaveBeenCalledTimes(2);
+    expect(actorAccess).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns a reference refusal without waiting for actor access', async () => {
+    const reference = vi.fn(async () => null);
+    const actorAccess = vi.fn(() => new Promise<EnvironmentActorAccess>(() => {}));
+    const refuse = vi.fn(async () => {});
+    const services = activeServices({ reference, actorAccess, refuse });
+
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const stalled = new Promise<'stalled'>(resolve => {
+      timeout = setTimeout(() => resolve('stalled'), 100);
+    });
+    let outcome: unknown;
+    try {
+      outcome = await Promise.race([
+        services.admitScm(buildId, activeProof, publicDownload),
+        stalled,
+      ]);
+    } finally {
+      clearTimeout(timeout);
+    }
+    expect(outcome).toEqual({ ok: false, status: 403, code: 'allocation_unavailable' });
+    expect(actorAccess).toHaveBeenCalledOnce();
+    expect(refuse).toHaveBeenCalledExactlyOnceWith(buildId, 'environment_deleted');
+  });
+
+  it('checks authority outside a contended serial admission', async () => {
+    const scm = await activeBuildGrant();
+    let releaseResolve = () => {};
+    resolveBuildScmCredential.mockImplementationOnce(
+      input =>
+        new Promise(resolve => {
+          releaseResolve = () =>
+            resolve({ grant: input.grant, credential: input.grant.scm!.capability!.credential });
+        })
+    );
+    let referenceCompleted = 0;
+    let accessCompleted = 0;
+    const reference = vi.fn(async () => {
+      await Promise.resolve();
+      referenceCompleted += 1;
+      return input.reference as unknown as EnvironmentReference;
+    });
+    const actorAccess = vi.fn(async () => {
+      await Promise.resolve();
+      accessCompleted += 1;
+      return 'manage' as const;
+    });
+    const services = activeServices({ reference, actorAccess, scm });
+
+    const first = services.admitScm(buildId, activeProof, managedRequest(scm));
+    await vi.waitFor(() => expect(resolveBuildScmCredential).toHaveBeenCalledOnce());
+    expect(referenceCompleted).toBe(1);
+    expect(accessCompleted).toBe(1);
+
+    const second = services.admitScm(buildId, activeProof, publicDownload);
+    await vi.waitFor(() => {
+      expect(referenceCompleted).toBe(2);
+      expect(accessCompleted).toBe(2);
+    });
+    releaseResolve();
+    await expect(first).resolves.toMatchObject({ ok: true });
+    await expect(second).resolves.toEqual({
+      ok: true,
+      authority: { type: 'unmanaged' },
+    });
+    // The second admission checked authority while the first held the serial mutex; only the
+    // renewed grant's explicit revalidation runs a third lookup inside the serialized section.
+    expect(reference).toHaveBeenCalledTimes(3);
+    expect(actorAccess).toHaveBeenCalledTimes(3);
+  });
+
+  it('revalidates authority inside the serialized admission before persisting a renewal', async () => {
+    const scm = await activeBuildGrant();
+    let releaseResolve = () => {};
+    resolveBuildScmCredential.mockImplementationOnce(
+      input =>
+        new Promise(resolve => {
+          releaseResolve = () =>
+            resolve({ grant: input.grant, credential: input.grant.scm!.capability!.credential });
+        })
+    );
+    const reference = vi.fn(async () => input.reference as unknown as EnvironmentReference);
+    const actorAccess = vi.fn(async (): Promise<EnvironmentActorAccess> => 'manage');
+    const refuse = vi.fn(async () => {});
+    const setProviderState = vi.fn();
+    const services = activeServices({ reference, actorAccess, refuse, scm, setProviderState });
+
+    const admission = services.admitScm(buildId, activeProof, managedRequest(scm));
+    await vi.waitFor(() => expect(resolveBuildScmCredential).toHaveBeenCalledOnce());
+    actorAccess.mockResolvedValue('none');
+    releaseResolve();
+
+    await expect(admission).resolves.toEqual({
+      ok: false,
+      status: 403,
+      code: 'allocation_unavailable',
+    });
+    expect(refuse).toHaveBeenCalledExactlyOnceWith(buildId, 'actor_unauthorized');
+    expect(setProviderState).not.toHaveBeenCalled();
+  });
+
+  it('revalidates with a fresh authority check instead of joining an older in-flight check', async () => {
+    const scm = await activeBuildGrant();
+    let releaseResolve = () => {};
+    resolveBuildScmCredential.mockImplementationOnce(
+      input =>
+        new Promise(resolve => {
+          releaseResolve = () =>
+            resolve({ grant: input.grant, credential: input.grant.scm!.capability!.credential });
+        })
+    );
+    let releaseStale = () => {};
+    const staleGate = new Promise<void>(resolve => {
+      releaseStale = resolve;
+    });
+    let checks = 0;
+    const reference = vi.fn(async () => input.reference as unknown as EnvironmentReference);
+    const actorAccess = vi.fn(async (): Promise<EnvironmentActorAccess> => {
+      checks += 1;
+      if (checks === 1) return 'manage';
+      if (checks === 2) {
+        await staleGate;
+        return 'manage';
+      }
+      return 'none';
+    });
+    const refuse = vi.fn(async () => {});
+    const setProviderState = vi.fn();
+    const services = activeServices({ reference, actorAccess, refuse, scm, setProviderState });
+
+    const admission = services.admitScm(buildId, activeProof, managedRequest(scm));
+    await vi.waitFor(() => expect(resolveBuildScmCredential).toHaveBeenCalledOnce());
+
+    // A concurrent request starts an authority check that is still in flight, then the actor is
+    // revoked. Releasing the renewal lets the serialized revalidation run against that stale check.
+    const stale = services.admitScm(buildId, activeProof, publicDownload);
+    await vi.waitFor(() => expect(actorAccess).toHaveBeenCalledTimes(2));
+    releaseResolve();
+
+    await expect(admission).resolves.toEqual({
+      ok: false,
+      status: 403,
+      code: 'allocation_unavailable',
+    });
+    expect(reference).toHaveBeenCalledTimes(3);
+    expect(actorAccess).toHaveBeenCalledTimes(3);
+    expect(refuse).toHaveBeenCalledExactlyOnceWith(buildId, 'actor_unauthorized');
+    expect(setProviderState).not.toHaveBeenCalled();
+
+    releaseStale();
+    await expect(stale).resolves.toMatchObject({ ok: true });
+  });
+
+  it('caches decrypted BYOC configuration within TTL and invalidates failures and explicit clears', async () => {
+    let now = 1_000_000;
+    const reference = vi.fn(async () => input.reference as unknown as EnvironmentReference);
+    const actorAccess = vi.fn(async () => 'manage' as const);
+    const services = activeServices({ now: () => now, reference, actorAccess });
+    const admit = () => services.admitScm(buildId, activeProof, publicDownload);
+
+    await expect(admit()).resolves.toMatchObject({ ok: true });
+    expect(resolveByocConfig).toHaveBeenCalledTimes(1);
+    await expect(admit()).resolves.toMatchObject({ ok: true });
+    expect(resolveByocConfig).toHaveBeenCalledTimes(1);
+    expect(reference).toHaveBeenCalledTimes(2);
+    expect(actorAccess).toHaveBeenCalledTimes(2);
+
+    now += 15_000;
+    await expect(admit()).resolves.toMatchObject({ ok: true });
+    expect(resolveByocConfig).toHaveBeenCalledTimes(2);
+
+    services.invalidateByocConfig();
+    await expect(admit()).resolves.toMatchObject({ ok: true });
+    expect(resolveByocConfig).toHaveBeenCalledTimes(3);
+
+    services.invalidateByocConfig();
+    resolveByocConfig.mockRejectedValueOnce(new Error('configuration unavailable'));
+    await expect(admit()).resolves.toMatchObject({ ok: false, status: 503 });
+    expect(resolveByocConfig).toHaveBeenCalledTimes(4);
+    await expect(admit()).resolves.toMatchObject({ ok: true });
+    expect(resolveByocConfig).toHaveBeenCalledTimes(5);
+  });
+
+  it('deduplicates concurrent BYOC configuration resolutions', async () => {
+    let release = (_: typeof EC2_TEST_CONFIG) => {};
+    resolveByocConfig.mockReset();
+    resolveByocConfig.mockImplementationOnce(
+      () =>
+        new Promise<typeof EC2_TEST_CONFIG>(resolve => {
+          release = resolve;
+        })
+    );
+    const services = activeServices();
+
+    const both = Promise.all([
+      services.admitScm(buildId, activeProof, publicDownload),
+      services.admitScm(buildId, activeProof, publicDownload),
+    ]);
+    await vi.waitFor(() => expect(resolveByocConfig).toHaveBeenCalledOnce());
+    release(EC2_TEST_CONFIG);
+    const results = await both;
+    expect(results.every(result => result.ok)).toBe(true);
+    expect(resolveByocConfig).toHaveBeenCalledOnce();
+  });
+});
+
+describe('createAwsByocConfigurationCache', () => {
+  it('bounds entries to 32 and evicts the least recently used source', async () => {
+    const resolve = vi.fn(async () => EC2_TEST_CONFIG);
+    const cache = createAwsByocConfigurationCache({ now: () => 0, resolve });
+    const sources = Array.from(
+      { length: 33 },
+      (_, index) =>
+        ({
+          organizationId: `org-${index}`,
+          credentialId: `credential-${index}`,
+        }) as ByocSource
+    );
+
+    for (const source of sources.slice(0, 32)) await cache.resolve(source);
+    expect(resolve).toHaveBeenCalledTimes(32);
+    await cache.resolve(sources[0]);
+    expect(resolve).toHaveBeenCalledTimes(32);
+    await cache.resolve(sources[32]);
+    expect(resolve).toHaveBeenCalledTimes(33);
+    await cache.resolve(sources[0]);
+    expect(resolve).toHaveBeenCalledTimes(33);
+    await cache.resolve(sources[1]);
+    expect(resolve).toHaveBeenCalledTimes(34);
+  });
+});
+
+describe('AWS build admission refusals', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('does not stop the build with the late answer of an expired admission', async () => {
+    vi.useFakeTimers();
+    let answerLate: (access: EnvironmentActorAccess) => void = () => {};
+    let stall = true;
+    const refuse = vi.fn(async () => {});
+    const row = buildRow('preparing');
+    const services = createAwsEnvironmentBuildServices({
+      env: { BYOC_AWS_IDS: input.reference.owner.id } as unknown as Env,
+      store: {
+        build: () => row,
+        environment: () => ({ environmentId, deletedAt: null }),
+        providerState: () => undefined,
+        setProviderState: () => {},
+      },
+      transaction: write => write(),
+      reference: async () => input.reference as unknown as EnvironmentReference,
+      actorAccess: () =>
+        stall
+          ? new Promise(resolve => {
+              answerLate = resolve;
+            })
+          : Promise.resolve('none'),
+      refuse,
+      now: () => 1_000_000,
+    });
+    const proof = activeProof;
+    const request = {
+      target: { url: 'https://github.com/acme/widgets.git/info/refs', method: 'GET' as const },
+      authorization: {},
+    };
+
+    const late = services.admitScm(buildId, proof, request).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await late;
+    stall = false;
+    answerLate('none');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refuse).not.toHaveBeenCalled();
+
+    // The same answer stops the build from the input path and from a current admission.
+    await expect(services.input(buildId)).rejects.toBeInstanceOf(BuildInactiveError);
+    expect(refuse).toHaveBeenCalledExactlyOnceWith(buildId, 'actor_unauthorized');
+    // Only the refusal matters here: the admission then fails its unrelated identity check.
+    void services.admitScm(buildId, proof, request).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refuse.mock.calls.length).toBeGreaterThan(1);
   });
 });

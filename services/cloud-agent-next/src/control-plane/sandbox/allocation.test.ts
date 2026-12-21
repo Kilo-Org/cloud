@@ -3,6 +3,7 @@ import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import {
   CREATE_ATTEMPT_LIMIT,
   STARTUP_FAILURE_ATTEMPT_LIMIT,
+  UNCONFIRMED_STOP_RETRY_ATTEMPTS,
   initialAllocationState,
   nextAllocationAlarmAt,
   reduceAllocation,
@@ -93,6 +94,146 @@ describe('allocation stop-ladder exhaustion', () => {
     const { state: next } = reduceAllocation(stopped, { type: 'provider-gone', at: 0 }, TIMERS);
     expect(next.kind).toBe('stopped');
     expect(next.unconfirmedProviderRef).toBeNull();
+  });
+
+  it('schedules a slow retry instead of dropping the alarm after the stop ladder is exhausted', () => {
+    const exhaustedAt = 1_000;
+    const stopped = reduceAllocation(
+      stoppingState(),
+      {
+        type: 'stop-result',
+        at: exhaustedAt,
+        allocationId: 'alloc-1',
+        stopAttempt: MAX_ATTEMPTS,
+        confirmed: false,
+      },
+      TIMERS
+    ).state;
+    expect(stopped.kind).toBe('stopped');
+    expect(stopped.unconfirmedProviderRef).toBe('ref-1');
+    const retryAt = exhaustedAt + TIMERS.providerStopRetryMs;
+    expect(stopped.stopAt).toBe(retryAt);
+    expect(nextAllocationAlarmAt(stopped, TIMERS)).toBe(retryAt);
+
+    const early = reduceAllocation(
+      stopped,
+      { type: 'tick', at: retryAt - 1, nextAllocationId: 'alloc-2', retryAllowed: false },
+      TIMERS
+    );
+    expect(early.state).toBe(stopped);
+    expect(early.effects).toEqual([]);
+
+    const due = reduceAllocation(
+      stopped,
+      { type: 'tick', at: retryAt, nextAllocationId: 'alloc-2', retryAllowed: false },
+      TIMERS
+    );
+    expect(due.state.kind).toBe('stopping');
+    expect(due.state.providerRef).toBe('ref-1');
+    expect(due.state.unconfirmedProviderRef).toBeNull();
+    expect(due.state.stopAttempt).toBe(MAX_ATTEMPTS + 1);
+    expect(due.effects).toEqual([{ type: 'stop', stopAttempt: MAX_ATTEMPTS + 1 }]);
+  });
+
+  it('bounds the slow retries and keeps the unconfirmed ref after the budget is spent', () => {
+    const exhaustedAt = 1_000;
+    let state = reduceAllocation(
+      stoppingState(),
+      {
+        type: 'stop-result',
+        at: exhaustedAt,
+        allocationId: 'alloc-1',
+        stopAttempt: MAX_ATTEMPTS,
+        confirmed: false,
+      },
+      TIMERS
+    ).state;
+    let retryAt = exhaustedAt + TIMERS.providerStopRetryMs;
+    for (let retry = 1; retry <= UNCONFIRMED_STOP_RETRY_ATTEMPTS; retry += 1) {
+      expect(nextAllocationAlarmAt(state, TIMERS)).toBe(retryAt);
+      const started = reduceAllocation(
+        state,
+        { type: 'tick', at: retryAt, nextAllocationId: 'alloc-2', retryAllowed: false },
+        TIMERS
+      );
+      const attempt = MAX_ATTEMPTS + retry;
+      expect(started.effects).toEqual([{ type: 'stop', stopAttempt: attempt }]);
+      const failedAt = retryAt + TIMERS.providerStopAttemptMs;
+      state = reduceAllocation(
+        started.state,
+        {
+          type: 'stop-result',
+          at: failedAt,
+          allocationId: null,
+          stopAttempt: attempt,
+          confirmed: false,
+        },
+        TIMERS
+      ).state;
+      expect(state.kind).toBe('stopped');
+      expect(state.unconfirmedProviderRef).toBe('ref-1');
+      retryAt = failedAt + TIMERS.providerStopRetryMs;
+      if (retry < UNCONFIRMED_STOP_RETRY_ATTEMPTS) {
+        expect(state.stopAt).toBe(retryAt);
+        expect(nextAllocationAlarmAt(state, TIMERS)).toBe(retryAt);
+      } else {
+        expect(state.stopAt).toBeNull();
+        expect(nextAllocationAlarmAt(state, TIMERS)).toBeNull();
+      }
+    }
+  });
+
+  it('resumes the slow retry loop for a persisted unconfirmed stop with no deadline', () => {
+    const stopped: AllocationState = {
+      ...initialAllocationState(),
+      unconfirmedProviderRef: 'ref-1',
+      stopAt: null,
+    };
+    expect(nextAllocationAlarmAt(stopped, TIMERS, 1_000)).toBe(1_000 + TIMERS.providerStopRetryMs);
+    const due = reduceAllocation(
+      stopped,
+      { type: 'tick', at: 1_000, nextAllocationId: 'alloc-2', retryAllowed: false },
+      TIMERS
+    );
+    expect(due.state.kind).toBe('stopping');
+    expect(due.state.providerRef).toBe('ref-1');
+    expect(due.state.unconfirmedProviderRef).toBeNull();
+    expect(due.state.stopAttempt).toBe(MAX_ATTEMPTS + 1);
+    expect(due.effects).toEqual([{ type: 'stop', stopAttempt: MAX_ATTEMPTS + 1 }]);
+  });
+
+  it('clears the preserved ref when a slow retry confirms the stop', () => {
+    const exhaustedAt = 1_000;
+    const stopped = reduceAllocation(
+      stoppingState(),
+      {
+        type: 'stop-result',
+        at: exhaustedAt,
+        allocationId: 'alloc-1',
+        stopAttempt: MAX_ATTEMPTS,
+        confirmed: false,
+      },
+      TIMERS
+    ).state;
+    const retryAt = exhaustedAt + TIMERS.providerStopRetryMs;
+    const started = reduceAllocation(
+      stopped,
+      { type: 'tick', at: retryAt, nextAllocationId: 'alloc-2', retryAllowed: false },
+      TIMERS
+    ).state;
+    const confirmed = reduceAllocation(
+      started,
+      {
+        type: 'stop-result',
+        at: retryAt + TIMERS.providerStopAttemptMs,
+        allocationId: null,
+        stopAttempt: started.stopAttempt,
+        confirmed: true,
+      },
+      TIMERS
+    );
+    expect(confirmed.state).toEqual(initialAllocationState());
+    expect(nextAllocationAlarmAt(confirmed.state, TIMERS)).toBeNull();
   });
 });
 

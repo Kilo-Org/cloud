@@ -1,13 +1,25 @@
 import { NextRequest } from 'next/server';
 import { captureMessage } from '@sentry/nextjs';
 import { checkRateLimit } from '@vercel/firewall';
-import type { Organization, User } from '@kilocode/db/schema';
+import { TRPCError } from '@trpc/server';
+import { eq } from 'drizzle-orm';
+import {
+  organization_sso_domains,
+  organizations,
+  type Organization,
+  type User,
+} from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import type * as OrganizationSsoPolicy from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   addUserToOrganization,
   createOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { __test__ as rateLimitTest } from '@/lib/auth/firewall-rate-limit';
+import { createSignedToken } from '@/lib/signed-token';
 import { createPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
 import { createPagesMemberSearchProof } from '@/lib/pages-auth/pages-member-search-proof';
 import {
@@ -25,9 +37,21 @@ jest.mock('@/lib/internal-api-auth', () => ({
   internalMetadataUrl: (origin: string) =>
     `${origin}/.well-known/oauth-protected-resource/api/internal`,
 }));
+jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/user/domain-gates'),
+  isUserBlacklistedByDomain: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
+  const actual = jest.requireActual<typeof OrganizationSsoPolicy>(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  );
+  return { ...actual, assertOrganizationSso: jest.fn(actual.assertOrganizationSso) };
+});
 
 const mockCheckRateLimit = jest.mocked(checkRateLimit);
 const mockCaptureMessage = jest.mocked(captureMessage);
+const mockIsUserBlacklistedByDomain = jest.mocked(isUserBlacklistedByDomain);
+const mockAssertOrganizationSso = jest.mocked(assertOrganizationSso);
 
 /** The retired production deployment; no longer a client. */
 const PAGES_RETIRED = 'pages';
@@ -103,6 +127,22 @@ function setMemberSearch(value: string | undefined) {
   });
 }
 
+async function createSsoOrganization(
+  ownerId: string,
+  externalOrgId = `org_${crypto.randomUUID()}`
+): Promise<{ organization: Organization; externalOrgId: string }> {
+  const ssoOrganization = await createOrganization(`SSO ${crypto.randomUUID()}`, ownerId);
+  await db.insert(organization_sso_domains).values({
+    organization_id: ssoOrganization.id,
+    domain: `sso-${crypto.randomUUID()}.example.test`,
+  });
+  await db
+    .update(organizations)
+    .set({ external_org_id: externalOrgId })
+    .where(eq(organizations.id, ssoOrganization.id));
+  return { organization: ssoOrganization, externalOrgId };
+}
+
 describe('POST /api/pages-auth/organization-members', () => {
   beforeAll(async () => {
     searcher = await insertTestUser({ google_user_name: 'Sam Searcher' });
@@ -119,6 +159,7 @@ describe('POST /api/pages-auth/organization-members', () => {
     acceptSts();
     rateLimitTest.resetReportThrottle();
     mockCheckRateLimit.mockResolvedValue({ rateLimited: false });
+    mockIsUserBlacklistedByDomain.mockResolvedValue(false);
     setMemberSearch(undefined);
   });
 
@@ -179,6 +220,27 @@ describe('POST /api/pages-auth/organization-members', () => {
     expect(await missing.json()).toEqual({ members: [] });
   });
 
+  test('looks up one member by exact email without echoing the address', async () => {
+    const { query: _query, ...rest } = await searchBody();
+
+    const found = await call({ ...rest, email: ` ${colleague.google_user_email.toUpperCase()} ` });
+    expect(found.status).toBe(200);
+    expect(found.headers.get('cache-control')).toBe('no-store');
+    const text = await found.text();
+    expect(text).not.toContain('@');
+    expect(text).not.toContain(colleague.google_user_email);
+    expect(JSON.parse(text)).toEqual({
+      members: [
+        { id: colleague.id, name: 'Jessica Alvarez', image_url: 'https://example.com/jessica.png' },
+      ],
+    });
+
+    const outsider = await insertTestUser({ google_user_name: 'External Person' });
+    const missing = await call({ ...rest, email: outsider.google_user_email });
+    expect(missing.status).toBe(200);
+    expect(await missing.json()).toEqual({ members: [] });
+  });
+
   test('never answers with an email address', async () => {
     const response = await call(await searchBody());
     const text = await response.text();
@@ -190,10 +252,11 @@ describe('POST /api/pages-auth/organization-members', () => {
   test.each([
     ['no body', 'not json'],
     ['a query and a member id', { member_id: 'someone' }],
+    ['a query and an email', { email: 'x@example.com' }],
     ['a one-character query', { query: ' j ' }],
     ['a 101-character query', { query: 'x'.repeat(101) }],
     ['an organization id that is not a uuid', { organization_id: 'org-1' }],
-    ['an extra field', { email: 'x@example.com' }],
+    ['an extra field', { extra: 'x' }],
   ])('refuses %s with 400', async (_label, overrides) => {
     const response = await call(
       typeof overrides === 'string' ? overrides : await searchBody(overrides)
@@ -202,6 +265,16 @@ describe('POST /api/pages-auth/organization-members', () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'invalid_request' });
   });
+
+  test.each(['not-an-email', 'user@localhost', 'a b@example.com'])(
+    'refuses malformed email %j with 400',
+    async email => {
+      const { query: _query, ...rest } = await searchBody();
+      const response = await call({ ...rest, email });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'invalid_request' });
+    }
+  );
 
   test.each([
     ['no credential', null, PAGES_DEV],
@@ -247,7 +320,7 @@ describe('POST /api/pages-auth/organization-members', () => {
             workload: 'pages-dev',
           }),
         ],
-        expect.stringContaining('/.well-known/oauth-protected-resource/api/internal')
+        expect.stringContaining('/.well-known/oauth-protected-resource/api/pages-auth')
       );
     });
 
@@ -292,6 +365,255 @@ describe('POST /api/pages-auth/organization-members', () => {
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'not_a_member' });
+  });
+
+  test('refuses a missing or blocked searcher with 403 account_unavailable', async () => {
+    const missingId = `missing-${crypto.randomUUID()}`;
+    const missing = await call(
+      await searchBody({
+        searcher_id: missingId,
+        proof: await createPagesMemberSearchProof({ userId: missingId, audience: PAGES_DEV }),
+      })
+    );
+
+    const blocked = await insertTestUser({
+      blocked_reason: 'abuse',
+      google_user_name: 'Blake Blocked',
+    });
+    const blockedOrganization = await createOrganization(
+      `Blocked ${crypto.randomUUID()}`,
+      blocked.id
+    );
+    const blockedResponse = await call(
+      await searchBody({
+        searcher_id: blocked.id,
+        organization_id: blockedOrganization.id,
+        proof: await createPagesMemberSearchProof({ userId: blocked.id, audience: PAGES_DEV }),
+      })
+    );
+
+    for (const response of [missing, blockedResponse]) {
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'account_unavailable' });
+    }
+  });
+
+  test('refuses a domain-blacklisted searcher with 403 account_unavailable', async () => {
+    mockIsUserBlacklistedByDomain.mockResolvedValueOnce(true);
+
+    const response = await call(await searchBody());
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'account_unavailable' });
+    expect(mockIsUserBlacklistedByDomain).toHaveBeenCalledWith(
+      expect.objectContaining({ id: searcher.id })
+    );
+  });
+
+  describe('organization SSO policy', () => {
+    test('admits a UTS proof whose amr records SSO without an sso_org claim', async () => {
+      const { organization: ssoOrganization } = await createSsoOrganization(searcher.id);
+
+      const response = await call(
+        await searchBody({
+          organization_id: ssoOrganization.id,
+          proof: await createPagesMemberSearchProof({
+            userId: searcher.id,
+            audience: PAGES_DEV,
+            browserSso: { amr: ['sso'] },
+          }),
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+        {
+          userBearerFamily: 'uts',
+          utsInteractiveSso: { amr: ['sso'] },
+        },
+        ssoOrganization.id
+      );
+    });
+
+    test('refuses a UTS proof whose amr does not record SSO', async () => {
+      const { organization: ssoOrganization } = await createSsoOrganization(searcher.id);
+
+      const response = await call(
+        await searchBody({
+          organization_id: ssoOrganization.id,
+          proof: await createPagesMemberSearchProof({
+            userId: searcher.id,
+            audience: PAGES_DEV,
+            browserSso: { amr: ['oauth'] },
+          }),
+        })
+      );
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'sso_required' });
+    });
+
+    test('refuses a non-SSO proof for an SSO-required organization with 403 sso_required', async () => {
+      const { organization: ssoOrganization } = await createSsoOrganization(searcher.id);
+
+      const response = await call(await searchBody({ organization_id: ssoOrganization.id }));
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'sso_required' });
+    });
+
+    test('admits a proof signed through the organization WorkOS authority', async () => {
+      const { organization: ssoOrganization, externalOrgId } = await createSsoOrganization(
+        searcher.id
+      );
+
+      const response = await call(
+        await searchBody({
+          organization_id: ssoOrganization.id,
+          proof: await createPagesMemberSearchProof({
+            userId: searcher.id,
+            audience: PAGES_DEV,
+            browserSso: { workosOrganizationId: externalOrgId },
+          }),
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+        { browserSso: { workosOrganizationId: externalOrgId } },
+        ssoOrganization.id
+      );
+    });
+
+    test('admits a proof signed through the organization Kilo authority', async () => {
+      const { organization: ssoOrganization } = await createSsoOrganization(searcher.id);
+
+      const response = await call(
+        await searchBody({
+          organization_id: ssoOrganization.id,
+          proof: await createPagesMemberSearchProof({
+            userId: searcher.id,
+            audience: PAGES_DEV,
+            browserSso: { ssoOrganizationId: ssoOrganization.id },
+          }),
+        })
+      );
+
+      expect(response.status).toBe(200);
+    });
+
+    test('refuses a proof signed through another SSO organization with 403 sso_required', async () => {
+      const { organization: ssoOrganization } = await createSsoOrganization(searcher.id);
+
+      const response = await call(
+        await searchBody({
+          organization_id: ssoOrganization.id,
+          proof: await createPagesMemberSearchProof({
+            userId: searcher.id,
+            audience: PAGES_DEV,
+            browserSso: { workosOrganizationId: `org_other_${crypto.randomUUID()}` },
+          }),
+        })
+      );
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'sso_required' });
+    });
+
+    test('applies the SSO policy inherited from a direct parent organization', async () => {
+      const parentOwner = await insertTestUser({ google_user_name: 'Pat Parent' });
+      const { organization: parent, externalOrgId } = await createSsoOrganization(parentOwner.id);
+      const child = await createOrganization(`Child ${crypto.randomUUID()}`, searcher.id);
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, child.id));
+
+      const refused = await call(await searchBody({ organization_id: child.id }));
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toEqual({ error: 'sso_required' });
+
+      const admitted = await call(
+        await searchBody({
+          organization_id: child.id,
+          proof: await createPagesMemberSearchProof({
+            userId: searcher.id,
+            audience: PAGES_DEV,
+            browserSso: { workosOrganizationId: externalOrgId },
+          }),
+        })
+      );
+      expect(admitted.status).toBe(200);
+    });
+
+    test('refuses a non-member with not_a_member before reading SSO policy', async () => {
+      const { organization: ssoOrganization } = await createSsoOrganization(searcher.id);
+      const outsider = await insertTestUser({ google_user_name: 'Olivia Outsider' });
+
+      const response = await call(
+        await searchBody({
+          searcher_id: outsider.id,
+          organization_id: ssoOrganization.id,
+          proof: await createPagesMemberSearchProof({
+            userId: outsider.id,
+            audience: PAGES_DEV,
+          }),
+        })
+      );
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'not_a_member' });
+      expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
+    });
+
+    test('admits a legacy proof in a non-SSO organization', async () => {
+      const legacyProof = await createSignedToken({
+        purpose: 'pages-member-search',
+        userId: searcher.id,
+        audience: PAGES_DEV,
+      });
+
+      const response = await call(await searchBody({ proof: legacyProof }));
+
+      expect(response.status).toBe(200);
+    });
+
+    test('canonicalizes the organization id before enforcing SSO policy', async () => {
+      const { organization: ssoOrganization, externalOrgId } = await createSsoOrganization(
+        searcher.id
+      );
+
+      const response = await call(
+        await searchBody({
+          organization_id: ssoOrganization.id.toUpperCase(),
+          proof: await createPagesMemberSearchProof({
+            userId: searcher.id,
+            audience: PAGES_DEV,
+            browserSso: { workosOrganizationId: externalOrgId },
+          }),
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+        { browserSso: { workosOrganizationId: externalOrgId } },
+        ssoOrganization.id
+      );
+    });
+
+    test('fails closed with 503 temporarily_unavailable when the SSO policy cannot be read', async () => {
+      mockAssertOrganizationSso.mockRejectedValueOnce(
+        new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Organization SSO policy is unavailable',
+        })
+      );
+
+      const response = await call(await searchBody());
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    });
   });
 
   test('counts per searcher on the deployment, then per deployment', async () => {

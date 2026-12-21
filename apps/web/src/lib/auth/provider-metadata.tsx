@@ -10,6 +10,7 @@ import { ClaudeLogo } from '@/components/auth/ClaudeLogo';
 import { KeyRound, Mail, SquareUserRound } from 'lucide-react';
 import React, { type JSX } from 'react';
 import * as z from 'zod';
+import { UTS_OAUTH_PROVIDER_DISPLAY_NAMES } from '@kilocode/uts-contracts';
 
 type ProviderMetadata = Readonly<{
   id: string;
@@ -26,23 +27,27 @@ const fakeLoginIcon = (
 
 // Single source of truth: array of all authentication providers with full metadata.
 const AllAuthProviders = [
-  { id: 'anaconda', name: 'Anaconda', icon: <AnacondaLogo /> },
+  { id: 'anaconda', name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.anaconda, icon: <AnacondaLogo /> },
   { id: 'email', name: 'Email', icon: <Mail /> },
-  { id: 'apple', name: 'Apple', icon: <AppleLogo /> },
+  { id: 'apple', name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.apple, icon: <AppleLogo /> },
   {
     id: 'openai',
-    name: 'ChatGPT',
+    name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.openai,
     signInLabel: 'Continue with ChatGPT',
     icon: <OpenAILogo />,
   },
-  { id: 'google', name: 'Google', icon: <GoogleLogo /> },
-  { id: 'github', name: 'GitHub', icon: <GitHubLogo /> },
-  { id: 'gitlab', name: 'GitLab', icon: <GitLabLogo className="size-5" /> },
-  { id: 'linkedin', name: 'LinkedIn', icon: <LinkedInLogo /> },
-  { id: 'discord', name: 'Discord', icon: <DiscordLogo /> },
+  { id: 'google', name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.google, icon: <GoogleLogo /> },
+  { id: 'github', name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.github, icon: <GitHubLogo /> },
+  {
+    id: 'gitlab',
+    name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.gitlab,
+    icon: <GitLabLogo className="size-5" />,
+  },
+  { id: 'linkedin', name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.linkedin, icon: <LinkedInLogo /> },
+  { id: 'discord', name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.discord, icon: <DiscordLogo /> },
   {
     id: 'claude',
-    name: 'Claude',
+    name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.anthropic,
     signInLabel: 'Continue with Claude',
     icon: <ClaudeLogo />,
   },

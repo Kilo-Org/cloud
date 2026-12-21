@@ -33,7 +33,7 @@ import { layerNodeStore } from '../src/plugins/store/node.js';
 import type { Turn } from '../src/core/turn.js';
 import { kilo, models, room } from './setup.js';
 import { fail, passed, under, wrongIf } from './report.js';
-import { refused, watch } from './rounds.js';
+import { watch } from './rounds.js';
 
 /* Terse, and told to repeat itself when asked. The transcript test turns on
    the model saying a word back, and a prompt that forbids it would fail the
@@ -117,6 +117,7 @@ const program = (model: string) =>
       left: yield* session.queued,
       history: yield* session.history,
       stored: yield* reopened.history,
+      refused: watching.refused,
     };
   });
 
@@ -231,8 +232,8 @@ for (const model of models) {
   );
 
   wrongIf(
-    refused.length > 0,
-    `the session was refused ${String(refused.length)} of the rounds it ran on its own`
+    got.refused.length > 0,
+    `the session was refused ${String(got.refused.length)} of the rounds it ran on its own`
   );
 }
 

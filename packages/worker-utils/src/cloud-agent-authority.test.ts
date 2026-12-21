@@ -1,12 +1,37 @@
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { SignJWT } from 'jose';
+import type * as ZodModule from 'zod';
+
+const zodCounters = vi.hoisted(() => ({ toJSONSchema: 0 }));
+
+vi.mock('zod', async importOriginal => {
+  const actual = await importOriginal<typeof ZodModule>();
+  const original = actual.z;
+  const z = new Proxy(original, {
+    get(target, property) {
+      if (property === 'toJSONSchema') {
+        return (...args: Parameters<typeof original.toJSONSchema>) => {
+          zodCounters.toJSONSchema += 1;
+          return original.toJSONSchema(...args);
+        };
+      }
+      return Reflect.get(target, property, target);
+    },
+  });
+  return { ...actual, z };
+});
 import {
   CloudAgentAuthoritySchema,
   cloudAgentAuthorityInputSchema,
   cloudAgentAuthorityProcedure,
   cloudAgentAuthorityProcedures,
   cloudAgentAuthorityProcedureKind,
+  cloudAgentManagementProcedures,
   isCloudAgentAuthorityHttpPathAllowed,
   isWorkspaceAnchorSessionId,
   validateCloudAgentAuthorityRequest,
@@ -70,7 +95,10 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(now * 1000));
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe('scoped folder authority', () => {
   const worktreeId = 'worktree_33333333-3333-4333-8333-333333333333';
@@ -1220,6 +1248,108 @@ describe('organization binding parity', () => {
   );
 });
 
+describe('precomputed cloud agent authority contracts', () => {
+  const setupScope: CloudAgentAuthority = {
+    ...scope,
+    environmentSetup: {
+      runId: '66666666-6666-4666-8666-666666666666',
+      environmentId: '77777777-7777-4777-8777-777777777777',
+    },
+  };
+
+  it('reuses precomputed schemas instead of rebuilding them on hot paths', () => {
+    const schemaBuilds = zodCounters.toJSONSchema;
+    expect(cloudAgentAuthorityProcedures(scope)).toContain('cloudAgentNext.prepareSession');
+    validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.prepareSession', launch);
+    validateCloudAgentAuthorityRequest(scope, 'models.list', {});
+    validateCloudAgentAuthorityRequest(scope, 'cloudEnvironments.list', {
+      repository: { platform: 'github', fullName: 'acme/repo' },
+    });
+    cloudAgentAuthorityInputSchema(scope, 'models.list');
+    cloudAgentAuthorityInputSchema(scope, 'cloudEnvironments.list');
+    cloudAgentAuthorityInputSchema(scope, 'cloudAgentNext.prepareSession');
+    cloudAgentAuthorityInputSchema(scope, 'cloudAgentNext.getSession');
+    cloudAgentAuthorityInputSchema(scope, 'workspaceFolders.moveWorktree');
+    cloudAgentAuthorityInputSchema(setupScope, 'cloudEnvironments.setupRuns.agent.updateDraft');
+    expect(zodCounters.toJSONSchema).toBe(schemaBuilds);
+  });
+
+  it('returns isolated procedure lists and advertised schemas', () => {
+    const procedures = cloudAgentAuthorityProcedures(scope);
+    procedures.push('cloudAgentNext.injected');
+    expect(cloudAgentAuthorityProcedures(scope)).not.toContain('cloudAgentNext.injected');
+
+    const organizationAuthority = { ...scope, organizationId };
+    const schema = cloudAgentAuthorityInputSchema(
+      organizationAuthority,
+      'workspaceFolders.moveWorktree'
+    );
+    const properties = schema.properties as Record<string, Record<string, unknown>>;
+    properties.organizationId.const = 'tampered';
+    expect(
+      cloudAgentAuthorityInputSchema(organizationAuthority, 'workspaceFolders.moveWorktree')
+    ).toMatchObject({ properties: { organizationId: { const: organizationId } } });
+  });
+
+  it('typechecks cleanly under strict downstream compiler flags', () => {
+    const packageRoot = fileURLToPath(new URL('..', import.meta.url));
+    const filePath = fileURLToPath(new URL('./cloud-agent-authority.ts', import.meta.url));
+    const tscBin = path.resolve(
+      path.dirname(createRequire(import.meta.url).resolve('typescript/package.json')),
+      'bin/tsc'
+    );
+    const result = spawnSync(
+      process.execPath,
+      [
+        tscBin,
+        '--ignoreConfig',
+        '--noEmit',
+        '--strict',
+        '--skipLibCheck',
+        '--isolatedModules',
+        '--noImplicitReturns',
+        '--noFallthroughCasesInSwitch',
+        '--noUncheckedIndexedAccess',
+        '--noPropertyAccessFromIndexSignature',
+        '--exactOptionalPropertyTypes',
+        '--module',
+        'ESNext',
+        '--moduleResolution',
+        'bundler',
+        '--target',
+        'es2022',
+        '--lib',
+        'esnext,webworker',
+        '--types',
+        'node',
+        filePath,
+      ],
+      { cwd: packageRoot, encoding: 'utf8' }
+    );
+    expect({
+      status: result.status,
+      output: `${result.stdout}${result.stderr}`.trim(),
+    }).toEqual({ status: 0, output: '' });
+  }, 15_000);
+
+  it('rejects mismatched organization and environment setup run bindings', () => {
+    expect(() =>
+      validateCloudAgentAuthorityRequest(
+        { ...scope, organizationId },
+        'organizations.cloudAgentNext.prepareSession',
+        { ...launch, organizationId: '33333333-3333-4333-8333-333333333333' }
+      )
+    ).toThrow('Cloud Agent launch exceeds its authority');
+    expect(() =>
+      validateCloudAgentAuthorityRequest(
+        setupScope,
+        'cloudEnvironments.setupRuns.agent.updateDraft',
+        { runId: '88888888-8888-4888-8888-888888888888', expectedRevision: 1 }
+      )
+    ).toThrow();
+  });
+});
+
 describe('environment setup advertised input', () => {
   it('does not require the hidden run id for getDraft', () => {
     const authority: CloudAgentAuthority = {
@@ -1237,6 +1367,52 @@ describe('environment setup advertised input', () => {
     const schema = cloudAgentAuthorityInputSchema(authority, environmentSetupProcedure('getDraft'));
     expect(schema.required).toEqual([]);
     expect(schema.properties).not.toHaveProperty('runId');
+  });
+});
+
+describe('worker management procedure metadata', () => {
+  const authority: CloudAgentAuthority = {
+    ...scope,
+    environmentSetup: {
+      runId: '33333333-3333-4333-8333-333333333333',
+      environmentId: '44444444-4444-4444-8444-444444444444',
+    },
+  };
+
+  it('derives every management procedure from the canonical child registries', () => {
+    for (const [path, spec] of Object.entries(cloudAgentManagementProcedures)) {
+      const procedure = `cloudAgentNext.${spec.base}`;
+      expect(cloudAgentAuthorityProcedures(authority)).toContain(procedure);
+      expect(cloudAgentAuthorityProcedureKind(procedure)).toBe(spec.kind);
+      expect(typeof path).toBe('string');
+    }
+  });
+
+  it('keeps the sendMessageV2 alias while leaving raw sendMessage outside management', () => {
+    expect(cloudAgentManagementProcedures.sendMessageV2).toEqual({
+      base: 'sendMessage',
+      kind: 'mutation',
+    });
+    expect(Object.hasOwn(cloudAgentManagementProcedures, 'sendMessage')).toBe(false);
+    expect(cloudAgentManagementProcedures.getEgressAudit).toEqual({
+      base: 'getEgressAudit',
+      kind: 'query',
+    });
+  });
+
+  it('does not classify non-management child operations as management paths', () => {
+    for (const path of [
+      'prepareSession',
+      'listGitHubRepositories',
+      'listGitLabRepositories',
+      'listBitbucketRepositories',
+      'listRepositoryBranches',
+      'getAttachmentUploadUrl',
+      'releasePendingUploads',
+      'sendMessage',
+    ]) {
+      expect(Object.hasOwn(cloudAgentManagementProcedures, path)).toBe(false);
+    }
   });
 });
 

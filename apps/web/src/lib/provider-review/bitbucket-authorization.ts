@@ -13,20 +13,13 @@
 import 'server-only';
 
 import { z } from 'zod';
-import { and, eq, exists, isNull } from 'drizzle-orm';
-import { organization_memberships, platform_integrations } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE } from '@kilocode/uts-contracts';
 import {
-  BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
-  BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
-} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { BitbucketWorkspaceAccessTokenMetadataSchema } from '@/lib/integrations/platforms/bitbucket/metadata';
-import {
-  hasForgeGrantMetadataKey,
   isUnenrolledGitForgeFallbackEnabled,
   logUnenrolledGitForgeFallback,
   mintGitForgeToken,
 } from '@/lib/integrations/platforms/git-forge-grants';
+import { parseBitbucketWorkspaceWorkflowGrantMetadata } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { TRPCError } from '@trpc/server';
 import {
   isNetworkFailure,
@@ -34,13 +27,14 @@ import {
   ProviderReviewError,
   type ProviderReviewErrorKind,
 } from '@kilocode/app-shared/provider-review';
-import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '@/lib/integrations/platforms/git-token-service-auth';
 import {
-  getBitbucketWorkspaceAccessTokenStatus,
-  readCachedBitbucketWorkspaceAccessTokenRepositories,
+  loadBitbucketWorkspaceAuthorizationSnapshot,
+  type BitbucketWorkspaceAccessTokenRepositoryListResult,
+  type BitbucketWorkspaceAuthorizationSnapshot,
+  type BitbucketWorkspaceGrantSnapshotRow,
 } from '@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
@@ -212,107 +206,35 @@ export type BitbucketRepositoryAccess = BitbucketWorkspaceAccess & {
   repository: BitbucketRepositoryIdentity;
 };
 
-/**
- * The audience the review layer mints its internal service token for when it
- * asks the git-token-service to release the workspace access token. The
- * git-token-service holds the private credential key — the web process stores
- * the token only as a public-key envelope — so the release endpoint is the
- * only path that can hand a usable Bitbucket token to this layer. The
- * endpoint (POST {GIT_TOKEN_SERVICE_API_URL}/internal/bitbucket/workspace-access-token)
- * mirrors the GitLab credential broker: it verifies this operation-specific
- * audience, re-resolves the integration for the org, decrypts the credential,
- * and re-checks the workspace identity before answering. The audience string
- * lives in @kilocode/worker-utils/internal-service-token-audiences next to the
- * endpoint so both sides import one constant.
- */
-export { BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE };
-
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH = '/internal/bitbucket/workspace-access-token';
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_RESPONSE_MAX_BYTES = 16_384;
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUEST_TIMEOUT_MS = 30_000;
-export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE =
-  'git-token-service:bitbucket.workspace-access-token';
 
 type BitbucketWorkspaceGrant =
   | { kind: 'bound'; grantId: string; subjectUserId: string }
   | { kind: 'unenrolled' }
   | { kind: 'refused' };
 
-/**
- * The grant state of the exact live workspace integration. The caller cannot select a different
- * grant subject or use consent from another workspace.
- *
- * A metadata object without the `workflowGrantId` key never carried a binding: the connection
- * never enrolled, so the caller (any member of the owning organization) may keep the pre-enrolment
- * STS + Ed25519 assertion. A present key — malformed or mismatched, including a subject that is
- * neither the connector nor the recorded consent subject — is refused.
- *
- * A bound grant is one organization consent, as GitLab's is: any active member of the owning
- * organization releases the workspace token as the grant's recorded subject, which is what the
- * token service verifies. A caller outside the organization is refused before any mint.
- */
-async function resolveWorkspaceGrant(input: {
-  userId: string;
-  organizationId: string;
-  integrationId: string;
-  expectedWorkspace: BitbucketWorkspace;
-}): Promise<BitbucketWorkspaceGrant> {
-  const membership = exists(
-    db
-      .select({ id: organization_memberships.id })
-      .from(organization_memberships)
-      .where(
-        and(
-          eq(organization_memberships.organization_id, input.organizationId),
-          eq(organization_memberships.kilo_user_id, input.userId)
-        )
-      )
-  );
-  const [row] = await db
-    .select({
-      metadata: platform_integrations.metadata,
-      createdByUserId: platform_integrations.created_by_user_id,
-      member: membership,
-    })
-    .from(platform_integrations)
-    .where(
-      and(
-        eq(platform_integrations.id, input.integrationId),
-        eq(platform_integrations.owned_by_organization_id, input.organizationId),
-        eq(platform_integrations.platform_account_id, input.expectedWorkspace.uuid),
-        eq(platform_integrations.platform_account_login, input.expectedWorkspace.slug),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.auth_invalid_at),
-        eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
-        eq(
-          platform_integrations.integration_type,
-          BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
-        )
-      )
-    )
-    .limit(1);
-  if (!row) return { kind: 'refused' };
-  const parsed = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row.metadata);
-  if (!parsed.success) return { kind: 'refused' };
-  const hasGrantId = hasForgeGrantMetadataKey(row.metadata, 'workflowGrantId');
-  const hasSubject = hasForgeGrantMetadataKey(row.metadata, 'workflowGrantSubjectId');
-  if (!hasGrantId && !hasSubject) {
+function resolveWorkspaceGrantFromRow(
+  row: BitbucketWorkspaceGrantSnapshotRow | null
+): BitbucketWorkspaceGrant {
+  if (!row || !row.integrationEligible || !row.parsedMetadata) return { kind: 'refused' };
+  const workflowGrant = parseBitbucketWorkspaceWorkflowGrantMetadata(row.metadata);
+  if (!workflowGrant.hasWorkflowGrantMetadata) {
     if (!isUnenrolledGitForgeFallbackEnabled()) return { kind: 'refused' };
-    logUnenrolledGitForgeFallback({
-      platform: 'bitbucket_workspace',
-      resourceId: input.integrationId,
-    });
     return { kind: 'unenrolled' };
   }
   // A partial binding — a subject or a null tombstone without a grant — is never unenrolled.
-  if (!hasGrantId || parsed.data.workflowGrantId === undefined) return { kind: 'refused' };
+  if (workflowGrant.workflowGrantId === null) {
+    return { kind: 'refused' };
+  }
   // The grant is the organization's consent, not the connector's: any active member releases
   // the token as the recorded subject, exactly as the token service verifies. Fail closed for a
   // caller outside the organization before minting anything.
   if (row.member !== true) return { kind: 'refused' };
-  const subjectUserId = parsed.data.workflowGrantSubjectId ?? row.createdByUserId;
+  const subjectUserId = workflowGrant.workflowGrantSubjectId ?? row.createdByUserId;
   if (!subjectUserId) return { kind: 'refused' };
-  return { kind: 'bound', grantId: parsed.data.workflowGrantId, subjectUserId };
+  return { kind: 'bound', grantId: workflowGrant.workflowGrantId, subjectUserId };
 }
 
 const BitbucketWorkspaceAccessTokenReleaseResultSchema = z.discriminatedUnion('status', [
@@ -392,13 +314,17 @@ async function readBoundedReleaseJson(response: Response): Promise<unknown> {
  * degrades to `temporarily_unavailable` — the client never throws past this
  * union.
  */
-export async function fetchBitbucketWorkspaceAccessToken(input: {
+async function releaseBitbucketWorkspaceAccessToken(input: {
   userId: string;
   organizationId: string;
   integrationId: string;
   expectedWorkspace: BitbucketWorkspace;
+  grant: BitbucketWorkspaceGrant;
 }): Promise<BitbucketWorkspaceAccessTokenReleaseResult> {
   if (!GIT_TOKEN_SERVICE_API_URL) return { status: 'temporarily_unavailable' };
+  // A refused grant state ends the release without falling back. A connection that never
+  // enrolled keeps the Web STS caller token plus the Ed25519 web user assertion.
+  if (input.grant.kind === 'refused') return { status: 'reconnect_required' };
 
   const body = JSON.stringify({
     integrationId: input.integrationId,
@@ -409,19 +335,21 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
   let response: Response;
   let unenrolledFallback = false;
   try {
-    // A refused grant state ends the release without falling back. A connection that never
-    // enrolled keeps the Web STS caller token plus the Ed25519 web user assertion.
-    const grant = await resolveWorkspaceGrant(input);
-    if (grant.kind === 'refused') return { status: 'reconnect_required' };
+    if (input.grant.kind === 'unenrolled') {
+      logUnenrolledGitForgeFallback({
+        platform: 'bitbucket_workspace',
+        resourceId: input.integrationId,
+      });
+    }
     // The receiver verifies the workflow subject (or the connector) and its active membership,
     // so both the mint and the caller token name the grant's recorded subject.
-    const releaseUserId = grant.kind === 'bound' ? grant.subjectUserId : input.userId;
+    const releaseUserId = input.grant.kind === 'bound' ? input.grant.subjectUserId : input.userId;
     let utsBearer: string | undefined;
-    if (grant.kind === 'bound') {
+    if (input.grant.kind === 'bound') {
       const minted = await mintGitForgeToken({
-        grantId: grant.grantId,
+        grantId: input.grant.grantId,
         scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
-        userId: grant.subjectUserId,
+        userId: input.grant.subjectUserId,
         org: input.organizationId,
         destination: GIT_TOKEN_SERVICE_API_URL,
       });
@@ -512,96 +440,80 @@ function cleanSlugSegment(value: string): string {
   return value.trim().replace(/^\/+|\/+$/g, '');
 }
 
-/** The connected workspace identity and integration id of the org integration. */
-type ResolvedWorkspaceIntegration = {
-  workspace: BitbucketWorkspace;
-  integrationId: string;
-};
+type ConnectedAuthorizationSnapshot = Extract<
+  BitbucketWorkspaceAuthorizationSnapshot,
+  { status: 'connected' }
+>;
 
-/**
- * Resolve the active organization workspace-access-token integration's
- * identity. This is the only source of the workspace UUID (`platform_account_id`)
- * and slug, and no function below accepts a workspace identity from a caller.
- */
-async function resolveWorkspaceIntegration(
-  owner: BitbucketReviewOwner
-): Promise<ResolvedWorkspaceIntegration> {
-  if (owner.type !== 'organization') {
-    // Bitbucket Cloud has no personal integration: an understandable state in
-    // personal context is a clear refusal, never a partial workflow.
-    throw new BitbucketReviewError('not_found', BITBUCKET_ORGANIZATION_ONLY_MESSAGE);
-  }
-
-  const status = await getBitbucketWorkspaceAccessTokenStatus(owner.organizationId);
-  if (status.status === 'not_connected') {
+function requireConnectedSnapshot(
+  snapshot: BitbucketWorkspaceAuthorizationSnapshot
+): ConnectedAuthorizationSnapshot {
+  if (snapshot.status === 'not_connected') {
     throw new BitbucketReviewError(
       'not_found',
       'No Bitbucket connection found for this organization. Connect Bitbucket first.'
     );
   }
-  if (status.status !== 'connected' || !status.workspace || !status.integrationId) {
+  if (snapshot.status !== 'connected' || !snapshot.workspace || !snapshot.integrationId) {
     throw new BitbucketReviewError(
       'reconnect',
       'The Bitbucket connection is no longer active. Reconnect Bitbucket to continue.'
     );
   }
-  return {
-    workspace: { uuid: status.workspace.uuid, slug: status.workspace.slug },
-    integrationId: status.integrationId,
-  };
+  return snapshot;
 }
 
 /**
  * Read the integration's cached repository set — the repository authorization
- * boundary — as exact identities, mapped onto the review layer's error kinds.
- * A set that cannot be read is a classified failure, so a caller always knows
- * which repositories the integration covers.
+ * boundary — mapped onto the review layer's error kinds. A set that cannot be
+ * read is a classified failure, so a caller always knows which repositories
+ * the integration covers.
  */
-async function readAuthorizedRepositoryCache(
-  owner: BitbucketReviewOwner & { type: 'organization' },
-  integrationId: string
-): Promise<BitbucketRepositoryIdentity[]> {
-  const cache = await readCachedBitbucketWorkspaceAccessTokenRepositories({
-    organizationId: owner.organizationId,
-    expectedIntegrationId: integrationId,
-  });
-  if (cache.status === 'not_connected') {
+function requireAvailableRepositoryCache(
+  cache: BitbucketWorkspaceAccessTokenRepositoryListResult | null
+): Extract<
+  BitbucketWorkspaceAccessTokenRepositoryListResult,
+  { status: 'available' }
+>['repositories'] {
+  if (cache?.status === 'not_connected') {
     throw new BitbucketReviewError(
       'not_found',
       'No Bitbucket connection found for this organization. Connect Bitbucket first.'
     );
   }
-  if (cache.status === 'reconnect_required') {
+  if (cache?.status === 'reconnect_required') {
     throw new BitbucketReviewError(
       'reconnect',
       'The Bitbucket connection is no longer active. Reconnect Bitbucket to continue.'
     );
   }
-  if (cache.status === 'invalid_request') {
+  if (cache?.status === 'invalid_request') {
     throw new BitbucketReviewError('bad_request', 'Bitbucket rejected the repository request.');
   }
   // A permanent token-scope failure: the connected integration cannot list the
   // workspace's repositories, so no retry helps. The remedy is reconnecting
   // with repository read access, not the member's permission.
-  if (cache.status === 'insufficient_permissions') {
+  if (cache?.status === 'insufficient_permissions') {
     throw new BitbucketReviewError(
       'reconnect',
       'The Bitbucket connection is missing the repository scope. Reconnect Bitbucket with repository read access to continue.'
     );
   }
-  if (cache.status !== 'available') {
+  if (cache?.status !== 'available') {
     throw new BitbucketReviewError(
       'retryable',
       'The Bitbucket repository list is temporarily unavailable. Try again.'
     );
   }
-  // The cache parser already refuses an entry that is not exactly
-  // `<workspace>/<repository>`, with a non-empty repository segment; the
-  // guard here keeps that invariant local to the projection.
-  return cache.repositories.flatMap(repository => {
-    const [workspace, slug] = repository.fullName.split('/');
-    return workspace && slug ? [{ uuid: repository.id, slug, fullName: repository.fullName }] : [];
-  });
+  return cache.repositories;
+}
+
+function projectRepositoryIdentity(repository: {
+  id: string;
+  fullName: string;
+}): BitbucketRepositoryIdentity | null {
+  const [workspace, slug] = repository.fullName.split('/');
+  return workspace && slug ? { uuid: repository.id, slug, fullName: repository.fullName } : null;
 }
 
 /**
@@ -619,14 +531,25 @@ export async function authorizeWorkspace(
     // personal context is a clear refusal, never a partial workflow.
     throw new BitbucketReviewError('not_found', BITBUCKET_ORGANIZATION_ONLY_MESSAGE);
   }
-  const resolved = await resolveWorkspaceIntegration(owner);
-  const repositories = await readAuthorizedRepositoryCache(owner, resolved.integrationId);
+  const snapshot = requireConnectedSnapshot(
+    await loadBitbucketWorkspaceAuthorizationSnapshot({
+      organizationId: owner.organizationId,
+      userId: owner.userId,
+    })
+  );
+  const repositories = requireAvailableRepositoryCache(snapshot.repositories).flatMap(
+    repository => {
+      const identity = projectRepositoryIdentity(repository);
+      return identity ? [identity] : [];
+    }
+  );
   const accessToken = await releaseWorkspaceAccessToken({
     owner,
-    workspace: resolved.workspace,
-    integrationId: resolved.integrationId,
+    workspace: snapshot.workspace,
+    integrationId: snapshot.integrationId,
+    grant: resolveWorkspaceGrantFromRow(snapshot.grantRow),
   });
-  return { accessToken, workspace: resolved.workspace, owner, repositories };
+  return { accessToken, workspace: snapshot.workspace, owner, repositories };
 }
 
 /**
@@ -658,23 +581,32 @@ export async function authorizeRepository(
     throw new BitbucketReviewError('not_found', BITBUCKET_ORGANIZATION_ONLY_MESSAGE);
   }
 
-  const resolved = await resolveWorkspaceIntegration(owner);
+  const snapshot = requireConnectedSnapshot(
+    await loadBitbucketWorkspaceAuthorizationSnapshot({
+      organizationId: owner.organizationId,
+      userId: owner.userId,
+      expectedWorkspaceSlug: requestedWorkspace,
+    })
+  );
   // A pasted identity pointing at another workspace must never read the
   // connected workspace's repositories: refuse as not-found without revealing
   // the connected workspace.
-  if (requestedWorkspace !== resolved.workspace.slug.toLowerCase()) {
+  if (requestedWorkspace !== snapshot.workspace.slug.toLowerCase()) {
     throw new BitbucketReviewError(
       'not_found',
       'This pull request is not available in your connected Bitbucket workspace.'
     );
   }
 
-  const repositories = await readAuthorizedRepositoryCache(owner, resolved.integrationId);
+  const repositories = requireAvailableRepositoryCache(snapshot.repositories);
 
   const requestedFullName = `${requestedWorkspace}/${requestedRepository}`;
-  const match = repositories.find(
-    repository => repository.fullName.toLowerCase() === requestedFullName
-  );
+  let match: BitbucketRepositoryIdentity | null = null;
+  for (const repository of repositories) {
+    if (repository.fullName.toLowerCase() !== requestedFullName) continue;
+    match = projectRepositoryIdentity(repository);
+    break;
+  }
   if (!match) {
     throw new BitbucketReviewError(
       'not_found',
@@ -684,12 +616,13 @@ export async function authorizeRepository(
 
   const accessToken = await releaseWorkspaceAccessToken({
     owner,
-    workspace: resolved.workspace,
-    integrationId: resolved.integrationId,
+    workspace: snapshot.workspace,
+    integrationId: snapshot.integrationId,
+    grant: resolveWorkspaceGrantFromRow(snapshot.grantRow),
   });
   return {
     accessToken,
-    workspace: resolved.workspace,
+    workspace: snapshot.workspace,
     repository: match,
     owner,
   };
@@ -699,12 +632,14 @@ async function releaseWorkspaceAccessToken(input: {
   owner: BitbucketReviewOwner & { type: 'organization' };
   workspace: BitbucketWorkspace;
   integrationId: string;
+  grant: BitbucketWorkspaceGrant;
 }): Promise<string> {
-  const released = await fetchBitbucketWorkspaceAccessToken({
+  const released = await releaseBitbucketWorkspaceAccessToken({
     userId: input.owner.userId,
     organizationId: input.owner.organizationId,
     integrationId: input.integrationId,
     expectedWorkspace: input.workspace,
+    grant: input.grant,
   });
   if (released.status !== 'available') {
     throw releaseFailureToReviewError(released.status);

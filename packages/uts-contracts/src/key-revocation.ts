@@ -1,3 +1,4 @@
+import { STS_UTS_KEYS_REVOKE_KID } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UtsSignerIndexSchema, UtsTokenKidSchema } from './jwks';
 
@@ -14,11 +15,13 @@ import { UtsSignerIndexSchema, UtsTokenKidSchema } from './jwks';
 export const UTS_KEYS_REVOKE_KID_PATH = '/internal/keys/revoke-kid';
 
 /** The one STS scope of the route; its audience is `uts` (`UTS_INTERNAL_AUDIENCE`). */
-export const UTS_KEYS_REVOKE_KID_SCOPE = 'uts:keys.revoke-kid';
+export const UTS_KEYS_REVOKE_KID_SCOPE = STS_UTS_KEYS_REVOKE_KID.scope;
 
 /**
- * The staff list the scope's subjects name (design 4.3). STS decides who may mint the scope; the
- * name here records that no durable grant, PAT or third-party client can hold it.
+ * The staff list the scope's subjects name (design 4.3). UTS decides who may mint the scope: the
+ * browser-session mint rejects accounts not on the configured staff list, and the staff routes
+ * re-check membership. STS only issues the separate `web` workload credential. The name here
+ * records that no durable grant, PAT or third-party client can hold the scope.
  */
 export const UTS_KEYS_STAFF_LIST = 'kilo-platform-admins';
 

@@ -25,10 +25,11 @@ import {
   writeRoute,
   type RouteContext,
 } from '../../src/control-plane/sandbox/routes.js';
-import type {
-  ProviderAdapter,
-  ProviderCreateIntent,
-  StopResult,
+import {
+  ProviderCreationError,
+  type ProviderAdapter,
+  type ProviderCreateIntent,
+  type StopResult,
 } from '../../src/sandbox-control/provider.js';
 import {
   CONTROL_PLANE_PROTOCOL_VERSION,
@@ -40,6 +41,7 @@ import { SANDBOX_NOTIFICATION_LIMITS } from '../../src/control-plane/sandbox/not
 import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
 import { logger } from '../../src/logger.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
+import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import {
   createFakeCredentialBroker,
   FAKE_DOWNLOADED_RUNTIME_ENV,
@@ -87,9 +89,19 @@ type FakeProvider = {
 };
 
 function createFakeProvider(
-  options: { gateStop?: boolean; failCreates?: number } = {}
+  options: {
+    gateStop?: boolean;
+    failCreates?: number;
+    /** Launch failures, in order, before a launch succeeds. */
+    failLaunchErrors?: unknown[];
+    /** Report a durable workspace record, so a create needs the failed attempt's teardown first. */
+    retainedWorkspace?: boolean;
+    /** Override the retained-workspace availability check, to model a teardown in progress. */
+    retainedWorkspaceAvailable?: () => Promise<boolean>;
+  } = {}
 ): FakeProvider {
   let remainingCreateFailures = options.failCreates ?? 0;
+  const launchFailures = [...(options.failLaunchErrors ?? [])];
   const provider: FakeProvider = {
     adapter: null as unknown as ProviderAdapter,
     createCalls: 0,
@@ -113,6 +125,8 @@ function createFakeProvider(
     },
     async launch(_ref, { env: launchEnv }) {
       provider.launchEnvs.push({ ...launchEnv });
+      const failure = launchFailures.shift();
+      if (failure !== undefined) throw failure;
       return { startSource: 'image' as const };
     },
     async observe(ref) {
@@ -131,6 +145,15 @@ function createFakeProvider(
     async logs() {
       return '';
     },
+    ...(options.retainedWorkspace
+      ? {
+          retainedWorkspace: {
+            available: options.retainedWorkspaceAvailable ?? (async () => false),
+            target: async () => undefined,
+            destroy: async () => 'destroyed' as const,
+          },
+        }
+      : {}),
   };
   return provider;
 }
@@ -788,32 +811,25 @@ describe('SandboxControlV2 routes and forwarding', () => {
     await stub.prepare(prepareInput(SESSION));
     const { wrapper } = await connectAndHello(provider);
     await wrapper.next();
-    let release: (() => void) | undefined;
-    const entered: number[] = [];
-    const retryDeliveries: string[] = [];
+    const held = Promise.withResolvers<void>();
+    const lostResponse = Promise.withResolvers<void>();
+    let heldEntered = false;
+    const retryAttempts: Array<{ delivery: { id: string; expiresAt: number }; startedAt: number }> =
+      [];
     await runInDurableObject(stub, instance => {
       instance.sessionPeerFor = (_owner, sessionId) => {
         const target = peer.forSession(sessionId);
         return {
           ...target,
           onEvents: async notification => {
-            entered.push(Date.now());
-            if (entered.length === 1)
-              await new Promise<void>(resolve => {
-                release = resolve;
-              });
-            if (!notification.events.some(event => event.properties.text === 'retry')) {
-              await target.onEvents(notification);
-              return;
+            if (notification.events.some(event => event.properties.text === 'held')) {
+              heldEntered = true;
+              await held.promise;
             }
-            retryDeliveries.push(notification.delivery?.id ?? 'missing');
-            const expiresAt = notification.delivery?.expiresAt ?? 0;
-            if (Date.now() < expiresAt) {
-              // An ambiguous attempt whose response is lost at the deadline.
-              await new Promise<void>(resolve =>
-                setTimeout(resolve, Math.max(0, expiresAt - Date.now()))
-              );
-              return;
+            if (notification.events.some(event => event.properties.text === 'retry')) {
+              if (!notification.delivery) throw new Error('Missing transcript delivery');
+              retryAttempts.push({ delivery: notification.delivery, startedAt: Date.now() });
+              if (retryAttempts.length === 1) return lostResponse.promise;
             }
             await target.onEvents(notification);
           },
@@ -825,7 +841,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
       sessionId: SESSION,
       events: [{ type: 'text', properties: { text: 'held' } }],
     });
-    await waitFor(() => expect(entered).toHaveLength(1));
+    await waitFor(() => expect(heldEntered).toBe(true));
     wrapper.send({
       type: 'session.events',
       sessionId: SESSION,
@@ -844,7 +860,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
     });
     // Both batches coalesce into one entry queued ahead of the outcome.
     await framesHandled(stub, wrapper);
-    await releaseGate(stub, () => release?.());
+    await releaseGate(stub, held.resolve);
     await waitFor(() => expect(peer.outcomes).toHaveLength(1));
     expect(
       peer.events.flatMap(entry => entry.notification.events.map(event => event.properties.text))
@@ -855,40 +871,24 @@ describe('SandboxControlV2 routes and forwarding', () => {
       'outcome',
     ]);
 
-    entered.length = 0;
-    retryDeliveries.length = 0;
-    release = undefined;
-    wrapper.send({
-      type: 'session.events',
-      sessionId: SESSION,
-      events: [{ type: 'text', properties: { text: 'held' } }],
-    });
-    await waitFor(() => expect(entered).toHaveLength(1));
     wrapper.send({
       type: 'session.events',
       sessionId: SESSION,
       events: [{ type: 'text', properties: { text: 'retry' } }],
     });
-    await framesHandled(stub, wrapper);
-    const enqueuedBy = Date.now();
-    await runInDurableObject(stub, async () => {
-      await new Promise(resolve => setTimeout(resolve, 1_850));
-      release?.();
-    });
-    await waitFor(() => expect(retryDeliveries).toHaveLength(2), { timeout: 2_000 });
     await waitFor(() =>
       expect(
         peer.events.flatMap(entry => entry.notification.events.map(event => event.properties.text))
-      ).toContain('retry')
+      ).toEqual(['held', 'a', 'b', 'retry'])
     );
-    expect(entered.length).toBeGreaterThanOrEqual(3);
-    expect(entered.slice(0, -1).every(at => at <= enqueuedBy + 2_000)).toBe(true);
-    expect(retryDeliveries).toHaveLength(2);
-    expect(new Set(retryDeliveries).size).toBe(1);
-    expect(
-      peer.events.flatMap(entry => entry.notification.events.map(event => event.properties.text))
-    ).toEqual(['held', 'a', 'b', 'held', 'retry']);
+    await releaseGate(stub, lostResponse.resolve);
     wrapper.close();
+    expect(retryAttempts).toHaveLength(2);
+    const [first, retry] = retryAttempts;
+    expect(first.delivery).toEqual({ id: expect.any(String), expiresAt: expect.any(Number) });
+    expect(retry.delivery).toEqual(first.delivery);
+    expect(first.startedAt).toBeLessThan(first.delivery.expiresAt);
+    expect(retry.startedAt).toBeGreaterThanOrEqual(first.delivery.expiresAt);
   });
 
   it('release retires queued notifications and reconstruction restores no in-memory backlog', async () => {
@@ -1670,6 +1670,146 @@ describe('SandboxControlV2 routes and forwarding', () => {
     expect(provider.createCalls).toBe(2);
   });
 
+  it('fails the route at once when the launch reports an AWS account quota', async () => {
+    const provider = createFakeProvider({
+      failLaunchErrors: [new AwsRequestError(400, 'VolumeLimitExceeded')],
+    });
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    const attemptId = (await readRouteRow(stub, SESSION))?.attempt_id;
+
+    await waitFor(() =>
+      expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
+        state: 'failed',
+        attemptId,
+        reason: 'byoc_aws_quota_exceeded',
+      })
+    );
+    const route = await readRouteRow(stub, SESSION);
+    expect(route).toMatchObject({ state: 'failed', reason: 'byoc_aws_quota_exceeded' });
+    // The confirmed account limit spends no create retry.
+    expect(provider.createCalls).toBe(1);
+    await waitFor(async () => expect((await readState(stub)).kind).toBe('stopped'));
+    expect(provider.createCalls).toBe(1);
+  });
+
+  it('retries a transient AWS capacity rejection inside the create budget', async () => {
+    const provider = createFakeProvider({
+      failLaunchErrors: [new AwsRequestError(503, 'InsufficientInstanceCapacity')],
+    });
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+
+    // Attempt 1 fails, the cleanup confirms, and the reducer pauses before the retry.
+    await waitFor(async () => {
+      expect(provider.createCalls).toBe(1);
+      expect((await readState(stub)).kind).toBe('creating');
+    });
+    await setAllocationField(stub, { create_deadline_at: Date.now() - 1 });
+    await waitFor(async () => {
+      await runAlarm(stub);
+      expect(provider.createCalls).toBe(2);
+    });
+    await waitFor(async () => expect((await readState(stub)).kind).toBe('starting'));
+    // The capacity error keeps the route preparing; the account limit did not fail it.
+    expect(peer.routeUpdatesFor(SESSION)).not.toContainEqual(
+      expect.objectContaining({ state: 'failed' })
+    );
+    expect((await readRouteRow(stub, SESSION))?.state).toBe('preparing');
+  });
+
+  it('retries when the failed attempt teardown confirms by the retry point', async () => {
+    let availableCalls = 0;
+    const provider = createFakeProvider({
+      gateStop: true,
+      retainedWorkspace: true,
+      failLaunchErrors: [new AwsRequestError(503, 'InsufficientInstanceCapacity')],
+      retainedWorkspaceAvailable: async () => {
+        availableCalls += 1;
+        return false;
+      },
+    });
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+
+    // Attempt 1 fails after EC2 created the VM; the first stop returns pending.
+    await waitFor(() => expect(provider.stopGates).toHaveLength(1));
+    const firstAllocation = (await readState(stub)).allocationId;
+    await releaseGate(stub, () => provider.stopGates[0]?.('retryable'));
+    await waitFor(async () =>
+      expect((await readState(stub)).allocationId).not.toBe(firstAllocation)
+    );
+
+    // The retry point checks cleanup again; it confirmed, so the create retries and succeeds.
+    await setAllocationField(stub, { create_deadline_at: Date.now() - 1 });
+    await waitFor(async () => {
+      await runAlarm(stub);
+      expect(provider.createCalls).toBe(2);
+    });
+    await waitFor(async () => expect((await readState(stub)).kind).toBe('starting'));
+    expect(availableCalls).toBe(2);
+    expect(peer.routeUpdatesFor(SESSION)).not.toContainEqual(
+      expect.objectContaining({ state: 'failed' })
+    );
+  });
+
+  it('keeps the first failure when the failed attempt teardown is still pending at the retry point', async () => {
+    const fields = vi.spyOn(logger, 'withFields');
+    try {
+      let availableCalls = 0;
+      const provider = createFakeProvider({
+        gateStop: true,
+        retainedWorkspace: true,
+        failLaunchErrors: [new AwsRequestError(503, 'ServiceUnavailable')],
+        retainedWorkspaceAvailable: async () => {
+          availableCalls += 1;
+          if (availableCalls > 1) throw new ProviderCreationError('stopping');
+          return false;
+        },
+      });
+      const { stub, peer } = await setup(provider);
+      await stub.prepare(prepareInput(SESSION));
+      const attemptId = (await readRouteRow(stub, SESSION))?.attempt_id;
+
+      // Attempt 1 fails after EC2 created the VM; the first stop starts termination and stays
+      // pending.
+      await waitFor(() => expect(provider.stopGates).toHaveLength(1));
+      const firstAllocation = (await readState(stub)).allocationId;
+      await releaseGate(stub, () => provider.stopGates[0]?.('retryable'));
+      await waitFor(async () =>
+        expect((await readState(stub)).allocationId).not.toBe(firstAllocation)
+      );
+
+      // At the retry point cleanup still owns the workspace record: no create starts and the
+      // route fails with the first attempt's failure.
+      await setAllocationField(stub, { create_deadline_at: Date.now() - 1 });
+      await waitFor(async () => {
+        await runAlarm(stub);
+        expect((await readState(stub)).kind).toBe('stopped');
+      });
+      expect(provider.createCalls).toBe(1);
+      expect(availableCalls).toBe(2);
+      const createFailures = fields.mock.calls
+        .map(([record]) => record as Record<string, unknown>)
+        .filter(record => record.diagnosticEvent === 'create_failed');
+      expect(createFailures).toHaveLength(1);
+      expect(createFailures[0]).toMatchObject({
+        cause: 'AWS_request_failed__503__ServiceUnavailable_',
+      });
+      expect(JSON.stringify(createFailures)).not.toContain('Sandbox_is_stopping');
+      await waitFor(() =>
+        expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
+          state: 'failed',
+          attemptId,
+          reason: 'sandbox_create_failed',
+        })
+      );
+      expect((await readRouteRow(stub, SESSION))?.state).toBe('failed');
+    } finally {
+      fields.mockRestore();
+    }
+  });
+
   const storageFailureCases: Array<{
     step: string;
     descriptor: string;
@@ -1838,7 +1978,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
       expect(restored.peer.routeUpdatesFor(SESSION).some(update => update.state === 'failed')).toBe(
         false
       );
-      expect(reads).toHaveLength(6);
+      // Four failed attempts plus the successful one, each checking both artifacts.
+      expect(reads).toHaveLength(10);
     } finally {
       vi.useRealTimers();
     }
@@ -1930,8 +2071,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
       expect(stopped.kind).toBe('stopped');
       expect(stopped.createStorageRetry).toBeNull();
       expect(provider.createCalls).toBe(0);
-      // One release read per attempt: the first plus four retries.
-      expect(reads).toBe(5);
+      // Five attempts, each checking both artifacts concurrently.
+      expect(reads).toBe(10);
       // The episode ends at the last scheduled retry, 210 s after the first
       // failure. Polling advances the fake clock, so allow one poll interval.
       const elapsed = Date.now() - start;
@@ -1965,8 +2106,9 @@ describe('SandboxControlV2 routes and forwarding', () => {
     expect(provider.createCalls).toBe(0);
     expect((await readState(stub)).createStorageRetry).toBeNull();
     expect((await readState(stub)).kind).toBe('stopped');
-    // A permanent configuration failure is not retried at all.
-    expect(reads).toBe(1);
+    // A permanent configuration failure is not retried at all; both artifact HEAD
+    // checks run before the missing one fails the preflight.
+    expect(reads).toBe(2);
   });
 
   it('sends every attachment its own workspace configuration', async () => {
@@ -3723,7 +3865,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
           operation: 'clone',
           route: 'managed',
           termination: 'nonzero_exit',
-          httpStatus: 502,
+          errorClass: 'repository_not_found',
+          httpStatus: 404,
         },
       });
       await waitFor(() =>
@@ -3743,7 +3886,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
           gitOperation: 'clone',
           gitRoute: 'managed',
           gitTermination: 'nonzero_exit',
-          httpStatus: 502,
+          gitErrorClass: 'repository_not_found',
+          httpStatus: 404,
         })
       );
     } finally {
@@ -4105,6 +4249,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
               fatal: false,
               gitLabReviewRecoveryWarning: 'recovery_failed',
               reviewPublicationRecoveryProvider: 'bitbucket',
+              reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
+              reviewPublicationSummaryWriteErrorClass: 'diffstat_limit',
             },
           },
         ],
@@ -4119,10 +4265,135 @@ describe('SandboxControlV2 routes and forwarding', () => {
       ).toEqual([
         {
           event: 'code_review_bitbucket_publication_recovery_warning',
+          sessionId: SESSION,
           reason: 'recovery_failed',
+          summaryWrite: 'attempted_exit_nonzero',
+          summaryWriteErrorClass: 'diffstat_limit',
         },
       ]);
       expect(warn).toHaveBeenCalledWith('Review publication recovery warning');
+      // Both values are log-only: the forwarded warning keeps its text and provider.
+      expect(
+        peer.events
+          .flatMap(entry => entry.notification.events)
+          .map(event => [
+            'reviewPublicationSummaryWrite' in event.properties,
+            'reviewPublicationSummaryWriteErrorClass' in event.properties,
+          ])
+      ).toEqual([[false, false]]);
+
+      // A value outside the fixed enum is dropped, so command text cannot reach the log.
+      wrapper.send({
+        type: 'session.events',
+        sessionId: SESSION,
+        events: [
+          {
+            type: 'error',
+            properties: {
+              error: 'Review publication recovery failed',
+              fatal: false,
+              gitLabReviewRecoveryWarning: 'unverified',
+              reviewPublicationRecoveryProvider: 'bitbucket',
+              reviewPublicationSummaryWrite: 'bb comments create 42',
+              reviewPublicationSummaryWriteErrorClass: 'diffstat_limit',
+            },
+          },
+        ],
+      });
+      await waitFor(() =>
+        expect(peer.events.flatMap(entry => entry.notification.events)).toHaveLength(2)
+      );
+      expect(
+        withFields.mock.calls
+          .map(call => call[0] as Record<string, unknown>)
+          .filter(fields => fields.event === 'code_review_bitbucket_publication_recovery_warning')
+      ).toHaveLength(2);
+      expect(
+        withFields.mock.calls
+          .map(call => call[0] as Record<string, unknown>)
+          .filter(fields => fields.event === 'code_review_bitbucket_publication_recovery_warning')
+          .at(-1)
+      ).toEqual({
+        event: 'code_review_bitbucket_publication_recovery_warning',
+        sessionId: SESSION,
+        reason: 'unverified',
+      });
+      expect(JSON.stringify(withFields.mock.calls)).not.toContain('bb comments create');
+
+      // An invalid error class is dropped while the valid summary write value stays.
+      wrapper.send({
+        type: 'session.events',
+        sessionId: SESSION,
+        events: [
+          {
+            type: 'error',
+            properties: {
+              error: 'Review publication recovery failed',
+              fatal: false,
+              gitLabReviewRecoveryWarning: 'unverified',
+              reviewPublicationRecoveryProvider: 'bitbucket',
+              reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
+              reviewPublicationSummaryWriteErrorClass: 'provider secret detail',
+            },
+          },
+        ],
+      });
+      await waitFor(() =>
+        expect(peer.events.flatMap(entry => entry.notification.events)).toHaveLength(3)
+      );
+      expect(
+        withFields.mock.calls
+          .map(call => call[0] as Record<string, unknown>)
+          .filter(fields => fields.event === 'code_review_bitbucket_publication_recovery_warning')
+          .at(-1)
+      ).toEqual({
+        event: 'code_review_bitbucket_publication_recovery_warning',
+        sessionId: SESSION,
+        reason: 'unverified',
+        summaryWrite: 'attempted_exit_nonzero',
+      });
+      expect(JSON.stringify(withFields.mock.calls)).not.toContain('provider secret detail');
+      expect(
+        peer.events
+          .flatMap(entry => entry.notification.events)
+          .map(event => [
+            'reviewPublicationSummaryWrite' in event.properties,
+            'reviewPublicationSummaryWriteErrorClass' in event.properties,
+          ])
+      ).toEqual([
+        [false, false],
+        [false, false],
+        [false, false],
+      ]);
+
+      // A GitLab warning keeps the fields it had before the stop signal existed.
+      wrapper.send({
+        type: 'session.events',
+        sessionId: SESSION,
+        events: [
+          {
+            type: 'error',
+            properties: {
+              error: 'Review publication recovery failed',
+              fatal: false,
+              gitLabReviewRecoveryWarning: 'recovery_failed',
+              reviewPublicationRecoveryProvider: 'gitlab',
+              reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
+              reviewPublicationSummaryWriteErrorClass: 'diffstat_limit',
+            },
+          },
+        ],
+      });
+      await waitFor(() =>
+        expect(peer.events.flatMap(entry => entry.notification.events)).toHaveLength(4)
+      );
+      expect(
+        withFields.mock.calls
+          .map(call => call[0] as Record<string, unknown>)
+          .filter(fields => fields.event === 'code_review_gitlab_publication_recovery_warning')
+      ).toEqual([
+        { event: 'code_review_gitlab_publication_recovery_warning', reason: 'recovery_failed' },
+      ]);
     } finally {
       withFields.mockRestore();
       warn.mockRestore();

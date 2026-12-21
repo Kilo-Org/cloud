@@ -74,6 +74,24 @@ const targetSession = {
 };
 let mockSessionRows = [targetSession];
 let mockFetchQuery: () => Promise<unknown> = async () => ({ status: 'not_captured' });
+type MockSavedQuery = { queryKey?: unknown; enabled?: boolean };
+const mockUseQueries = jest.fn(({ queries }: { queries: MockSavedQuery[] }) =>
+  queries.map(() => ({
+    data: { snapshot },
+    isSuccess: true,
+    refetch: async () => ({ data: { snapshot }, isSuccess: true }),
+  }))
+);
+const mockRawTrpcClient = {
+  cloudAgentNext: {
+    getWorktreeChanges: { query: jest.fn(async () => ({ snapshot })) },
+  },
+  organizations: {
+    cloudAgentNext: {
+      getWorktreeChanges: { query: jest.fn(async () => ({ snapshot })) },
+    },
+  },
+};
 const mockTrpc = {
   cliSessionsV2: {
     list: {
@@ -104,7 +122,10 @@ const mockTrpc = {
   },
 };
 
-jest.mock('@/lib/trpc/utils', () => ({ useTRPC: () => mockTrpc }));
+jest.mock('@/lib/trpc/utils', () => ({
+  useTRPC: () => mockTrpc,
+  useRawTRPCClient: () => mockRawTrpcClient,
+}));
 jest.mock('@tanstack/react-query', () => ({
   skipToken: Symbol('skipToken'),
   useQueryClient: () => ({
@@ -115,12 +136,7 @@ jest.mock('@tanstack/react-query', () => ({
     isError: false,
     refetch: async () => ({ data: { cliSessions: mockSessionRows }, isSuccess: true }),
   }),
-  useQueries: ({ queries }: { queries: unknown[] }) =>
-    queries.map(() => ({
-      data: { snapshot },
-      isSuccess: true,
-      refetch: async () => ({ data: { snapshot }, isSuccess: true }),
-    })),
+  useQueries: (input: { queries: MockSavedQuery[] }) => mockUseQueries(input),
 }));
 
 type LinkedomModule = {
@@ -184,6 +200,11 @@ async function flushAsyncWork() {
 
 let useWorktreeReview!: typeof UseWorktreeReview;
 let latest: ReturnType<typeof useWorktreeReview> | undefined;
+
+function lastSavedQueries(): MockSavedQuery[] {
+  const call = mockUseQueries.mock.calls[mockUseQueries.mock.calls.length - 1];
+  return call?.[0]?.queries ?? [];
+}
 
 function Probe({ props }: { props: Parameters<typeof useWorktreeReview>[0] }) {
   latest = useWorktreeReview(props);
@@ -259,6 +280,7 @@ describe('useWorktreeReview hydration', () => {
     mockLoad.mockReset();
     mockSave.mockReset();
     mockClear.mockReset();
+    mockUseQueries.mockClear();
     mockSessionRows = [targetSession];
     mockFetchQuery = async () => ({ status: 'not_captured' });
     latest = undefined;
@@ -269,6 +291,76 @@ describe('useWorktreeReview hydration', () => {
     root = undefined;
     cleanup?.();
     cleanup = undefined;
+  });
+
+  it('mounts no saved-change observers when the draft has no sources', async () => {
+    mockLoad.mockResolvedValue(null);
+    const mounted = mount();
+    ({ cleanup } = mounted.dom);
+    root = mounted.root;
+    await flushAsyncWork();
+
+    expect(lastSavedQueries()).toHaveLength(0);
+  });
+
+  it.each([
+    ['legacy agent session id', 'agent_12345678-1234-4234-9234-123456789abc'],
+    ['inaccessible workspace session id', 'workspace_inaccessible'],
+  ])('does not query worktree changes for an inaccessible source (%s)', async (_label, source) => {
+    const inaccessibleAnchor = {
+      ...anchor,
+      capture: { ...anchor.capture, sourceCloudAgentSessionId: source },
+    };
+    mockLoad.mockResolvedValue({
+      version: 1,
+      comments: [{ id: 'saved', anchor: inaccessibleAnchor, text: 'Saved feedback' }],
+      editor: null,
+      overall: '',
+      destinationKiloSessionId: targetSession.session_id,
+      allowOlderCapture: false,
+    });
+    const mounted = mount();
+    ({ cleanup } = mounted.dom);
+    root = mounted.root;
+    await flushAsyncWork();
+
+    expect(lastSavedQueries()).toHaveLength(0);
+  });
+
+  it('deduplicates accessible sibling sources onto one canonical worktree query', async () => {
+    mockSessionRows = [targetSession, otherSession];
+    const otherAnchor = {
+      ...anchor,
+      capture: {
+        ...anchor.capture,
+        sourceCloudAgentSessionId: otherSession.cloud_agent_session_id,
+      },
+    };
+    mockLoad.mockResolvedValue({
+      version: 1,
+      comments: [
+        { id: 'saved', anchor, text: 'Saved feedback' },
+        { id: 'sibling', anchor: otherAnchor, text: 'Sibling feedback' },
+      ],
+      editor: null,
+      overall: '',
+      destinationKiloSessionId: targetSession.session_id,
+      allowOlderCapture: false,
+    });
+    const mounted = mount({ worktreeChats: [...chats, otherChat] });
+    ({ cleanup } = mounted.dom);
+    root = mounted.root;
+    await flushAsyncWork();
+
+    const queries = lastSavedQueries();
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.queryKey).toEqual([
+      'worktree-changes',
+      scope.userId,
+      null,
+      ['worktree', worktreeId],
+    ]);
+    expect(queries[0]?.enabled).toBe(true);
   });
 
   it('starts hydration for an eligible scope before Review is opened', async () => {

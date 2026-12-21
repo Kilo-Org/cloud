@@ -5,8 +5,6 @@ import {
   organization_sso_domains,
   organizations,
   user_deletion_requests,
-  uts_web_authority_intents,
-  uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
@@ -32,7 +30,11 @@ import {
 } from '@kilocode/web-shared/lib/user/account-status';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
-import { acknowledgeImmediateUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
+import {
+  acknowledgeImmediateUtsAccountImport,
+  hasPendingWebAuthorityEffectsSql,
+} from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
+import { authorityVersionOrUserUpdatedAt } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
 import { webCopySubject } from '@kilocode/web-shared/lib/uts-bff/account-import-marker';
 import {
   loadWebAccountMirror,
@@ -46,6 +48,7 @@ import {
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { ssoClaimsJsonAgg } from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
 import {
   deletionFenceVerdict,
   precomputeDeletionEmailHmac,
@@ -107,12 +110,8 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     outcome: 'unverified_primary_email';
     reason: string;
   }) => MirrorAnswer | null | Promise<MirrorAnswer | null>;
-  /**
-   * When true, `deliverSnapshot` accepts a missing `organization_memberships` row if a live,
-   * unexpired, unaccepted WorkOS restoration invitation newer than any removal tombstone exists
-   * for the snapshot's SSO organization.
-   */
-  allowPendingWorkosRestorationInvite?: boolean;
+  /** Recheck a restoration invitation in this WorkOS authority if membership is still absent. */
+  pendingWorkosRestorationFor?: string;
 }): Promise<MirrorAnswer | A> {
   // The default load is read-only, so start it beside the owner query below and let the
   // two overlap. A caller's custom load is only referenced here, never invoked until
@@ -146,13 +145,7 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     ${
       input.sso
         ? sql`LEFT JOIN LATERAL (
-          SELECT jsonb_agg(jsonb_build_object(
-            'id', ${organizations.id},
-            'domain', ${organization_sso_domains.domain},
-            'matchedDomain', lower(${organization_sso_domains.domain}),
-            'parentOrganizationId', ${organizations.parent_organization_id},
-            'workosOrganizationId', ${organizations.external_org_id}
-          )) AS claims
+          SELECT ${ssoClaimsJsonAgg} AS claims
           FROM ${organization_sso_domains}
           INNER JOIN ${organizations}
             ON ${organizations.id} = ${organization_sso_domains.organization_id}
@@ -221,7 +214,7 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     snapshot,
     input.expected,
     pendingBeforeHmac,
-    input.allowPendingWorkosRestorationInvite === true
+    input.pendingWorkosRestorationFor
   );
 }
 
@@ -234,7 +227,7 @@ export async function deliverSnapshot(
   snapshot: WebMirrorImportRequest,
   expected?: { provider: string; subject: string },
   pendingBeforeHmac?: Promise<PrecomputedDeletionHmac>,
-  allowPendingWorkosRestorationInvite = false
+  pendingWorkosRestorationFor?: string
 ): Promise<MirrorSettlement> {
   if (snapshot.status === 'deleted') return { outcome: 'refused', reason: 'account_deleted' };
   // The snapshot must still carry the identity this request proved, not merely an account id.
@@ -249,6 +242,7 @@ export async function deliverSnapshot(
   // fence (an enqueued deletion request sets no column on the user row; only the fence sees it), so
   // a deletion requested while UTS imports the copy refuses the post-delivery check as well.
   const ssoOrgId = snapshot.sso_authority?.app_organization_id ?? null;
+  const checkRestoration = ssoOrgId !== null && ssoOrgId === pendingWorkosRestorationFor;
   const authorityOn = webAuthorityEnabled();
   const domain = getLowerDomainFromEmail(snapshot.primary_email);
   const normalizedDomain = domain === null ? null : normalizeSsoDomain(domain);
@@ -278,7 +272,7 @@ export async function deliverSnapshot(
       auth_deleted: boolean | null;
       auth_mailbox_unconfirmed: boolean | null;
       pending_authority: boolean;
-      membership_role: string | null;
+      is_member: boolean;
       sso_claims: SsoAuthorityRow[] | null;
     }>(sql`
       SELECT
@@ -301,41 +295,21 @@ export async function deliverSnapshot(
         ${authorityOn ? uts_web_authority_versions.source_version : sql`NULL::bigint`} AS auth_version,
         ${authorityOn ? uts_web_authority_versions.deleted : sql`NULL::boolean`} AS auth_deleted,
         ${authorityOn ? uts_web_authority_versions.mailbox_unconfirmed : sql`NULL::boolean`} AS auth_mailbox_unconfirmed,
-        (
-          EXISTS (
-            SELECT 1 FROM ${uts_web_authority_intents}
-            WHERE ${uts_web_authority_intents.subject} = ${subject}
-          )
-          OR EXISTS (
-            SELECT 1 FROM ${uts_web_authority_outbox}
-            WHERE ${uts_web_authority_outbox.stream} = 'user'
-              AND ${uts_web_authority_outbox.subject} = ${subject}
-              AND ${uts_web_authority_outbox.kind} <> 'membership'
-              AND ${uts_web_authority_outbox.dead_reason} IS NULL
-          )
-        ) AS pending_authority,
+        ${hasPendingWebAuthorityEffectsSql(subject)} AS pending_authority,
         ${
           ssoOrgId === null
-            ? sql`NULL::text`
-            : sql`(
-                SELECT ${organization_memberships.role}
-                FROM ${organization_memberships}
+            ? sql`false`
+            : sql`EXISTS (
+                SELECT 1 FROM ${organization_memberships}
                 WHERE ${organization_memberships.organization_id} = ${ssoOrgId}
                   AND ${organization_memberships.kilo_user_id} = ${subject}
-                LIMIT 1
               )`
-        } AS membership_role,
+        } AS is_member,
         ${
           inlineSsoDomain === null
             ? sql`NULL::jsonb`
             : sql`(
-                SELECT jsonb_agg(jsonb_build_object(
-                  'id', ${organizations.id},
-                  'domain', ${organization_sso_domains.domain},
-                  'matchedDomain', lower(${organization_sso_domains.domain}),
-                  'parentOrganizationId', ${organizations.parent_organization_id},
-                  'workosOrganizationId', ${organizations.external_org_id}
-                ))
+                SELECT ${ssoClaimsJsonAgg}
                 FROM ${organization_sso_domains}
                 INNER JOIN ${organizations}
                   ON ${organizations.id} = ${organization_sso_domains.organization_id}
@@ -367,7 +341,7 @@ export async function deliverSnapshot(
     if (
       row.auth_deleted ||
       row.auth_mailbox_unconfirmed ||
-      (authVersion ?? Date.parse(row.updated_at)) !== snapshot.source_version ||
+      authorityVersionOrUserUpdatedAt(authVersion, row.updated_at) !== snapshot.source_version ||
       row.pending_authority
     )
       return 'retry';
@@ -384,8 +358,8 @@ export async function deliverSnapshot(
     const sso = snapshot.sso_authority;
     if (policy.status !== 'required' || policy.sourceOrganizationId !== sso.app_organization_id)
       return 'retry';
-    if (row.membership_role === sso.role) return 'ready';
-    if (allowPendingWorkosRestorationInvite && row.membership_role === null) {
+    if (row.is_member) return 'ready';
+    if (checkRestoration) {
       const hasInvite = await hasPendingWorkosRestorationInvite(
         sso.app_organization_id,
         {
@@ -403,7 +377,7 @@ export async function deliverSnapshot(
   // ASCII fast path (saving 4 round-trips per delivery) and retain REPEATABLE READ only when
   // the non-ASCII fallback or restoration-invite check must execute a second statement.
   const ready = (hmac: Awaited<ReturnType<typeof precomputeDeletionEmailHmac>>) =>
-    inlineSsoDomain !== null && !allowPendingWorkosRestorationInvite
+    inlineSsoDomain !== null && !checkRestoration
       ? evaluateReady(db, hmac)
       : db.transaction(tx => evaluateReady(tx, hmac, tx), {
           isolationLevel: 'repeatable read',

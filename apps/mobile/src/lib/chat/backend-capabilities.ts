@@ -10,7 +10,10 @@ export function targetSupportsTools(targetId: string): boolean {
   if (target.kind === 'local') {
     return localModelProvider(target.provider)?.supportsTools(target.modelId) ?? false;
   }
-  return target.kind === 'kilo' || target.model.tools;
+  if (target.kind === 'kilo') {
+    return kiloToolModels.get(target.modelId) ?? true;
+  }
+  return target.model.tools;
 }
 
 /**
@@ -19,6 +22,7 @@ export function targetSupportsTools(targetId: string): boolean {
  * model that would refuse it.
  */
 let kiloImageModels: ReadonlySet<string> = new Set();
+let kiloToolModels: ReadonlyMap<string, boolean> = new Map();
 const listeners = new Set<() => void>();
 
 /** Takes the gateway's model list as the image capability of each Kilo model. */
@@ -32,6 +36,30 @@ export function rememberKiloImageModels(
     return;
   }
   kiloImageModels = next;
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+/**
+ * Takes the gateway's model list as the tool capability of each Kilo model.
+ * Models the catalog omits keep the backward-compatible default of tool support.
+ */
+export function rememberKiloToolModels(
+  models: readonly { readonly id: string; readonly supportsTools?: boolean }[]
+): void {
+  const next = new Map(
+    models
+      .filter(model => model.supportsTools !== undefined)
+      .map(model => [model.id, model.supportsTools === true])
+  );
+  if (
+    next.size === kiloToolModels.size &&
+    [...next].every(([id, supportsTools]) => kiloToolModels.get(id) === supportsTools)
+  ) {
+    return;
+  }
+  kiloToolModels = next;
   for (const listener of listeners) {
     listener();
   }

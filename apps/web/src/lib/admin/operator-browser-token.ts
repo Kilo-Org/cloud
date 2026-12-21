@@ -5,6 +5,7 @@ import {
   existingBrowserSessionSetup,
   mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { isLiveRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   browserReservationIsLive,
   readBrowserAuthority,
@@ -46,9 +47,7 @@ export async function mintOperatorBrowserToken(
     ctx.webSessionId === undefined ||
     !ctx.headersList ||
     ctx.headersList.has('authorization') ||
-    !session ||
-    session.generation === null ||
-    session.reservationLive
+    !isLiveRequestSession(session)
   ) {
     throw staleBrowserSession();
   }
@@ -67,7 +66,7 @@ export async function mintOperatorBrowserToken(
     selected.authority.generation !== session.generation ||
     browserReservationIsLive(selected.authority) ||
     decodeBrowserSessionCookie(selected.credential)?.handle !== session.handle ||
-    session.expiresAt <= Math.floor(Date.now() / 1000)
+    !isLiveRequestSession(session)
   ) {
     throw staleBrowserSession();
   }

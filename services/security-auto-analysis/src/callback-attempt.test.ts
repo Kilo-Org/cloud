@@ -2,7 +2,12 @@ import { getWorkerDb } from '@kilocode/db/client';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { analysisAttemptState, hashToken, remediationAttemptState } from './callback-attempt.js';
+import {
+  analysisAttemptState,
+  hashToken,
+  remediationAttemptState,
+  verifyAnalysisCallbackAttempt,
+} from './callback-attempt.js';
 
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
 
@@ -64,6 +69,55 @@ describe('analysisAttemptState', () => {
       expect(getWorkerDb).not.toHaveBeenCalled();
     }
   );
+});
+
+describe('verifyAnalysisCallbackAttempt', () => {
+  const finding = {
+    id: ID,
+    session_id: 'cloud-agent-1',
+    cli_session_id: null,
+    ignored_reason: null,
+    analysis_status: 'running',
+  };
+
+  it('returns the verified db, finding, and active attempt token from one live read', async () => {
+    const db = database([{ queueStatus: 'running', claimToken: PROOF, finding }]);
+    const verified = await verifyAnalysisCallbackAttempt(env, ID, PROOF);
+    expect(verified).toEqual({
+      status: 'running',
+      db: expect.anything(),
+      finding,
+      activeAttemptToken: PROOF,
+    });
+    expectOneLiveRead(db);
+  });
+
+  it('does not expose finding or claim token for a non-running attempt', async () => {
+    const db = database([{ queueStatus: 'pending', claimToken: PROOF, finding }]);
+    await expect(verifyAnalysisCallbackAttempt(env, ID, PROOF)).resolves.toEqual({
+      status: 'not-yet-running',
+    });
+    expectOneLiveRead(db);
+  });
+
+  it('rejects a mismatched or deterministic proof without exposing state', async () => {
+    const db = database([
+      {
+        queueStatus: 'running',
+        claimToken: PROOF,
+        finding: { ...finding, analysis_status: 'running' },
+      },
+    ]);
+    await expect(verifyAnalysisCallbackAttempt(env, ID, OTHER_PROOF)).resolves.toEqual({
+      status: 'inactive',
+    });
+    expectOneLiveRead(db);
+    vi.clearAllMocks();
+    await expect(verifyAnalysisCallbackAttempt(env, ID, `manual-restart:${ID}`)).resolves.toEqual({
+      status: 'inactive',
+    });
+    expect(getWorkerDb).not.toHaveBeenCalled();
+  });
 });
 
 describe('remediationAttemptState', () => {

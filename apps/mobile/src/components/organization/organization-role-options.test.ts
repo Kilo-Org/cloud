@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
+
 import {
   assignableMemberRoles,
   invitableRoles,
@@ -8,7 +10,7 @@ import {
 
 describe('invitableRoles', () => {
   it('offers every role to an owner, owner included, in the web order', () => {
-    expect(invitableRoles('owner')).toEqual(['owner', 'admin', 'member', 'billing_manager']);
+    expect(invitableRoles('owner')).toEqual([...ORGANIZATION_ROLES]);
   });
 
   it('stops an admin at admin, because only an owner may invite an owner', () => {
@@ -27,7 +29,7 @@ describe('invitableRoles', () => {
 
 describe('assignableMemberRoles', () => {
   it('lets an owner assign every role', () => {
-    expect(assignableMemberRoles('owner')).toEqual(['owner', 'admin', 'member', 'billing_manager']);
+    expect(assignableMemberRoles('owner')).toEqual([...ORGANIZATION_ROLES]);
   });
 
   it('stops an admin at the roles below owner', () => {

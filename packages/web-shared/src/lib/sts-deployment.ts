@@ -1,5 +1,6 @@
 import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import { isLoopbackHostname } from './loopback-host';
 
 /**
  * Pure STS deployment classification for the web and AI-gateway apps. This module imports no STS
@@ -51,12 +52,17 @@ export function localStsIssuerOf(url: string | undefined): string | null {
   return isLocalStsIssuer(url) ? LOCAL_STS_ISSUER : null;
 }
 
-/** A bare loopback `http:` origin: an issuer `sts-local` serves on some port. */
-const LOOPBACK_STS_URL = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/;
+/**
+ * A bare `http:` origin with a loopback hostname and an optional numeric port. The shape is
+ * matched before hostname classification so userinfo, paths, queries, fragments and
+ * non-canonical scheme spellings stay refused.
+ */
+const LOOPBACK_STS_URL = /^http:\/\/(\[[^\]]+\]|[^:/?#@]+)(?::\d+)?$/;
 
 /** Whether `url` is a bare loopback `http:` origin (any port). */
 export function isLoopbackStsUrl(url: string): boolean {
-  return LOOPBACK_STS_URL.test(url);
+  const hostname = LOOPBACK_STS_URL.exec(url)?.[1];
+  return hostname !== undefined && isLoopbackHostname(hostname);
 }
 
 /**
@@ -68,8 +74,14 @@ export function stsIssuerOfDeployment(
   stsUrl: string
 ): string | null {
   const environment = stsEnvironmentOfRuntime(runtime);
-  return environment !== null && stsUrl === STS_ISSUERS[environment] ? stsUrl : null;
+  if (environment === null) return null;
+  return stsUrl === STS_ISSUERS[environment] ? stsUrl : null;
 }
+
+const STS_TO_UTS_ENVIRONMENT = {
+  development: 'development',
+  production: 'production',
+} satisfies Record<StsEnvironment, UtsEnvironment>;
 
 /**
  * Whether an STS deployment serves UTS `environment`: both the environment and issuer must match.
@@ -78,5 +90,8 @@ export function matchesUtsEnvironment(
   deployment: { environment: StsEnvironment; issuer: string },
   environment: UtsEnvironment
 ): boolean {
-  return deployment.environment === environment && deployment.issuer === STS_ISSUERS[environment];
+  return (
+    STS_TO_UTS_ENVIRONMENT[deployment.environment] === environment &&
+    deployment.issuer === STS_ISSUERS[environment]
+  );
 }

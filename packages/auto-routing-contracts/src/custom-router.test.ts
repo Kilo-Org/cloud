@@ -7,6 +7,8 @@ import {
   ClientEvalPlanResponseSchema,
   ClientEvalResultResponseSchema,
   CustomRouterBenchmarkContextSchema,
+  CustomRouterStatusBatchRequestSchema,
+  CustomRouterStatusBatchResponseSchema,
   InternalClientEvalResultRequestSchema,
   CreateCustomRouterRequestSchema,
   CustomRouterDecideRequestSchema,
@@ -23,11 +25,13 @@ import {
   MAX_CLIENT_INPUT_MODALITIES,
   MAX_CLIENT_INPUT_MODALITY_LENGTH,
   MAX_CLIENT_PRICE_PER_MTOK_USD,
+  MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE,
   MAX_CLIENT_VARIANTS,
   MAX_CLIENT_VARIANT_LENGTH,
   MAX_CUSTOM_ROUTER_ENTRY_KEY_LENGTH,
   MAX_CUSTOM_ROUTER_MODEL_ID_LENGTH,
   MAX_CUSTOM_ROUTER_PROVIDER_ID_LENGTH,
+  MAX_DECIDE_METADATA_LENGTH,
   MeasuredAsModelIdSchema,
   RegisterClientEntryRequestSchema,
   UpdateCustomRouterRequestSchema,
@@ -438,6 +442,24 @@ describe('public decide API', () => {
     ).toBe(false);
   });
 
+  it('bounds decide metadata fields at the gateway header limit', () => {
+    const request = {
+      model: 'kilo-auto/custom/org/my-router',
+      messages: [{ role: 'user', content: 'hi' }],
+      sessionId: null,
+      clientEntries: [],
+    };
+    const atLimit = 'x'.repeat(MAX_DECIDE_METADATA_LENGTH);
+    for (const field of ['sessionId', 'machineId', 'clientRequestId', 'mode'] as const) {
+      expect(
+        CustomRouterDecideRequestSchema.safeParse({ ...request, [field]: atLimit }).success
+      ).toBe(true);
+      expect(
+        CustomRouterDecideRequestSchema.safeParse({ ...request, [field]: `${atLimit}x` }).success
+      ).toBe(false);
+    }
+  });
+
   it('rejects a response whose model does not name its entry', () => {
     const response = {
       decision: {
@@ -683,6 +705,41 @@ describe('internal custom router context', () => {
       [['clientEvalEntryKeys', 2], 'clientEvalEntryKeys must name a pool entry'],
       [['clientEvalEntryKeys', 1], `Duplicate client eval entry ${clientKey}`],
     ]);
+  });
+
+  it('bounds and positionally shapes batch status requests and results', () => {
+    expect(CustomRouterStatusBatchRequestSchema.safeParse({ requests: [context] }).success).toBe(
+      true
+    );
+    expect(CustomRouterStatusBatchRequestSchema.safeParse({ requests: [] }).success).toBe(false);
+    expect(
+      CustomRouterStatusBatchRequestSchema.safeParse({
+        requests: Array.from({ length: MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE + 1 }, () => context),
+      }).success
+    ).toBe(false);
+    const response = CustomRouterStatusBatchResponseSchema.safeParse({
+      results: [
+        {
+          ok: true,
+          entries: [
+            {
+              key: clientKey,
+              variants: [
+                {
+                  variant: null,
+                  status: 'missing',
+                  failureReason: null,
+                  linked: false,
+                  availability: 'unbenchmarked',
+                },
+              ],
+            },
+          ],
+        },
+        { ok: false, error: 'benchmark config not set for the frontier router' },
+      ],
+    });
+    expect(response.success).toBe(true);
   });
 
   it('accepts uploads only for entries the owner CLI measures', () => {

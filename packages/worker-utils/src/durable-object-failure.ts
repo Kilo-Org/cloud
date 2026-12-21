@@ -21,12 +21,26 @@ const TRANSIENT_PLATFORM_MESSAGES: readonly string[] = [
   'Your account is generating too much load on Durable Objects. Please back off and try again later.',
   "Durable Object's isolate exceeded its memory limit and was reset.",
   'Internal error while starting up Durable Object storage caused object to be reset',
+  'Internal error in Durable Object storage caused object to be reset',
+  'Internal error in Durable Object storage read caused object to be reset',
+  'Internal error in Durable Object storage write caused object to be reset',
+  'Internal error in Durable Object storage deleteAll() caused object to be reset',
+  'Durable Object storage operation exceeded timeout which caused object to be reset',
+  'Durable Object exceeded its CPU time limit and was reset.',
+  'A call to blockConcurrencyWhile() in a Durable Object waited for too long. The call was canceled and the Durable Object was reset.',
+  'internal error; reference = ',
   'Durable Object reset because its code was updated.',
   'Durable Object reset because its code was updated',
+  "The Durable Object's code has been updated",
   NETWORK_CONNECTION_LOST_MESSAGE,
 ];
 
 const OVERLOADED_PREFIX = 'Durable Object is overloaded.';
+
+const BROKEN_PLATFORM_MESSAGE = /^(?:(?:The )?Durable Object (?:is )?)?broken(?:[.:]|$)/;
+
+const TRANSIENT_R2_ERROR_CODE = 10001;
+const R2_ERROR_CODE_SUFFIX = /\((\d{3,6})\)$/;
 
 /**
  * True when `error` is a Durable Object / platform failure that a retry can
@@ -45,8 +59,33 @@ export function isTransientDurableObjectFailure(error: unknown): boolean {
   const message = error.message;
   return (
     message.startsWith(OVERLOADED_PREFIX) ||
+    BROKEN_PLATFORM_MESSAGE.test(message) ||
     TRANSIENT_PLATFORM_MESSAGES.some(candidate => message.startsWith(candidate))
   );
+}
+
+/**
+ * True when `error` is an R2 binding failure that a retry can clear. The
+ * Workers binding reports R2's transient internal error as code 10001, either
+ * as the `code` property or as a parenthesised suffix on the message, and may
+ * set `retryable` when it crosses an RPC boundary. Application errors carry no
+ * R2 code, so they are never retryable by accident.
+ */
+export function isTransientR2Failure(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (current === null || typeof current !== 'object') return false;
+    if ('retryable' in current && current.retryable === true) return true;
+    const code = 'code' in current ? current.code : undefined;
+    if (code === TRANSIENT_R2_ERROR_CODE || code === String(TRANSIENT_R2_ERROR_CODE)) return true;
+    if ('message' in current && typeof current.message === 'string') {
+      const suffix = R2_ERROR_CODE_SUFFIX.exec(current.message.trimEnd());
+      if (suffix?.[1] === String(TRANSIENT_R2_ERROR_CODE)) return true;
+    }
+    if (!('cause' in current)) return false;
+    current = current.cause;
+  }
+  return false;
 }
 
 /**

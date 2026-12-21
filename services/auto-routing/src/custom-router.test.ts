@@ -9,6 +9,7 @@ import {
   CUSTOM_ROUTER_TABLE_PATH,
   CUSTOM_ROUTER_TABLE_VERSION_PATH,
   CustomRouterDecideResponseSchema,
+  MAX_DECIDE_METADATA_LENGTH,
   verifyAutoDecision,
   type AutoRoutingMode,
   type CustomRouterDefinition,
@@ -20,15 +21,13 @@ import type * as DbModule from '@kilocode/db';
 import type { SQL } from 'drizzle-orm';
 import { signKiloToken } from '@kilocode/worker-utils';
 import type * as WorkerUtilsModule from '@kilocode/worker-utils';
-import type * as AccountAccessModule from '@kilocode/worker-utils/account-access';
-import type { OrganizationMemberBalanceRow } from '@kilocode/worker-utils/account-access';
-import type * as OrganizationMembershipModule from '@kilocode/worker-utils/organization-membership';
 import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { UsageRecordRequest } from '@kilocode/usage-contracts';
 import {
   BUNDLE_REVALIDATE_AFTER_SECONDS,
   STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
 } from '@kilocode/sts-contracts';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import type * as ClassifierConfigModule from './classifier-config';
 import type * as CustomRouterStoreModule from './custom-router-store';
 import type * as ModelCapabilitiesModule from './model-capabilities';
@@ -60,9 +59,7 @@ const findServingCustomRouter = vi.hoisted(() => vi.fn());
 const findCustomRouterById = vi.hoisted(() => vi.fn());
 const findConfiguredUnavailableModelIds = vi.hoisted(() => vi.fn());
 const classifyNormalizedInput = vi.hoisted(() => vi.fn());
-const findEffectiveOrganizationMemberRole = vi.hoisted(() => vi.fn());
-const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
-const findOrganizationMemberBalanceRow = vi.hoisted(() => vi.fn());
+const admitsInteractiveOrganizationCredentialFromRow = vi.hoisted(() => vi.fn());
 const capabilityRows = vi.hoisted(
   () =>
     new Map<
@@ -73,6 +70,12 @@ const capabilityRows = vi.hoisted(
 const dbRows = vi.hoisted(() => ({
   user: [] as unknown[],
   organization: [] as unknown[],
+  membershipRole: 'member' as string | null,
+  inheritedRole: null as string | null,
+  parentId: null as string | null,
+  parentDeletedAt: null as string | null,
+  memberMicrodollarLimit: null as number | null,
+  memberMicrodollarUsage: null as number | null,
   blacklistedDomains: [] as string[],
   blacklistLookupError: null as Error | null,
   // The domains each blacklisted_domains lookup asked about.
@@ -106,19 +109,9 @@ vi.mock('./classifier-config', async importOriginal => ({
   getShadowRoutingTable: async () => null,
 }));
 
-vi.mock('@kilocode/worker-utils/account-access', async importOriginal => ({
-  ...(await importOriginal<typeof AccountAccessModule>()),
-  findOrganizationMemberBalanceRow,
-}));
-
-vi.mock('@kilocode/worker-utils/organization-membership', async importOriginal => ({
-  ...(await importOriginal<typeof OrganizationMembershipModule>()),
-  findEffectiveOrganizationMemberRole,
-}));
-
 vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
   ...(await importOriginal<typeof OrganizationSsoModule>()),
-  admitsInteractiveOrganizationCredential,
+  admitsInteractiveOrganizationCredentialFromRow,
 }));
 
 vi.mock('@kilocode/worker-utils', async importOriginal => {
@@ -145,19 +138,91 @@ vi.mock('@kilocode/db', async importOriginal => {
       .filter(domain => dbRows.blacklistedDomains.includes(domain))
       .map(domain => ({ domain }));
   };
+  const joinedRows = () => {
+    const user = dbRows.user[0] as Record<string, unknown> | undefined;
+    if (!user) return [];
+    const organization = dbRows.organization[0] as Record<string, unknown> | undefined;
+    if (!organization) {
+      return [
+        {
+          ...user,
+          organization_id: null,
+          organization_deleted_at: null,
+          organization_parent_organization_id: null,
+          organization_external_org_id: null,
+          organization_total_microdollars_acquired: null,
+          organization_microdollars_used: null,
+          organization_require_seats: null,
+          organization_domains: [],
+          parent_id: null,
+          parent_deleted_at: null,
+          parent_parent_organization_id: null,
+          parent_external_org_id: null,
+          parent_domains: [],
+          direct_role: null,
+          inherited_role: null,
+          service_account_id: null,
+          service_account_status: null,
+          service_account_deleted_at: null,
+          microdollar_limit: null,
+          microdollar_usage: null,
+          monthly_microdollar_limit: null,
+          monthly_microdollar_usage: null,
+        },
+      ];
+    }
+    return [
+      {
+        ...user,
+        organization_id: ORG_ID,
+        organization_deleted_at: organization.deleted_at ?? null,
+        organization_parent_organization_id: dbRows.parentId,
+        organization_external_org_id: null,
+        organization_total_microdollars_acquired: organization.total_microdollars_acquired,
+        organization_microdollars_used: organization.microdollars_used,
+        organization_require_seats: organization.require_seats ?? false,
+        organization_domains: [],
+        parent_id: dbRows.parentId,
+        parent_deleted_at: dbRows.parentDeletedAt,
+        parent_parent_organization_id: null,
+        parent_external_org_id: null,
+        parent_domains: [],
+        direct_role: dbRows.membershipRole,
+        inherited_role: dbRows.inheritedRole,
+        service_account_id: null,
+        service_account_status: null,
+        service_account_deleted_at: null,
+        microdollar_limit: dbRows.memberMicrodollarLimit,
+        microdollar_usage: dbRows.memberMicrodollarUsage,
+        monthly_microdollar_limit: null,
+        monthly_microdollar_usage: null,
+      },
+    ];
+  };
   return {
     ...actual,
     getWorkerDb: () => ({
       select: () => ({
-        from: (table: unknown) => ({
-          where: (condition: SQL) => {
-            if (table === actual.blacklisted_domains) return blacklistLookup(condition);
-            return {
-              limit: async () =>
-                table === actual.kilocode_users ? dbRows.user : dbRows.organization,
-            };
-          },
-        }),
+        from: (table: unknown) => {
+          if (table === actual.blacklisted_domains) {
+            return { where: (condition: SQL) => blacklistLookup(condition) };
+          }
+          let joined = false;
+          const chain = {
+            leftJoin: () => {
+              joined = true;
+              return chain;
+            },
+            where: () => chain,
+            limit: async () =>
+              joined
+                ? joinedRows()
+                : table === actual.kilocode_users
+                  ? dbRows.user
+                  : dbRows.organization,
+          };
+          return chain;
+        },
       }),
     }),
   };
@@ -167,6 +232,7 @@ const NEXTAUTH_SECRET = 'test-nextauth-secret';
 const DECISION_SECRET = 'test-decision-secret';
 const USER_ID = 'user-1';
 const ORG_ID = '22222222-2222-4222-8222-222222222222';
+const PARENT_ID = '33333333-3333-4333-8333-333333333333';
 const ROUTER_ID = '11111111-1111-4111-8111-111111111111';
 const SONNET = 'anthropic/claude-sonnet-4.6';
 
@@ -257,13 +323,19 @@ const getPlatformMode = vi.fn(async (key: string) => platformModes.get(key) ?? n
 let customTable: RoutingTable | null = rankedTable;
 
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
   NEXTAUTH_SECRET: { get: async () => NEXTAUTH_SECRET },
   AUTO_ROUTING_DECISION_SECRET: { get: async () => DECISION_SECRET },
   KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
   KILO_AI_GATEWAY_BASE_URL: 'https://gateway.example.test',
   HYPERDRIVE: { connectionString: 'postgres://worker' },
-  AUTO_ROUTING_CONFIG: { get: async () => null, put: async () => {}, delete: async () => {} },
+  AUTO_ROUTING_CONFIG: {
+    get: async () => null,
+    getWithMetadata: async () => ({ value: null, metadata: null }),
+    put: async () => {},
+    delete: async () => {},
+  },
   BENCHMARK_SERVICE: { fetch: benchmarkFetch },
   STS: {
     ...stsBinding({
@@ -295,6 +367,7 @@ const env = {
       recordClassifierUsage: recordUsage,
       putEntry: async () => {},
       putStickyDecision: async () => {},
+      putConversationState: async () => {},
     }),
   },
   AUTO_ROUTING_MODE_CONFIG: {
@@ -396,29 +469,6 @@ function decideBody(overrides: Record<string, unknown> = {}) {
     clientEntries: [{ provider: 'ollama', model: 'qwen3:32b' }],
     ...overrides,
   };
-}
-
-function memberBalanceRow(overrides: Partial<OrganizationMemberBalanceRow> = {}) {
-  return {
-    microdollar_limit: null,
-    microdollar_usage: null,
-    total_microdollars_acquired: 10_000_000,
-    microdollars_used: 0,
-    settings: {},
-    require_seats: false,
-    plan: 'teams',
-    auto_top_up_enabled: false,
-    next_credit_expiration_at: null,
-    created_at: '2026-01-01T00:00:00.000Z',
-    payerRootOrganizationId: 'org-1',
-    payerRootCreatedAt: '2026-01-01T00:00:00.000Z',
-    payerRootFreeTrialEndAt: null,
-    payerRootSsoDomain: null,
-    payerMicrodollarsUsed: 0,
-    payerTotalMicrodollarsAcquired: 10_000_000,
-    payerTrustedOrganization: false,
-    ...overrides,
-  } satisfies OrganizationMemberBalanceRow;
 }
 
 async function decisionOf(res: Response) {
@@ -524,6 +574,12 @@ beforeEach(() => {
     },
   ];
   dbRows.organization = [{ total_microdollars_acquired: 3_000_000, microdollars_used: 0 }];
+  dbRows.membershipRole = 'member';
+  dbRows.inheritedRole = null;
+  dbRows.parentId = null;
+  dbRows.parentDeletedAt = null;
+  dbRows.memberMicrodollarLimit = null;
+  dbRows.memberMicrodollarUsage = null;
   dbRows.blacklistedDomains = [];
   dbRows.blacklistLookupError = null;
   dbRows.blacklistLookups = [];
@@ -535,9 +591,7 @@ beforeEach(() => {
   });
   findCustomRouterById.mockReset().mockResolvedValue(customRouter());
   findConfiguredUnavailableModelIds.mockReset().mockResolvedValue([]);
-  findEffectiveOrganizationMemberRole.mockReset().mockResolvedValue('member');
-  admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
-  findOrganizationMemberBalanceRow.mockReset().mockResolvedValue(memberBalanceRow());
+  admitsInteractiveOrganizationCredentialFromRow.mockReset().mockResolvedValue(true);
   classifyNormalizedInput.mockReset().mockResolvedValue({
     cost: 0.000002,
     classifierModel: 'test/classifier',
@@ -717,6 +771,16 @@ describe('public custom router decide', () => {
       }),
     });
     expect((await verifyAutoDecision(decisionId, 'other-secret', Date.now())).ok).toBe(false);
+  });
+
+  it('rejects oversized decide metadata before classifier inference', async () => {
+    const oversized = 'x'.repeat(MAX_DECIDE_METADATA_LENGTH + 1);
+    for (const field of ['sessionId', 'machineId', 'clientRequestId', 'mode'] as const) {
+      const res = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody({ [field]: oversized }));
+      expect(res.status).toBe(400);
+      expect(await errorCode(res)).toBe('invalid_request');
+    }
+    expect(classifyNormalizedInput).not.toHaveBeenCalled();
   });
 
   it('keeps routing provenance out of the public response and the raw token, fresh or cached', async () => {
@@ -1731,10 +1795,6 @@ describe('public custom router decide', () => {
       })
     );
     expect(findServingCustomRouter).toHaveBeenCalledWith(env, { type: 'org', id: ORG_ID }, 'team');
-    expect(findEffectiveOrganizationMemberRole).toHaveBeenCalledWith(expect.anything(), {
-      kiloUserId: USER_ID,
-      organizationId: ORG_ID,
-    });
     const verified = await verifyAutoDecision(decisionId, DECISION_SECRET, Date.now());
     expect(verified.ok && verified.payload.organizationId).toBe(ORG_ID);
   });
@@ -1758,7 +1818,7 @@ describe('public custom router decide', () => {
   });
 
   it('denies an organization context the user is not a member of', async () => {
-    findEffectiveOrganizationMemberRole.mockResolvedValue(null);
+    dbRows.membershipRole = null;
     const res = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody(), {
       'X-KiloCode-OrganizationId': ORG_ID,
     });
@@ -1826,9 +1886,8 @@ describe('public custom router decide', () => {
   });
 
   it('charges an organization context to the member allowance', async () => {
-    findOrganizationMemberBalanceRow.mockResolvedValue(
-      memberBalanceRow({ microdollar_limit: 1_000_000, microdollar_usage: 1_000_000 })
-    );
+    dbRows.memberMicrodollarLimit = 1_000_000;
+    dbRows.memberMicrodollarUsage = 1_000_000;
     const res = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody(), {
       'X-KiloCode-OrganizationId': ORG_ID,
     });
@@ -2165,8 +2224,7 @@ describe('client eval proxy', () => {
     findCustomRouterById.mockResolvedValue(
       customRouter({ ownerType: 'org', ownerId: ORG_ID, slug: 'team' })
     );
-    findEffectiveOrganizationMemberRole.mockResolvedValue('billing_manager');
-    findOrganizationMemberBalanceRow.mockResolvedValue(null);
+    dbRows.membershipRole = 'billing_manager';
     benchmarkFetch.mockResolvedValueOnce(Response.json({ score: 1 }));
     const upload = {
       routerId: ROUTER_ID,
@@ -2214,7 +2272,7 @@ describe('client eval proxy', () => {
 
   it('rejects an upload when the owning organization has no balance', async () => {
     findCustomRouterById.mockResolvedValue(customRouter({ ownerType: 'org', ownerId: ORG_ID }));
-    findEffectiveOrganizationMemberRole.mockResolvedValue('admin');
+    dbRows.membershipRole = 'admin';
     dbRows.organization = [{ total_microdollars_acquired: 1_000, microdollars_used: 1_000 }];
     const res = await post(
       CUSTOM_ROUTER_EVAL_PLAN_PATH,
@@ -2242,7 +2300,9 @@ describe('client eval proxy', () => {
     findCustomRouterById.mockResolvedValue(
       customRouter({ ownerType: 'org', ownerId: ORG_ID, slug: 'team' })
     );
-    findEffectiveOrganizationMemberRole.mockResolvedValue('owner');
+    dbRows.membershipRole = null;
+    dbRows.inheritedRole = 'owner';
+    dbRows.parentId = PARENT_ID;
     dbRows.user = [spentBalanceUser()];
     benchmarkFetch.mockResolvedValueOnce(Response.json({}));
     const res = await post(
@@ -2251,10 +2311,6 @@ describe('client eval proxy', () => {
       { 'X-KiloCode-OrganizationId': ORG_ID }
     );
     expect(res.status).toBe(200);
-    expect(findEffectiveOrganizationMemberRole).toHaveBeenCalledWith(expect.anything(), {
-      kiloUserId: USER_ID,
-      organizationId: ORG_ID,
-    });
     expect(forwarded(CUSTOM_ROUTER_EVAL_PLAN_PATH)).toMatchObject({
       routerId: ROUTER_ID,
       ownerType: 'org',
@@ -2266,8 +2322,7 @@ describe('client eval proxy', () => {
     findCustomRouterById.mockResolvedValue(
       customRouter({ ownerType: 'org', ownerId: ORG_ID, slug: 'team' })
     );
-    findEffectiveOrganizationMemberRole.mockResolvedValue('billing_manager');
-    findOrganizationMemberBalanceRow.mockResolvedValue(null);
+    dbRows.membershipRole = 'billing_manager';
     dbRows.user = [spentBalanceUser()];
     benchmarkFetch.mockResolvedValueOnce(Response.json({}));
     const res = await post(
@@ -2388,7 +2443,10 @@ describe('custom router user bearer acceptance', () => {
   });
 
   it('does not verify a legacy token with an empty bundle key', async () => {
-    const target = utsEnv({ STS: stsBinding({ NEXTAUTH_SECRET: '' }) });
+    const target = utsEnv({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: stsBinding({ NEXTAUTH_SECRET: '' }),
+    });
     const response = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody(), {}, target);
     expect(response.status).toBe(500);
     expect(await errorCode(response)).toBe('internal_error');
@@ -2417,7 +2475,10 @@ describe('custom router user bearer acceptance', () => {
       },
     };
     const getBundle = vi.spyOn(broker, 'getBundle');
-    const target = utsEnv({ STS: broker });
+    const target = utsEnv({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: broker,
+    });
     const decide = async () =>
       post(
         CUSTOM_ROUTER_DECIDE_PATH,
@@ -2458,16 +2519,12 @@ describe('custom router user bearer acceptance', () => {
       { type: 'org', id: ORG_ID },
       'team'
     );
-    expect(findEffectiveOrganizationMemberRole).toHaveBeenCalledWith(expect.anything(), {
-      kiloUserId: USER_ID,
-      organizationId: ORG_ID,
-    });
     const verified = await verifyAutoDecision(decisionId, DECISION_SECRET, Date.now());
     expect(verified.ok && verified.payload.organizationId).toBe(ORG_ID);
   });
 
   it('refuses an interactive organization token the live SSO policy does not admit', async () => {
-    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    admitsInteractiveOrganizationCredentialFromRow.mockResolvedValue(false);
     const res = await post(
       CUSTOM_ROUTER_DECIDE_PATH,
       decideBody({ model: 'kilo-auto/custom/org/team' }),
@@ -2482,16 +2539,21 @@ describe('custom router user bearer acceptance', () => {
     expect(await errorResponse(res)).toEqual({
       error: { code: 'forbidden', message: 'Access denied' },
     });
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
-      organizationId: ORG_ID,
-      amr: undefined,
-      tokenOrganizationId: ORG_ID,
-    });
+    expect(admitsInteractiveOrganizationCredentialFromRow).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        organizationId: ORG_ID,
+        amr: undefined,
+        tokenOrganizationId: ORG_ID,
+      })
+    );
     expect(findServingCustomRouter).not.toHaveBeenCalled();
   });
 
   it('answers a retryable 503 when the organization SSO read fails', async () => {
-    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+    admitsInteractiveOrganizationCredentialFromRow.mockRejectedValue(
+      new Error('policy read failed')
+    );
     const res = await post(
       CUSTOM_ROUTER_DECIDE_PATH,
       decideBody({ model: 'kilo-auto/custom/org/team' }),
@@ -2511,7 +2573,7 @@ describe('custom router user bearer acceptance', () => {
   });
 
   it('admits an interactive organization token that signed in through SSO', async () => {
-    admitsInteractiveOrganizationCredential.mockResolvedValue(true);
+    admitsInteractiveOrganizationCredentialFromRow.mockResolvedValue(true);
     await decisionOf(
       await post(
         CUSTOM_ROUTER_DECIDE_PATH,
@@ -2523,11 +2585,14 @@ describe('custom router user bearer acceptance', () => {
         utsEnv()
       )
     );
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
-      organizationId: ORG_ID,
-      amr: ['sso'],
-      tokenOrganizationId: ORG_ID,
-    });
+    expect(admitsInteractiveOrganizationCredentialFromRow).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        organizationId: ORG_ID,
+        amr: ['sso'],
+        tokenOrganizationId: ORG_ID,
+      })
+    );
     expect(findServingCustomRouter).toHaveBeenLastCalledWith(
       expect.anything(),
       { type: 'org', id: ORG_ID },
@@ -2536,7 +2601,7 @@ describe('custom router user bearer acceptance', () => {
   });
 
   it('binds sso_org: a mismatched signer is refused 403, matching and legacy admitted', async () => {
-    admitsInteractiveOrganizationCredential.mockImplementation(
+    admitsInteractiveOrganizationCredentialFromRow.mockImplementation(
       async (_db: unknown, params: { ssoOrganizationId?: string }) =>
         params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
     );
@@ -2553,28 +2618,33 @@ describe('custom router user bearer acceptance', () => {
 
     const mismatched = await decide({ org: ORG_ID, amr: ['sso'], sso_org: 'org_other' });
     expect(mismatched.status).toBe(403);
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
-      organizationId: ORG_ID,
-      amr: ['sso'],
-      tokenOrganizationId: ORG_ID,
-      ssoOrganizationId: 'org_other',
-    });
+    expect(admitsInteractiveOrganizationCredentialFromRow).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        organizationId: ORG_ID,
+        amr: ['sso'],
+        tokenOrganizationId: ORG_ID,
+        ssoOrganizationId: 'org_other',
+      })
+    );
 
     await decisionOf(await decide({ org: ORG_ID, amr: ['sso'], sso_org: 'org_target' }));
     await decisionOf(await decide({ org: ORG_ID, amr: ['sso'] }));
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
-      organizationId: ORG_ID,
-      amr: ['sso'],
-      tokenOrganizationId: ORG_ID,
-    });
+    expect(admitsInteractiveOrganizationCredentialFromRow).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        organizationId: ORG_ID,
+        amr: ['sso'],
+        tokenOrganizationId: ORG_ID,
+      })
+    );
   });
 
   it('bills an organization eval upload to the organization on a UTS token', async () => {
     findCustomRouterById.mockResolvedValue(
       customRouter({ ownerType: 'org', ownerId: ORG_ID, slug: 'team' })
     );
-    findEffectiveOrganizationMemberRole.mockResolvedValue('billing_manager');
-    findOrganizationMemberBalanceRow.mockResolvedValue(null);
+    dbRows.membershipRole = 'billing_manager';
     benchmarkFetch.mockResolvedValueOnce(Response.json({ score: 1 }));
     const upload = {
       routerId: ROUTER_ID,
@@ -2765,7 +2835,7 @@ describe('custom router user bearer acceptance', () => {
   });
 
   it('refuses an oversized bearer before decoding its header', async () => {
-    const oversized = `${'a'.repeat(4_096)}.${'b'.repeat(4_096)}.c`;
+    const oversized = `e30.${'b'.repeat(MAX_AUTHORIZATION_LENGTH)}.c`;
     const before = verifyLegacyCalls.length;
     const decode = vi.spyOn(globalThis, 'atob');
     try {

@@ -8,7 +8,7 @@
   // workerd no longer reports a caught verification failure as an unhandled rejection and refuses
   // `unhandled_rejection_after_microtask_checkpoint` (panva/jose#892), so this date carries the fix
   // without the flag.
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "triggers": { "crons": ["* * * * *"] },
   "dev": {
     "port": 8821,
@@ -26,31 +26,22 @@
     "mode": "smart",
   },
   "vars": {
-    "DIRECT_INGEST_PERCENT": "100",
     "DIRECT_INGEST_MAX_BYTES": "4194304",
     "SESSION_SHARE_TOKEN_MIN_IAT": "0",
     "WORKER_ENV": "production",
-    // Keep dual acceptance until organization, managed-session fallback, and
-    // non-interactive DELETE callers have a dedicated authorized path.
-    // The account-erasure credential is not that path.
     "STS_ENVIRONMENT": "production",
-    "SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT": "sts-only",
-    // Scoped cloud-agent routes and the session export require the Cloud Agent Next service
-    // binding whose `props.caller` names it and refuse the shared key. Restore
-    // `legacy-and-binding` only to roll back a sender that still sends the secret.
-    "SESSION_INGEST_CALLER_ACCEPT": "binding-only",
-    // Strict: both web routes require the route-scoped `web` STS bearer beside the user proof
-    // and refuse the shared secret. Roll back by restoring `legacy-and-sts`.
-    "SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT": "sts-only",
-    "SESSION_INGEST_LIVE_ROSTER": "on",
   },
   "observability": {
     "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
     // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
     // (services/sts/test/repo/worker-configs.ts).
     "traces": { "enabled": false },
   },
   "logpush": true,
+  // Preview URLs would expose live and older versions bound to production resources
+  // outside the ingest.kilosessions.ai custom domain's WAF and Access controls.
+  "preview_urls": false,
   "routes": [
     {
       "pattern": "ingest.kilosessions.ai",
@@ -129,7 +120,7 @@
     "consumers": [
       {
         "queue": "session-ingest-processing",
-        "max_retries": 3,
+        "max_retries": 10,
         "dead_letter_queue": "session-ingest-dlq",
       },
     ],

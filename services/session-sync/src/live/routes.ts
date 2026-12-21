@@ -8,7 +8,7 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import { z } from 'zod';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 
-import { authorizeSyncCredential, authorizeUtsAccount, type Principal } from '../auth';
+import { authorizeSyncCredential, type Principal } from '../auth';
 import { clientGeoHashKey } from '../secrets';
 import { authorizeCloudAgentPresenceRunner } from '../cloud-agent-upload';
 import { getSessionSyncDOStub } from '../dos/SessionSyncDO';
@@ -19,16 +19,13 @@ import type { Env } from '../env';
 import { ERROR_STATUS, errorBody, sessionIDSchema } from '../protocol';
 import { rateLimit } from '../rate-limit';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
-import { LIVE_LIMITS, requireWebSocketUpgrade, socketTicket } from './protocol';
+import { LIVE_LIMITS } from './protocol';
 import {
-  forwardLiveTicket,
+  authorizeSocketTicket,
   issueCommandTicket,
   mintCloudAgentRunnerTicket,
   mintTicket,
-  redeemLiveTicket,
-  verifyTicket,
 } from './ticket';
-import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
 import { phase } from '../metrics';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 
@@ -107,46 +104,32 @@ live.post('/sessions/:id/live-ticket', async c => {
 });
 
 live.get('/sessions/:id/live', async c => {
-  const upgradeRequired = requireWebSocketUpgrade(c.req.raw);
-  if (upgradeRequired) return upgradeRequired;
-  const token = socketTicket(c.req.raw);
-  if (!token) return error('invalid_ticket', 'A valid session ticket is required', 401);
-  if (isUtsTicket(token)) {
-    const id = sessionIDSchema.safeParse(c.req.param('id'));
-    if (!id.success) return error('invalid_request', 'Invalid session ID');
-    const role = sessionSyncLiveRoleSchema.safeParse(c.req.query('role'));
-    if (!role.success) return error('invalid_request', 'A live role is required');
-    const redeemed = await redeemLiveTicket(c.env, token, 'session-relay', role.data, id.data);
-    if (!redeemed.ok) {
-      return redeemed.retryable
-        ? error('auth_unavailable', 'Authentication is temporarily unavailable', 503)
-        : error('invalid_ticket', 'A valid session ticket is required', 401);
-    }
-    const ticket = redeemed.ticket;
-    const principal = { userID: ticket.userID, tenant: ticket.tenant };
-    const denied =
-      (await rateLimit(c.env.USER_REQUEST_LIMITER, principal.userID)) ??
-      (await authorizeUtsAccount(c.env, principal)) ??
-      (await authorizeSession(c.env, principal, id.data));
-    if (denied) return denied;
-    const forwarded = await forwardLiveTicket(c.req.raw, c.env, ticket, honoExecutionCtx(c));
-    return phase(
-      c.env,
-      'relayConnect',
-      'rpc',
-      () => getRelayStub(c.env, ticket.tenant, id.data).fetch(forwarded),
-      ticket.tenant.type
-    );
-  }
-  const ticket = await verifyTicket(token, c.env, 'session-relay', honoExecutionCtx(c));
-  if (!ticket || !ticket.sessionID || ticket.sessionID !== c.req.param('id'))
-    return error('invalid_ticket', 'A valid session ticket is required', 401);
-  const sessionID = ticket.sessionID;
+  const authorized = await authorizeSocketTicket(c.req.raw, c.env, {
+    audience: 'session-relay',
+    invalidMessage: 'A valid session ticket is required',
+    scope: () => {
+      const id = sessionIDSchema.safeParse(c.req.param('id'));
+      if (!id.success) return error('invalid_request', 'Invalid session ID');
+      const role = sessionSyncLiveRoleSchema.safeParse(c.req.query('role'));
+      if (!role.success) return error('invalid_request', 'A live role is required');
+      return { role: role.data, sessionID: id.data };
+    },
+    legacySessionID: c.req.param('id'),
+    authorize: ticket =>
+      authorizeSession(
+        c.env,
+        { userID: ticket.userID, tenant: ticket.tenant },
+        ticket.sessionID as string
+      ),
+    ctx: honoExecutionCtx(c),
+  });
+  if (authorized instanceof Response) return authorized;
+  const { ticket, request } = authorized;
   return phase(
     c.env,
     'relayConnect',
     'rpc',
-    () => getRelayStub(c.env, ticket.tenant, sessionID).fetch(c.req.raw),
+    () => getRelayStub(c.env, ticket.tenant, ticket.sessionID as string).fetch(request),
     ticket.tenant.type
   );
 });
@@ -241,40 +224,23 @@ live.post('/presence/ticket', async c => {
 });
 
 live.get('/presence', async c => {
-  const upgradeRequired = requireWebSocketUpgrade(c.req.raw);
-  if (upgradeRequired) return upgradeRequired;
-  const token = socketTicket(c.req.raw);
-  if (!token) return error('invalid_ticket', 'A valid presence ticket is required', 401);
-  if (isUtsTicket(token)) {
-    const role = sessionSyncLiveRoleSchema.safeParse(c.req.query('role'));
-    if (!role.success) return error('invalid_request', 'A presence role is required');
-    const redeemed = await redeemLiveTicket(c.env, token, 'session-presence', role.data);
-    if (!redeemed.ok) {
-      return redeemed.retryable
-        ? error('auth_unavailable', 'Authentication is temporarily unavailable', 503)
-        : error('invalid_ticket', 'A valid presence ticket is required', 401);
-    }
-    const ticket = redeemed.ticket;
-    const denied =
-      (await rateLimit(c.env.USER_REQUEST_LIMITER, ticket.userID)) ??
-      (await authorizeUtsAccount(c.env, ticket));
-    if (denied) return denied;
-    const forwarded = await forwardLiveTicket(c.req.raw, c.env, ticket, honoExecutionCtx(c));
-    return phase(
-      c.env,
-      'presenceConnect',
-      'rpc',
-      () => getPresenceStub(c.env, ticket.userID).fetch(forwarded),
-      ticket.tenant.type
-    );
-  }
-  const ticket = await verifyTicket(token, c.env, 'session-presence', honoExecutionCtx(c));
-  if (!ticket) return error('invalid_ticket', 'A valid presence ticket is required', 401);
+  const authorized = await authorizeSocketTicket(c.req.raw, c.env, {
+    audience: 'session-presence',
+    invalidMessage: 'A valid presence ticket is required',
+    scope: () => {
+      const role = sessionSyncLiveRoleSchema.safeParse(c.req.query('role'));
+      if (!role.success) return error('invalid_request', 'A presence role is required');
+      return { role: role.data };
+    },
+    ctx: honoExecutionCtx(c),
+  });
+  if (authorized instanceof Response) return authorized;
+  const { ticket, request } = authorized;
   return phase(
     c.env,
     'presenceConnect',
     'rpc',
-    () => getPresenceStub(c.env, ticket.userID).fetch(c.req.raw),
+    () => getPresenceStub(c.env, ticket.userID).fetch(request),
     ticket.tenant.type
   );
 });

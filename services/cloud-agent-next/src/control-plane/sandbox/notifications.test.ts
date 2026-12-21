@@ -820,6 +820,100 @@ describe('Sandbox notification buffering', () => {
     expect(dispatcher.snapshot().losses).toEqual([]);
   });
 
+  it('accounts exact UTF-8 JSON bytes for nested payloads, lone surrogates and coalesced batches', async () => {
+    const tricky = 'é😀\ud800\udfff"\\\b\t\n\f\r\u0000\u001f\u2028中';
+    const rich: SandboxNotification = {
+      kind: 'events',
+      payload: {
+        events: [
+          {
+            type: 'text',
+            properties: {
+              text: tricky,
+              nested: {
+                ascii: 'ok',
+                omitted: undefined,
+                control: '\u000b',
+                values: [1, -0, 1.5, 1e21, NaN, Infinity, true, false, null, undefined, tricky],
+                lone: '\ud800',
+                pair: '😀',
+              },
+              empty: {},
+            },
+          },
+        ],
+      },
+    };
+    const encoded = (notification: SandboxNotification) =>
+      new TextEncoder().encode(JSON.stringify({ sessionId: SESSION, ...notification })).byteLength;
+
+    const events = harness();
+    events.dispatcher.enqueue(SESSION, rich);
+    events.dispatcher.enqueue(SESSION, event('tail😀'));
+    const accounted = events.dispatcher.snapshot().bytes;
+    await pump();
+    const delivered = events.calls[0]?.notification;
+    if (delivered === undefined) throw new Error('Missing delivery');
+    expect(accounted).toBe(encoded(delivered));
+    events.releases[0]?.();
+    await pump();
+
+    const routes = harness();
+    routes.dispatcher.enqueue(SESSION, route(tricky));
+    const routeBytes = routes.dispatcher.snapshot().bytes;
+    await pump();
+    const deliveredRoute = routes.calls[0]?.notification;
+    if (deliveredRoute === undefined) throw new Error('Missing route delivery');
+    expect(routeBytes).toBe(encoded(deliveredRoute));
+    routes.releases[0]?.();
+    await pump();
+  });
+
+  it('sizes enqueue and coalescing without JSON.stringify or TextEncoder allocations', () => {
+    const { dispatcher } = harness();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      dispatcher.enqueue(SESSION, route('critical'));
+      dispatcher.enqueue(SESSION, event('é'));
+      dispatcher.enqueue(SESSION, event('😀'));
+      expect(stringify).not.toHaveBeenCalled();
+      expect(encode).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+      encode.mockRestore();
+    }
+  });
+
+  it('evicts the oldest queued event globally when admitting critical traffic', () => {
+    const safeSession = (index: number) =>
+      `workspace_${index.toString(16).padStart(8, '0')}-1111-1111-1111-111111111111`;
+    const { dispatcher } = harness(false);
+    for (let index = 0; index < SANDBOX_NOTIFICATION_LIMITS.count; index++)
+      dispatcher.enqueue(safeSession(index), event(`old-${index}`));
+    dispatcher.enqueue(SESSION, outcome(SESSION));
+    expect(dispatcher.snapshot().losses).toContainEqual(
+      expect.objectContaining({
+        cause: 'capacity',
+        droppedCount: 1,
+        sessionId: safeSession(0),
+      })
+    );
+  });
+
+  it('serves regular lanes ahead of grace-retried lanes', async () => {
+    const { dispatcher, calls } = harness();
+    for (let index = 0; index < 4; index++) dispatcher.enqueue(`lane-${index}`, event('held'));
+    await pump();
+    await vi.advanceTimersByTimeAsync(1_000);
+    dispatcher.enqueue('regular', workspaceArtifacts(1));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(calls[4]?.sessionId).toBe('regular');
+    expect(calls[4]?.notification).toEqual(workspaceArtifacts(1));
+    expect(calls.slice(5).every(call => call.notification.kind === 'events')).toBe(true);
+    await vi.advanceTimersByTimeAsync(SANDBOX_NOTIFICATION_GRACE_MS + 2_000);
+  });
+
   it('reconstruction starts empty rather than replaying best-effort in-memory work', async () => {
     const original = harness();
     original.dispatcher.enqueue(SESSION, route('old'));

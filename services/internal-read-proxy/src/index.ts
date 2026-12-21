@@ -9,9 +9,17 @@ import {
   InternalReadProxyMintRequestSchema,
   InternalReadProxyRevokeRequestSchema,
   InternalReadProxyRevokeSubjectRequestSchema,
+  STS_INTERNAL_READ_PROXY_AXIOM_READ,
+  STS_INTERNAL_READ_PROXY_BILLING_READ,
+  STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
+  STS_INTERNAL_READ_PROXY_POSTHOG_READ,
+  STS_INTERNAL_READ_PROXY_PYLON_READ,
+  STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   UTS_STAFF_AUTHORIZATION_HEADER,
   isInternalReadProxyServiceEnabled,
+  isInternalReadProxyWorkloadOnlyService,
   type InternalReadProxyKnownService,
   type InternalReadProxyManageResult,
   type InternalReadProxyTokenSummary,
@@ -24,11 +32,13 @@ import {
   prefetchWebEligibilityToken,
   verifyManageRequest,
   verifyQueryAuthority,
+  verifyQueryWorkloadToken,
   verifyStsWorkload,
   type AuthDeps,
   type QueryAuthorityResult,
 } from './auth';
 import { AuditDO } from './audit-do';
+import { signDoRpcCall } from './do-rpc-auth';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env, type ProxyConfig } from './env';
 import { findRoute, type AuthenticatedToken, type RouteDeps } from './routes';
 import {
@@ -42,6 +52,7 @@ import {
   TokenLedgerDO,
   sha256Hex,
   type AdmitExecutionOutcome,
+  type AdmitWorkloadExecutionOutcome,
   type AuthenticateAdmitOutcome,
   type AuthenticateTokenOutcome,
   type FeedSweepCheckItem,
@@ -66,6 +77,122 @@ const LEDGER_UNAVAILABLE: InternalReadProxyManageResult = {
   status: 'unavailable',
   retryAfterSeconds: 10,
 };
+
+type WorkloadDataRoute = Readonly<{
+  service: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
+  scope: string;
+  workloads: readonly string[];
+}>;
+
+const KWF_SCANNER_ONLY = ['kwf-scanner'] as const;
+const KWF_POSTHOG_WORKLOADS = ['kwf-scanner', 'kwf-fixer-launcher'] as const;
+
+const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
+  string,
+  WorkloadDataRoute
+>([
+  [
+    INTERNAL_READ_PROXY_PATHS.axiomApl,
+    {
+      service: 'axiom',
+      scope: STS_INTERNAL_READ_PROXY_AXIOM_READ.scope,
+      workloads: KWF_SCANNER_ONLY,
+    },
+  ],
+  [
+    INTERNAL_READ_PROXY_PATHS.dbExplain,
+    {
+      service: 'db',
+      scope: STS_INTERNAL_READ_PROXY_DB_EXPLAIN.scope,
+      workloads: KWF_SCANNER_ONLY,
+    },
+  ],
+  ...(
+    [
+      INTERNAL_READ_PROXY_PATHS.sentryProjectsList,
+      INTERNAL_READ_PROXY_PATHS.sentryIssuesList,
+      INTERNAL_READ_PROXY_PATHS.sentryIssuesGet,
+      INTERNAL_READ_PROXY_PATHS.sentryIssuesEvents,
+      INTERNAL_READ_PROXY_PATHS.sentryEventsGet,
+      INTERNAL_READ_PROXY_PATHS.sentryReleasesGet,
+      INTERNAL_READ_PROXY_PATHS.sentryStatsGet,
+    ] as const
+  ).map((path): readonly [string, WorkloadDataRoute] => [
+    path,
+    {
+      service: 'sentry',
+      scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
+      workloads: KWF_SCANNER_ONLY,
+    },
+  ]),
+  ...(
+    [
+      INTERNAL_READ_PROXY_PATHS.posthogFlagsList,
+      INTERNAL_READ_PROXY_PATHS.posthogFlagsGet,
+      INTERNAL_READ_PROXY_PATHS.posthogFlagsStatus,
+      INTERNAL_READ_PROXY_PATHS.posthogFlagsDependents,
+      INTERNAL_READ_PROXY_PATHS.posthogFlagsScheduledChanges,
+    ] as const
+  ).map((path): readonly [string, WorkloadDataRoute] => [
+    path,
+    {
+      service: 'posthog',
+      scope: STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope,
+      workloads: KWF_POSTHOG_WORKLOADS,
+    },
+  ]),
+  ...(
+    [
+      INTERNAL_READ_PROXY_PATHS.billingCloudflareUsage,
+      INTERNAL_READ_PROXY_PATHS.billingVercelCharges,
+      INTERNAL_READ_PROXY_PATHS.billingAwsCost,
+      INTERNAL_READ_PROXY_PATHS.billingAxiomIngest,
+    ] as const
+  ).map((path): readonly [string, WorkloadDataRoute] => [
+    path,
+    {
+      service: 'billing',
+      scope: STS_INTERNAL_READ_PROXY_BILLING_READ.scope,
+      workloads: ['kwf-scanner'],
+    },
+  ]),
+  ...(
+    [
+      INTERNAL_READ_PROXY_PATHS.pylonIssuesSearch,
+      INTERNAL_READ_PROXY_PATHS.pylonIssuesGet,
+      INTERNAL_READ_PROXY_PATHS.pylonIssuesMessages,
+    ] as const
+  ).map((path): readonly [string, WorkloadDataRoute] => [
+    path,
+    {
+      service: 'pylon',
+      scope: STS_INTERNAL_READ_PROXY_PYLON_READ.scope,
+      workloads: KWF_SCANNER_ONLY,
+    },
+  ]),
+  ...(
+    [INTERNAL_READ_PROXY_PATHS.cloudflarePprof, INTERNAL_READ_PROXY_PATHS.tracesWaterfall] as const
+  ).map((path): readonly [string, WorkloadDataRoute] => [
+    path,
+    {
+      service: 'perf-profile',
+      scope: STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope,
+      workloads: KWF_SCANNER_ONLY,
+    },
+  ]),
+]);
+
+function ledgerAuth(
+  env: Env,
+  stub: DurableObjectStub<TokenLedgerDO>,
+  method: string
+): Promise<string | undefined> {
+  return signDoRpcCall(env, 'TokenLedgerDO', method, stub.id.toString());
+}
+
+function auditAuth(env: Env, stub: DurableObjectStub<AuditDO>): Promise<string | undefined> {
+  return signDoRpcCall(env, 'AuditDO', 'record', stub.id.toString());
+}
 
 // Bounded isolate cache of strictly immutable token metadata (tokenId, subject, service,
 // permissionGeneration, createdAt, allowedBuckets). NEVER caches authorization, liveness,
@@ -313,12 +440,16 @@ export async function handleRequest(
             : null;
       if (denyReason !== null) {
         try {
+          const stub = tokenLedgerStub(env, config, parsed.data.service);
           const denied = await plainRpcResult(
-            tokenLedgerStub(env, config, parsed.data.service).denyMint({
-              subject,
-              service: parsed.data.service,
-              reason: denyReason,
-            })
+            stub.denyMint(
+              {
+                subject,
+                service: parsed.data.service,
+                reason: denyReason,
+              },
+              await ledgerAuth(env, stub, 'denyMint')
+            )
           );
           return manageResponse(denied);
         } catch {
@@ -326,18 +457,25 @@ export async function handleRequest(
         }
       }
       try {
+        const stub = tokenLedgerStub(env, config, parsed.data.service);
         const res = await plainRpcResult(
-          tokenLedgerStub(env, config, parsed.data.service).mint({
-            subject,
+          stub.mint(
+            {
+              subject,
 
-            service: parsed.data.service,
-            name: parsed.data.name,
-            ttlDays: parsed.data.ttlDays,
-            permissionGeneration: parsed.data.permissionGeneration,
-            ...(parsed.data.allowedBuckets === undefined
-              ? {}
-              : { allowedBuckets: parsed.data.allowedBuckets }),
-          })
+              service: parsed.data.service,
+              name: parsed.data.name,
+              ttlDays: parsed.data.ttlDays,
+              permissionGeneration: parsed.data.permissionGeneration,
+              ...(parsed.data.allowedBuckets === undefined
+                ? {}
+                : { allowedBuckets: parsed.data.allowedBuckets }),
+              ...(parsed.data.allowedGrants === undefined
+                ? {}
+                : { allowedGrants: parsed.data.allowedGrants }),
+            },
+            await ledgerAuth(env, stub, 'mint')
+          )
         );
         return manageResponse(res);
       } catch {
@@ -351,14 +489,19 @@ export async function handleRequest(
       }
       const results = await fanOutLedgers(
         targetServices(parsed.data.service),
-        async (service): Promise<InternalReadProxyManageResult> =>
-          await plainRpcResult(
-            tokenLedgerStub(env, config, service).list({
-              subject,
-              service,
-              ...(parsed.data.limit === undefined ? {} : { limit: parsed.data.limit }),
-            })
-          )
+        async (service): Promise<InternalReadProxyManageResult> => {
+          const stub = tokenLedgerStub(env, config, service);
+          return await plainRpcResult(
+            stub.list(
+              {
+                subject,
+                service,
+                ...(parsed.data.limit === undefined ? {} : { limit: parsed.data.limit }),
+              },
+              await ledgerAuth(env, stub, 'list')
+            )
+          );
+        }
       );
       if (results === null) return manageResponse(LEDGER_UNAVAILABLE);
       const tokens: InternalReadProxyTokenSummary[] = [];
@@ -392,12 +535,16 @@ export async function handleRequest(
         targetServices(parsed.data.service).map(
           async (service): Promise<InternalReadProxyManageResult | null> => {
             try {
+              const stub = tokenLedgerStub(env, config, service);
               return await plainRpcResult(
-                tokenLedgerStub(env, config, service).revoke({
-                  subject,
-                  tokenId,
-                  service,
-                })
+                stub.revoke(
+                  {
+                    subject,
+                    tokenId,
+                    service,
+                  },
+                  await ledgerAuth(env, stub, 'revoke')
+                )
               );
             } catch {
               return null;
@@ -454,19 +601,245 @@ export async function handleRequest(
     evictSubjectTokens(parsed.data.subject);
     const results = await fanOutLedgers(
       INTERNAL_READ_PROXY_KNOWN_SERVICES,
-      async (service): Promise<InternalReadProxyManageResult> =>
-        await plainRpcResult(
-          tokenLedgerStub(env, config, service).revokeSubject(service, parsed.data)
-        )
+      async (service): Promise<InternalReadProxyManageResult> => {
+        const stub = tokenLedgerStub(env, config, service);
+        return await plainRpcResult(
+          stub.revokeSubject(service, parsed.data, await ledgerAuth(env, stub, 'revokeSubject'))
+        );
+      }
     );
     return manageResponse(sumRevoked(results));
   }
 
-  // --- Data-plane routes (`Bearer kilo_irp_<service>_...`) ---
+  // --- Data-plane routes (`Bearer kilo_irp_<service>_...`, or STS workload JWT on admitted routes) ---
   const route = findRoute(url.pathname);
-  if (route !== undefined && isInternalReadProxyServiceEnabled(route.service)) {
+  if (
+    route !== undefined &&
+    (isInternalReadProxyServiceEnabled(route.service) ||
+      isInternalReadProxyWorkloadOnlyService(route.service))
+  ) {
     const { service, operation } = route;
     const rawToken = extractBearer(request, 'authorization');
+    // STS workload branch: a non-`kilo_irp_` bearer reaches workload verification ONLY on routes
+    // explicitly listed in `WORKLOAD_DATA_ROUTES`. Every other route refuses before reading the
+    // body, calling the verifier, or touching any ledger.
+    if (rawToken !== null && !rawToken.startsWith(INTERNAL_READ_PROXY_TOKEN_PREFIX)) {
+      const workloadRoute = WORKLOAD_DATA_ROUTES.get(url.pathname);
+      if (workloadRoute === undefined || workloadRoute.service !== service) {
+        return jsonResponse({ status: 'unauthorized' }, 401);
+      }
+      authDeps.verifier.warm({ waitUntil, issuers: 'sts' });
+      const workloadBodyRead = await readBoundedJson(request);
+      if (!workloadBodyRead.ok) {
+        return invalidRequest(workloadBodyRead.message, workloadBodyRead.status);
+      }
+      const workloadRouteRequest = route.parse(workloadBodyRead.value);
+      if (workloadRouteRequest === null) {
+        return invalidRequest(route.invalidBodyMessage);
+      }
+      const workloadAuth = await verifyQueryWorkloadToken(
+        request,
+        { scope: workloadRoute.scope, workloads: workloadRoute.workloads },
+        authDeps.verifier,
+        waitUntil
+      );
+      if (!workloadAuth.ok) {
+        return workloadAuth.kind === 'unavailable'
+          ? jsonResponse(
+              { status: 'unavailable', retryAfterSeconds: workloadAuth.retryAfterSeconds ?? 15 },
+              503,
+              workloadAuth.retryAfterSeconds ?? 15
+            )
+          : jsonResponse({ status: 'unauthorized' }, 401);
+      }
+      const workloadTokenId = workloadAuth.jti;
+      const workloadService = workloadRoute.service;
+      let workloadLedger = tokenLedgerStub(env, config, workloadService);
+      const workloadNowMs = deps.nowMs?.();
+      const workloadClock = workloadNowMs === undefined ? {} : { nowMs: workloadNowMs };
+      const workloadPrincipal = { kind: 'workload' as const, workload: workloadAuth.workload };
+      const workloadActor = { kind: 'workload' as const, id: workloadAuth.workload };
+
+      const [connection, requestAttributes] = await Promise.all([
+        workloadRouteRequest
+          .connect(env, deps, waitUntil, workloadPrincipal)
+          .catch(() => undefined),
+        workloadRouteRequest.buildAuditMetadata().catch(() => undefined),
+      ]);
+      const dispatch: PreparedDispatch =
+        typeof connection === 'function' && requestAttributes !== undefined
+          ? { kind: 'ready', executor: connection, requestAttributes }
+          : {
+              kind: 'refused',
+              refusal:
+                connection === undefined || typeof connection === 'function'
+                  ? { status: 'unavailable', retryAfterSeconds: 30 }
+                  : connection,
+            };
+      const admittedEvent =
+        dispatch.kind === 'ready'
+          ? buildQueryAuditEvent(
+              config,
+              'ai.kilo.internal_read_proxy.query.admitted',
+              'success',
+              workloadActor,
+              {
+                service: workloadService,
+                tokenId: workloadTokenId,
+                operation,
+                ...dispatch.requestAttributes,
+              }
+            )
+          : undefined;
+      let admission: AdmitWorkloadExecutionOutcome;
+      try {
+        admission = await plainRpcResult(
+          workloadLedger.admitWorkloadExecution(
+            {
+              workload: workloadAuth.workload,
+              service: workloadService,
+              notAfterMs: workloadAuth.expiresAtMs,
+              ...(admittedEvent === undefined ? {} : { admittedEvent }),
+              ...workloadClock,
+            },
+            await ledgerAuth(env, workloadLedger, 'admitWorkloadExecution')
+          )
+        );
+      } catch {
+        return unavailable503();
+      }
+      if (admission.status === 'expired') {
+        const deniedEvent = buildQueryAuditEvent(
+          config,
+          'ai.kilo.internal_read_proxy.query.denied',
+          'denied',
+          workloadActor,
+          {
+            service: workloadService,
+            tokenId: workloadTokenId,
+            operation,
+            reason: 'credential_expired',
+          }
+        );
+        let deniedRecorded = false;
+        const rec = await plainRpcResult(
+          workloadLedger.recordQueryAudit(
+            { service: workloadService, event: deniedEvent, ...workloadClock },
+            await ledgerAuth(env, workloadLedger, 'recordQueryAudit')
+          )
+        ).catch(() => undefined);
+        deniedRecorded = rec?.ok === true;
+        if (!deniedRecorded) {
+          const shard = queryAuditShard(workloadTokenId);
+          const auditStub = auditShardStub(env, config, shard);
+          const fallback = await plainRpcResult(
+            auditStub.record(shard, deniedEvent, await auditAuth(env, auditStub))
+          ).catch(() => undefined);
+          deniedRecorded = fallback?.ok === true;
+        }
+        if (!deniedRecorded) {
+          return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+        }
+        return jsonResponse({ status: 'unauthorized' }, 401);
+      }
+      if (admission.status === 'rate_limited') {
+        return jsonResponse(admission, 429, admission.retryAfterSeconds);
+      }
+      // Fence execution at the earlier of the DO concurrency lease and the STS JWT expiry so a
+      // token expiring after admission cannot start or outlive its lifetime on the backend.
+      const dispatchNowMs = deps.nowMs?.() ?? Date.now();
+      if (dispatchNowMs >= workloadAuth.expiresAtMs) {
+        const deniedEvent = buildQueryAuditEvent(
+          config,
+          'ai.kilo.internal_read_proxy.query.denied',
+          'denied',
+          workloadActor,
+          {
+            service: workloadService,
+            tokenId: workloadTokenId,
+            operation,
+            reason: 'credential_expired',
+          }
+        );
+        const released = await plainRpcResult(
+          workloadLedger.releaseWorkloadLease(
+            {
+              workload: workloadAuth.workload,
+              leaseId: admission.leaseId,
+              service: workloadService,
+              outcomeEvent: deniedEvent,
+              ...workloadClock,
+            },
+            await ledgerAuth(env, workloadLedger, 'releaseWorkloadLease')
+          )
+        ).catch(() => undefined);
+        let deniedRecorded = released?.outcomeRecorded === true;
+        if (!deniedRecorded) {
+          const shard = queryAuditShard(workloadTokenId);
+          const auditStub = auditShardStub(env, config, shard);
+          const fallback = await plainRpcResult(
+            auditStub.record(shard, deniedEvent, await auditAuth(env, auditStub))
+          ).catch(() => undefined);
+          deniedRecorded = fallback?.ok === true;
+          if (deniedRecorded) {
+            workloadLedger = tokenLedgerStub(env, config, workloadService);
+            await plainRpcResult(
+              workloadLedger.releaseWorkloadLease(
+                { workload: workloadAuth.workload, leaseId: admission.leaseId },
+                await ledgerAuth(env, workloadLedger, 'releaseWorkloadLease')
+              )
+            ).catch(() => undefined);
+          }
+        }
+        if (!deniedRecorded) {
+          return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+        }
+        return jsonResponse({ status: 'unauthorized' }, 401);
+      }
+      const fencedLease = {
+        ...admission,
+        expiresAtMs: Math.min(admission.expiresAtMs, workloadAuth.expiresAtMs),
+      };
+      return await runAdmittedQuery({
+        config,
+        service: workloadService,
+        operation,
+        actor: workloadActor,
+        auditTokenId: workloadTokenId,
+        lease: fencedLease,
+        dispatch,
+        recordAudit: async event => {
+          const shard = queryAuditShard(workloadTokenId);
+          const auditStub = auditShardStub(env, config, shard);
+          const recorded = await auditStub.record(shard, event, await auditAuth(env, auditStub));
+          const ok = recorded.ok;
+          disposeRpcResult(recorded);
+          if (!ok) throw new Error('audit_record_refused');
+        },
+        releaseLease: async outcomeEvent => {
+          try {
+            return await plainRpcResult(
+              workloadLedger.releaseWorkloadLease(
+                {
+                  workload: workloadAuth.workload,
+                  leaseId: admission.leaseId,
+                  service: workloadService,
+                  notAfterMs: workloadAuth.expiresAtMs,
+                  ...(outcomeEvent === null ? {} : { outcomeEvent, ...workloadClock }),
+                },
+                await ledgerAuth(env, workloadLedger, 'releaseWorkloadLease')
+              )
+            );
+          } catch (error) {
+            workloadLedger = tokenLedgerStub(env, config, workloadService);
+            throw error;
+          }
+        },
+      });
+    }
+    if (isInternalReadProxyWorkloadOnlyService(service)) {
+      return jsonResponse({ status: 'unauthorized' }, 401);
+    }
     if (
       rawToken === null ||
       !INTERNAL_READ_PROXY_TOKEN_PATTERN.test(rawToken) ||
@@ -523,29 +896,45 @@ export async function handleRequest(
         // Never permanently revoke on `account_blocked` here because a stale isolate snapshot could
         // race a freshly minted post-unblock token; Web's block path owns durable generation revocation.
         const rev = await plainRpcResult(
-          ledger.revokeTokenFromFeed({
-            tokenId: token.tokenId,
-            service,
-            reason: 'revoked_session',
-            deniedEvent,
-            ...clock,
-          })
+          ledger.revokeTokenFromFeed(
+            {
+              tokenId: token.tokenId,
+              service,
+              reason: 'revoked_session',
+              deniedEvent,
+              ...clock,
+            },
+            await ledgerAuth(env, ledger, 'revokeTokenFromFeed')
+          )
         ).catch(() => undefined);
+        if (rev?.authFailure !== undefined) {
+          console.warn(
+            JSON.stringify({
+              event: 'internal_read_proxy.feed_revocation_auth_failed',
+              service,
+              authFailure: rev.authFailure,
+            })
+          );
+        }
         deniedRecorded = rev?.deniedRecorded === true;
       } else {
         const rec = await plainRpcResult(
-          ledger.recordQueryAudit({
-            service,
-            event: deniedEvent,
-            ...clock,
-          })
+          ledger.recordQueryAudit(
+            {
+              service,
+              event: deniedEvent,
+              ...clock,
+            },
+            await ledgerAuth(env, ledger, 'recordQueryAudit')
+          )
         ).catch(() => undefined);
         deniedRecorded = rec?.ok === true;
       }
       if (!deniedRecorded) {
         const shard = queryAuditShard(token.tokenId);
+        const auditStub = auditShardStub(env, config, shard);
         const fallback = await plainRpcResult(
-          auditShardStub(env, config, shard).record(shard, deniedEvent)
+          auditStub.record(shard, deniedEvent, await auditAuth(env, auditStub))
         ).catch(() => undefined);
         deniedRecorded = fallback?.ok === true;
       }
@@ -574,19 +963,26 @@ export async function handleRequest(
         dispatch,
         recordAudit: async event => {
           const shard = queryAuditShard(authToken.tokenId);
-          disposeRpcResult(await auditShardStub(env, config, shard).record(shard, event));
+          const auditStub = auditShardStub(env, config, shard);
+          const recorded = await auditStub.record(shard, event, await auditAuth(env, auditStub));
+          const ok = recorded.ok;
+          disposeRpcResult(recorded);
+          if (!ok) throw new Error('audit_record_refused');
         },
         releaseLease: async outcomeEvent => {
           try {
             return await plainRpcResult(
-              ledger.releaseConcurrencyLease({
-                subject: authToken.subject,
-                leaseId: lease.leaseId,
-                service,
-                tokenId: authToken.tokenId,
-                permissionGeneration: authToken.permissionGeneration,
-                ...(outcomeEvent === null ? {} : { outcomeEvent, ...clock }),
-              })
+              ledger.releaseConcurrencyLease(
+                {
+                  subject: authToken.subject,
+                  leaseId: lease.leaseId,
+                  service,
+                  tokenId: authToken.tokenId,
+                  permissionGeneration: authToken.permissionGeneration,
+                  ...(outcomeEvent === null ? {} : { outcomeEvent, ...clock }),
+                },
+                await ledgerAuth(env, ledger, 'releaseConcurrencyLease')
+              )
             );
           } catch (error) {
             // After an RPC exception, replace the stub so any follow-up release call succeeds.
@@ -690,15 +1086,20 @@ export async function handleRequest(
         let combined: AuthenticateAdmitOutcome;
         try {
           combined = await plainRpcResult(
-            ledger.authenticateAdmitAndConfirm({
-              ...lookup,
-              expectedTokenId: hint.tokenId,
-              expectedSubject: hint.subject,
-              expectedPermissionGeneration: hint.permissionGeneration,
-              verifiedPermissionGeneration: authority.permissionGeneration,
-              admittedEvent: buildAdmittedEvent(hint, dispatch),
-              ...(authority.feedHeadAt === undefined ? {} : { verifiedAtMs: authority.feedHeadAt }),
-            })
+            ledger.authenticateAdmitAndConfirm(
+              {
+                ...lookup,
+                expectedTokenId: hint.tokenId,
+                expectedSubject: hint.subject,
+                expectedPermissionGeneration: hint.permissionGeneration,
+                verifiedPermissionGeneration: authority.permissionGeneration,
+                admittedEvent: buildAdmittedEvent(hint, dispatch),
+                ...(authority.feedHeadAt === undefined
+                  ? {}
+                  : { verifiedAtMs: authority.feedHeadAt }),
+              },
+              await ledgerAuth(env, ledger, 'authenticateAdmitAndConfirm')
+            )
           );
         } catch {
           return unavailable503();
@@ -715,7 +1116,12 @@ export async function handleRequest(
     // never contend at the STS mint or the real ledger for eligibility work.
     let authToken: AuthenticateTokenOutcome;
     try {
-      authToken = await plainRpcResult(ledger.authenticateAndConsumeRate(lookup));
+      authToken = await plainRpcResult(
+        ledger.authenticateAndConsumeRate(
+          lookup,
+          await ledgerAuth(env, ledger, 'authenticateAndConsumeRate')
+        )
+      );
     } catch {
       return unavailable503();
     }
@@ -735,17 +1141,20 @@ export async function handleRequest(
     let admission: AdmitExecutionOutcome;
     try {
       admission = await plainRpcResult(
-        ledger.admitExecution({
-          tokenId: authToken.tokenId,
-          subject: authToken.subject,
-          service,
-          verifiedPermissionGeneration: authority.permissionGeneration,
-          ...(dispatch.kind === 'ready'
-            ? { admittedEvent: buildAdmittedEvent(authToken, dispatch) }
-            : {}),
-          ...(authority.feedHeadAt === undefined ? {} : { verifiedAtMs: authority.feedHeadAt }),
-          ...clock,
-        })
+        ledger.admitExecution(
+          {
+            tokenId: authToken.tokenId,
+            subject: authToken.subject,
+            service,
+            verifiedPermissionGeneration: authority.permissionGeneration,
+            ...(dispatch.kind === 'ready'
+              ? { admittedEvent: buildAdmittedEvent(authToken, dispatch) }
+              : {}),
+            ...(authority.feedHeadAt === undefined ? {} : { verifiedAtMs: authority.feedHeadAt }),
+            ...clock,
+          },
+          await ledgerAuth(env, ledger, 'admitExecution')
+        )
       );
     } catch {
       return unavailable503();
@@ -793,7 +1202,8 @@ export async function sweepActiveTokensAgainstUtsFeed(
       try {
         const ledger = tokenLedgerStub(env, config, service);
         const active = await ledger.listActiveTokensForRevocationSweep(
-          nowMs === undefined ? {} : { nowMs }
+          nowMs === undefined ? {} : { nowMs },
+          await ledgerAuth(env, ledger, 'listActiveTokensForRevocationSweep')
         );
         try {
           const copy: SweptToken[] = active.map(t => ({
@@ -904,12 +1314,25 @@ export async function sweepActiveTokensAgainstUtsFeed(
       for (let start = 0; start < checks.length; start += SWEEP_BATCH_WRITE_SIZE) {
         try {
           const res = await plainRpcResult(
-            ledger.applyFeedSweepBatch({
-              service,
-              checks: checks.slice(start, start + SWEEP_BATCH_WRITE_SIZE),
-              ...(nowMs === undefined ? {} : { nowMs }),
-            })
+            ledger.applyFeedSweepBatch(
+              {
+                service,
+                checks: checks.slice(start, start + SWEEP_BATCH_WRITE_SIZE),
+                ...(nowMs === undefined ? {} : { nowMs }),
+              },
+              await ledgerAuth(env, ledger, 'applyFeedSweepBatch')
+            )
           );
+          if (res.authFailure !== undefined) {
+            ledger = tokenLedgerStub(env, config, service);
+            console.warn(
+              JSON.stringify({
+                event: 'internal_read_proxy.revocation_sweep_failed',
+                service,
+                error: `do_rpc_auth_${res.authFailure}`,
+              })
+            );
+          }
           revoked += res.revoked;
         } catch (error) {
           // After an RPC exception, later chunks require a fresh stub.

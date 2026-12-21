@@ -2,6 +2,7 @@ import {
   MintResultSchema,
   STS_TOKEN_HTTP_PATH,
   StsTransportError,
+  TOKEN_SIGNER_DEADLINE_MS,
   bodyReadError,
   classifyHttpFailure,
   identityWithin,
@@ -16,28 +17,28 @@ import {
 import { MINT_BATCH_WINDOW_MS, createServiceTokens, type MintAnswer } from './client';
 import type { HeldServiceTokens } from './types';
 
-/** One mint request: STS's 5 s signer deadline plus transit. */
-const REQUEST_TIMEOUT_MS = 10_000;
+/** One mint request: STS's signer deadline plus transit. */
+const REQUEST_TIMEOUT_MS = TOKEN_SIGNER_DEADLINE_MS + 5_000;
 /**
  * The client's attempt timeout. The identity step can take up to 20 s on a cold Vercel wave (the
  * shared exchange, design 4.4), then the mint request itself. Both tries of an attempt, the retry
  * with a fresh identity token after a refusal included, end within it: a caller that waits this
  * long always gets the attempt's own answer.
  */
-export const HTTP_ATTEMPT_TIMEOUT_MS = 30_000;
+export const HTTP_ATTEMPT_TIMEOUT_MS = 20_000 + REQUEST_TIMEOUT_MS;
 /** The tries end this long before the client's timeout, which starts at the read, not the call. */
 const ATTEMPT_DEADLINE_MARGIN_MS = 500;
 /**
- * Time an identity token must leave for its mint request: STS answers within its 5 s signer
- * deadline. An identity token that is not ready by then fails the attempt; its source may still
- * finish and keep it (the shared Vercel cache does), so the next attempt starts with it.
+ * Time an identity token must leave for its mint request: STS answers within its signer deadline.
+ * An identity token that is not ready by then fails the attempt; its source may still finish and
+ * keep it (the shared Vercel cache does), so the next attempt starts with it.
  */
-const MINT_RESERVE_MS = 5_000;
+const MINT_RESERVE_MS = TOKEN_SIGNER_DEADLINE_MS;
 /** A mint answer carries at most `MAX_AUDIENCES_PER_MINT` tokens; cap its streamed body. */
 export const MINT_RESPONSE_MAX_BYTES = 256 * 1024;
 
 export type HttpServiceTokensOptions = {
-  /** Base URL of the STS Worker, for example `https://sts.kiloapps.io`. */
+  /** Base URL of the STS Worker, for example `https://sts.kilo-sts.dev`. */
   stsUrl: string;
   /**
    * Returns the caller's identity token for one attempt: a Vercel token exchanged for the STS
@@ -51,6 +52,7 @@ export type HttpServiceTokensOptions = {
    * default.
    */
   batchWindowMs?: number;
+  minRenewalLeadMs?: number;
   /**
    * Hears of every mint answer this client already parsed, so a caller that counts mints (the
    * Bouncer transport) need not read and parse the response body a second time. It fires once per
@@ -242,6 +244,7 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
     {
       attemptTimeoutMs: HTTP_ATTEMPT_TIMEOUT_MS,
       batchWindowMs: options.batchWindowMs ?? MINT_BATCH_WINDOW_MS,
+      minRenewalLeadMs: options.minRenewalLeadMs ?? 0,
       // Node and Vercel keep a promise alive across requests, so a waiting read wakes on the answer.
       notifyWaiters: true,
     }

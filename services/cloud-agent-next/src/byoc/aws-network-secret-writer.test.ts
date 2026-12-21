@@ -4,7 +4,9 @@ import { createAwsNetworkSecretWriter } from './aws-network-secret-writer.js';
 const installation = '0b7d1c9e-2f4a-4c8b-9e1d-3a5f7c9b1d2e';
 const otherInstallation = '1c8e2d0f-3a5b-4d9c-8f2e-4b6a8d0c2e3f';
 
-function writer(answer: (target: string, body: Record<string, unknown>) => Response) {
+function writer(
+  answer: (target: string, body: Record<string, unknown>) => Response | Promise<Response>
+) {
   const calls: Array<{ target: string; body: Record<string, unknown> }> = [];
   const ssm = createAwsNetworkSecretWriter({
     credentials: { accessKeyId: 'ASIATEST000000000000', secretAccessKey: 'test-secret' },
@@ -71,10 +73,71 @@ describe('AWS network secret writer', () => {
     const missing = `/kilo/${installation}/secrets/7c1e9a3b-5d2f-4e8a-9b1c-2d4f6a8c0e1b`;
     const foreign = `/kilo/${otherInstallation}/secrets/7c1e9a3b-5d2f-4e8a-9b1c-2d4f6a8c0e1c`;
     await ssm.delete([own, missing, foreign, own], AbortSignal.timeout(5_000));
-    expect(calls).toEqual([
-      { target: 'AmazonSSM.DeleteParameter', body: { Name: own } },
-      { target: 'AmazonSSM.DeleteParameter', body: { Name: missing } },
-    ]);
+    expect(calls).toHaveLength(2);
+    expect(calls).toEqual(
+      expect.arrayContaining([
+        { target: 'AmazonSSM.DeleteParameter', body: { Name: own } },
+        { target: 'AmazonSSM.DeleteParameter', body: { Name: missing } },
+      ])
+    );
+  });
+
+  it('bounds delete concurrency and still deletes every own parameter', async () => {
+    let active = 0;
+    let peak = 0;
+    const deleted: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let waveStarted!: () => void;
+    const concurrent = new Promise<void>(resolve => {
+      waveStarted = resolve;
+    });
+    const { ssm } = writer((_target, body) => {
+      active++;
+      peak = Math.max(peak, active);
+      deleted.push(String(body.Name));
+      if (active === 6) waveStarted();
+      return gate.then(() => {
+        active--;
+        return Response.json({});
+      });
+    });
+    const own = Array.from(
+      { length: 12 },
+      (_, index) =>
+        `/kilo/${installation}/secrets/7c1e9a3b-5d2f-4e8a-9b1c-2d4f6a8c${String(index).padStart(4, '0')}`
+    );
+    const foreign = `/kilo/${otherInstallation}/secrets/7c1e9a3b-5d2f-4e8a-9b1c-2d4f6a8c0e1c`;
+    const pending = ssm.delete([...own, own[0], foreign], AbortSignal.timeout(30_000));
+    await concurrent;
+    expect(active).toBe(6);
+    release();
+    await pending;
+    expect(peak).toBe(6);
+    expect(deleted.sort()).toEqual([...own].sort());
+  });
+
+  it('rejects delete with the first non-missing error', async () => {
+    let calls = 0;
+    const { ssm } = writer(() => {
+      calls++;
+      if (calls === 1)
+        return Response.json(
+          { __type: 'AccessDeniedException' },
+          { status: 400, headers: { 'x-amzn-errortype': 'AccessDeniedException:' } }
+        );
+      return new Promise<Response>(resolve => setTimeout(() => resolve(Response.json({})), 0));
+    });
+    const own = Array.from(
+      { length: 6 },
+      (_, index) =>
+        `/kilo/${installation}/secrets/7c1e9a3b-5d2f-4e8a-9b1c-2d4f6a8c${String(index).padStart(4, '0')}`
+    );
+    await expect(ssm.delete(own, AbortSignal.timeout(5_000))).rejects.toThrow(
+      'AWS request failed (400, AccessDeniedException)'
+    );
   });
 
   it('reports a failed write without its response text', async () => {

@@ -18,6 +18,9 @@ export const STS_GITHUB_APP_TOKEN_HTTP_PATH = '/v1/ci/github-app-token';
 
 /** GitHub caps every installation token at one hour; STS hands back GitHub's own expiry. */
 export const GITHUB_APP_TOKEN_MAX_TTL_SECONDS = 60 * 60;
+export const GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS = 2 * 60;
+export const GITHUB_APP_JWT_BACKDATE_SECONDS = 60;
+export const GITHUB_APP_JWT_LIFETIME_SECONDS = 9 * 60;
 
 /** Workload name STS uses when signing its own service token for `services/github-app-relay`. */
 export const STS_INTERNAL_WORKLOAD = 'sts';
@@ -35,9 +38,12 @@ export const GITHUB_RELAY_UPSTREAM_VALUE = 'github';
 
 /**
  * The GitHub Apps STS may call through `services/github-app-relay`, by the name a policy uses:
- * the write-capable Kilo Maintainer App and the strictly read-only KWF App. `clientId` is the
- * App JWT's `iss`; `installationId`, `owner` and `appSlug` pin the relay's allow-list and the
- * installation reply it validates, so a key for one App can never mint for the other.
+ * the write-capable Kilo Maintainer App, the strictly read-only KWF App, and the KWF publisher
+ * App (write only under the pinned cap in `services/sts/src/policy/schema.ts`), plus the
+ * `kilo-release-committer` App (`contents` only, pinned to its release workflow) and the
+ * `kilo-env-sync` App (`actions_variables` only, pinned to its reusable workflow). `clientId` is
+ * the App JWT's `iss`; `installationId`, `owner` and `appSlug` pin the relay's allow-list and the
+ * installation reply it validates, so a key for one App can never mint for another.
  */
 export const STS_GITHUB_APP_RELAY_INSTALLATIONS = {
   'kilo-maintainer': {
@@ -51,6 +57,24 @@ export const STS_GITHUB_APP_RELAY_INSTALLATIONS = {
     appSlug: 'kilo-kwf-readonly',
     clientId: 'Iv23liMlEYSrUC604QEa',
     installationId: 192631215,
+  },
+  'kwf-publisher': {
+    owner: 'Kilo-Org',
+    appSlug: 'kilo-kwf-publisher',
+    clientId: 'Iv23lijtA0k2aHGkvemj',
+    installationId: 193195957,
+  },
+  'kilo-release-committer': {
+    owner: 'Kilo-Org',
+    appSlug: 'kilo-release-committer',
+    clientId: 'Iv23liEsn5Oiy5Tcg4uJ',
+    installationId: 193273155,
+  },
+  'kilo-env-sync': {
+    owner: 'Kilo-Org',
+    appSlug: 'kilo-env-sync',
+    clientId: 'Iv23liK0dGlXXpZVIpAB',
+    installationId: 193648583,
   },
 } as const;
 
@@ -82,7 +106,7 @@ export function stsGithubAppRelayInstallationByClientId(
  */
 export const STS_GITHUB_APP_RELAY = {
   prefix: '/sts-github-app',
-  assertionLifetimeSeconds: 600,
+  assertionLifetimeSeconds: GITHUB_APP_JWT_BACKDATE_SECONDS + GITHUB_APP_JWT_LIFETIME_SECONDS,
   ...STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-maintainer'],
 } as const;
 
@@ -98,6 +122,7 @@ export const GithubRepositoryNameSchema = z
  */
 export const GITHUB_APP_PERMISSION_NAMES = [
   'actions',
+  'actions_variables',
   'administration',
   'artifact_metadata',
   'attestations',
@@ -153,6 +178,40 @@ export const GITHUB_APP_PERMISSION_NAMES = [
   'vulnerability_alerts',
   'workflows',
 ] as const;
+
+/**
+ * Organization-only permissions in `GITHUB_APP_PERMISSION_NAMES`. When a token request names only
+ * permissions from this set (zero repository permissions), GitHub omits `repositories` from its
+ * `POST /app/installations/{id}/access_tokens` 201 response and grants no implicit `metadata: read`.
+ */
+export const GITHUB_APP_ORGANIZATION_PERMISSION_NAMES = [
+  'members',
+  'organization_administration',
+  'organization_custom_org_roles',
+  'organization_custom_properties',
+  'organization_custom_roles',
+  'organization_events',
+  'organization_hooks',
+  'organization_packages',
+  'organization_plan',
+  'organization_projects',
+  'organization_secrets',
+  'organization_self_hosted_runners',
+  'organization_user_blocking',
+  'team_discussions',
+] as const;
+
+const GITHUB_APP_ORGANIZATION_PERMISSION_SET: ReadonlySet<string> = new Set(
+  GITHUB_APP_ORGANIZATION_PERMISSION_NAMES
+);
+
+/** True when every permission key is organization-only (zero repository permissions). */
+export function isOrganizationOnlyGithubAppPermissions(
+  permissions: Readonly<Record<string, unknown>>
+): boolean {
+  const names = Object.keys(permissions);
+  return names.length > 0 && names.every(name => GITHUB_APP_ORGANIZATION_PERMISSION_SET.has(name));
+}
 
 export const GITHUB_APP_PERMISSION_LEVELS = ['read', 'write'] as const;
 export type GithubAppPermissionLevel = (typeof GITHUB_APP_PERMISSION_LEVELS)[number];

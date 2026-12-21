@@ -15,8 +15,8 @@ const capabilities = {
   options: [
     { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3') },
     {
-      allocation: getSandboxAllocationRequest('vercel-small'),
-      unavailableReason: 'Configure Vercel BYOC in Cloud Agent settings to use Vercel compute',
+      allocation: getSandboxAllocationRequest('aws-ec2-4g'),
+      unavailableReason: 'Connect AWS BYOC in Cloud Agent settings to use AWS compute',
     },
   ],
 };
@@ -24,9 +24,9 @@ const capabilities = {
 describe('reviewComputeChoices', () => {
   it('lists offered BYOC allocations and keeps an unavailable reason', () => {
     expect(reviewComputeChoices(capabilities).map(choice => choice.allocation)).toEqual([
-      'vercel-small',
+      'aws-ec2-4g',
     ]);
-    expect(reviewComputeChoices(capabilities)[0].unavailableReason).toContain('Vercel BYOC');
+    expect(reviewComputeChoices(capabilities)[0].unavailableReason).toContain('AWS BYOC');
   });
 
   it('does not offer Kilo-hosted container sizes for reviews', () => {
@@ -44,20 +44,23 @@ describe('reviewComputeChoices', () => {
 });
 
 describe('savedReviewComputeReason', () => {
-  it('reports a saved allocation that is no longer offered', () => {
-    expect(savedReviewComputeReason(capabilities, 'aws-ec2-8g')).toBe(
-      'This compute allocation is no longer offered'
-    );
-  });
+  it.each(['aws-ec2-8g', 'vercel-small'])(
+    'reports a saved allocation that is no longer offered: %s',
+    allocation => {
+      expect(savedReviewComputeReason(capabilities, allocation)).toBe(
+        'This compute allocation is no longer offered'
+      );
+    }
+  );
 
   it('reports disabled selection', () => {
-    expect(savedReviewComputeReason({ enabled: false, options: [] }, 'vercel-small')).toBe(
+    expect(savedReviewComputeReason({ enabled: false, options: [] }, 'aws-ec2-4g')).toBe(
       'Compute selection is not enabled for this organization'
     );
   });
 
   it('reports the offer reason for an unavailable saved allocation', () => {
-    expect(savedReviewComputeReason(capabilities, 'vercel-small')).toContain('Vercel BYOC');
+    expect(savedReviewComputeReason(capabilities, 'aws-ec2-4g')).toContain('AWS BYOC');
   });
 });
 
@@ -82,7 +85,7 @@ describe('ReviewComputeSection', () => {
       createElement(ReviewComputeSection, {
         choices: reviewComputeChoices({
           enabled: true,
-          options: [{ allocation: getSandboxAllocationRequest('vercel-small') }],
+          options: [{ allocation: getSandboxAllocationRequest('aws-ec2-4g') }],
         }),
         savedAllocation: null,
         value: null,
@@ -92,6 +95,26 @@ describe('ReviewComputeSection', () => {
 
     expect(html).toContain('Compute');
     expect(html).toContain('Kilo default uses the dedicated review compute');
+    expect(html).toMatch(/<section[^>]*class="[^"]*rounded-lg[^"]*border[^"]*p-4[^"]*"/);
+    expect(html).not.toMatch(/<section[^>]*class="[^"]*border-t/);
+  });
+
+  it('uses a top divider when rendered in a flattened layout', () => {
+    const html = renderToStaticMarkup(
+      createElement(ReviewComputeSection, {
+        choices: reviewComputeChoices({
+          enabled: true,
+          options: [{ allocation: getSandboxAllocationRequest('aws-ec2-4g') }],
+        }),
+        savedAllocation: null,
+        value: null,
+        onChange,
+        variant: 'divider',
+      })
+    );
+
+    expect(html).toMatch(/<section[^>]*class="[^"]*border-t[^"]*border-border[^"]*pt-6[^"]*"/);
+    expect(html).not.toMatch(/<section[^>]*class="[^"]*rounded-lg/);
   });
 
   it('renders when only a saved allocation that left the offers remains', () => {

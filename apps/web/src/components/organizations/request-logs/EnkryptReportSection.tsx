@@ -9,7 +9,7 @@ import {
   type EnkryptToolScanReport,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import { Fragment, type ReactNode } from 'react';
-import { PII_ENTITY_DETAILS } from '@/components/organizations/guardrails/EnkryptDetectorList';
+import { PII_GROUP_DETAILS } from '@/components/organizations/guardrails/EnkryptDetectorList';
 import { DetailGrid, DetailSection, ToneBadge, yesNo, type DetailItem } from './detail-primitives';
 import { detectorLabel } from './enkrypt-usage-labels';
 import { ABSENT, formatCount, formatDurationMs } from './format';
@@ -80,8 +80,8 @@ const NOT_SCANNED_REASON_LABELS: Record<
 };
 
 function detectorNote(setting: DetectorSetting): string | null {
-  if (setting.pii_entities) {
-    return setting.pii_entities.map(entity => PII_ENTITY_DETAILS[entity].label).join(', ');
+  if (setting.pii_groups) {
+    return setting.pii_groups.map(group => PII_GROUP_DETAILS[group].label).join(', ');
   }
   if (setting.banned_keyword_count !== undefined) {
     return `${setting.banned_keyword_count} keywords`;
@@ -507,8 +507,11 @@ function ScanCard({
           {part && <span className="text-muted-foreground font-normal"> · {part}</span>}
         </span>
         <ToneBadge tone={decision.tone}>{decision.label}</ToneBadge>
-        <span className="text-muted-foreground ml-auto text-xs tabular-nums">
-          {formatDurationMs(scan.latency_ms)}
+        <span
+          className="text-muted-foreground ml-auto text-xs tabular-nums"
+          title="Total time in Enkrypt calls; concurrency can make it exceed the elapsed scan time."
+        >
+          Total call time {formatDurationMs(scan.latency_ms)}
         </span>
       </div>
       <DetailGrid

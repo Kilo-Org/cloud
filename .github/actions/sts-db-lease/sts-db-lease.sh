@@ -46,7 +46,7 @@ target=${INPUT_TARGET:-}
 lease_id=${INPUT_LEASE_ID:-}
 ttl_seconds=${INPUT_TTL_SECONDS:-}
 statement_timeout_ms=${INPUT_STATEMENT_TIMEOUT_MS:-}
-sts_url=${INPUT_STS_URL:-https://sts.kiloapps.io}
+sts_url=${INPUT_STS_URL:-https://sts.kilo-sts.dev}
 fail_on_unconfirmed_revoke=${INPUT_FAIL_ON_UNCONFIRMED_REVOKE:-false}
 max_total_seconds=${INPUT_MAX_TOTAL_SECONDS:-}
 
@@ -72,8 +72,8 @@ case $mode in
 esac
 
 case $sts_url in
-  https://sts.kiloapps.io) ;;
-  *) fail "input sts-url must be https://sts.kiloapps.io" ;;
+  https://sts.kilo-sts.dev) ;;
+  *) fail "input sts-url must be https://sts.kilo-sts.dev" ;;
 esac
 
 if [[ $mode == issue ]]; then

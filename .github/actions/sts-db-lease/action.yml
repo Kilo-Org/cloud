@@ -22,9 +22,9 @@ inputs:
     required: false
     default: ''
   sts-url:
-    description: 'STS origin, https://sts.kiloapps.io; also the OIDC audience'
+    description: 'STS origin, https://sts.kilo-sts.dev; also the OIDC audience'
     required: false
-    default: 'https://sts.kiloapps.io'
+    default: 'https://sts.kilo-sts.dev'
   fail-on-unconfirmed-revoke:
     description: 'revoke only: fail the step when STS does not confirm the revoke (default keeps the old warning-only behavior)'
     required: false

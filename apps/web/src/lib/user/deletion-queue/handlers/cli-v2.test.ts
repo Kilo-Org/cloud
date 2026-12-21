@@ -62,8 +62,6 @@ const SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io';
 const syncBase = () =>
   `${process.env.SESSION_SYNC_WORKER_URL_FOR_TEST ?? 'http://127.0.0.1:8820'}/internal/users/`;
 const SYNC_ERASURE_PROGRESS = { provider_ref: 'session-sync:accepted' };
-const boundedTokenFlag = 'BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED';
-const originalBoundedTokenFlag = process.env[boundedTokenFlag];
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
 
@@ -93,11 +91,6 @@ describe('handleCliV2Sessions', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
-    if (originalBoundedTokenFlag === undefined) {
-      delete process.env[boundedTokenFlag];
-    } else {
-      process.env[boundedTokenFlag] = originalBoundedTokenFlag;
-    }
   });
 
   it.each(['empty', 'mint-failed', 'authorized'] as const)(
@@ -105,7 +98,6 @@ describe('handleCliV2Sessions', () => {
     async scenario => {
       jest.replaceProperty(process, 'env', {
         ...process.env,
-        SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
         VERCEL_ENV: 'production',
         VERCEL_TARGET_ENV: 'production',
         SESSION_INGEST_WORKER_URL_FOR_TEST: SESSION_INGEST_PRODUCTION_ORIGIN,
@@ -195,51 +187,9 @@ describe('handleCliV2Sessions', () => {
     }
   );
 
-  it.each([undefined, 'legacy'] as const)(
-    'pins leaf erasure to STS in confirmed production when the switch is %s',
-    async mode => {
-      const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        VERCEL_ENV: 'production',
-        VERCEL_TARGET_ENV: 'production',
-        SESSION_SYNC_WORKER_URL_FOR_TEST: SYNC_PRODUCTION_ORIGIN,
-      };
-      delete env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH;
-      if (mode !== undefined) env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH = mode;
-      env.SESSION_INGEST_WORKER_URL_FOR_TEST = SESSION_INGEST_PRODUCTION_ORIGIN;
-      jest.replaceProperty(process, 'env', env);
-      const user = await insertTestUser();
-      const sessionId = newSessionId(`pinned-${mode ?? 'unset'}`);
-      await insertSession(user.id, sessionId);
-      const fixtureBearer = `synthetic-workload-assertion-${mode ?? 'unset'}`;
-      const mint = jest.mocked(stsCallerToken).mockReset();
-      mint.mockResolvedValue(fixtureBearer);
-      mockDeletionFetch(async () => {
-        await deleteSessionRow(user.id, sessionId);
-        return new Response(JSON.stringify({ cleanup: 'done' }), { status: 404 });
-      });
-
-      await expect(
-        handleCliV2Sessions({
-          request: { user_id: user.id } as UserDeletionRequest,
-          step: runningStep(),
-          context: handlerContext(),
-        })
-      ).resolves.toEqual({
-        kind: 'succeeded',
-        progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 1 },
-      });
-      expect(mint).toHaveBeenCalledWith('production', {
-        audience: 'session-ingest',
-        scope: 'session-ingest:account-erasure.delete-leaf',
-      });
-    }
-  );
-
   it('normalizes a trailing slash on the production ingest origin', async () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
-      SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
       // The sender accepts the origin with a trailing slash; the request must not become `//`.
@@ -275,7 +225,6 @@ describe('handleCliV2Sessions', () => {
   it('refuses a non-canonical ingest origin in confirmed production', async () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
-      SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
       SESSION_INGEST_WORKER_URL_FOR_TEST: 'https://untrusted-ingest.example.com',
@@ -298,70 +247,50 @@ describe('handleCliV2Sessions', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  describe.each([
-    { name: 'disabled', enabled: false },
-    { name: 'enabled', enabled: true },
-  ])('bounded deletion assertions when issuance is $name', ({ enabled }) => {
-    beforeEach(() => {
-      if (enabled) {
-        process.env[boundedTokenFlag] = 'true';
-      } else {
-        delete process.env[boundedTokenFlag];
-      }
+  it('signs a leaf DELETE and preserves confirmed 404 cleanup semantics', async () => {
+    const user = await insertTestUser();
+    const sessionId = newSessionId('cleanup404');
+    await insertSession(user.id, sessionId);
+    const fetchSpy = mockDeletionFetch(async (_input, init) => {
+      await deleteSessionRow(user.id, sessionId);
+      const authorization = new Headers(init?.headers).get('authorization');
+      expect(authorization).toMatch(/^Bearer .+$/);
+      if (!authorization) throw new Error('expected authorization header');
+      const token = authorization.slice('Bearer '.length);
+      const claims = jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'), {
+        algorithms: ['HS256'],
+      });
+      if (typeof claims === 'string') throw new Error('expected JWT claims');
+
+      expect(claims).toMatchObject({
+        aud: 'session-ingest:user-deletion',
+        kiloUserId: user.id,
+        tokenPurpose: 'internal-service',
+        credentialExchange: false,
+      });
+      expect(claims.exp! - claims.iat!).toBe(5 * 60);
+      expect(claims.organizationId).toBeUndefined();
+      expect(claims.apiTokenPepper).toBeUndefined();
+      expect(claims.env).toBeUndefined();
+      return new Response(JSON.stringify({ cleanup: 'done' }), { status: 404 });
     });
 
-    it('signs a leaf DELETE and preserves confirmed 404 cleanup semantics', async () => {
-      const user = await insertTestUser();
-      const sessionId = newSessionId('cleanup404');
-      await insertSession(user.id, sessionId);
-      const fetchSpy = mockDeletionFetch(async (_input, init) => {
-        await deleteSessionRow(user.id, sessionId);
-        const authorization = new Headers(init?.headers).get('authorization');
-        expect(authorization).toMatch(/^Bearer .+$/);
-        if (!authorization) throw new Error('expected authorization header');
-        const token = authorization.slice('Bearer '.length);
-        const claims = jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'), {
-          algorithms: ['HS256'],
-        });
-        if (typeof claims === 'string') throw new Error('expected JWT claims');
-
-        expect(claims).toMatchObject({
-          aud: 'session-ingest:user-deletion',
-          kiloUserId: user.id,
-        });
-        expect(claims.exp! - claims.iat!).toBe(5 * 60);
-        expect(claims.organizationId).toBeUndefined();
-        expect(claims.apiTokenPepper).toBeUndefined();
-        expect(claims.env).toBeUndefined();
-        if (enabled) {
-          expect(claims).toMatchObject({
-            tokenPurpose: 'internal-service',
-            credentialExchange: false,
-          });
-        } else {
-          expect(claims.tokenPurpose).toBeUndefined();
-          expect(claims.credentialExchange).toBeUndefined();
-        }
-        return new Response(JSON.stringify({ cleanup: 'done' }), { status: 404 });
-      });
-
-      await expect(
-        handleCliV2Sessions({
-          request: { user_id: user.id } as UserDeletionRequest,
-          step: runningStep(),
-          context: handlerContext(),
-        })
-      ).resolves.toEqual({
-        kind: 'succeeded',
-        progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 1 },
-      });
-
-      expect(fetchSpy).toHaveBeenCalledWith(
-        `${INGEST_BASE}${encodeURIComponent(sessionId)}`,
-        expect.objectContaining({ method: 'DELETE' })
-      );
-      expect(await remainingSessionIds(user.id)).toEqual([]);
+    await expect(
+      handleCliV2Sessions({
+        request: { user_id: user.id } as UserDeletionRequest,
+        step: runningStep(),
+        context: handlerContext(),
+      })
+    ).resolves.toEqual({
+      kind: 'succeeded',
+      progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 1 },
     });
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `${INGEST_BASE}${encodeURIComponent(sessionId)}`,
+      expect.objectContaining({ method: 'DELETE' })
+    );
+    expect(await remainingSessionIds(user.id)).toEqual([]);
   });
 
   it('requests erasure when the user has no CLI v2 sessions', async () => {
@@ -499,6 +428,36 @@ describe('handleCliV2Sessions', () => {
       progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 3 },
     });
     expect(maxInFlight).toBe(3);
+  });
+
+  it('batches pre-delete writes and existence checks across a leaf batch', async () => {
+    const user = await insertTestUser();
+    const sessionIds = [newSessionId('b0'), newSessionId('b1'), newSessionId('b2')];
+    for (const [index, sessionId] of sessionIds.entries()) {
+      await insertSession(
+        user.id,
+        sessionId,
+        undefined,
+        `00000000-0000-4000-8000-00000000002${index + 1}`
+      );
+    }
+    mockIngestDelete(user.id);
+    const transactionSpy = jest.spyOn(db, 'transaction');
+    const selectSpy = jest.spyOn(db, 'select');
+
+    const outcome = await handleCliV2Sessions({
+      request: { user_id: user.id } as UserDeletionRequest,
+      step: runningStep(),
+      context: handlerContext(),
+    });
+
+    expect(outcome).toEqual({
+      kind: 'succeeded',
+      progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 3 },
+    });
+    expect(transactionSpy).toHaveBeenCalledTimes(1);
+    // Two leaf loads (each builds a child subquery), one grouped existence check, and two final checks.
+    expect(selectSpy).toHaveBeenCalledTimes(7);
   });
 
   it('nulls public_id before the ingest DELETE is sent', async () => {

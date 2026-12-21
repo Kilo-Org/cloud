@@ -1,20 +1,65 @@
 import { TRPCError } from '@trpc/server';
+import type { Organization } from '@kilocode/db/schema';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { getMostRecentSeatPurchase } from './organization-seat-purchases';
 import { getOrganizationById } from './organizations';
+import {
+  loadOrganizationEntitlement,
+  readCachedOrganizationEntitlement,
+  type EffectiveOrganizationEntitlement,
+} from './organization-entitlement-cache';
 import { classifyOrganizationEntitlement } from './trial-utils';
 
-/** The organization's current classification, or null when no live row exists. */
-async function readOrganizationEntitlementClassification(organizationId: string) {
-  const organization = await getOrganizationById(organizationId);
-  if (!organization) return null;
+/**
+ * The current classification, or null when the organization itself is missing.
+ * Interactive procedures read live state through this uncached single-join query.
+ */
+export async function readOrganizationEntitlementClassification(
+  organizationId: string,
+  fromDb: DrizzleConnection = db
+): Promise<EffectiveOrganizationEntitlement | null> {
+  return (await loadOrganizationEntitlement(organizationId, fromDb)).entitlement;
+}
 
-  const latestPurchase = await getMostRecentSeatPurchase(organizationId);
+/**
+ * Cached variant read by automated review admission and council checks. Callers
+ * passing a custom connection bypass the process-global cache.
+ */
+export async function readCachedOrganizationEntitlementClassification(
+  organizationId: string,
+  fromDb?: DrizzleConnection
+): Promise<EffectiveOrganizationEntitlement | null> {
+  return readCachedOrganizationEntitlement(organizationId, fromDb);
+}
+
+export async function getBillingOrganization(organization: Organization) {
+  return organization.parent_organization_id
+    ? getOrganizationById(organization.parent_organization_id)
+    : organization;
+}
+
+export async function classifyBillingOrganization(billingOrganization: Organization) {
+  const latestPurchase = await getMostRecentSeatPurchase(billingOrganization.id);
   return classifyOrganizationEntitlement({
-    organization,
+    organization: billingOrganization,
     latestSeatPurchaseStatus: latestPurchase?.subscription_status ?? null,
     now: new Date(),
   });
+}
+
+export async function classifyOrganizationWithBillingParent(
+  organization: Organization
+): Promise<EffectiveOrganizationEntitlement> {
+  const billingOrganization = await getBillingOrganization(organization);
+  if (!billingOrganization) {
+    return {
+      billingOrganization: null,
+      hasEntitlement: false,
+      isTrialExpiredForEnforcement: true,
+    };
+  }
+  return { ...(await classifyBillingOrganization(billingOrganization)), billingOrganization };
 }
 
 async function getOrganizationEntitlementClassification(organizationId: string) {
@@ -53,7 +98,7 @@ export async function requireActiveSubscriptionOrTrial(
 ): Promise<{ isReadOnly: boolean; daysRemaining: number }> {
   const classification = await getOrganizationEntitlementClassification(organizationId);
 
-  if (classification.isTrialExpiredForEnforcement) {
+  if (!classification.billingOrganization || classification.isTrialExpiredForEnforcement) {
     throw new TRPCError({ code: 'FORBIDDEN', message: ORGANIZATION_TRIAL_EXPIRED_MESSAGE });
   }
 

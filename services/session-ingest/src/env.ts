@@ -26,55 +26,35 @@ export type Env = ProductionBindings &
     Cloudflare.Env,
     | 'O11Y'
     | 'NOTIFICATIONS'
-    | 'DIRECT_INGEST_PERCENT'
     | 'DIRECT_INGEST_MAX_BYTES'
     | 'SESSION_SHARE_TOKEN_MIN_IAT'
     | 'STS'
     | 'UTS_FEED'
     | 'WORKER_ENV'
     | 'STS_ENVIRONMENT'
-    | 'SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT'
-    | 'SESSION_INGEST_CALLER_ACCEPT'
-    | 'SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT'
-    | 'SESSION_INGEST_LIVE_ROSTER'
   > & {
     TENANT_CONNECTION_DO: DurableObjectNamespace<TenantConnectionDO>;
     /**
      * The STS broker: the secret bundle, and the token mint the hosted-lifecycle dual write needs.
      * A profile or fixture that binds only the bundle keeps the PostgreSQL-only behavior.
      */
+    STS_BROKER_CALLER_HMAC_KEY?: string;
     STS?: BundleBinding & Partial<Pick<StsBinding, 'mintTokens'>>;
     /** Session Sync's hosted lifecycle (delete, metadata); absent in a deployment that binds none. */
     SESSION_SYNC?: Fetcher;
     O11Y: O11YBinding;
     NOTIFICATIONS: NotificationsBinding;
-    DIRECT_INGEST_PERCENT: string;
     DIRECT_INGEST_MAX_BYTES: string;
     SESSION_SHARE_TOKEN_MIN_IAT: string;
-    SESSION_INGEST_CALLER_ACCEPT?: string;
-    SESSION_INGEST_RPC_CALLER_ACCEPT?: string;
-    /**
-     * Dormant writer-owned live-roster registration. Unset, `off` or any unknown
-     * value leaves the legacy heartbeat path without session-row claims; only `on`
-     * claims a verified tenant socket's sessions.
-     */
-    SESSION_INGEST_LIVE_ROSTER?: string;
     /**
      * `on` admits the runtime Session Ingest token (`src/runtime-ingest.ts`) on its four routes;
      * anything else refuses it.
      */
     SESSION_INGEST_RUNTIME_WRITE?: string;
-
     WORKER_ENV?: string;
     UTS_FEED?: UtsFeedBinding;
-    /**
-     * The web routes' service credential (`web-route-auth.ts`): unset or `legacy-only`,
-     * `legacy-and-sts`, `sts-only` or `disabled`. The invalidation route has its own guard.
-     */
-    SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
     /** The STS environment for the service credential. */
     STS_ENVIRONMENT?: string;
-    SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT?: string;
     /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
     STS_ISSUER?: string;
   };

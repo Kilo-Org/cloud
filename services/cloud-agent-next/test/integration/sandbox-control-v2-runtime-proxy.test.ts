@@ -151,7 +151,7 @@ function metadata(input: {
         : { worktreeId: input.worktreeId, workspacePath: `/workspace/${input.worktreeId}` }),
       branchName: 'kilo/test-branch',
       sandboxId: input.sandboxId,
-      sandboxProvider: input.provider ?? 'vercel',
+      sandboxProvider: input.provider ?? 'cloudflare-containers',
       ...(input.provider === 'aws-ec2'
         ? { sandboxProviderBinding: { kind: 'aws-ec2', source: { kind: 'byoc', ...BYOC } } }
         : {}),
@@ -223,7 +223,6 @@ function createProvider(): FakeProvider {
       return 'terminal' as StopResult;
     },
     async ensureLeaseAtLeast() {},
-    async applyContainedCredentials() {},
     async logs() {
       return '';
     },
@@ -253,7 +252,7 @@ async function installSandbox(
   return sandboxStub;
 }
 
-async function createVercelSession(input: {
+async function createSession(input: {
   sessionId: string;
   kiloId: string;
   sandboxId: string;
@@ -266,7 +265,7 @@ async function createVercelSession(input: {
   billing?: Record<string, unknown>;
   repository?: SessionMetadata['repository'];
 }): Promise<DurableObjectStub<SandboxSessionV2>> {
-  const provider = input.provider ?? 'vercel';
+  const provider = input.provider ?? 'cloudflare-containers';
   const sessionStub = sessions.getByName(sessionDoName(USER_ID, input.sessionId));
   await runInDurableObject(sessionStub, instance => {
     instance.env.WORKER_URL = WORKER_URL;
@@ -286,7 +285,7 @@ async function createVercelSession(input: {
     sandboxSelection: {
       provider,
       ...(input.billing ? { billing: input.billing } : {}),
-      ...(provider === 'vercel' || provider === 'aws-ec2' ? { byoc: BYOC } : {}),
+      ...(provider === 'aws-ec2' ? { byoc: BYOC } : {}),
       ...(input.contained === undefined
         ? {}
         : {
@@ -324,12 +323,12 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
   ) {
     const creatorId = newSessionId();
     const sandboxId = await generateSandboxId(creatorId);
-    const origin = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
+    const origin = await fakeRuntimeProxyOrigin(sandboxId);
     const provider = createProvider();
     const sandbox = await installSandbox(sandboxId, provider);
     const create = async (sessionId: string) => {
       const { seal, token } = await sealedRuntimeAuthorization(sessionId, delegationExpiry);
-      return createVercelSession({
+      return createSession({
         sessionId,
         kiloId: kiloSessionId(),
         sandboxId,
@@ -416,7 +415,14 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       const pin = JSON.parse(String(await readProviderPinJson(db))) as StoredProviderPin;
       await db
         .update(allocationTable)
-        .set({ provider_pin: JSON.stringify({ ...pin, provider: 'aws-ec2' }) })
+        .set({
+          provider_pin: JSON.stringify({
+            ...pin,
+            provider: 'aws-ec2',
+            configuration: undefined,
+            byoc: BYOC,
+          }),
+        })
         .where(eq(allocationTable.id, 'current'));
       const fresh = await restart(instance, state, () => {});
       return fresh.authorizeGitCommitSigning({ sessionId: creatorId, fence, originProof: origin });
@@ -535,7 +541,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
   async function prepareSigningProxy(broker?: FakeCredentialBroker) {
     const creatorId = newSessionId();
     const sandboxId = await generateSandboxId(creatorId);
-    const origin = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
+    const origin = await fakeRuntimeProxyOrigin(sandboxId);
     const provider = createProvider();
     const credentialBroker =
       broker ??
@@ -545,7 +551,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       });
     const sandbox = await installSandbox(sandboxId, provider, credentialBroker);
     const { seal, token } = await sealedRuntimeAuthorization(creatorId);
-    const creator = await createVercelSession({
+    const creator = await createSession({
       sessionId: creatorId,
       kiloId: kiloSessionId(),
       sandboxId,
@@ -598,7 +604,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       expect(signer.calls).toHaveLength(1);
       expect(signer.calls[0]).toMatchObject({
         capability: expect.stringMatching(/^kgh2\./),
-        outboundContainerId: sandboxId,
+        outboundContainerId: fakeOutboundContainerId(sandboxId),
       });
       expect(signer.calls[0]?.commitBytes).toEqual(bytes);
       expect(await readQuota(sandbox)).toEqual({
@@ -1434,30 +1440,25 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     }
   });
 
-  it.each([
-    ['cloudflare-containers', true],
-    ['vercel', true],
-    ['cloudflare-containers', false],
-  ] as const)(
-    '%s contained=%s fences credential renewal and rejects a request racing allocation replacement',
-    async (providerName, contained) => {
+  it.each([true, false])(
+    'contained=%s fences credential renewal and rejects a request racing allocation replacement',
+    async contained => {
       const startedAt = Date.now();
       const sessionId = newSessionId();
       const kiloId = kiloSessionId();
       const sandboxId = await generateSandboxId(sessionId);
-      const origin = await fakeRuntimeProxyOrigin(sandboxId, providerName);
+      const origin = await fakeRuntimeProxyOrigin(sandboxId);
       const provider = createProvider();
       const broker = createFakeCredentialBroker();
       const sandboxStub = await installSandbox(sandboxId, provider, broker);
       const fence = vi.spyOn(SandboxControlV2.prototype, 'getRuntimeCredentialProxyFence');
       const { seal, token, delegationExpiresAt } = await sealedRuntimeAuthorization(sessionId);
-      const sessionStub = await createVercelSession({
+      const sessionStub = await createSession({
         sessionId,
         kiloId,
         sandboxId,
         kiloToken: token,
         seal,
-        provider: providerName,
         contained,
       });
       await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
@@ -1501,7 +1502,6 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         instance['getStoredRuntimeToken'] = async (secret, destination, beforeRenew) =>
           renewStoredRuntimeAuthorization({
             beforeRenew,
-            audienceMode: () => 'per-destination',
             destination,
             metadata: await instance.getMetadata(),
             getAuthorization: () => instance.ctx.storage.get(RUNTIME_AUTHORIZATION_KEY),
@@ -1512,11 +1512,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
               await instance.ctx.storage.put('session_metadata', updated);
               Object.assign(instance, { metadata: updated });
             },
-            renew: (authorization, audienceMode) =>
+            renew: authorization =>
               renewRuntimeAuthorization({
                 authorization,
                 secret,
-                audienceMode,
+                audienceMode: 'per-destination',
                 connectionString: 'fake',
                 now: new Date(Date.now()),
                 adapters: {
@@ -1772,7 +1772,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     }
   );
 
-  it('rejects unsupported direct Vercel admission before storing or queuing the session', async () => {
+  it('rejects retired Vercel admission before storing or queuing the session', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));
@@ -1782,9 +1782,10 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         kiloSessionIdValue: kiloSessionId(),
         sandboxId,
         kiloToken: 'legacy-token',
+        provider: 'vercel',
       }),
       message: promptPayload(messageId()),
-      sandboxSelection: { provider: 'vercel', containment: { kilocode: false, github: false } },
+      sandboxSelection: { provider: 'vercel', byoc: BYOC },
     });
     expect(result).toMatchObject({ success: false, code: 'BAD_REQUEST' });
     expect(await stub.getSession()).toEqual({ type: 'session-not-found' });
@@ -1793,11 +1794,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
   it('resolves a fresh token with one fence read and rejects it if the allocation is replaced first', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
-    const origin = await fakeRuntimeProxyOrigin(sandboxId, 'cloudflare-containers');
+    const origin = await fakeRuntimeProxyOrigin(sandboxId);
     const provider = createProvider();
     const sandboxStub = await installSandbox(sandboxId, provider);
     const { seal, token } = await sealedRuntimeAuthorization(sessionId);
-    const sessionStub = await createVercelSession({
+    const sessionStub = await createSession({
       sessionId,
       kiloId: kiloSessionId(),
       sandboxId,
@@ -1892,111 +1893,135 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     expect(fence).toHaveBeenCalledOnce();
   });
 
-  it.each(['cloudflare-containers', 'vercel'] as const)(
-    '%s serves a runtime proxy handle only through its own sandbox egress',
-    async providerName => {
-      const sessionId = newSessionId();
-      const sandboxId = await generateSandboxId(sessionId);
-      const origin = await fakeRuntimeProxyOrigin(sandboxId, providerName);
-      const otherSandboxId = await generateSandboxId(newSessionId());
-      const otherOrigin = await fakeRuntimeProxyOrigin(otherSandboxId, providerName);
-      const provider = createProvider();
-      const sandboxStub = await installSandbox(sandboxId, provider);
-      const { seal, token } = await sealedRuntimeAuthorization(sessionId);
-      const sessionStub = await createVercelSession({
-        sessionId,
-        kiloId: kiloSessionId(),
+  it('forwards request bodies for body-bearing methods and omits them for GET', async () => {
+    const { sharedHandle: handle, origin } = await prepareProxy();
+    const upstream = 'https://upstream.test';
+    const upstreamFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const request = input instanceof Request ? input : new Request(input);
+      return new Response(`${request.method}:${await request.text()}`);
+    });
+    const forward = (path: string, init: RequestInit) => {
+      const headers = new Headers(init.headers);
+      headers.set('authorization', `Bearer ${handle}`);
+      headers.set(RUNTIME_PROXY_ORIGIN_HEADER, origin);
+      return worker.fetch(
+        new Request(`${WORKER_URL}${path}`, { ...init, headers }),
+        { ...env, WORKER_URL, KILO_OPENROUTER_BASE: upstream } as Env,
+        createExecutionContext()
+      );
+    };
+
+    const post = await forward('/api/openrouter/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{"input":"forwarded"}',
+    });
+    expect(post.status).toBe(200);
+    expect(await post.text()).toBe('POST:{"input":"forwarded"}');
+
+    const get = await forward('/api/openrouter/models', { method: 'GET' });
+    expect(get.status).toBe(200);
+    expect(await get.text()).toBe('GET:');
+    expect(upstreamFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('serves a runtime proxy handle only through its own sandbox egress', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const origin = await fakeRuntimeProxyOrigin(sandboxId);
+    const otherSandboxId = await generateSandboxId(newSessionId());
+    const otherOrigin = await fakeRuntimeProxyOrigin(otherSandboxId);
+    const provider = createProvider();
+    const sandboxStub = await installSandbox(sandboxId, provider);
+    const { seal, token } = await sealedRuntimeAuthorization(sessionId);
+    const sessionStub = await createSession({
+      sessionId,
+      kiloId: kiloSessionId(),
+      sandboxId,
+      kiloToken: token,
+      seal,
+      contained: true,
+      // The Worker pins the paying organization for Containers.
+      billing: {
         sandboxId,
-        kiloToken: token,
-        seal,
-        provider: providerName,
-        contained: true,
-        // The Worker pins the paying organization for Containers; Vercel names it in the BYOC pin.
-        ...(providerName === 'cloudflare-containers'
-          ? {
-              billing: {
-                sandboxId,
-                subject: { type: 'org', id: ORG_ID },
-                actor: { type: 'user', id: USER_ID },
-              },
-            }
-          : {}),
-      });
-      await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
-      const { credential, allocationId } = launchIdentity(provider);
-      const wrapper = await FakeWrapper.connect({ sandboxId, credential });
-      await wrapper.hello({ wrapperId: 'wr_1', allocationId });
-      const frame = await wrapper.next();
-      if (frame?.type !== 'session.prepare') throw new Error('expected session.prepare');
-      const handle = frame.credentials?.proxy?.handle ?? '';
-      expect(handle.length).toBeGreaterThan(0);
+        subject: { type: 'org', id: ORG_ID },
+        actor: { type: 'user', id: USER_ID },
+      },
+    });
+    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+    const { credential, allocationId } = launchIdentity(provider);
+    const wrapper = await FakeWrapper.connect({ sandboxId, credential });
+    await wrapper.hello({ wrapperId: 'wr_1', allocationId });
+    const frame = await wrapper.next();
+    if (frame?.type !== 'session.prepare') throw new Error('expected session.prepare');
+    const handle = frame.credentials?.proxy?.handle ?? '';
+    expect(handle.length).toBeGreaterThan(0);
 
-      // A copied handle used from outside, or through another sandbox's egress, is denied.
-      expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle)).toBeNull();
-      expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle, otherOrigin)).toBeNull();
-      expect(
-        await sessionStub.resolveRuntimeCredentialProxyGrant(handle, origin, 'kilo-api')
-      ).not.toBeNull();
+    // A copied handle used from outside, or through another sandbox's egress, is denied.
+    expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle)).toBeNull();
+    expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle, otherOrigin)).toBeNull();
+    expect(
+      await sessionStub.resolveRuntimeCredentialProxyGrant(handle, origin, 'kilo-api')
+    ).not.toBeNull();
 
-      const sync = new SessionSyncAuthorization(createExecutionContext(), env as Env);
-      const upload = { handle, sessionID: frame.spec.kiloSessionId };
-      const runner = { handle, originProof: origin };
-      expect(await sync.authorizePresenceRunner(runner)).toMatchObject({
-        userID: USER_ID,
-        organizationID: ORG_ID,
-        instanceID: `hosted-${allocationId}`,
-      });
-      expect(await sync.authorizePresenceRunner({ handle })).toBeNull();
-      expect(await sync.authorizeUpload(upload)).toBeNull();
-      expect(await sync.authorizeUpload({ ...upload, originProof: otherOrigin })).toBeNull();
-      // A joined duplicate header is not one proof, so it counts as absent and fails closed.
-      expect(
-        await sync.authorizeUpload({ ...upload, originProof: `${otherOrigin}, ${origin}` })
-      ).toBeNull();
-      expect(await sync.authorizeUpload({ ...upload, originProof: origin })).toEqual({
-        userID: USER_ID,
-        organizationID: ORG_ID,
-        expiresAt: expect.any(Number),
-      });
+    const sync = new SessionSyncAuthorization(createExecutionContext(), env as Env);
+    const upload = { handle, sessionID: frame.spec.kiloSessionId };
+    const runner = { handle, originProof: origin };
+    expect(await sync.authorizePresenceRunner(runner)).toMatchObject({
+      userID: USER_ID,
+      organizationID: ORG_ID,
+      instanceID: `hosted-${allocationId}`,
+    });
+    expect(await sync.authorizePresenceRunner({ handle })).toBeNull();
+    expect(await sync.authorizeUpload(upload)).toBeNull();
+    expect(await sync.authorizeUpload({ ...upload, originProof: otherOrigin })).toBeNull();
+    // A joined duplicate header is not one proof, so it counts as absent and fails closed.
+    expect(
+      await sync.authorizeUpload({ ...upload, originProof: `${otherOrigin}, ${origin}` })
+    ).toBeNull();
+    expect(await sync.authorizeUpload({ ...upload, originProof: origin })).toEqual({
+      userID: USER_ID,
+      organizationID: ORG_ID,
+      expiresAt: expect.any(Number),
+    });
 
-      // Only a listed sandbox owner or paying organization needs the proof.
-      const enforceFor = (ids: string) =>
-        runInDurableObject(sandboxStub, instance => {
-          setEnv(instance, { RUNTIME_PROXY_ORIGIN_ENFORCE_IDS: ids });
-        });
-      try {
-        for (const ids of ['', 'user_other']) {
-          await enforceFor(ids);
-          expect(
-            await sessionStub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api')
-          ).not.toBeNull();
-          expect(await sync.authorizeUpload(upload)).toMatchObject({ userID: USER_ID });
-          expect(await sync.authorizePresenceRunner(runner)).toMatchObject({ userID: USER_ID });
-          expect(
-            await sync.authorizePresenceRunner({ ...runner, originProof: otherOrigin })
-          ).toBeNull();
-        }
-        for (const ids of [`user_other,${USER_ID}`, ORG_ID]) {
-          await enforceFor(ids);
-          expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle)).toBeNull();
-          expect(await sync.authorizeUpload(upload)).toBeNull();
-        }
-      } finally {
-        // The Durable Object shares the test Worker's env object.
-        await enforceFor('*');
+    // Only a listed sandbox owner or paying organization needs the proof.
+    const enforceFor = (ids: string) =>
+      runInDurableObject(sandboxStub, instance => {
+        setEnv(instance, { RUNTIME_PROXY_ORIGIN_ENFORCE_IDS: ids });
+      });
+    try {
+      for (const ids of ['', 'user_other']) {
+        await enforceFor(ids);
+        expect(
+          await sessionStub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api')
+        ).not.toBeNull();
+        expect(await sync.authorizeUpload(upload)).toMatchObject({ userID: USER_ID });
+        expect(await sync.authorizePresenceRunner(runner)).toMatchObject({ userID: USER_ID });
+        expect(
+          await sync.authorizePresenceRunner({ ...runner, originProof: otherOrigin })
+        ).toBeNull();
       }
-
-      // An allocation that started before origin proofs stays exempt until it stops.
-      await runInDurableObject(sandboxStub, (_instance, state) => {
-        state.storage.kv.delete('runtime_proxy_origin_allocation');
-      });
-      expect(
-        await sessionStub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api')
-      ).not.toBeNull();
-      expect(await sync.authorizeUpload(upload)).toMatchObject({ userID: USER_ID });
-      expect(await sync.authorizePresenceRunner(runner)).toBeNull();
+      for (const ids of [`user_other,${USER_ID}`, ORG_ID]) {
+        await enforceFor(ids);
+        expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle)).toBeNull();
+        expect(await sync.authorizeUpload(upload)).toBeNull();
+      }
+    } finally {
+      // The Durable Object shares the test Worker's env object.
+      await enforceFor('*');
     }
-  );
+
+    // An allocation that started before origin proofs stays exempt until it stops.
+    await runInDurableObject(sandboxStub, (_instance, state) => {
+      state.storage.kv.delete('runtime_proxy_origin_allocation');
+    });
+    expect(
+      await sessionStub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api')
+    ).not.toBeNull();
+    expect(await sync.authorizeUpload(upload)).toMatchObject({ userID: USER_ID });
+    expect(await sync.authorizePresenceRunner(runner)).toBeNull();
+  });
 
   it('serves an AWS BYOC runtime handle without proof under wildcard enforcement', async () => {
     const sessionId = newSessionId();
@@ -2004,7 +2029,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const provider = createProvider();
     const sandbox = await installSandbox(sandboxId, provider);
     const { seal, token } = await sealedRuntimeAuthorization(sessionId);
-    const session = await createVercelSession({
+    const session = await createSession({
       sessionId,
       kiloId: kiloSessionId(),
       sandboxId,
@@ -2032,7 +2057,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       runtimeAuthorization: { userId: USER_ID, resourceId: sessionId },
     });
     const sync = new SessionSyncAuthorization(createExecutionContext(), env as Env);
-    const origin = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
+    const origin = await fakeRuntimeProxyOrigin(sandboxId);
     expect(await sync.authorizePresenceRunner({ handle, originProof: origin })).toBeNull();
     await expect(
       sync.authorizeUpload({ handle, sessionID: frame.spec.kiloSessionId })
@@ -2068,7 +2093,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       };
       instance.cloudAgentMcpGrantFor = async () => mcpGrant;
     });
-    await createVercelSession({
+    await createSession({
       sessionId,
       kiloId: kiloSessionId(),
       sandboxId,
@@ -2111,7 +2136,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     async failure => {
       const sessionId = newSessionId();
       const sandboxId = await generateSandboxId(sessionId);
-      const origin = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
+      const origin = await fakeRuntimeProxyOrigin(sandboxId);
       const provider = createProvider();
       const sandbox = await installSandbox(sandboxId, provider);
       const { seal, token } = await sealedRuntimeAuthorization(sessionId);
@@ -2143,7 +2168,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         instance.cloudAgentMcpGrantFor = issueMcpGrant;
         setTimers(instance, { grantIssueMs: 100 });
       });
-      const session = await createVercelSession({
+      const session = await createSession({
         sessionId,
         kiloId: kiloSessionId(),
         sandboxId,
@@ -2194,11 +2219,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     async disconnectAt => {
       const sessionId = newSessionId();
       const sandboxId = await generateSandboxId(sessionId);
-      const origin = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
+      const origin = await fakeRuntimeProxyOrigin(sandboxId);
       const provider = createProvider();
       const sandboxStub = await installSandbox(sandboxId, provider);
       const { seal, token } = await sealedRuntimeAuthorization(sessionId);
-      const sessionStub = await createVercelSession({
+      const sessionStub = await createSession({
         sessionId,
         kiloId: kiloSessionId(),
         sandboxId,
@@ -2305,11 +2330,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
   it('re-prepares and mints a new handle after a wrapper restart, invalidating the old one', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
-    const origin = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
+    const origin = await fakeRuntimeProxyOrigin(sandboxId);
     const provider = createProvider();
     const sandboxStub = await installSandbox(sandboxId, provider);
     const { seal, token } = await sealedRuntimeAuthorization(sessionId);
-    const sessionStub = await createVercelSession({
+    const sessionStub = await createSession({
       sessionId,
       kiloId: kiloSessionId(),
       sandboxId,
@@ -2356,11 +2381,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
   it('re-mints on a still-preparing route when a wrapper restart supersedes the handle', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
-    const origin = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
+    const origin = await fakeRuntimeProxyOrigin(sandboxId);
     const provider = createProvider();
     const sandboxStub = await installSandbox(sandboxId, provider);
     const { seal, token } = await sealedRuntimeAuthorization(sessionId);
-    const sessionStub = await createVercelSession({
+    const sessionStub = await createSession({
       sessionId,
       kiloId: kiloSessionId(),
       sandboxId,
@@ -2408,7 +2433,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const provider = createProvider();
     const sandboxStub = await installSandbox(sandboxId, provider);
     const { seal, token } = await sealedRuntimeAuthorization(sessionId);
-    await createVercelSession({
+    await createSession({
       sessionId,
       kiloId: kiloSessionId(),
       sandboxId,
@@ -2424,17 +2449,8 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     if (first?.type !== 'session.prepare') throw new Error('expected session.prepare');
     const firstHandle = first.credentials?.proxy?.handle ?? '';
 
-    // Count network policy updates from here. The reconnect applies the policy
-    // once before it resends the preparing route, and a bind applies its grant
-    // again before it stores it. A reconnect with the same wrapperId keeps the
-    // same allocation fence, so the handle must be reused without re-binding.
-    let policyUpdates = 0;
-    const applyContainedCredentials = provider.adapter.applyContainedCredentials;
-    provider.adapter.applyContainedCredentials = async (ref, grants) => {
-      policyUpdates += 1;
-      return applyContainedCredentials?.(ref, grants);
-    };
-
+    // A reconnect with the same wrapperId keeps the same allocation fence, so
+    // the handle must be reused.
     wrapper.close();
     await waitFor(async () => {
       expect((await sandboxStub.getAllocationState()).kind).toBe('disconnected');
@@ -2449,17 +2465,16 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const secondHandle = second.credentials?.proxy?.handle ?? '';
 
     expect(secondHandle).toBe(firstHandle);
-    expect(policyUpdates).toBe(1);
   });
 
   it('does not send a stale handle when the fence changes between bind and send', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
-    const origin = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
+    const origin = await fakeRuntimeProxyOrigin(sandboxId);
     const provider = createProvider();
     const sandboxStub = await installSandbox(sandboxId, provider);
     const { seal, token } = await sealedRuntimeAuthorization(sessionId);
-    const sessionStub = await createVercelSession({
+    const sessionStub = await createSession({
       sessionId,
       kiloId: kiloSessionId(),
       sandboxId,
@@ -2524,7 +2539,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const provider = createProvider();
     const sandboxStub = await installSandbox(sandboxId, provider);
     const { seal, token } = await sealedRuntimeAuthorization(sessionId);
-    const session = await createVercelSession({
+    const session = await createSession({
       sessionId,
       kiloId: kiloSessionId(),
       sandboxId,
@@ -2626,7 +2641,7 @@ describe('SandboxControlV2 runtime proxy prepare frame secrets', () => {
       privateKey
     );
     const { seal, token } = await sealedRuntimeAuthorization(sessionId);
-    await createVercelSession({
+    await createSession({
       sessionId,
       kiloId: kiloSessionId(),
       sandboxId,
@@ -2671,7 +2686,7 @@ describe('SandboxControlV2 runtime proxy prepare frame secrets', () => {
       privateKey
     );
     const { seal, token } = await sealedRuntimeAuthorization(sessionId);
-    await createVercelSession({
+    await createSession({
       sessionId,
       kiloId: kiloSessionId(),
       sandboxId,
@@ -2726,7 +2741,7 @@ describe('SandboxControlV2 runtime proxy prepare frame secrets', () => {
     // No AGENT_ENV_VARS_PRIVATE_KEY binding: decryption fails at send time.
     const sandboxStub = await installSandbox(sandboxId, provider);
     const { seal, token } = await sealedRuntimeAuthorization(sessionId);
-    await createVercelSession({
+    await createSession({
       sessionId,
       kiloId: kiloSessionId(),
       sandboxId,
@@ -2782,7 +2797,7 @@ describe('wrapper history pages', () => {
     const provider = createProvider();
     await installSandbox(sandboxId, provider);
     const { seal, token } = await sealedRuntimeAuthorization(sessionId);
-    const sessionStub = await createVercelSession({
+    const sessionStub = await createSession({
       sessionId,
       kiloId,
       sandboxId,
@@ -2958,7 +2973,7 @@ describe('AWS personal commit signing through the stack proxy', () => {
       });
     });
     const { seal, token } = await sealedRuntimeAuthorization(creatorId);
-    await createVercelSession({
+    await createSession({
       sessionId: creatorId,
       kiloId: kiloSessionId(),
       sandboxId,
@@ -3219,7 +3234,7 @@ describe('AWS personal commit signing through the stack proxy', () => {
     const h = await prepareAwsSigningProxy();
     const signer = awsSigner();
     try {
-      const origin = await fakeRuntimeProxyOrigin(h.sandboxId, 'vercel');
+      const origin = await fakeRuntimeProxyOrigin(h.sandboxId);
       const response = await worker.fetch(
         new Request(`${WORKER_URL}/api/git-sign`, {
           method: 'POST',

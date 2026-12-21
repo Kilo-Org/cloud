@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import {
   parseRuntimeHarness,
+  REVIEW_EXPECTED_HEAD_HEADER,
+  REVIEW_EXPECTED_HEAD_VERSION,
   REVIEW_PUBLICATION_HEADER,
   REVIEW_PUBLICATION_VERSION,
   RUNTIME_HARNESS_HEADER,
@@ -12,6 +14,8 @@ import {
   type RuntimeHarness,
   WORKSPACE_CONFIGURATION_HEADER,
   WORKSPACE_CONFIGURATION_VERSION,
+  FRESH_ALLOCATION_HEADER,
+  FRESH_ALLOCATION_VERSION,
   WORKTREE_RUNTIME_HEADER,
   WORKTREE_RUNTIME_VERSION,
 } from '../../shared/control-plane-runtime-contract.js';
@@ -53,13 +57,20 @@ const wrapperSocketAttachmentSchema = z.object({
   transferGrants: z.literal(true).optional(),
   previewTunnel: z.literal(true).optional(),
   supportsGitSigning: z.literal(true).optional(),
+  /** The wrapper advertised the automatic-git fields and the outcome branch. */
+  autoGit: z.literal(true).optional(),
+  /** The wrapper runs sandbox v1 interactive terminals (`sandbox.terminal.*`). */
+  sandboxTerminals: z.literal(true).optional(),
   workspaceConfiguration: z.literal(true).optional(),
+  freshAllocation: z.literal(true).optional(),
   runtimeInstructions: z.literal(true).optional(),
   runtimeWebSearch: z.literal(true).optional(),
   runtimeCapability: z.literal('worktree').optional(),
   runtimeHarness: z.enum(RUNTIME_HARNESSES).optional(),
   /** The wrapper advertised review-publication target support on the upgrade. */
   reviewPublication: z.literal(true).optional(),
+  /** The wrapper advertised review expected-head commit support on the upgrade. */
+  reviewExpectedHead: z.literal(true).optional(),
   kiloCliVersion: SandboxRuntimeVersionSchema.optional(),
   wrapperVersion: SandboxRuntimeVersionSchema.optional(),
   billingCheckedAt: z.number().finite().nonnegative().optional(),
@@ -124,6 +135,7 @@ export function createWrapperLink(ctx: DurableObjectState) {
       }
     },
     capturesWorkspace: (ws: WebSocket) => attachment(ws)?.workspaceSnapshots === true,
+    runsTerminals: (ws: WebSocket) => attachment(ws)?.sandboxTerminals === true,
     /** Whether any socket is open on this sandbox, a status socket included. */
     socketsOpen: () => ctx.getWebSockets().length > 0,
     /** The hash of the credential a wrapper hello must present. */
@@ -342,6 +354,9 @@ export async function acceptWrapperSocket(
     ...(request.headers.get(WORKSPACE_CONFIGURATION_HEADER) === WORKSPACE_CONFIGURATION_VERSION
       ? { workspaceConfiguration: true as const }
       : {}),
+    ...(request.headers.get(FRESH_ALLOCATION_HEADER) === FRESH_ALLOCATION_VERSION
+      ? { freshAllocation: true as const }
+      : {}),
     ...(request.headers.get(RUNTIME_INSTRUCTIONS_HEADER) === RUNTIME_INSTRUCTIONS_VERSION
       ? { runtimeInstructions: true as const }
       : {}),
@@ -350,6 +365,9 @@ export async function acceptWrapperSocket(
       : {}),
     ...(request.headers.get(REVIEW_PUBLICATION_HEADER) === REVIEW_PUBLICATION_VERSION
       ? { reviewPublication: true as const }
+      : {}),
+    ...(request.headers.get(REVIEW_EXPECTED_HEAD_HEADER) === REVIEW_EXPECTED_HEAD_VERSION
+      ? { reviewExpectedHead: true as const }
       : {}),
     ...(request.headers.get(CLOUD_WAKEUP_HEADER) === CLOUD_WAKEUP_CAPABILITY
       ? { cloudWakeups: true as const }

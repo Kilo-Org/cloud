@@ -15,6 +15,7 @@ import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway
 import { providerDisplayNames } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/provider-display-names';
 import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
+import { getCloudAgentModelAvailability } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { loadAvailableModelsForOrganization } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
 import { resolveOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 
@@ -49,27 +50,77 @@ async function loadSelectorList(
 export const modelsRouter = createTRPCRouter({
   preferred: baseProcedure.meta({ uts: KILO_API_MCP_READ_SCOPE }).query(() => getPreferredModels()),
 
-  list: baseProcedure.meta({ uts: KILO_API_UTS_SCOPES.modelsRead }).query(async ({ ctx }) => {
-    const [response, preferredModels] = await Promise.all([
-      getEnhancedOpenRouterModels({ countryCode: requestCountryCode(ctx.headersList) }),
-      getPreferredModels(),
-    ]);
-    const preferredSet = new Set(preferredModels);
+  list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })
+    .input(
+      z
+        .object({
+          query: z
+            .string()
+            .trim()
+            .max(200)
+            .optional()
+            .describe('Case-insensitive substring filter matched against model id and name.'),
+          preferredOnly: z
+            .boolean()
+            .optional()
+            .describe('When true, return only preferred models.'),
+          limit: z
+            .number()
+            .int()
+            .min(1)
+            .max(100)
+            .optional()
+            .describe('Maximum number of models to return (1-100).'),
+          offset: z
+            .number()
+            .int()
+            .min(0)
+            .optional()
+            .describe('Number of models to skip before returning results.'),
+        })
+        .optional()
+    )
+    .query(async ({ ctx, input }) => {
+      const [response, preferredModels] = await Promise.all([
+        getEnhancedOpenRouterModels({ countryCode: requestCountryCode(ctx.headersList) }),
+        getPreferredModels(),
+      ]);
+      const preferredSet = new Set(preferredModels);
 
-    return (response.data ?? []).map(model => ({
-      id: model.id,
-      name: model.name,
-      supportsVision: model.architecture.input_modalities.includes('image'),
-      isPreferred: preferredSet.has(model.id),
-      variants: getModelVariantKeys(model.opencode, model.id),
-      // The providers that can serve this model. This catalog is the whole
-      // gateway's, unlike an organization's filtered list, so a client without
-      // the providers snapshot (the mobile app) can still name every provider.
-      inference_provider_ids: model.inference_provider_ids ?? [],
-      ...(model.alias_target ? { alias_target: model.alias_target } : {}),
-      ...(model.retires_on ? { retires_on: model.retires_on } : {}),
-    }));
-  }),
+      let models = (response.data ?? []).map(model => ({
+        id: model.id,
+        name: model.name,
+        supportsVision: model.architecture.input_modalities.includes('image'),
+        isPreferred: preferredSet.has(model.id),
+        variants: getModelVariantKeys(model.opencode, model.id),
+        // The providers that can serve this model. This catalog is the whole
+        // gateway's, unlike an organization's filtered list, so a client without
+        // the providers snapshot (the mobile app) can still name every provider.
+        inference_provider_ids: model.inference_provider_ids ?? [],
+        ...(model.alias_target ? { alias_target: model.alias_target } : {}),
+        ...(model.retires_on ? { retires_on: model.retires_on } : {}),
+      }));
+
+      if (input?.preferredOnly) {
+        models = models.filter(model => model.isPreferred);
+      }
+      const query = input?.query?.toLowerCase();
+      if (query) {
+        models = models.filter(
+          model =>
+            model.id.toLowerCase().includes(query) || model.name.toLowerCase().includes(query)
+        );
+      }
+      if (input?.offset !== undefined || input?.limit !== undefined) {
+        const start = input.offset ?? 0;
+        models =
+          input.limit !== undefined
+            ? models.slice(start, start + input.limit)
+            : models.slice(start);
+      }
+      return models;
+    }),
 
   /**
    * The display name of every provider in the gateway snapshot, for a client
@@ -110,9 +161,9 @@ export const modelsRouter = createTRPCRouter({
       try {
         const catalog = await loadSelectorList(input, ctx);
         if (!cloudAgentSelectedModel) return catalog;
-        const dispatchedModel = cloudAgentSelectedModel.replace(/^kilo\//, '');
-        const cloudAgentModelAvailable = catalog.data.some(
-          model => model.id === cloudAgentSelectedModel || model.id === dispatchedModel
+        const cloudAgentModelAvailable = getCloudAgentModelAvailability(
+          catalog.data,
+          cloudAgentSelectedModel
         );
         if (!cloudAgentModelAvailable) {
           console.warn(

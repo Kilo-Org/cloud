@@ -2,6 +2,7 @@ import {
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_SIGNUP_PATH,
   UTS_SIGNUP_JA4_DIGEST_RE,
+  UTS_SIGNUP_STEP_UP_PROVIDERS,
   UtsOAuthProviderSchema,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -378,7 +379,7 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
         const parsed = UtsOAuthProviderSchema.safeParse(method);
         if (!parsed.success) return [];
         const provider = parsed.data;
-        if (provider !== 'google' && provider !== 'apple') return [];
+        if (!(UTS_SIGNUP_STEP_UP_PROVIDERS as readonly string[]).includes(provider)) return [];
         return methods.settings.providers[provider].status === 'on' ? [provider] : [];
       });
       const destination = await stepUpDestination(methods, pending, origin);

@@ -31,14 +31,11 @@ import {
 import { resolveIncomingUrl } from '@kilocode/app-shared/universal-links';
 import { writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import { deleteAccountMetadata, setAccountMetadata } from '@/lib/auth/account-metadata-write';
+import { clearOrganizationSelection } from '@/lib/organization-selection-storage';
 import { tombstoneLegacyUpgradePushRegistration } from '@/lib/auth/legacy-upgrade-retire';
 import { queryClient } from '@/lib/query-client';
 import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import {
-  clearActiveToken,
-  isSignOutTeardownActive,
-  setSignOutTeardownActive,
-} from '@/lib/auth/token-owner';
+import { clearActiveToken } from '@/lib/auth/token-owner';
 import { deleteStoredValueWithRetry } from '@/lib/auth/secure-store-value';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type MobileBrowserSignInHint } from '@/lib/auth/uts-login';
@@ -81,8 +78,6 @@ import {
   CHAT_BACKENDS_KEY,
   LIVE_SESSION_FILTERS_KEY,
   NOTIFICATION_PROMPT_SEEN_KEY,
-  ORGANIZATION_PERSONAL_STORAGE_KEY,
-  ORGANIZATION_STORAGE_KEY,
   PENDING_DEEP_LINK_KEY,
   PICKER_LAUNCH_CONTEXT_KEY,
   PICKER_RESTORE_RECORD_KEY,
@@ -266,22 +261,18 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         if (signal.aborted || !isCurrentAuthEpoch(epochAtStart)) {
           throw new MobileUtsError('superseded');
         }
-        const previousTeardown = isSignOutTeardownActive();
         const previousSignOut = isSignOutActive();
         restoreUtsFences = () => {
-          setSignOutTeardownActive(previousTeardown);
           setSignOutActive(previousSignOut);
         };
-        setSignOutTeardownActive(true);
         setSignOutActive(true);
         await utsStore.persistMobileGrant(session, signal, async () => {
           await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
-          await deleteAccountMetadata(ORGANIZATION_PERSONAL_STORAGE_KEY);
+          await clearOrganizationSelection();
           await deleteAccountMetadata(CHAT_BACKENDS_KEY);
           await Promise.allSettled([releaseChatsForAccountSwitch()]);
         });
         // Close admission before publishing the pending generation.
-        setSignOutTeardownActive(true);
         setSignOutActive(true);
         bumpAuthEpoch();
         beginAuthenticatedOwner();
@@ -306,7 +297,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setCurrentDeepLinkUserId(session.subject.userId);
         setUtsUserId(session.subject.userId);
         await setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
-        setSignOutTeardownActive(false);
         setBlockedAccountExplanation(null);
         setSignOutActive(false);
         restoreUtsFences = undefined;
@@ -373,14 +363,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       isSignedOutReference.current = true;
       setRestoreFailed(false);
       setIsLoading(false);
-      setSignOutTeardownActive(true);
       setSignOutActive(true);
       try {
         const { retireMobileGrant } = await import('@/lib/auth/uts-session');
         await retireMobileGrant();
       } catch {
         isSignedOutReference.current = false;
-        setSignOutTeardownActive(false);
         setSignOutActive(false);
         setRestoreFailed(true);
         return;
@@ -422,8 +410,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
               : undefined,
             deleteAccountMetadata(ACTIVE_USER_ID_KEY),
             deleteAccountMetadata(CHAT_BACKENDS_KEY),
-            deleteAccountMetadata(ORGANIZATION_STORAGE_KEY),
-            deleteAccountMetadata(ORGANIZATION_PERSONAL_STORAGE_KEY),
+            clearOrganizationSelection(),
             deleteAccountMetadata(SESSION_FILTERS_KEY),
             deleteAccountMetadata(LIVE_SESSION_FILTERS_KEY),
             deleteAccountMetadata(NOTIFICATION_PROMPT_SEEN_KEY),

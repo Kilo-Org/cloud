@@ -54,6 +54,8 @@ const hoisted = vi.hoisted(() => ({
     threads: [] as unknown[],
     conversation: [] as unknown[],
     conversationTruncated: false,
+    threadCommentsTruncated: false,
+    threadsTruncated: false,
     firstPageErrorState: null as { kind: string } | null,
     laterPageError: false,
   },
@@ -234,6 +236,8 @@ export function resetState(): void {
   discussionState.threads = [];
   discussionState.conversation = [];
   discussionState.conversationTruncated = false;
+  discussionState.threadCommentsTruncated = false;
+  discussionState.threadsTruncated = false;
   discussionState.firstPageErrorState = null;
   discussionState.laterPageError = false;
   hoisted.connectivity.value = 'online';

@@ -1,31 +1,36 @@
 import { type NextResponse as NextResponseType } from 'next/server';
+import { primeBouncerDecide } from '@kilocode/web-shared/lib/bouncer/client';
 import { after, type NextRequest } from 'next/server';
 import { ensureAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/ensure';
 import {
   isAnthropicUserProfileRoute,
   resolveGatewayAnthropicUserProfile,
 } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/gateway';
-import { extractPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/extractPromptInfo';
-import { rememberAutoFreeStickyModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
+import { createRequestPromptInfoResolver } from '@kilocode/web-shared/lib/ai-gateway/extractPromptInfo';
+import { resolveRequestPricing } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
+import { createAutoFreePinLifecycle } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { determineFallbackFeature } from '@kilocode/web-shared/lib/ai-gateway/determineFallbackFeature';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-briefing-usage';
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
-import { sendUpstreamAttemptWithByokFailover } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-failover';
+import { sendUpstreamWithFailover } from '@kilocode/web-shared/lib/ai-gateway/providers/route-failover';
 import type { SendUpstreamAttemptResult } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
-import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
+import { debugSaveProxyRequest, inStreamDebugMode } from '@kilocode/web-shared/lib/debugUtils';
 import { setTag, startInactiveSpan } from '@sentry/nextjs';
 import {
   isOrganizationBot,
   organizationBotUsageUserId,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
-import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
+import {
+  getGatewayUserFromAuth,
+  getIsolatedGatewayUserFromAuth,
+  resolveGatewayBearer,
+} from './gateway-bearer';
 import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
-import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { resolveAdmissionModel } from '@kilocode/web-shared/lib/ai-gateway/model-admission';
 import { isOwnerByokModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/owner-byok-model-id';
-import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { legacyModelResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-openrouter-model-ids';
 import {
   allowsAnonymousCustomLlm,
@@ -40,6 +45,8 @@ import {
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import {
   invalidPathResponse,
+  invalidRequestResponse,
+  invalidTokenResponse,
   paidModelAuthRequiredResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { unknownModelResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
@@ -85,7 +92,9 @@ import { enkryptGuardrailRejectionResponse } from '@kilocode/web-shared/lib/ai-g
 import { admitEnkryptGuardrail } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/admission';
 import { extractRequestParts } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/request-text';
 import {
+  createFailoverRequestCloner,
   parseLlmProxyPath,
+  parseLlmProxyRequestBody,
   parseLlmProxyRequest,
   readLlmProxyHeaders,
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-request';
@@ -99,7 +108,7 @@ import { respondToUpstream } from '@kilocode/web-shared/lib/ai-gateway/handlers/
 import {
   gatewayUsageContextBase,
   readGatewayBalance,
-  freeModelRateLimitRejection,
+  modelAdmissionRejection,
   gatewayAccountRateLimitRejection,
   gatewayValidatedBotRateLimitRejection,
   resolveGatewayCaller,
@@ -115,6 +124,11 @@ import {
 import { recordTerminalNoChargeReceipt } from '@kilocode/web-shared/lib/ai-gateway/terminal-no-charge-receipt';
 import { logMicrodollarUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import type { BenchmarkGatewayAssignment } from '@kilocode/auto-routing-contracts';
+import {
+  ISOLATED_INFERENCE_PROVIDER,
+  parseIsolatedInferencePath,
+  readIsolatedInferenceBody,
+} from './isolated-inference';
 
 /**
  * A benchmark case request arrives from the Worker with a signed assignment instead of a user
@@ -153,17 +167,20 @@ export function benchmarkTerminalNoChargeStatus(
 
 export async function handleLlmProxyRequest(
   request: NextRequest,
-  options?: { benchmark?: BenchmarkCaseContext }
+  options?:
+    | { benchmark?: BenchmarkCaseContext; parsedBody?: unknown; isolated?: false }
+    | { isolated: true; benchmark?: never; parsedBody?: never }
 ): Promise<NextResponseType<unknown>> {
   const requestStartedAt = performance.now();
-  // Wall-clock start for bouncer's `occurredAt`; the monotonic clock above
-  // cannot date the event.
+  // Bouncer and UTC pricing windows need wall time, not the monotonic latency clock above.
   const requestStartedAtMs = Date.now();
   const benchmark = options?.benchmark;
+  const isolated = options?.isolated === true;
 
   const url = new URL(request.url);
-  const path = parseLlmProxyPath(url);
+  const path = isolated ? parseIsolatedInferencePath(url) : parseLlmProxyPath(url);
   if (!path) return invalidPathResponse();
+  if (isolated && request.method !== 'POST') return invalidPathResponse();
 
   const rawIpAddress = rawClientIp(request);
   const countryCode = requestCountryCode(request.headers);
@@ -175,8 +192,9 @@ export async function handleLlmProxyRequest(
   // arrives through the Cloud Agent proxy with the caller's own feature header (or
   // none) and on whichever inference endpoint the model uses, so it gets its own
   // route on every one; the lease branch itself stays selector-gated.
-  const bearerRoute =
-    request.method !== 'POST'
+  const bearerRoute = isolated
+    ? 'isolated-inference'
+    : request.method !== 'POST'
       ? undefined
       : path.kind === 'chat_completions'
         ? request.headers.get(FEATURE_HEADER) === 'bot'
@@ -185,9 +203,11 @@ export async function handleLlmProxyRequest(
         : path.kind === 'responses'
           ? 'responses'
           : 'other-chat';
+  primeBouncerDecide();
   const gatewayBearer = benchmark
     ? undefined
     : await resolveGatewayBearer(request.headers, bearerRoute);
+  if (isolated && gatewayBearer === undefined) return invalidTokenResponse();
   if (!benchmark) {
     // Cap the account before this function starts any database work. Every WAF
     // rule in front of this route counts per IP, so an actor rotating addresses
@@ -203,22 +223,60 @@ export async function handleLlmProxyRequest(
     if (accountRateLimited) return accountRateLimited;
   }
 
-  const requestBodyText = await request.text();
   // Free models also serve anonymous callers, so a missing credential resolves to
   // an anonymous caller here; paid models reject it once the model is known.
   // A benchmark request never mints or accepts a user token: its caller is the
   // signed payer/actor row the Worker named, and the assignment is verified before
   // this function runs.
-  const callerPromise: Promise<GatewayCaller> = benchmark
-    ? resolveBenchmarkCaller(benchmark.assignment)
-    : getGatewayUserFromAuth(request.headers, gatewayBearer).then(auth =>
-        resolveGatewayCaller(auth, { allowAnonymous: true, ipAddress: rawIpAddress })
-      );
+  const isolatedCaller =
+    isolated && gatewayBearer
+      ? resolveGatewayCaller(await getIsolatedGatewayUserFromAuth(request.headers, gatewayBearer), {
+          allowAnonymous: false,
+          passThroughAuthFailure: true,
+        })
+      : null;
+  if (isolatedCaller?.kind === 'rejected') return isolatedCaller.response;
+  const callerPromise: Promise<GatewayCaller> = isolatedCaller
+    ? Promise.resolve(isolatedCaller)
+    : benchmark
+      ? resolveBenchmarkCaller(benchmark.assignment)
+      : getGatewayUserFromAuth(request.headers, gatewayBearer).then(auth =>
+          resolveGatewayCaller(auth, { allowAnonymous: true, ipAddress: rawIpAddress })
+        );
   // Invalid requests return before anything awaits auth. Keep those paths from
   // surfacing auth failures as unhandled rejections.
   void callerPromise.catch(() => {});
-  debugSaveProxyRequest(requestBodyText);
-  const parsed = parseLlmProxyRequest(path, requestBodyText, rawIpAddress);
+  let requestBodyText: string | undefined;
+  let failoverRequestBody: { bodyText: string } | { parsedBody: NonNullable<unknown> | null };
+  let parsed: ReturnType<typeof parseLlmProxyRequest>;
+  if (isolated) {
+    const body = await readIsolatedInferenceBody(request);
+    if (body === null || request.headers.has('x-kilo-max-cost-microdollars')) {
+      return invalidRequestResponse();
+    }
+    const parsedBody = {
+      ...body,
+      ...(path.kind === 'responses' && { store: false }),
+      provider: {
+        only: [ISOLATED_INFERENCE_PROVIDER],
+        order: [ISOLATED_INFERENCE_PROVIDER],
+        allow_fallbacks: false,
+      },
+    };
+    failoverRequestBody = { parsedBody };
+    parsed = parseLlmProxyRequestBody(path, parsedBody, rawIpAddress);
+  } else if (options?.parsedBody !== undefined) {
+    const parsedBody = options.parsedBody;
+    failoverRequestBody = { parsedBody };
+    if (inStreamDebugMode) debugSaveProxyRequest(JSON.stringify(parsedBody));
+    parsed = parseLlmProxyRequestBody(path, parsedBody, rawIpAddress);
+  } else {
+    const bodyText = await request.text();
+    requestBodyText = bodyText;
+    failoverRequestBody = { bodyText };
+    debugSaveProxyRequest(bodyText);
+    parsed = parseLlmProxyRequest(path, bodyText, rawIpAddress);
+  }
   if (!parsed.ok) return parsed.response;
   const { request: requestBodyParsed, requestPrivacy, ipAddress } = parsed;
   const requestProvider = requestBodyParsed.body.provider;
@@ -246,12 +304,19 @@ export async function handleLlmProxyRequest(
     }
   }
 
-  const legacyResponse = await legacyModelResponse(requestedModelLowerCased, 'direct');
-  if (legacyResponse) return legacyResponse;
+  if (!isolated) {
+    const legacyResponse = await legacyModelResponse(requestedModelLowerCased, 'direct');
+    if (legacyResponse) return legacyResponse;
+  }
 
+  const promptInfoResolver = createRequestPromptInfoResolver(requestBodyParsed);
   const feature = validateFeatureHeader(
     request.headers.get(FEATURE_HEADER) ||
-      determineFallbackFeature(requestBodyParsed, request.headers.get('user-agent'))
+      determineFallbackFeature(
+        requestBodyParsed,
+        request.headers.get('user-agent'),
+        promptInfoResolver
+      )
   );
 
   // An unauthenticated caller has no balance, allowance, or payer. Type it as
@@ -261,14 +326,9 @@ export async function handleLlmProxyRequest(
     settings: undefined,
     plan: undefined,
   };
-  // The free class belongs to the model that is served and billed, which a `~` alias names by its
-  // target. Started here so the funding read overlaps authentication.
-  const balanceModel = resolveOpenRouterModelAlias(requestedModelLowerCased);
-  // Some early returns never await it, so keep those paths from surfacing a lookup failure.
-  void balanceModel.catch(() => {});
-  const balanceAndSettingsPromise = callerPromise.then(async caller =>
+  const balanceAndSettingsPromise = callerPromise.then(caller =>
     caller.kind === 'signed-in'
-      ? readGatewayBalance(caller.user, caller.organizationId, await balanceModel, {
+      ? readGatewayBalance(caller.user, caller.organizationId, requestedModelLowerCased, {
           // A benchmark case never initiates a purchase for its payer, and it reads the
           // primary: the same payer may have just been debited by an earlier case request.
           noAutoTopUp: Boolean(benchmark),
@@ -327,24 +387,25 @@ export async function handleLlmProxyRequest(
   // Like the bouncer decide, the guardrail scan overlaps routing work. Its blocking detectors are
   // awaited just before the upstream call; log-only detectors are never awaited. Parts are
   // extracted inside the promise so an extraction failure rejects the guardrail, failing closed.
-  const enkryptGuardrail = startEnkryptInputGuardrail(
-    Promise.resolve(enkryptAdmission.inputGuardrail).then(
-      inputGuardrail =>
-        inputGuardrail && {
-          ...inputGuardrail,
-          sessionId: headers.sessionId,
-          microdollarUsageId: usageId,
-          requestedModel: requestedModelLowerCased,
-          projectId,
-          // From the verified assignment only: no header can claim benchmark provenance.
-          benchmarkCase: Boolean(benchmark),
-          apiKind: requestBodyParsed.kind,
-          clientRequestId: headers.clientRequestId,
-          parts: extractRequestParts(requestBodyParsed),
-        }
-    ),
-    request.signal
-  );
+  const enkryptInput = enkryptAdmission.inputGuardrail;
+  const enkryptGuardrail =
+    enkryptInput === null
+      ? null
+      : startEnkryptInputGuardrail(
+          Promise.resolve(enkryptInput).then(() => ({
+            ...enkryptInput,
+            sessionId: headers.sessionId,
+            microdollarUsageId: usageId,
+            requestedModel: requestedModelLowerCased,
+            projectId,
+            // From the verified assignment only: no header can claim benchmark provenance.
+            benchmarkCase: Boolean(benchmark),
+            apiKind: requestBodyParsed.kind,
+            clientRequestId: headers.clientRequestId,
+            parts: extractRequestParts(requestBodyParsed),
+          })),
+          request.signal
+        );
 
   const logClientDisconnect = () => {
     // The request signal is forwarded to the upstream fetch and to the response
@@ -379,22 +440,22 @@ export async function handleLlmProxyRequest(
   }
 
   // Snapshot normalized privacy before model-specific provider transforms.
-  const autoRoutingProviderHints = redactProviderHints(requestBodyParsed.body);
-
-  const modelResolution = await resolveModel({
-    request: requestBodyParsed,
-    requestBodyText,
-    autoDecisionToken: request.headers.get(AUTO_DECISION_HEADER),
-    ipAddress,
-    headers,
-    providerHints: autoRoutingProviderHints,
-    effectivePrivacy,
-    callerPromise,
-    balanceAndSettingsPromise,
-    organizationGroupPolicyPromise,
-    loadStoredByokKeys,
-    feature,
-  });
+  const modelResolution = isolated
+    ? ({ kind: 'direct' } as const)
+    : await resolveModel({
+        request: requestBodyParsed,
+        requestBodyText,
+        autoDecisionToken: request.headers.get(AUTO_DECISION_HEADER),
+        ipAddress,
+        headers,
+        providerHints: redactProviderHints(requestBodyParsed.body),
+        effectivePrivacy,
+        callerPromise,
+        balanceAndSettingsPromise,
+        organizationGroupPolicyPromise,
+        loadStoredByokKeys,
+        feature,
+      });
   // An unavailable router yields to the caller's auth failure and still owes classifier cost, so
   // it is answered after admission.
   if (modelResolution.kind === 'rejected' && modelResolution.failure.kind !== 'unavailable') {
@@ -408,65 +469,50 @@ export async function handleLlmProxyRequest(
 
   const effectiveModelIdLowerCased = requestBodyParsed.body.model.toLowerCase();
   // Overlaps routing work; a failed lookup only drops the profile header.
-  const anthropicUserProfilePromise = callerPromise
-    .then(caller =>
-      caller.kind === 'signed-in'
-        ? resolveGatewayAnthropicUserProfile({
-            model: effectiveModelIdLowerCased,
-            user: caller.user,
-            organizationId: caller.organizationId,
-          })
-        : null
-    )
-    .catch((error: unknown) => {
-      console.error('Failed to resolve the Anthropic user profile', error);
-      return null;
-    });
-  const customLlm = await findCustomLlm(effectiveModelIdLowerCased);
+  const anthropicUserProfilePromise = isolated
+    ? null
+    : callerPromise
+        .then(caller =>
+          caller.kind === 'signed-in'
+            ? resolveGatewayAnthropicUserProfile({
+                model: effectiveModelIdLowerCased,
+                user: caller.user,
+                organizationId: caller.organizationId,
+              })
+            : null
+        )
+        .catch((error: unknown) => {
+          console.error('Failed to resolve the Anthropic user profile', error);
+          return null;
+        });
+  const customLlm = isolated ? null : await findCustomLlm(effectiveModelIdLowerCased);
+  const authSpan = startInactiveSpan({ name: 'auth-check' });
+  const caller = await callerPromise;
+  authSpan.end();
+  if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
+
   const isPrivateCustomLlm = customLlm !== null && !isPublicCustomLlm(customLlm.definition);
-  // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
-  const servedModelLowerCased = (
-    await resolveOpenRouterModelAlias(effectiveModelIdLowerCased)
-  ).toLowerCase();
   // Anonymous callers cannot use private custom LLMs, so those are never publicly free, and
   // neither are ids a BYOK key's owner pays for.
+  const model =
+    isolated || isPrivateCustomLlm ? null : await resolveAdmissionModel(effectiveModelIdLowerCased);
   const isPubliclyFreeModel =
-    !isPrivateCustomLlm &&
-    (await isFreeModel(servedModelLowerCased)) &&
-    !(await isOwnerByokModelId(effectiveModelIdLowerCased));
+    model?.isFree && !(await isOwnerByokModelId(effectiveModelIdLowerCased));
   // A free public custom LLM can still require authentication; signed-in callers keep the free
   // model rate limits.
   const allowsAnonymousCaller =
     isPubliclyFreeModel && (customLlm === null || allowsAnonymousCustomLlm(customLlm.definition));
 
-  // Bouncer takes a bare IP literal. Normalize once here and reuse the value for
-  // the report-only decide call and the usage event, which share this request.
-  const clientIp = bareIpLiteral(ipAddress);
-
-  if (isPubliclyFreeModel) {
-    const freeModelCaller = await callerPromise;
-    if (freeModelCaller.kind === 'rejected') {
-      return withGatewayOAuthChallenge(request, freeModelCaller.response);
-    }
-    if (freeModelCaller.kind === 'anonymous' && !allowsAnonymousCaller) {
-      return withGatewayOAuthChallenge(request, paidModelAuthRequiredResponse());
-    }
-    const rateLimited = await freeModelRateLimitRejection({
-      request,
-      caller: freeModelCaller,
-      model: servedModelLowerCased,
-      feature,
-    });
-    if (rateLimited) return rateLimited;
-  }
-
-  const authSpan = startInactiveSpan({ name: 'auth-check' });
-  const caller = await callerPromise;
-  authSpan.end();
-  if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
   if (caller.kind === 'anonymous' && !allowsAnonymousCaller) {
     return withGatewayOAuthChallenge(request, paidModelAuthRequiredResponse());
   }
+  if (isPubliclyFreeModel) {
+    const rejection = await modelAdmissionRejection({ request, caller, model, feature });
+    if (rejection) return rejection;
+  }
+  // Bouncer takes a bare IP literal. Normalize once here and reuse the value for
+  // the report-only decide call and the usage event, which share this request.
+  const clientIp = bareIpLiteral(ipAddress);
   const { user } = caller;
   // Anonymous callers were refused above, since such a model never allows them. Started here so
   // the lookup overlaps provider selection.
@@ -514,7 +560,7 @@ export async function handleLlmProxyRequest(
         )
       : bouncer.decide();
 
-  if (!isAnonymousContext(user)) {
+  if (!isolated && !isAnonymousContext(user)) {
     billLegacyClassifierCost(modelResolution, {
       ...usageBase.context,
       api_kind: requestBodyParsed.kind,
@@ -534,14 +580,18 @@ export async function handleLlmProxyRequest(
     if (routedResponse) return routedResponse;
   }
   const autoModel = modelResolution.kind === 'routed' ? modelResolution.autoModel : null;
+  const routingUsage = modelResolution.kind === 'routed' ? modelResolution.routingUsage : null;
 
   const requestCostLimit = request.headers.get('x-kilo-max-cost-microdollars');
   const providerMetadataCapture = createAiProviderMetadataCapture(
     usageId,
     headers.vercelRequestId,
-    getMaxTokens(requestBodyParsed)
+    getMaxTokens(requestBodyParsed),
+    routingUsage?.routing_candidates
   );
-  providerMetadataCapture?.captureEnkryptReport(() => enkryptGuardrail.report());
+  if (enkryptGuardrail) {
+    providerMetadataCapture?.captureEnkryptReport(() => enkryptGuardrail.report());
+  }
   const providerPolicy = await resolveProviderAndPolicy({
     request: requestBodyParsed,
     model: effectiveModelIdLowerCased,
@@ -559,6 +609,7 @@ export async function handleLlmProxyRequest(
     balanceAndSettingsPromise,
     organizationGroupPolicyPromise,
     managedRoutesOnly: Boolean(benchmark),
+    isolated,
     // Only a benchmark call may rotate: an ordinary request keeps its generic 402.
     markPayerRefusal: benchmark
       ? (reason: 'payment_refused' | 'payer_unavailable') => benchmarkRefusalResponse(reason, false)
@@ -584,9 +635,10 @@ export async function handleLlmProxyRequest(
     byokProviderIds: route.userByok?.map(byok => byok.providerId) ?? null,
   });
 
-  const promptInfo = extractPromptInfo(requestBodyParsed);
+  const promptInfo = promptInfoResolver.getPromptInfo();
+  const requestStartDate = new Date(requestStartedAtMs);
   const bouncerUsageFields = {
-    occurredAt: new Date(requestStartedAtMs),
+    occurredAt: requestStartDate,
     clientAttributed: usageBase.clientAttributed,
     requestedLogprobs: requestedLogprobs(requestBodyParsed.body),
     samples: requestedSamples(requestBodyParsed.body),
@@ -604,7 +656,6 @@ export async function handleLlmProxyRequest(
     provider: route.provider.type,
     requested_model: effectiveModelIdLowerCased,
     is_free: route.isFree,
-    custom_llm_pricing: route.customLlmPricing ?? customLlm?.definition.pricing ?? null,
     promptInfo,
     reasoning_setting: extractReasoningSetting(requestBodyParsed.body),
     isStreaming: requestBodyParsed.body.stream === true,
@@ -612,7 +663,7 @@ export async function handleLlmProxyRequest(
     has_tools: (requestBodyParsed.body.tools?.length ?? 0) > 0,
     feature,
     auto_model: autoModel,
-    routing_usage: modelResolution.kind === 'routed' ? modelResolution.routingUsage : null,
+    routing_usage: routingUsage,
     clientRequestId: headers.clientRequestId,
     usageId,
     providerMetadataCapture,
@@ -648,9 +699,13 @@ export async function handleLlmProxyRequest(
     session_id: usageContext.session_id,
     vercel_request_id: headers.vercelRequestId,
     request: requestBodyParsed,
-    enkrypt: (captureResponse?: boolean) => enkryptGuardrail.requestLogs(captureResponse),
+    ...(enkryptGuardrail
+      ? { enkrypt: (captureResponse?: boolean) => enkryptGuardrail.requestLogs(captureResponse) }
+      : {}),
   };
-  const guardrailVerdict = await enkryptGuardrail.awaitVerdict();
+  const guardrailVerdict = enkryptGuardrail
+    ? await enkryptGuardrail.awaitVerdict()
+    : ({ action: 'skip' } as const);
   const guardrailRejection = enkryptGuardrailRejectionResponse(
     requestBodyParsed.kind,
     guardrailVerdict
@@ -697,15 +752,27 @@ export async function handleLlmProxyRequest(
     benchmark.state.admitted = true;
   }
 
+  const effectiveFailoverRoutes = benchmark ? [] : failoverRoutes;
   const {
     attempt,
     providerContext,
     request: sentRequest,
     failoverAttempts,
-  } = await sendUpstreamAttemptWithByokFailover(
+  } = await sendUpstreamWithFailover(
     {
       providerContext: route,
       request: requestBodyParsed,
+      ...(effectiveFailoverRoutes.length > 0 && {
+        cloneRequest:
+          'bodyText' in failoverRequestBody
+            ? createFailoverRequestCloner(path, failoverRequestBody.bodyText, requestBodyParsed)
+            : createFailoverRequestCloner(
+                path,
+                undefined,
+                requestBodyParsed,
+                failoverRequestBody.parsedBody
+              ),
+      }),
       requestedModel: effectiveModelIdLowerCased,
       fraudHeaders,
       // Upstream safety attribution names the request's principal, never the funding member.
@@ -730,33 +797,35 @@ export async function handleLlmProxyRequest(
     },
     // A benchmark case never fails over to another credential: the measurement transport is
     // fixed at admission, and a key failover would change it and bill a different account.
-    benchmark ? [] : failoverRoutes
+    effectiveFailoverRoutes
   );
-  if (failoverAttempts) providerMetadataCapture?.captureByokFailoverAttempts(failoverAttempts);
+  if (failoverAttempts) providerMetadataCapture?.captureRouteFailoverAttempts(failoverAttempts);
   const terminalStatus = benchmarkTerminalNoChargeStatus(benchmark, attempt);
   if (terminalStatus !== null) {
     recordTerminalNoChargeReceipt(usageContext, terminalStatus, logMicrodollarUsage, after);
   }
-  if (attempt.type === 'unknown-gateway-model') {
-    return unknownModelResponse(effectiveModelIdLowerCased);
-  }
-  if (attempt.type === 'error') return attempt.response;
-  if (
-    attempt.response.ok &&
-    modelResolution.kind === 'routed' &&
-    modelResolution.autoFreeStickiness
-  ) {
-    rememberAutoFreeStickyModel(modelResolution.autoFreeStickiness);
+  const pin =
+    modelResolution.kind === 'routed' && modelResolution.autoFreeStickiness
+      ? createAutoFreePinLifecycle(modelResolution.autoFreeStickiness, request.signal)
+      : undefined;
+  if (attempt.type !== 'success') {
+    const response =
+      attempt.type === 'unknown-gateway-model'
+        ? unknownModelResponse(effectiveModelIdLowerCased)
+        : attempt.response;
+    pin?.onResponse(response);
+    return response;
   }
   usageContext.provider = providerContext.provider.type;
   // A Kilo-credits fallback after failed BYOK attempts is billed like any Kilo-paid request. Its
   // free class matches the BYOK route's, since catalog-mode keys never serve free models.
   usageContext.user_byok = !!providerContext.userByok;
-  // A partner route bills its own pricing; the gateway route it fails over to bills the model's.
-  usageContext.custom_llm_pricing =
-    providerContext.customLlmPricing ?? customLlm?.definition.pricing ?? null;
+  usageContext.pricing = providerContext.pricing
+    ? resolveRequestPricing(providerContext.pricing, requestStartDate)
+    : null;
 
-  return await respondToUpstream({
+  const response = await respondToUpstream({
+    streamObserver: pin?.streamObserver,
     upstream: attempt,
     request: sentRequest,
     model: effectiveModelIdLowerCased,
@@ -767,8 +836,13 @@ export async function handleLlmProxyRequest(
     usageContext,
     upstreamSpan: openrouterRequestSpan,
     requestStartedAt,
-    briefingSettlementToken: request.headers.get(BRIEFING_SETTLEMENT_HEADER),
+    briefingSettlementToken: isolated ? null : request.headers.get(BRIEFING_SETTLEMENT_HEADER),
     logging: { ...requestLogging, request: sentRequest },
     keepAliveUntilFirstByte: caller.kind === 'signed-in' && caller.cloudAgentRuntimeProxied,
+  }).catch((error: unknown) => {
+    pin?.onFailure();
+    throw error;
   });
+  pin?.onResponse(response, attempt.response);
+  return response;
 }

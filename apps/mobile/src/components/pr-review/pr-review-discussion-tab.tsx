@@ -169,6 +169,8 @@ export function PrReviewDiscussionTab({
     threads,
     conversation,
     conversationTruncated,
+    threadCommentsTruncated,
+    threadsTruncated,
     firstPageErrorState,
     laterPageError,
   } = usePrReviewDiscussionThreads({
@@ -426,13 +428,17 @@ export function PrReviewDiscussionTab({
     </View>
   );
 
-  // The server cut the conversation at its page ceiling while the page still
-  // carried comments: the rest is on the provider's page, so that page is the
-  // empty body's way out. A complete conversation keeps the Files action.
+  // Any server truncation marker means the loaded comments are a prefix of the
+  // discussion; the rest is on the provider's page, so that page is the empty
+  // body's way out. A complete discussion keeps the Files action.
+  const loadedCommentCount =
+    conversation.length + threads.reduce((total, thread) => total + thread.comments.length, 0);
+  const threadDiscussionTruncated = threadCommentsTruncated || threadsTruncated;
   const conversationCut = conversationTruncated && conversation.length > 0;
+  const discussionCut = conversationCut || threadDiscussionTruncated;
   // The empty body's one way out, in that order.
   let emptyAction: ReactNode = null;
-  if (conversationCut) {
+  if (discussionCut) {
     emptyAction = <ProviderViewAction prRef={ref} />;
   } else if (onRequestFiles) {
     emptyAction = (
@@ -618,7 +624,9 @@ export function PrReviewDiscussionTab({
         hasNextPage={query.hasNextPage}
         isFetchingNextPage={query.isFetchingNextPage}
         laterPageError={laterPageError || retainedContentError}
-        truncatedConversationCount={conversationCut ? conversation.length : null}
+        truncatedConversationCount={
+          discussionCut && loadedCommentCount > 0 ? loadedCommentCount : null
+        }
         onLoadMore={() => {
           void query.fetchNextPage();
         }}

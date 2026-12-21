@@ -1,9 +1,7 @@
 import {
-  DB_OPERATOR_STATEMENT_TIMEOUT_DEFAULT_MS,
-  DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS,
   DbMigrationLeaseRequestSchema,
   DbMigrationLeaseRevokeRequestSchema,
-  isDbOperatorLeaseTarget,
+  resolveDbOperatorStatementTimeoutMs,
   type DbMigrationLeaseResult,
   type DbMigrationLeaseRevokeResult,
   type DbMigrationLeaseTarget,
@@ -21,6 +19,7 @@ import {
   DB_MIGRATION_LEASE_RETRY_AFTER_SECONDS,
 } from '../constants';
 import type { DbMigrationLeaseRevokeOutcome } from '../dos/DbMigrationLeaseDO';
+import { mintDoCapability } from '../dos/capability-auth';
 import { getDbMigrationLeaseStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
@@ -89,18 +88,13 @@ export async function serveDbMigrationLease(
     return { status: 'denied', reason: 'target_mismatch' };
   }
 
-  const operator = isDbOperatorLeaseTarget(grant.target);
-  if (!operator && parsed.data.statementTimeoutMs !== undefined) {
-    return { status: 'invalid_request' };
-  }
-  const statementTimeoutMs = operator
-    ? Math.min(
-        parsed.data.statementTimeoutMs ??
-          grant.defaultStatementTimeoutMs ??
-          DB_OPERATOR_STATEMENT_TIMEOUT_DEFAULT_MS,
-        grant.maxStatementTimeoutMs ?? DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS
-      )
-    : undefined;
+  const resolvedTimeout = resolveDbOperatorStatementTimeoutMs(
+    grant.target,
+    parsed.data.statementTimeoutMs,
+    grant
+  );
+  if (!resolvedTimeout.ok) return { status: 'invalid_request' };
+  const statementTimeoutMs = resolvedTimeout.statementTimeoutMs;
 
   const auditCaller = githubAuditCaller(caller);
   if (auditCaller === null) {
@@ -119,15 +113,18 @@ export async function serveDbMigrationLease(
     workload: caller.workload,
     fields: { target: grant.target },
     call: async () =>
-      await getDbMigrationLeaseStub(env, config).issue({
-        environment: config.environment,
-        caller: auditCaller,
-        grant,
-        ttlSeconds,
-        ...(statementTimeoutMs === undefined ? {} : { statementTimeoutMs }),
-        requestedAt,
-        policyIdentityDigest: identityDigest,
-      }),
+      await getDbMigrationLeaseStub(env, config).issue(
+        {
+          environment: config.environment,
+          caller: auditCaller,
+          grant,
+          ttlSeconds,
+          ...(statementTimeoutMs === undefined ? {} : { statementTimeoutMs }),
+          requestedAt,
+          policyIdentityDigest: identityDigest,
+        },
+        await mintDoCapability(env, 'DbMigrationLeaseDO', 'issue', config.environment)
+      ),
     deadlineMs: DB_MIGRATION_LEASE_OBJECT_DEADLINE_MS,
   });
   if (result === null) return UNAVAILABLE;
@@ -178,7 +175,10 @@ export async function serveDbMigrationLeaseRevoke(
   const result = await revokeThroughObject({
     getStub: options => getDbMigrationLeaseStub(env, config, options),
     revoke: async (stub): Promise<DbMigrationLeaseRevokeOutcome> =>
-      stub.revoke({ environment: config.environment, caller: auditCaller, leaseId }),
+      stub.revoke(
+        { environment: config.environment, caller: auditCaller, leaseId },
+        await mintDoCapability(env, 'DbMigrationLeaseDO', 'revoke', config.environment)
+      ),
     label: 'db migration lease',
     workload: caller.workload,
     deadlineMs: DB_MIGRATION_LEASE_OBJECT_DEADLINE_MS,

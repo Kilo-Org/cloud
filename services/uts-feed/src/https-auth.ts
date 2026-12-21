@@ -1,5 +1,9 @@
 import type { StsEnvironment } from '@kilocode/sts-contracts';
-import { UTS_FEED_AUDIENCE, UTS_FEED_READ_SCOPE } from '@kilocode/uts-contracts';
+import {
+  UTS_FEED_AUDIENCE,
+  UTS_FEED_READ_SCOPE,
+  UTS_FEED_WIDGET_SCOPE,
+} from '@kilocode/uts-contracts';
 import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '@kilocode/verify';
 import type { FeedConfig } from './env';
 import { jsonError } from './responses';
@@ -19,32 +23,74 @@ export type FeedAdmission =
   | { status: 'admitted'; workload: string }
   | { status: 'refused'; response: Response };
 
-/** One verifier per isolate, for the issuer and environment it was made for, so its key-set cache serves every request. */
-let held: { key: string; verifier: Verifier<false> } | null = null;
+type FeedAuthSurface = 'https' | 'rpc';
 
-function verifierFor(stsIssuer: string, environment: StsEnvironment): Verifier<false> {
+/**
+ * One verifier per isolate, surface, issuer and environment, so each surface has its own STS
+ * key-set cache: unauthenticated HTTPS traffic cannot spend the internal RPC path's unknown-`kid`
+ * refresh cooldown.
+ */
+let held: Partial<Record<FeedAuthSurface, { key: string; verifier: Verifier<false> }>> = {};
+
+function verifierFor(
+  stsIssuer: string,
+  environment: StsEnvironment,
+  surface: FeedAuthSurface
+): Verifier<false> {
   const key = `${stsIssuer}|${environment}`;
-  if (held?.key !== key) {
-    held = {
-      key,
-      verifier: createVerifier({
-        audience: UTS_FEED_AUDIENCE,
-        environment,
-        sts: {
-          issuer: stsIssuer,
-          jwks: httpJwksSource(stsIssuer),
-          // The feed's own scope; STS mints it only for the workloads its policy lists.
-          scopeRegistry: { [UTS_FEED_AUDIENCE]: { scopes: [UTS_FEED_READ_SCOPE] } },
-        },
-      }),
-    };
-  }
-  return held.verifier;
+  const current = held[surface];
+  if (current?.key === key) return current.verifier;
+  const verifier = createVerifier({
+    audience: UTS_FEED_AUDIENCE,
+    environment,
+    sts: {
+      issuer: stsIssuer,
+      // A per-verifier fetcher gives this surface its own key-set cache in `@kilocode/verify`.
+      jwks: httpJwksSource(stsIssuer, (url, init) => fetch(url, init)),
+      // The feed's own scopes; STS mints them only for the workloads its policy lists.
+      scopeRegistry: {
+        [UTS_FEED_AUDIENCE]: { scopes: [UTS_FEED_READ_SCOPE, UTS_FEED_WIDGET_SCOPE] },
+      },
+    },
+  });
+  held[surface] = { key, verifier };
+  return verifier;
 }
 
-/** Drops the isolate's verifier; tests only. */
+/** Drops the isolate's verifiers; tests only. */
 export function resetFeedVerifier(): void {
-  held = null;
+  held = {};
+}
+
+export type FeedTokenResult =
+  | { ok: true; workload: string }
+  | { ok: false; kind: 'refused' | 'unavailable' };
+
+/**
+ * Verifies one raw STS bearer token for `requiredScope` (audience `uts-feed`), for the
+ * `FeedReader` RPC path. A 503-class verifier failure (or no STS issuer configured) is
+ * `unavailable` so the caller answers its retryable shape; every other failure is `refused`.
+ */
+export async function verifyFeedToken(
+  token: string,
+  config: FeedConfig,
+  ctx: ExecutionContext,
+  requiredScope: string
+): Promise<FeedTokenResult> {
+  const { https } = config;
+  if (https.status === 'unconfigured') return { ok: false, kind: 'unavailable' };
+  const verifier = verifierFor(https.stsIssuer, config.environment, 'rpc');
+  const result = await verifier.verify(
+    `Bearer ${token}`,
+    { issuer: 'sts', scope: requiredScope },
+    { waitUntil: promise => ctx.waitUntil(promise) }
+  );
+  if (!result.ok) {
+    console.warn(JSON.stringify({ event: 'uts_feed.rpc.refused', reason: result.reason }));
+    return { ok: false, kind: result.status === 503 ? 'unavailable' : 'refused' };
+  }
+  if (result.caller.kind !== 'service') return { ok: false, kind: 'refused' };
+  return { ok: true, workload: result.caller.workload };
 }
 
 function refusal(
@@ -67,7 +113,7 @@ export async function admitFeedRequest(
       'Retry-After': String(FEED_HTTPS_OFF_RETRY_SECONDS),
     });
   }
-  const verifier = verifierFor(https.stsIssuer, config.environment);
+  const verifier = verifierFor(https.stsIssuer, config.environment, 'https');
   const result = await verifier.verify(
     request,
     { issuer: 'sts', scope: UTS_FEED_READ_SCOPE },

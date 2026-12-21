@@ -157,14 +157,31 @@ const waitProperty = {
 };
 
 /**
+ * How long the model waits for a tool, given the session fallback and what the
+ * model asked for.
+ *
+ * The model's answer wins in both directions: `false` backgrounds at once, and
+ * `true` waits under the session deadline, never the tool's zero. When the model
+ * says nothing, the tool's own `wait` decides whether to wait at all, and the
+ * deadline is the tool's `inlineFor`, then the session's, then the default.
+ */
+const waitDurationFor = (tool: Tool, session?: Duration.Input, asked?: boolean): Duration.Input => {
+  if ((asked ?? tool.wait) === false) {
+    return Duration.zero;
+  }
+  return asked === true
+    ? (session ?? defaultInlineFor)
+    : (tool.inlineFor ?? session ?? defaultInlineFor);
+};
+
+/**
  * Whether the model waits for this tool when it says nothing.
  *
- * The tool's own answer if it gave one. Otherwise it is read from the deadline:
- * a tool that waits no time at all is a tool nobody waits for.
+ * Derived from the same resolver the runtime uses, so the advertised schema
+ * default cannot disagree with the deadline a call actually gets.
  */
 const waitsFor = (tool: Tool, session?: Duration.Input): boolean =>
-  tool.wait ??
-  !Duration.isZero(Duration.fromInputUnsafe(tool.inlineFor ?? session ?? defaultInlineFor));
+  !Duration.isZero(Duration.fromInputUnsafe(waitDurationFor(tool, session)));
 
 /** One tool as the model is told it, with the field the harness adds to all of them. */
 const asOffered = (tool: Tool, session?: Duration.Input): ToolDefinition => ({
@@ -198,21 +215,42 @@ const definitionsOf = (
  *
  * A session that names no tool never asks for the registry, so a caller with no
  * tools needs no layer for them.
+ *
+ * One requested name is a short-circuiting scan, because building a lookup
+ * costs more than the scan it replaces. Several names share one reading of the
+ * registry and one pass over its tools, so each definition is read at most
+ * once.
  */
 const resolveTools = (names: readonly string[]): Effect.Effect<readonly Tool[], ToolMissingError> =>
   names.length === 0
     ? Effect.succeed([])
-    : Effect.flatMap(Effect.serviceOption(ToolRegistry), registry =>
-        Effect.forEach(names, name =>
-          Option.match(
-            Option.flatMap(registry, held => toolNamed(held.tools, name)),
-            {
-              onNone: () => Effect.fail(new ToolMissingError({ tool: name })),
-              onSome: (tool: Tool) => Effect.succeed(tool),
+    : Effect.flatMap(Effect.serviceOption(ToolRegistry), registry => {
+        const first = names[0] ?? '';
+        return Option.match(registry, {
+          onNone: () => Effect.fail(new ToolMissingError({ tool: first })),
+          onSome: (held): Effect.Effect<readonly Tool[], ToolMissingError> => {
+            if (names.length === 1) {
+              return Option.match(toolNamed(held.tools, first), {
+                onNone: () => Effect.fail(new ToolMissingError({ tool: first })),
+                onSome: (tool: Tool) => Effect.succeed([tool]),
+              });
             }
-          )
-        )
-      );
+            const byName = new Map<string, Tool>();
+            for (const tool of held.tools) {
+              const { name } = tool.definition;
+              if (!byName.has(name)) {
+                byName.set(name, tool);
+              }
+            }
+            return Effect.forEach(names, name => {
+              const tool = byName.get(name);
+              return tool
+                ? Effect.succeed(tool)
+                : Effect.fail(new ToolMissingError({ tool: name }));
+            });
+          },
+        });
+      });
 
 export type { JsonSchema, Tool, ToolCall, ToolDefinition, ToolRegistryService, ToolResult };
 export {
@@ -222,6 +260,7 @@ export {
   resolveTools,
   ToolFailure,
   ToolMissingError,
+  waitDurationFor,
   waitField,
   waitsFor,
   ToolRegistry,

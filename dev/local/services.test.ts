@@ -215,7 +215,6 @@ test('runs the AI gateway app with the core services', () => {
     `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'ai-gateway.identity')}`,
     `O11Y_SERVICE_URL=http://localhost:${getService('cloudflare-o11y').port}`,
     'STS_LOCAL_WORKLOAD=ai-gateway',
-    'BENCHMARK_CATALOG_BEARER_ACCEPT=legacy-and-uts',
     'pnpm',
     'run',
     'dev',
@@ -318,10 +317,6 @@ test('starts the AI gateway app before the web app that rewrites to it', () => {
     `STS_URL=${stsOrigin}`,
     `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'web.identity')}`,
     `O11Y_SERVICE_URL=http://localhost:${getService('cloudflare-o11y').port}`,
-    'GIT_TOKEN_SERVICE_SENDER_AUTH=sts',
-    'SECURITY_NOTIFICATIONS_RECEIVER_AUTH=sts',
-    'NOTIFICATIONS_SENDER_AUTH=sts',
-    'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH=sts',
     'STS_LOCAL_WORKLOAD=web',
     'pnpm',
     'run',
@@ -348,6 +343,9 @@ test('moves the web app and gateway cross-references with the port offset', () =
     const origin = 'http://localhost:13029';
     assert.equal(o11y.port, 13029);
     assert.ok(o11y.command.includes(`STS_RESOURCE_ORIGIN:${origin}`));
+    assert.ok(
+      o11y.command.includes('STS_BROKER_CALLER_HMAC_KEY:synthetic-local-sts-broker-caller-key-o11y')
+    );
     for (const app of ['nextjs', 'ai-gateway']) {
       assert.ok(getService(app).command.includes(`O11Y_SERVICE_URL=${origin}`));
     }
@@ -682,6 +680,10 @@ test('runs the HTTP e2e Worker from the rendered local config', () => {
   const command = service.command.join(' ');
   assert.match(command, /render-e2e-worker-config\.mjs --local/);
   assert.match(command, /--config \.wrangler\/wrangler\.e2e-local\.jsonc/);
+  assert.match(
+    command,
+    /--var STS_BROKER_CALLER_HMAC_KEY:synthetic-local-sts-broker-caller-key-cloud-agent-next/
+  );
   // `--env dev` must come from the package `dev` script only: the launcher
   // passing it too made wrangler reject the duplicate `--env dev --env dev`.
   assert.equal(service.command.includes('--env'), false);

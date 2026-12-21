@@ -3,7 +3,6 @@ import { hostedGitHubRepositoriesSchema } from './hosted-github-repositories.js'
 import * as z from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { RuntimeTokensSchema } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import {
   cloudAgentWorktreeIdSchema,
   sessionIdSchema as kiloSessionIdSchema,
@@ -22,13 +21,20 @@ import {
   type SandboxIdClass,
 } from '../sandbox-id.js';
 import {
+  isEgressEligibleSandbox,
+  isIsolatedSandboxPlacement,
   sandboxKindMatchesKey,
   sandboxKindSchema,
   type SandboxKind,
 } from '../sandbox-placement.js';
 import { isControlSession } from '../session-identity.js';
 import { bitbucketReviewTargetSchema } from '../shared/bitbucket-review-target.js';
+import {
+  isRetiredSandboxProvider,
+  type RetiredSandboxProvider,
+} from '../shared/sandbox-provider.js';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
+import { environmentSetupBindingSchema } from '../shared/environment-setup.js';
 import { agentSandboxProviderSchema, type AgentSandboxProvider } from '../types.js';
 import {
   bindingFromLegacyProvider,
@@ -80,7 +86,10 @@ const VercelProviderRuntimeSchema = z
   })
   .strip();
 
-/** One member per provider that persists runtime identity in session metadata. */
+/**
+ * One member per provider that persisted runtime identity in session metadata.
+ * Legacy decode only: the retired Vercel compute was the only such provider.
+ */
 const ProviderRuntimeSchema = z.discriminatedUnion('provider', [VercelProviderRuntimeSchema]);
 
 const MetadataIdentitySchema = z
@@ -97,6 +106,7 @@ const MetadataIdentitySchema = z
 const MetadataAuthSchema = z
   .object({
     kiloSessionId: z.string().optional(),
+    factoryGrantId: z.uuid().optional(),
     runtimeCredentialKind: z.literal('uts-inference').optional(),
     /**
      * The session's Kilo credential. For a runtime-authorized session it is the
@@ -176,6 +186,11 @@ const MetadataRepositorySchema = z.preprocess(
           githubInstallationId: z.string().optional(),
           githubAppType: z.enum(['standard', 'lite']).optional(),
           pullRequestNumber: z.number().int().positive().optional(),
+          /** Exact pull-request head commit recorded for a synthetic review checkout. */
+          expectedHeadSha: z
+            .string()
+            .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+            .optional(),
           ...RepositoryCommonSchema,
         })
         .strip(),
@@ -261,6 +276,7 @@ const MetadataAgentSchema = z
 const MetadataFinalizationSchema = z
   .object({
     autoCommit: z.boolean().optional(),
+    autoBranch: z.boolean().optional(),
     condenseOnComplete: z.boolean().optional(),
     gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
   })
@@ -331,16 +347,6 @@ function sandboxIdentityMatchesAllocation(
     : classifySandboxId(sandboxId) === SANDBOX_ALLOCATION_ID_CLASS[allocation];
 }
 
-/** Vercel and Cloudflare Containers serve only a single-session sandbox. */
-function isIsolatedProviderWorkspace(workspace: {
-  sandboxId?: string;
-  sandboxKind?: SandboxKind;
-}): boolean {
-  return workspace.sandboxKind !== undefined
-    ? workspace.sandboxKind === 'isolated'
-    : workspace.sandboxId?.startsWith('ses-') === true;
-}
-
 const MetadataWorkspaceSchema = egressPolicySchema
   .safeExtend({
     sandboxId: SandboxIdSchema.optional(),
@@ -356,6 +362,12 @@ const MetadataWorkspaceSchema = egressPolicySchema
     workspacePath: z.string().optional(),
     sessionHome: z.string().optional(),
     branchName: z.string().optional(),
+    /**
+     * The branch the wrapper last observed checked out. It is display and
+     * restore input; it never replaces `repository.upstreamBranch`, which
+     * remains the requested branch that gates auto-commit on main/master.
+     */
+    observedBranchName: branchNameSchema.optional(),
     /**
      * The generated `kilo/<slug>` branch for repositories without an explicit
      * branch in a multi-repository workspace. The primary may run on `branchName` instead.
@@ -426,21 +438,24 @@ const MetadataWorkspaceSchema = egressPolicySchema
   })
   .refine(
     workspace =>
-      (workspace.egressMode !== 'allowlist' && workspace.egressAudit !== true) ||
-      (workspace.sandboxProvider !== undefined &&
-        egressRequestSupported(workspace.sandboxProvider, workspace) &&
-        isIsolatedProviderWorkspace(workspace) &&
-        workspace.sandboxRoute === undefined),
+      isEgressEligibleSandbox({
+        provider: workspace.sandboxProvider,
+        egressMode: workspace.egressMode,
+        egressAudit: workspace.egressAudit,
+        sandboxId: workspace.sandboxId,
+        sandboxKind: workspace.sandboxKind,
+        sandboxRoute: workspace.sandboxRoute,
+      }),
     'Egress policy requires an isolated sandbox whose provider enforces it'
   )
   .refine(
-    workspace => workspace.sandboxProvider !== 'vercel' || isIsolatedProviderWorkspace(workspace),
+    workspace => workspace.sandboxProvider !== 'vercel' || isIsolatedSandboxPlacement(workspace),
     'Vercel sandbox metadata requires an isolated sandbox'
   )
   .refine(
     workspace =>
       workspace.sandboxProvider !== 'cloudflare-containers' ||
-      isIsolatedProviderWorkspace(workspace) ||
+      isIsolatedSandboxPlacement(workspace) ||
       workspace.sandboxKind === 'code-review',
     'Cloudflare containers sandbox metadata requires an isolated sandbox'
   )
@@ -492,14 +507,6 @@ const MetadataCloneSchema = z
   })
   .strip();
 
-const MetadataEnvironmentSetupSchema = z
-  .object({
-    runId: z.string().uuid(),
-    environmentId: z.string().uuid(),
-    role: z.enum(['setup', 'verification']),
-  })
-  .strict();
-
 export const CurrentSessionMetadataSchema = z
   .object({
     metadataSchemaVersion: z.literal(2),
@@ -522,7 +529,7 @@ export const CurrentSessionMetadataSchema = z
     profile: SessionProfileBundleSchema.optional(),
     /** The repository environment this session admitted, for snapshot selection. */
     environment: environmentReferenceSchema.optional(),
-    environmentSetup: MetadataEnvironmentSetupSchema.optional(),
+    environmentSetup: environmentSetupBindingSchema.optional(),
     hostedGitHubRepositories: hostedGitHubRepositoriesSchema.optional(),
     callback: MetadataCallbackSchema.optional(),
     workspace: MetadataWorkspaceSchema.optional(),
@@ -631,6 +638,14 @@ export function hasRetiredDevcontainerRuntime(metadata: SessionMetadata): boolea
 export const CLOUDFLARE_RUNTIME_RETIRED_MESSAGE =
   'The Cloudflare Sandbox runtime has been retired. This session cannot be started or resumed. Create a new session using the default sandbox.';
 
+export const VERCEL_RUNTIME_RETIRED_MESSAGE =
+  'Vercel compute has been retired. This session cannot be started or resumed. Create a new session and choose another compute option.';
+
+const RETIRED_RUNTIME_MESSAGES = {
+  cloudflare: CLOUDFLARE_RUNTIME_RETIRED_MESSAGE,
+  vercel: VERCEL_RUNTIME_RETIRED_MESSAGE,
+} as const satisfies Record<RetiredSandboxProvider, string>;
+
 /**
  * The reason a stored session can no longer start compute, or null when its
  * runtime is still active. A missing workspace is not evidence of a retired
@@ -640,7 +655,8 @@ export const CLOUDFLARE_RUNTIME_RETIRED_MESSAGE =
 export function retiredRuntimeMessage(metadata: SessionMetadata): string | null {
   if (hasRetiredDevcontainerRuntime(metadata)) return DEVCONTAINER_RETIRED_MESSAGE;
   if (metadata.workspace === undefined) return null;
-  return getSandboxProvider(metadata) === 'cloudflare' ? CLOUDFLARE_RUNTIME_RETIRED_MESSAGE : null;
+  const provider = getSandboxProvider(metadata);
+  return isRetiredSandboxProvider(provider) ? RETIRED_RUNTIME_MESSAGES[provider] : null;
 }
 
 /**
@@ -843,31 +859,4 @@ export function parseSessionMetadata(raw: unknown): SessionMetadata {
 
 export function serializeSessionMetadata(metadata: SessionMetadata): SessionMetadata {
   return CurrentSessionMetadataSchema.parse(metadata);
-}
-
-export function updateProviderRuntime(
-  metadata: SessionMetadata,
-  providerRuntime: z.input<typeof ProviderRuntimeSchema>
-): SessionMetadata {
-  const workspace = metadata.workspace;
-  if (workspace?.sandboxProvider !== providerRuntime.provider) {
-    throw new Error('Vercel provider runtime requires Vercel sandbox metadata');
-  }
-  const existing = workspace.providerRuntime;
-  if (existing !== undefined && existing.sessionId !== providerRuntime.sessionId) {
-    throw new Error('Vercel session ID is immutable');
-  }
-  for (const field of ['projectId', 'snapshotId', 'runtimeBuildId', 'runtime'] as const) {
-    if (existing?.[field] !== undefined && existing[field] !== providerRuntime[field]) {
-      throw new Error(`Vercel ${field} is immutable`);
-    }
-  }
-
-  return serializeSessionMetadata({
-    ...metadata,
-    workspace: {
-      ...workspace,
-      providerRuntime: ProviderRuntimeSchema.parse(providerRuntime),
-    },
-  });
 }

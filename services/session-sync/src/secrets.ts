@@ -1,5 +1,7 @@
 import {
+  brokerProofFromEnv,
   workerSecretsFor,
+  type BrokerProofEnv,
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
@@ -21,11 +23,12 @@ export type SessionSyncSecretName = keyof typeof BINDINGS;
 type LegacyBindingName = (typeof BINDINGS)[SessionSyncSecretName];
 type SecretBinding = { get(): Promise<string> };
 
-export type SessionSyncSecretsEnv = Partial<Record<LegacyBindingName, string | SecretBinding>> & {
-  ENVIRONMENT?: string;
-  SESSION_SYNC_LOCAL_SECRET_BINDINGS?: string;
-  STS?: BundleBinding;
-};
+export type SessionSyncSecretsEnv = BrokerProofEnv &
+  Partial<Record<LegacyBindingName, string | SecretBinding>> & {
+    ENVIRONMENT?: string;
+    SESSION_SYNC_LOCAL_SECRET_BINDINGS?: string;
+    STS?: BundleBinding;
+  };
 
 const localValues = new WeakMap<SecretBinding, string>();
 const encoder = new TextEncoder();
@@ -62,8 +65,13 @@ export async function readSessionSyncSecret(
     return resolved;
   }
 
-  const binding = env.STS;
-  return workerSecretsFor(binding).get(name, ctx);
+  return workerSecretsFor(env.STS, {
+    brokerProof: brokerProofFromEnv(
+      env,
+      'session-sync',
+      env.ENVIRONMENT === 'development' ? 'development' : 'production'
+    ),
+  }).get(name, ctx);
 }
 
 /**

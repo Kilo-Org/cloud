@@ -1,7 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { eq, isNotNull } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { blobs } from '../../src/db/sqlite-schema';
 import { getSessionSyncDOStub, type SessionSyncDO } from '../../src/dos/SessionSyncDO';
@@ -279,6 +279,200 @@ describe('bounded blob cleanup', () => {
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe('storage_budget_exceeded');
+  });
+
+  it('caches blob count across reservations without repeating COUNT(*) scans and enforces sessionBlobs', async () => {
+    const { principal, sessionID, stub } = await fixture();
+    await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage);
+      state.storage.transactionSync(() => {
+        for (let index = 0; index < LIMITS.sessionBlobs - 3; index++) {
+          db.insert(blobs)
+            .values({
+              hash: index.toString(16).padStart(64, '0'),
+              attempt: crypto.randomUUID(),
+              bytes: 0,
+              state: 'pending',
+              deadline: Date.now() + LIMITS.uploadMs,
+              created_at: Date.now(),
+            })
+            .run();
+        }
+      });
+    });
+
+    const hashes = await Promise.all(
+      [1, 2, 3, 4].map(n => sha256(new TextEncoder().encode(`cached-count-${n}`)))
+    );
+
+    const { countQueries, outcomes } = await runInDurableObject(stub, async (instance, state) => {
+      let queries = 0;
+      const originalExec = state.storage.sql.exec.bind(state.storage.sql);
+      const execSpy = vi.spyOn(state.storage.sql, 'exec').mockImplementation(((
+        query: string,
+        ...bindings: unknown[]
+      ) => {
+        if (/select\s+count\s*\(/i.test(query)) queries += 1;
+        return originalExec(query, ...bindings);
+      }) as typeof state.storage.sql.exec);
+      try {
+        const results = [];
+        for (const hash of hashes) {
+          results.push(
+            await instance.beginBlob({
+              principal,
+              sessionID,
+              blob: { hash, bytes: 0 },
+            })
+          );
+        }
+        return { countQueries: queries, outcomes: results };
+      } finally {
+        execSpy.mockRestore();
+      }
+    });
+
+    expect(countQueries).toBe(1);
+    expect(outcomes.slice(0, 3).every(r => r.ok && r.value.status === 'upload')).toBe(true);
+    const overflow = outcomes[3];
+    expect(overflow?.ok).toBe(false);
+    if (overflow && !overflow.ok) expect(overflow.error.code).toBe('storage_budget_exceeded');
+  });
+
+  it('decrements cached blob count for zero-byte cleanup once and never double-decrements', async () => {
+    const { principal, sessionID, stub } = await fixture();
+    await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage);
+      state.storage.transactionSync(() => {
+        for (let index = 0; index < LIMITS.sessionBlobs - 1; index++) {
+          db.insert(blobs)
+            .values({
+              hash: index.toString(16).padStart(64, '0'),
+              attempt: crypto.randomUUID(),
+              bytes: 0,
+              state: 'ready',
+              deadline: Date.now() + LIMITS.uploadMs,
+              created_at: Date.now(),
+            })
+            .run();
+        }
+      });
+    });
+
+    const empty = await begin(stub, principal, sessionID, new Uint8Array(0));
+    const blocked = await stub.beginBlob({
+      principal,
+      sessionID,
+      blob: { hash: await sha256(new Uint8Array([1])), bytes: 1 },
+    });
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) expect(blocked.error.code).toBe('storage_budget_exceeded');
+
+    await runInDurableObject(stub, (_instance, state) => {
+      drizzle(state.storage)
+        .update(blobs)
+        .set({ deadline: Date.now() - blobOps.SWEEP_MARGIN_MS - 1000 })
+        .where(eq(blobs.hash, empty.input.blob.hash))
+        .run();
+    });
+    await runDurableObjectAlarm(stub);
+
+    const admitted = await stub.beginBlob({
+      principal,
+      sessionID,
+      blob: { hash: await sha256(new Uint8Array([2])), bytes: 1 },
+    });
+    expect(admitted.ok).toBe(true);
+
+    const blockedAgain = await stub.beginBlob({
+      principal,
+      sessionID,
+      blob: { hash: await sha256(new Uint8Array([3])), bytes: 1 },
+    });
+    expect(blockedAgain.ok).toBe(false);
+    if (!blockedAgain.ok) expect(blockedAgain.error.code).toBe('storage_budget_exceeded');
+
+    // Direct replayed finish() with the same cache must never double-decrement.
+    const cache = new blobOps.BlobCountCache();
+    cache.seed(2, 1_000);
+    await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage);
+      state.storage.transactionSync(() => {
+        const targetHash = 'e'.repeat(64);
+        const targetAttempt = crypto.randomUUID();
+        db.insert(blobs)
+          .values({
+            hash: targetHash,
+            attempt: targetAttempt,
+            bytes: 0,
+            state: 'cleaning',
+            deadline: 0,
+            created_at: 0,
+          })
+          .run();
+        const claim = [{ hash: targetHash, attempt: targetAttempt, key: 'unused' }];
+        blobOps.finish(db, claim, 1_000, cache);
+        blobOps.finish(db, claim, 1_000, cache);
+      });
+    });
+    expect(cache.read(1_000)).toBe(1);
+  });
+
+  it('does not double-count blob count when tenant lease expansion rolls back and retries', async () => {
+    const { principal, sessionID, stub } = await fixture();
+    await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage);
+      state.storage.transactionSync(() => {
+        for (let index = 0; index < LIMITS.sessionBlobs - 2; index++) {
+          db.insert(blobs)
+            .values({
+              hash: index.toString(16).padStart(64, '0'),
+              attempt: crypto.randomUUID(),
+              bytes: 0,
+              state: 'ready',
+              deadline: Date.now() + LIMITS.uploadMs,
+              created_at: Date.now(),
+            })
+            .run();
+        }
+      });
+    });
+
+    // First non-empty upload exceeds the initial 0-byte tenant lease, forcing rollback + retry.
+    const expanded = await stub.beginBlob({
+      principal,
+      sessionID,
+      blob: { hash: await sha256(new Uint8Array(1024)), bytes: 1024 },
+    });
+    expect(expanded.ok).toBe(true);
+
+    // One slot remains before LIMITS.sessionBlobs; rollback must not have double-incremented.
+    const finalSlot = await stub.beginBlob({
+      principal,
+      sessionID,
+      blob: { hash: await sha256(new Uint8Array([9])), bytes: 1 },
+    });
+    expect(finalSlot.ok).toBe(true);
+
+    const overflow = await stub.beginBlob({
+      principal,
+      sessionID,
+      blob: { hash: await sha256(new Uint8Array([10])), bytes: 1 },
+    });
+    expect(overflow.ok).toBe(false);
+    if (!overflow.ok) expect(overflow.error.code).toBe('storage_budget_exceeded');
+  });
+
+  it('re-reads blob count from SQLite after cache TTL expiry or explicit invalidation', () => {
+    const cache = new blobOps.BlobCountCache(100);
+    cache.seed(42, 1_000);
+    expect(cache.read(1_050)).toBe(42);
+    expect(cache.read(1_100)).toBeUndefined();
+
+    cache.seed(7, 2_000);
+    expect(cache.read(2_010)).toBe(7);
+    cache.invalidate();
+    expect(cache.read(2_010)).toBeUndefined();
   });
 });
 

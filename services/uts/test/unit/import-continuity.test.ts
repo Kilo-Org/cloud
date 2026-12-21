@@ -108,7 +108,6 @@ function continuityAdmitting(
   return importContinuityFor(
     {
       SIGNIN_OPENAI_CLIENT_ID: 'openai-uts',
-      SIGNIN_APPLE_ENABLED: 'true',
       SIGNIN_APPLE_CLIENT_ID: 'services-id',
       SIGNIN_APPLE_TEAM_ID: APPLE_TEAM,
       SIGNIN_APPLE_KEY_ID: 'fixture-key',
@@ -199,6 +198,16 @@ describe('mirror primary mailbox admission', () => {
   it('admits a blocked web mirror copy with no verified mailbox', async () => {
     const continuity = continuityAdmitting({ openai: OPENAI_PAIR });
     const request = mirrorRequest({ status: 'blocked' });
+    expect(await continuity.admits(request)).toBe('admitted');
+  });
+
+  it('admits an active web mirror copy with a verified primary mailbox', async () => {
+    const continuity = continuityAdmitting({ openai: OPENAI_PAIR });
+    const identity = {
+      ...ssoIdentity('openai', OPENAI_PAIR),
+      verified_email: 'owner@example.com',
+    };
+    const request = mirrorRequest({ identities: [identity] });
     expect(await continuity.admits(request)).toBe('admitted');
   });
 

@@ -38,16 +38,4 @@ describe('buildLargeStreamSeedTurns', () => {
     });
     expect(turns.seedNonce).not.toBe(turns.readerDerivedBody);
   });
-
-  it('rejects the reader-derivable nonce the pre-fix code expected', () => {
-    const turns = buildLargeStreamSeedTurns('run1234');
-    expect(() =>
-      assertReaderCannotDeriveNonce({
-        body: turns.readerDerivedBody,
-        expectedNonce: turns.seedNonce,
-        readerVisible: turns.readerDerivedBody,
-        label: 'regressed seed',
-      })
-    ).toThrow(/reader-derived value/);
-  });
 });

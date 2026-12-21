@@ -28,6 +28,7 @@ const draft: LocalSessionDraft = {
       prompt: 'Fix this',
       mode: 'code',
       model: 'test/model',
+      initialMessageId: 'message-1',
       attachments: { path: 'message-1', files: ['notes.txt'] },
     },
   },
@@ -197,8 +198,43 @@ describe('LocalSessionsProvider discard ownership', () => {
     });
 
     expect(send).toHaveBeenCalledTimes(2);
-    expect(send.mock.calls[1]?.[0].request).toEqual(draft.request);
+    const retried = send.mock.calls[1]?.[0];
+    if (retried?.request.kind !== 'new-session' || draft.request.kind !== 'new-session') {
+      throw new Error('Retry did not send a request');
+    }
+    expect(retried.request).toEqual({
+      ...draft.request,
+      input: { ...draft.request.input, initialMessageId: expect.any(String) },
+    });
     expect(onDiscard).not.toHaveBeenCalled();
+  });
+
+  it('renews the initial message id when a definite failure retries as a new session attempt', async () => {
+    const send = jest
+      .fn<SendLocalSession>()
+      .mockRejectedValueOnce(definitiveError)
+      .mockImplementation(() => new Promise(() => {}));
+    mount(send);
+    const id = await create();
+
+    let retriedId = '';
+    act(() => {
+      retriedId = sessions.retryLocalSession(id) ?? '';
+    });
+
+    expect(retriedId).not.toBe(id);
+    expect(send).toHaveBeenCalledTimes(2);
+    const initial = send.mock.calls[0]?.[0];
+    const retried = send.mock.calls[1]?.[0];
+    if (initial?.request.kind !== 'new-session' || retried?.request.kind !== 'new-session') {
+      throw new Error('Retry did not send a request');
+    }
+    expect(initial.request.input.initialMessageId).toBe('message-1');
+    expect(retried.kiloSessionId).toBe(retriedId);
+    expect(retried.operationKey).not.toBe(initial.operationKey);
+    expect(retried.request.input.initialMessageId).toEqual(expect.any(String));
+    expect(retried.request.input.initialMessageId).not.toBe('message-1');
+    expect(retried.firstMessage?.id).toBe(retried.request.input.initialMessageId);
   });
 
   it('retains uncertainty after an ambiguous attempt is retried and fails definitively', async () => {
@@ -216,6 +252,10 @@ describe('LocalSessionsProvider discard ownership', () => {
       state: 'failed',
       retrySameAttempt: false,
     });
+    const retried = send.mock.calls[1]?.[0];
+    if (retried?.request.kind !== 'new-session') throw new Error('Retry did not send a request');
+    expect(retried.request.input.initialMessageId).toBe('message-1');
+    expect(retried.firstMessage?.id).toBe('message-1');
     act(() => sessions.discardLocalSession(id));
 
     expect(onDiscard).not.toHaveBeenCalled();

@@ -1,3 +1,8 @@
+# Permission policy v2 URL validation tests list a synthetic credential URL to
+# assert that embedded userinfo is rejected. Exclude the test fixture path so
+# the historical commit does not fail the scan.
+^packages/web-shared/src/lib/organizations/group-policies/permission-policy/permission-policy-v2\.schema\.test\.ts$
+
 # Synthetic-credential fixtures. security.test.ts builds a credential URL from
 # the literal "user:private-key@provider.example"; a later commit replaced it
 # with a constructed value, but the commit that added it stays in branch history.
@@ -21,6 +26,14 @@ packages/db/src/database-url\.test\.ts
 # them from parts, but that commit stays in branch history. Exclude the fixture
 # path so the synthetic credential URI does not fail the scan.
 packages/db/src/client\.test\.ts
+
+# Database pool fixtures. client-worker-db.test.ts and web-shared drizzle.test.ts build
+# connection strings with a placeholder user and password to assert that idle-client
+# errors log only safe fields. The first commit on the branch used literal URLs and a
+# later commit assembles them from parts, but that commit stays in branch history.
+# Exclude the fixture paths so the synthetic credential URIs do not fail the scan.
+^packages/db/src/client-worker-db\.test\.ts$
+^packages/web-shared/src/lib/drizzle\.test\.ts$
 
 # Git remote fixtures. git-credentials.test.ts asserts which remote forms the
 # platform rewrites to a canonical URL, so it lists synthetic credential URLs.
@@ -146,7 +159,30 @@ apps/web/src/scripts/enkrypt-guardrail-e2e\.ts
 # that is now built from parts, so exclude this test file so history does not fail the scan.
 ^services/internal-read-proxy/test/worker/upstream\.test\.ts$
 
+# Internal read proxy Pylon redaction tests feed synthetic credentials (a Postgres URI and
+# provider-style keys) through the support-text scrubber. An earlier branch commit held a literal
+# URI that is now built from parts, so exclude this test file so history does not fail the scan.
+^services/internal-read-proxy/test/worker/pylon\.test\.ts$
+
 # UTS third-party redirect-refusal fixtures test that a loopback redirect URI with embedded
 # userinfo is refused. An earlier branch commit held a literal synthetic URI that is now built
 # from parts, so exclude this test file so history does not fail the scan.
 ^services/uts/test/runtime/third-party\.test\.ts$
+
+# Deleted pre-rename paths from earlier commits on the env-config PR branch that held synthetic
+# Postgres URIs in a test fixture and doc comment. The live files were renamed to
+# `packages/env-config/src/guard.ts` and `packages/env-config/src/guard.test.ts`, which remain
+# fully scanned by TruffleHog on this PR, on main, and on every future PR.
+^packages/env-config/src/secret-guard\.test\.ts$
+^packages/env-config/src/secret-guard\.ts$
+
+# UTS back-channel logout fixtures. oidc-logout.test.ts asserts that a back-channel logout URI
+# with embedded userinfo is refused, so it lists a synthetic credential URL for an example host.
+# The commit that added it stays in branch history, so exclude this test file so history does not
+# fail the scan.
+^services/uts/test/runtime/oidc-logout\.test\.ts$
+
+# HTTP operator loop URL-validation fixtures test that an STS origin URL with embedded userinfo
+# is refused. An earlier branch commit held a literal synthetic URI that is now built from parts,
+# so exclude this test file so history does not fail the scan.
+^scripts/prod-operator-http-loop\.test\.mjs$

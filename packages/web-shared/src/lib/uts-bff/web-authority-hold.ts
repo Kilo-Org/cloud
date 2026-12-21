@@ -26,12 +26,17 @@ import { readBoundedAuthorityJson, webAuthorityTransportConfig } from './web-aut
 import { webAccountCopyEnabled } from './account-import-config';
 import { bumpBrowserSessionReadEpoch } from './browser-session-config';
 import { markUtsAccountCopy } from './account-import-marker';
-import { invalidatesWebAccountCopy, webAuthorityHoldEnabled } from './web-authority-events';
+import {
+  invalidatesWebAccountCopy,
+  webAuthorityEnabled,
+  webAuthorityHoldEnabled,
+  WebAuthorityHoldUnavailable,
+} from './web-authority-events';
+export { WebAuthorityHoldUnavailable };
 import { createUtsImportReadiness } from './account-import-readiness';
 import { createWebAuthoritySender, type WebAuthorityScope } from './web-authority-drain';
 import {
   revokeInternalReadProxyOnAuthorityEvents,
-  webAuthorityEnabled,
   withWebAuthorityWriter,
   type UserAuthorityEvent,
 } from './web-authority-outbox';
@@ -84,18 +89,33 @@ function subjectVersion(subject: string) {
   );
 }
 
+function isUndefinedTableError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth++) {
+    const record = current as { code?: unknown; cause?: unknown };
+    if (record.code === '42P01') return true;
+    current = record.cause;
+  }
+  return false;
+}
+
 export async function requiresWebAuthorityHold(
   subject: string,
   fromDb: typeof db | DrizzleTransaction = db
 ) {
-  if (!webAuthorityEnabled()) return false;
-  const [row] = await fromDb
-    .select({
-      held: uts_web_authority_versions.hold_required,
-      deleted: uts_web_authority_versions.deleted,
-    })
-    .from(uts_web_authority_versions)
-    .where(subjectVersion(subject));
+  let row: { held: boolean; deleted: boolean } | undefined;
+  try {
+    [row] = await fromDb
+      .select({
+        held: uts_web_authority_versions.hold_required,
+        deleted: uts_web_authority_versions.deleted,
+      })
+      .from(uts_web_authority_versions)
+      .where(subjectVersion(subject));
+  } catch (error) {
+    if (!webAuthorityEnabled() && isUndefinedTableError(error)) return false;
+    throw error;
+  }
   return row?.held === true && !row.deleted;
 }
 
@@ -191,13 +211,6 @@ async function prepareHold(
 function configuredTransport() {
   const config = webAuthorityTransportConfig();
   return config === null ? null : createWebAuthorityHoldTransport(config);
-}
-
-export class WebAuthorityHoldUnavailable extends Error {
-  constructor() {
-    super('Could not confirm the authority change. Try again shortly.');
-    this.name = 'WebAuthorityHoldUnavailable';
-  }
 }
 
 function mutationDigest(plan: SourcePlan) {

@@ -6,6 +6,8 @@
 # would record request targets and headers. The relay writes its own line per request.
 {
 	auto_https disable_redirects
+	# Keep the old certificate for rollback without reusing it for the P-384 policy.
+	storage file_system /var/lib/caddy/p384
 	# Caddy's own log (journald) keeps its error lines, such as a failed proxy while the relay is
 	# down, but never the request's headers (the caller's STS and GitHub tokens) or its target.
 	log default {
@@ -21,9 +23,13 @@
 
 github-app-relay.kiloapps.io {
 	tls {
+		protocols tls1.3
+		key_type p384
+		curves x25519mlkem768 secp384r1
 		issuer acme {
 			disable_http_challenge
 		}
 	}
+	header Strict-Transport-Security "max-age=63072000; includeSubDomains"
 	reverse_proxy 127.0.0.1:8080
 }

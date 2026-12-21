@@ -8,7 +8,7 @@ import type { AgentSandboxProvider } from '../../types.js';
 import type { SandboxProviderConfiguration } from '../../sandbox-control/provider.js';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 
-export type SandboxTimers = ControlPlaneTimers['sandbox'];
+export type SandboxTimers = ControlPlaneTimers['sandbox'] & { requireStopConfirmation?: boolean };
 
 export const ALLOCATION_KINDS = [
   'stopped',
@@ -141,9 +141,11 @@ export type AllocationEvent =
       at: number;
       allocationId: string;
       nextAllocationId: string;
-      /** Whether the routes table still has a pending attempt deadline. */
+      /** Whether a live route or workspace preparation is still waiting. */
       retryAllowed: boolean;
       retryDeadlineAt?: number;
+      retryBudgetExpired?: true;
+      fenceBeforeRetry?: true;
       launchFailure?: 'native_startup_probe_timeout' | 'launch_deadline';
       /**
        * The create failed in the runtime-release storage preflight, before any
@@ -191,6 +193,8 @@ export type AllocationEvent =
       allocationId: string | null;
       stopAttempt: number;
       confirmed: boolean;
+      providerFenced?: true;
+      retryCreate?: Extract<AllocationEvent, { type: 'create-failed' }>;
     }
   | {
       type: 'tick';
@@ -213,6 +217,14 @@ export type AllocationEffect =
  * inside the same attempt").
  */
 export const CREATE_ATTEMPT_LIMIT = 2;
+export const FACTORY_CREATE_RETRY = 'factory-create-retry-after-stop';
+
+/**
+ * Slow stop attempts after the fast ladder is exhausted without confirmation.
+ * The sandbox may still run with no provider-side lease, so each retry waits
+ * `providerStopRetryMs`; this bound caps the recovery window at about an hour.
+ */
+export const UNCONFIRMED_STOP_RETRY_ATTEMPTS = 12;
 
 /**
  * Retryable runtime startup failures one preparation attempt may spend inside
@@ -242,6 +254,10 @@ const NO_EFFECTS: AllocationEffect[] = [];
 
 function maxStopAttempts(timers: SandboxTimers): number {
   return timers.providerStopLadderMs.length + 1;
+}
+
+function maxStopAttemptsWithRetries(timers: SandboxTimers): number {
+  return maxStopAttempts(timers) + UNCONFIRMED_STOP_RETRY_ATTEMPTS;
 }
 
 /**
@@ -289,10 +305,22 @@ function enterStopping(
  * The stop ladder ran out of attempts without a provider confirmation (spec §9).
  * The state is `stopped` for routing, but the provider ref is kept as the only
  * evidence the physical sandbox may still run. Deletion must not read `stopped`
- * as a confirmed stop while this ref is present.
+ * as a confirmed stop while this ref is present. The state keeps a slow bounded
+ * retry deadline so a transient provider stop failure does not strand the
+ * running instance without a provider-side lease.
  */
-function stoppedAfterUnconfirmedStop(state: AllocationState): AllocationState {
-  return { ...initialAllocationState(), unconfirmedProviderRef: state.providerRef };
+function stoppedAfterUnconfirmedStop(
+  state: AllocationState,
+  at: number,
+  timers: SandboxTimers
+): AllocationState {
+  const retriesSpent = state.stopAttempt >= maxStopAttemptsWithRetries(timers);
+  return {
+    ...initialAllocationState(),
+    unconfirmedProviderRef: state.providerRef,
+    stopAttempt: state.stopAttempt,
+    stopAt: retriesSpent ? null : at + timers.providerStopRetryMs,
+  };
 }
 
 /** Supersede a hung attempt with a new id, so its late result cannot apply. */
@@ -303,7 +331,8 @@ function supersedeStopAttempt(
 ): AllocationReduction {
   const attempt = state.stopAttempt + 1;
   if (attempt > maxStopAttempts(timers)) {
-    return { state: stoppedAfterUnconfirmedStop(state), effects: NO_EFFECTS };
+    if (timers.requireStopConfirmation) return scheduleStopAttempt(state, at, timers);
+    return { state: stoppedAfterUnconfirmedStop(state, at, timers), effects: NO_EFFECTS };
   }
   return {
     state: {
@@ -323,10 +352,13 @@ function scheduleStopAttempt(
   timers: SandboxTimers
 ): AllocationReduction {
   const attempt = state.stopAttempt + 1;
-  if (attempt > maxStopAttempts(timers)) {
-    return { state: stoppedAfterUnconfirmedStop(state), effects: NO_EFFECTS };
+  if (attempt > maxStopAttempts(timers) && !timers.requireStopConfirmation) {
+    return { state: stoppedAfterUnconfirmedStop(state, at, timers), effects: NO_EFFECTS };
   }
-  const delay = timers.providerStopLadderMs[state.stopAttempt - 1] ?? 0;
+  const delay =
+    timers.providerStopLadderMs[
+      Math.min(state.stopAttempt, timers.providerStopLadderMs.length) - 1
+    ] ?? timers.providerStopAttemptMs;
   return {
     state: { ...state, stopAttempt: attempt, stopPending: true, stopAt: at + delay },
     effects: NO_EFFECTS,
@@ -466,7 +498,14 @@ export function reduceAllocation(
       if (state.kind !== 'creating' || state.allocationId !== event.allocationId) {
         return { state, effects: NO_EFFECTS };
       }
-      const retry = createRetryPlan(state, event, timers);
+      const retry = event.retryBudgetExpired ? null : createRetryPlan(state, event, timers);
+      if (event.fenceBeforeRetry) {
+        return {
+          ...enterStopping(state, event.at, timers, 'sandbox_create_failed'),
+          ...(retry === null &&
+            event.retryAllowed && { routeFailure: 'sandbox_create_failed' as const }),
+        };
+      }
       if (retry === null) return exhaustedCreate(event.retryAllowed);
       // Nothing is in flight now, so the deadline is the retry pause; the tick
       // that reaches it starts the next attempt with a full create deadline.
@@ -523,10 +562,18 @@ export function reduceAllocation(
 
     case 'provider-gone': {
       // The provider reports the sandbox gone: proof of a physical stop, so a
-      // preserved unconfirmed ref is cleared even when routing was already
-      // `stopped` from an exhausted ladder.
+      // preserved unconfirmed ref and its retry schedule are cleared even when
+      // routing was already `stopped` from an exhausted ladder.
       if (state.kind === 'stopped') {
-        return { state: { ...state, unconfirmedProviderRef: null }, effects: NO_EFFECTS };
+        return {
+          state: {
+            ...state,
+            unconfirmedProviderRef: null,
+            stopAttempt: 0,
+            stopAt: null,
+          },
+          effects: NO_EFFECTS,
+        };
       }
       return { state: initialAllocationState(), effects: NO_EFFECTS };
     }
@@ -571,11 +618,34 @@ export function reduceAllocation(
       if (event.stopAttempt !== state.stopAttempt || state.stopPending) {
         return { state, effects: NO_EFFECTS };
       }
-      if (event.confirmed)
+      if (event.confirmed) {
+        if (event.retryCreate) {
+          const retryEvent = event.retryCreate;
+          const retry = createRetryPlan(state, retryEvent, timers);
+          if (
+            retry === null ||
+            event.at + retry.pauseMs >= (retryEvent.retryDeadlineAt ?? Infinity)
+          ) {
+            return exhaustedCreate(true);
+          }
+          return {
+            state: {
+              ...initialAllocationState(),
+              kind: 'creating',
+              allocationId: retryEvent.nextAllocationId,
+              createAttempt: state.createAttempt,
+              createDeadlineAt: event.at + retry.pauseMs,
+              createStorageRetry: retry.storage,
+              startupFailureRetry: state.startupFailureRetry,
+            },
+            effects: NO_EFFECTS,
+          };
+        }
         return {
           state: { ...initialAllocationState(), startupFailureRetry: state.startupFailureRetry },
           effects: NO_EFFECTS,
         };
+      }
       return scheduleStopAttempt(state, event.at, timers);
     }
 
@@ -683,6 +753,33 @@ function reduceTick(
       return supersedeStopAttempt(state, event.at, timers);
     }
 
+    case 'stopped': {
+      if (state.unconfirmedProviderRef === null) return { state, effects: NO_EFFECTS };
+      if (state.stopAttempt >= maxStopAttemptsWithRetries(timers)) {
+        return state.stopAt === null
+          ? { state, effects: NO_EFFECTS }
+          : { state: { ...state, stopAt: null }, effects: NO_EFFECTS };
+      }
+      if (state.stopAt !== null && event.at < state.stopAt) {
+        return { state, effects: NO_EFFECTS };
+      }
+      // Retry an unconfirmed stop once per slow interval. It is a single attempt,
+      // not the fast ladder, so a hung provider call costs one timeout at most.
+      const attempt = Math.max(state.stopAttempt, maxStopAttempts(timers)) + 1;
+      return {
+        state: {
+          ...state,
+          kind: 'stopping',
+          providerRef: state.unconfirmedProviderRef,
+          unconfirmedProviderRef: null,
+          stopAttempt: attempt,
+          stopPending: false,
+          stopAt: event.at + timers.providerStopAttemptMs,
+        },
+        effects: [{ type: 'stop', stopAttempt: attempt }],
+      };
+    }
+
     default:
       return { state, effects: NO_EFFECTS };
   }
@@ -709,7 +806,8 @@ function exhaustedCreate(retryAllowed: boolean): AllocationReduction {
  */
 export function nextAllocationAlarmAt(
   state: AllocationState,
-  timers: SandboxTimers
+  timers: SandboxTimers,
+  now = Date.now()
 ): number | null {
   switch (state.kind) {
     case 'creating':
@@ -730,6 +828,15 @@ export function nextAllocationAlarmAt(
     }
     case 'stopping':
       return state.stopAt;
+    case 'stopped': {
+      if (state.unconfirmedProviderRef === null) return null;
+      if (state.stopAt !== null) return state.stopAt;
+      // A row persisted before slow stop retries existed carries no deadline.
+      // Arm it on the slow retry interval while its retry budget remains.
+      return state.stopAttempt < maxStopAttemptsWithRetries(timers)
+        ? now + timers.providerStopRetryMs
+        : null;
+    }
     default:
       return null;
   }

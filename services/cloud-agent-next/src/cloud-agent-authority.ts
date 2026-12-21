@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import * as contracts from '@kilocode/session-ingest-contracts';
 import {
   CloudAgentAuthoritySchema,
   cloudAgentAuthorityProcedure,
@@ -19,8 +19,12 @@ import {
   type WorkspaceParentBinding,
 } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { backendUrlForSandbox } from './kilo/kilo-targets.js';
-import { controlPlaneCloudAgentMcpUrlSchema } from './shared/control-plane-protocol.js';
+import {
+  CLOUD_AGENT_MCP_URL,
+  controlPlaneCloudAgentMcpUrlSchema,
+} from './shared/control-plane-protocol.js';
 import { environmentReferenceSchema } from './environment-build/reference.js';
+import { canonicalOrganizationIdSchema } from './shared/organization-id.js';
 import { SessionProfileBundleSchema } from './persistence/schemas.js';
 import {
   isLegacySharedSandboxWorkspace,
@@ -29,11 +33,9 @@ import {
 
 export const CLOUD_AGENT_PARENT_AUTHORITY_DENIED = 'Cloud Agent parent authority denied';
 
-export const CLOUD_AGENT_MCP_URL = 'https://mcp.kiloapps.io/mcp';
+export { CLOUD_AGENT_MCP_URL };
 
-const WORKTREE_ID_PREFIX = 'worktree_';
-const WORKSPACE_SESSION_ID_PREFIX = 'workspace_';
-export const workspaceSessionIdSchema = z.templateLiteral([WORKSPACE_SESSION_ID_PREFIX, z.uuid()]);
+export const workspaceSessionIdSchema = contracts.cloudAgentSessionIdSchema;
 
 /** The workspace a route or chat belongs to, as the Sandbox DO sees it. */
 export type WorkspaceMcpBinding = {
@@ -54,10 +56,9 @@ export function workspaceSessionIdForScope(
   scopeId: string | null | undefined,
   sessionId: string
 ): string | undefined {
-  if (scopeId === null || scopeId === undefined || !scopeId.startsWith(WORKTREE_ID_PREFIX)) {
-    return sessionId;
-  }
-  return workspaceAnchorSessionId(scopeId);
+  return scopeId?.startsWith(contracts.WORKTREE_ID_PREFIX)
+    ? workspaceAnchorSessionId(scopeId)
+    : sessionId;
 }
 
 export function workspaceSessionIdForMetadata(metadata: SessionMetadata): string | undefined {
@@ -102,7 +103,7 @@ export const WorkspaceAuthorityRecordSchema = z
   .object({
     version: z.literal(1),
     workspaceSessionId: workspaceSessionIdSchema,
-    worktreeId: cloudAgentWorktreeIdSchema.nullable(),
+    worktreeId: contracts.cloudAgentWorktreeIdSchema.nullable(),
     ownerId: z.string().min(1),
     organizationId: z.string().min(1).nullable(),
     createdOnPlatform: z.string().optional(),
@@ -146,7 +147,7 @@ export const WorkspaceIdentityRecordSchema = z
   .object({
     version: z.literal(1),
     workspaceSessionId: workspaceSessionIdSchema,
-    worktreeId: cloudAgentWorktreeIdSchema.nullable(),
+    worktreeId: contracts.cloudAgentWorktreeIdSchema.nullable(),
     ownerId: z.string().min(1),
     organizationId: z.string().min(1).nullable(),
     establishedAt: z.number().int().nonnegative(),
@@ -168,7 +169,7 @@ export const workspacePrincipalSchema = z
   .object({
     ownerId: z.string().min(1),
     organizationId: z.string().min(1).nullable(),
-    worktreeId: cloudAgentWorktreeIdSchema,
+    worktreeId: contracts.cloudAgentWorktreeIdSchema,
   })
   .strict();
 
@@ -222,6 +223,7 @@ export function workspaceAuthorityFromAnchor(
   const { metadata } = seed;
   if (
     !isWorkspaceAnchorMetadata(metadata) ||
+    metadata.auth.factoryGrantId !== undefined ||
     metadata.allowSubagentSessions !== true ||
     isLegacySharedSandboxWorkspace(metadata.workspace)
   ) {
@@ -391,10 +393,7 @@ export function deriveWorkspaceRuntimeAuthorization(
   resourceId: string,
   now: number
 ): RuntimeAuthorization {
-  if (
-    !resourceId.startsWith(WORKSPACE_SESSION_ID_PREFIX) ||
-    resourceId === record.workspaceSessionId
-  ) {
+  if (!contracts.isControlPlaneSessionId(resourceId) || resourceId === record.workspaceSessionId) {
     throw new Error('Cloud Agent delegation requires an independent workspace session');
   }
   return RuntimeAuthorizationSchema.parse({
@@ -414,7 +413,7 @@ const workerPreparationMetadataSchema = z
     createdOnPlatform: z.enum(['cloud-agent', 'cloud-agent-web']).optional(),
     githubAccessPurpose: z.enum(['agent', 'workflow']).optional(),
     clientProvenance: z.enum(['browser', 'mobile']).optional(),
-    kilocodeOrganizationId: z.string().optional(),
+    kilocodeOrganizationId: canonicalOrganizationIdSchema.optional(),
     githubIntegrationId: z.uuid().optional(),
     // These fields are resolved by the web app, not accepted by the scoped MCP tool.
     stackOnWorktreeId: z.never().optional(),
@@ -423,7 +422,7 @@ const workerPreparationMetadataSchema = z
       .string()
       .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
       .optional(),
-    parentWorktreeId: cloudAgentWorktreeIdSchema.optional(),
+    parentWorktreeId: contracts.cloudAgentWorktreeIdSchema.optional(),
   })
   .passthrough();
 

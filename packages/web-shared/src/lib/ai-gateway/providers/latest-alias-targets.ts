@@ -7,6 +7,7 @@ import {
 import { eq } from 'drizzle-orm';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import type { MetadataDb } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import {
   isLatestAliasId,
@@ -46,34 +47,27 @@ export const getLatestAliasTargets = createCachedFetch<LatestAliasTargets>(
   { name: 'latestAliasTargets' }
 );
 
-/**
- * Points every listed alias with a stored target at that target. An alias without a stored target,
- * or whose stored target is not in the map, keeps the target the gateway reports.
- */
+/** Only a usable stored pin replaces an alias. Raw upstream targets are for sync only. */
 export function applyLatestAliasTargets(
   models: GatewayModelMap,
   targets: LatestAliasTargets
 ): GatewayModelMap {
-  if (targets.size === 0) return models;
   const result: GatewayModelMap = { ...models };
-  for (const [alias, { target }] of targets) {
-    const model = Object.hasOwn(models, alias) ? models[alias] : undefined;
-    if (!model?.alias_target || !Object.hasOwn(models, target)) continue;
-    if (model.alias_target.slug === target) continue;
-    result[alias] = { ...model, alias_target: { ...model.alias_target, slug: target } };
+  for (const [alias, model] of Object.entries(models)) {
+    if (!isLatestAliasId(alias)) continue;
+    const pin = targets.get(alias)?.target;
+    const target = pin && Object.hasOwn(models, pin) ? pin : undefined;
+    if (model.alias_target?.slug === target) continue;
+    result[alias] = { ...model, alias_target: target ? { slug: target } : undefined };
   }
   return result;
 }
 
 /**
- * The stored targets after a refresh of the gateway's live alias targets. A new alias takes its
- * live target at once. An alias with a stored target switches to a new live target once that
- * target is `LATEST_ALIAS_TARGET_MIN_AGE_MS` old, counted from its `created` time or, when that is
- * unknown, from when the switch was first seen; until then the switch is kept as `pending`. An
- * alias whose stored target left the catalog switches at once. An alias the refresh reports
- * without a live target, and one the refresh omits entirely, keeps its stored entry — including
- * any pending switch — so a transient upstream omission cannot drop the pin and switch the alias
- * back the moment it reappears.
+ * Only listed targets can be current or pending. A new alias or one whose target disappeared
+ * takes its live target immediately. Otherwise wait until the replacement is 24 hours old,
+ * counting from first sighting if its creation time is unknown. A missing alias alone must
+ * not reset that delay.
  */
 export function updateLatestAliasTargets(params: {
   previous: LatestAliasTargets;
@@ -85,19 +79,27 @@ export function updateLatestAliasTargets(params: {
 }): LatestAliasTarget[] {
   const { previous, models, createdAtMs, nowMs } = params;
   const entries: LatestAliasTarget[] = [];
-  const aliases = new Set([
-    ...Object.keys(models).filter(isLatestAliasId),
-    ...[...previous.keys()].filter(isLatestAliasId),
-  ]);
+  const aliases = new Set([...Object.keys(models), ...previous.keys()]);
   for (const alias of aliases) {
+    if (!isLatestAliasId(alias)) continue;
+    // An explicit variant overrides the advertised suffix; otherwise keep the reported ID.
+    const suffix = alias.slice(normalizeModelId(alias).length);
+    const targetForAlias = (id: string) => (suffix ? normalizeModelId(id) + suffix : id);
+    const isListed = (id: string) =>
+      Object.hasOwn(models, id) && !isLatestAliasId(id) && targetForAlias(id) === id;
+    const slug = models[alias]?.alias_target?.slug;
+    const liveTarget = slug && targetForAlias(slug);
     const stored = previous.get(alias);
-    const model = Object.hasOwn(models, alias) ? models[alias] : undefined;
-    const liveTarget = model?.alias_target?.slug;
-    if (liveTarget === undefined || !Object.hasOwn(models, liveTarget)) {
-      if (stored) entries.push(stored);
+    if (!liveTarget || !isListed(liveTarget)) {
+      if (!stored || !isListed(stored.target)) continue;
+      entries.push(
+        stored.pending && !isListed(stored.pending.target)
+          ? { alias, target: stored.target }
+          : stored
+      );
       continue;
     }
-    if (!stored || stored.target === liveTarget || !Object.hasOwn(models, stored.target)) {
+    if (!stored || stored.target === liveTarget || !isListed(stored.target)) {
       entries.push({ alias, target: liveTarget });
       continue;
     }

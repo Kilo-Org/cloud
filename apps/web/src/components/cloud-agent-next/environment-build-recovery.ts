@@ -1,6 +1,8 @@
-import type { CloudStatus, PreparationAttempt } from '@kilocode/cloud-agent-sdk';
-
-const ENVIRONMENT_SNAPSHOT_STEP_KEY = 'environment_snapshot';
+import {
+  PREPARATION_STEP_KEYS,
+  type CloudStatus,
+  type PreparationAttempt,
+} from '@kilocode/cloud-agent-sdk';
 
 /**
  * The environment whose build the user should open after a failed start. A
@@ -22,5 +24,5 @@ export function environmentBuildRecoveryOffered(input: {
   );
   if (latest?.status !== 'failed') return null;
   const lastPhase = latest.steps.findLast(step => step.kind === 'phase');
-  return lastPhase?.key === ENVIRONMENT_SNAPSHOT_STEP_KEY ? input.environmentId : null;
+  return lastPhase?.key === PREPARATION_STEP_KEYS.environmentSnapshot ? input.environmentId : null;
 }

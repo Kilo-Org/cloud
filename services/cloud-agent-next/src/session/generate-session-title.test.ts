@@ -344,7 +344,12 @@ describe('generateSessionTitle', () => {
     };
 
     await generateSessionTitle(
-      { ...env, SESSION_SYNC: { fetch: sessionSyncFetch } as unknown as Fetcher, STS: sts },
+      {
+        ...env,
+        SESSION_SYNC: { fetch: sessionSyncFetch } as unknown as Fetcher,
+        STS: sts,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      },
       {
         ...metadata,
         identity: { ...metadata.identity, orgId: '11111111-1111-4111-8111-111111111111' },
@@ -390,7 +395,12 @@ describe('generateSessionTitle', () => {
 
     await expect(
       generateSessionTitle(
-        { ...env, SESSION_SYNC: { fetch: sessionSyncFetch } as unknown as Fetcher, STS: sts },
+        {
+          ...env,
+          SESSION_SYNC: { fetch: sessionSyncFetch } as unknown as Fetcher,
+          STS: sts,
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+        },
         metadata,
         turn
       )

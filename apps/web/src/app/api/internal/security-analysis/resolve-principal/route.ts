@@ -4,9 +4,11 @@ import {
   agent_configs,
   kilocode_users,
   organization_memberships,
+  organizations,
   security_findings,
 } from '@kilocode/db/schema';
 import {
+  INTERNAL_BOT_ORGANIZATION_ROLES,
   SecurityPrincipalRequestSchema,
   UTS_SECURITY_PRINCIPAL_SCOPE,
 } from '@kilocode/uts-contracts';
@@ -36,6 +38,13 @@ export async function POST(request: Request): Promise<Response> {
     .select({ subject: kilocode_users.id, config: agent_configs.config })
     .from(security_findings)
     .innerJoin(
+      organizations,
+      and(
+        eq(organizations.id, security_findings.owned_by_organization_id),
+        isNull(organizations.deleted_at)
+      )
+    )
+    .innerJoin(
       agent_configs,
       and(
         eq(agent_configs.owned_by_organization_id, security_findings.owned_by_organization_id),
@@ -54,7 +63,7 @@ export async function POST(request: Request): Promise<Response> {
         eq(security_findings.id, target.slice('finding:'.length)),
         eq(security_findings.owned_by_organization_id, org),
         eq(security_findings.status, 'open'),
-        inArray(organization_memberships.role, ['owner', 'member']),
+        inArray(organization_memberships.role, INTERNAL_BOT_ORGANIZATION_ROLES),
         isNull(kilocode_users.blocked_at),
         isNull(kilocode_users.blocked_reason)
       )

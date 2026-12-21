@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { associatedPrBackwardCompatSchema } from '@kilocode/app-shared/cloud-agent';
 import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import {
@@ -13,6 +14,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { cloudAgentPromptSchema } from '@kilocode/worker-utils/cloud-agent-authority';
+import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 import {
   sessionIdSchema,
   githubRepoSchema,
@@ -36,7 +38,8 @@ import {
   RuntimeAgentsSchema,
   RuntimeKiloCommandsSchema,
 } from '../persistence/schemas.js';
-import { AgentModeSchema, AgentVariantSchema, BUILTIN_AGENT_MODES, Limits } from '../schema.js';
+import { AgentModeSchema, AgentVariantSchema, Limits } from '../schema.js';
+import { validateModeForRuntimeAgents } from '../shared/agent-modes.js';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
 import { SessionMessageCompletionSourceSchema } from '../session/session-message-state.js';
 import {
@@ -44,6 +47,11 @@ import {
   SafeFailureProjectionSchema,
 } from '../session/safe-failure-projection.js';
 import { SandboxStatusSessionIdSchema } from '../shared/sandbox-status.js';
+import {
+  canonicalOrganizationId,
+  canonicalOrganizationIdSchema,
+  canonicalOrganizationUuidSchema,
+} from '../shared/organization-id.js';
 import { GetEgressAuditInputSchema } from '../shared/egress-audit.js';
 import { mcpServersRecordSchema } from '../shared/prepare-session-limits.js';
 import { bitbucketReviewTargetSchema } from '../shared/bitbucket-review-target.js';
@@ -117,9 +125,7 @@ export const ModeSlugSchema = z
   .regex(/^[a-z][a-z0-9-]*$/, 'Mode slug must start with a letter');
 
 /** True when the slug is a built-in agent mode (including `custom`). */
-export function isBuiltinMode(slug: string): boolean {
-  return BUILTIN_AGENT_MODES.has(slug);
-}
+export { isBuiltinMode } from '../shared/agent-modes.js';
 
 /** Thinking-effort variant for a model; the shared bound lives in `../schema.js`. */
 export { AgentVariantSchema };
@@ -241,16 +247,12 @@ function validateModeAgainstInlineRuntimeAgents(
   ctx: z.RefinementCtx
 ): void {
   if (data.mode === null || data.mode === undefined) return;
-  if (isBuiltinMode(data.mode)) return;
-  if (data.runtimeAgents !== undefined) {
-    const slugs = new Set(data.runtimeAgents.map(a => a.slug));
-    if (!slugs.has(data.mode)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['mode'],
-        message: `Mode "${data.mode}" is not a built-in slug and does not match any runtimeAgents[].slug in this payload`,
-      });
-    }
+  // Omit the error only when runtimeAgents is absent: the session profile may
+  // still supply the slug, while an explicit payload list must match.
+  if (data.runtimeAgents === undefined) return;
+  const error = validateModeForRuntimeAgents(data.mode, data.runtimeAgents, { scope: 'payload' });
+  if (error) {
+    ctx.addIssue({ code: 'custom', path: ['mode'], message: error });
   }
 }
 
@@ -271,17 +273,11 @@ function validateModeAgainstInlineRuntimeAgentsGrouped(
 ): void {
   const mode = data.agent?.mode;
   if (mode === null || mode === undefined) return;
-  if (isBuiltinMode(mode)) return;
   const runtimeAgents = data.profile?.overrides?.runtimeAgents;
-  if (runtimeAgents !== undefined) {
-    const slugs = new Set(runtimeAgents.map(a => a.slug));
-    if (!slugs.has(mode)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['agent', 'mode'],
-        message: `Mode "${mode}" is not a built-in slug and does not match any runtimeAgents[].slug in this payload`,
-      });
-    }
+  if (runtimeAgents === undefined) return;
+  const error = validateModeForRuntimeAgents(mode, runtimeAgents, { scope: 'payload' });
+  if (error) {
+    ctx.addIssue({ code: 'custom', path: ['agent', 'mode'], message: error });
   }
 }
 
@@ -304,10 +300,7 @@ const SendMessageV2Options = z.object({
   cloudAgentSessionId: sessionIdSchema.describe(
     'Cloud agent session ID (required for V2 endpoints)'
   ),
-  autoCommit: z
-    .boolean()
-    .optional()
-    .describe('Automatically commit and push changes after execution'),
+  autoCommit: z.boolean().optional().describe('Automatically commit changes after execution'),
   condenseOnComplete: z
     .boolean()
     .optional()
@@ -554,6 +547,11 @@ const PrepareSessionSharedFields = {
     .safe()
     .optional()
     .describe('GitHub pull request number the code review must publish its summary to'),
+  githubExpectedHeadSha: commitShaSchema
+    .optional()
+    .describe(
+      'Exact GitHub pull request head commit the code review checks out when its pull ref is missing'
+    ),
   gitlabMergeRequestIid: z
     .number()
     .int()
@@ -586,10 +584,11 @@ const PrepareSessionSharedFields = {
     .optional()
     .describe('Optional upstream branch to checkout during session initialization'),
   ...StackedWorkspaceFields,
-  autoCommit: z
+  autoCommit: z.boolean().optional().describe('Automatically commit changes after execution'),
+  autoBranch: z
     .boolean()
     .optional()
-    .describe('Automatically commit and push changes after execution'),
+    .describe('Create the session branch automatically; false uses the default branch'),
   condenseOnComplete: z
     .boolean()
     .optional()
@@ -604,7 +603,9 @@ const PrepareSessionSharedFields = {
     'Optional callback target configuration for execution completion notifications'
   ),
 
-  kilocodeOrganizationId: z.string().uuid().optional().describe('Organization ID (UUID, optional)'),
+  kilocodeOrganizationId: canonicalOrganizationUuidSchema
+    .optional()
+    .describe('Organization ID (UUID, optional)'),
 
   // Profile resolution — cloud-agent-next resolves the profile stack
   // (repo binding + default + explicit override) server-side and stacks
@@ -810,6 +811,14 @@ export const PrepareSessionInput = z
         code: 'custom',
         path: ['allowUserAuthorization'],
         message: 'GitHub user authorization is only valid for GitHub repositories',
+      });
+    }
+
+    if (data.githubExpectedHeadSha !== undefined && data.githubRepo === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['githubExpectedHeadSha'],
+        message: 'GitHub expected head commit is only valid for GitHub repositories',
       });
     }
 
@@ -1049,6 +1058,7 @@ export const StartSessionInput = z
     finalization: z
       .object({
         autoCommit: z.boolean().optional(),
+        autoBranch: z.boolean().optional(),
         condenseOnComplete: z.boolean().optional(),
         gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
       })
@@ -1064,7 +1074,7 @@ export const StartSessionInput = z
       .optional(),
     options: z
       .object({
-        kilocodeOrganizationId: z.string().uuid().optional(),
+        kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
         createdOnPlatform: z.string().max(100).optional(),
       })
       .strict()
@@ -1177,6 +1187,7 @@ export const GetEgressAuditInput = GetEgressAuditInputSchema.extend({
   organizationId: z
     .string()
     .min(1)
+    .transform(canonicalOrganizationId)
     .optional()
     .describe('Organization pinned by a scoped Cloud Agent parent authority'),
   limit: z.number().int().min(1).max(100).default(50),
@@ -1196,7 +1207,7 @@ export const WorktreeFileInput = worktreeFileQuerySchema.extend({
 export const SyncWorktreeBranchInput = z
   .object({
     cloudAgentSessionId: sessionIdSchema,
-    organizationId: z.string().optional(),
+    organizationId: canonicalOrganizationIdSchema.optional(),
     baseBranch: branchNameSchema.optional(),
     upstreamSha: commitShaSchema.optional(),
   })
@@ -1205,7 +1216,7 @@ export const SyncWorktreeBranchInput = z
 export const RestackWorktreeBranchInput = z
   .object({
     cloudAgentSessionId: sessionIdSchema,
-    organizationId: z.string().optional(),
+    organizationId: canonicalOrganizationIdSchema.optional(),
     baseBranch: branchNameSchema.optional(),
     upstreamSha: commitShaSchema.optional(),
   })
@@ -1320,18 +1331,8 @@ export const GetSessionOutput = z.object({
   sessionId: z.string().describe('Cloud-agent session ID'),
   kiloSessionId: z.string().optional().describe('Kilo CLI session ID'),
   title: z.string().nullable().optional(),
-  associatedPr: z
-    .object({
-      url: z.string(),
-      number: z.number(),
-      state: z.string(),
-      title: z.string().nullable(),
-      headSha: z.string().nullable(),
-      lastSyncedAt: z.string().datetime(),
-      platform: z.string().optional(),
-      reviewDecision: z.enum(['approved', 'changes_requested', 'review_required']).nullable(),
-      reviewDecisionPending: z.boolean(),
-    })
+  associatedPr: associatedPrBackwardCompatSchema
+    .extend({ lastSyncedAt: z.string().datetime() })
     .nullable()
     .optional(),
   totalCostMicrodollars: z.number().finite().nonnegative().nullable().optional(),
@@ -1501,6 +1502,7 @@ export const GetMessageResultInput = z
     organizationId: z
       .string()
       .min(1)
+      .transform(canonicalOrganizationId)
       .optional()
       .describe('Organization pinned by a scoped Cloud Agent parent authority'),
   })
@@ -1635,12 +1637,7 @@ export type QueueAckResponse = ExecutionResponse;
  */
 export const TransientErrorResponse = z.object({
   error: z
-    .enum([
-      'SANDBOX_CONNECT_FAILED',
-      'WORKSPACE_SETUP_FAILED',
-      'KILO_SERVER_FAILED',
-      'WRAPPER_START_FAILED',
-    ])
+    .enum(RETRYABLE_RESULT_CODES)
     .describe('Error code indicating the type of transient failure'),
   message: z.string().describe('Human-readable error message'),
   retryable: z.literal(true).describe('Indicates this error is retryable'),

@@ -68,9 +68,25 @@ describe('Web JA4 registration', () => {
     });
     const response = await handleRequest(missing, env, createExecutionContext());
     expect(response.status).toBe(401);
-    expect(response.headers.get('WWW-Authenticate')).toBe('Bearer');
+    expect(response.headers.get('WWW-Authenticate')).toBe('Bearer realm="uts"');
+
     expect(await response.json()).toEqual({ error: 'invalid_token' });
     expect(missing.bodyUsed).toBe(false);
+
+    const invalidRequest = registration(JSON.stringify(body));
+    const invalid = await handleSignupJa4Registration(
+      invalidRequest,
+      config,
+      async () => ({ status: 'invalid' }),
+      register
+    );
+    expect(invalid.status).toBe(401);
+    expect(invalid.headers.get('WWW-Authenticate')).toBe(
+      'Bearer realm="uts", error="invalid_token"'
+    );
+    expect(await invalid.json()).toEqual({ error: 'invalid_token' });
+    expect(invalidRequest.bodyUsed).toBe(false);
+    expect(register).not.toHaveBeenCalled();
   });
 
   it.each([

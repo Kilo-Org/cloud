@@ -12,6 +12,8 @@ import {
   FixedInternalBotInputSchema,
   GATEWAY_CI_BOT_SLUGS,
   type GatewayCiBot,
+  INTERNAL_BOT_SLUG_PATTERN,
+  INTERNAL_BOT_USER_ID_PATTERN,
   InternalBotAccountResponseSchema,
   isEnsurableInternalBotAccount,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
@@ -26,6 +28,7 @@ import {
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
 import { TRPCError } from '@trpc/server';
+
 import { and, asc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import {
@@ -33,12 +36,7 @@ import {
   InternalBotUnusableError,
   listInternalBotUsers,
 } from '@/lib/bot-users/bot-user-service';
-import {
-  CI_BOT_DEFAULT_DAILY_LIMIT_USD,
-  CI_BOTS,
-  INTERNAL_BOT_SLUG_PATTERN,
-  INTERNAL_BOT_USER_ID_PREFIX,
-} from '@/lib/bot-users/types';
+import { CI_BOT_DEFAULT_DAILY_LIMIT_USD, CI_BOTS } from '@/lib/bot-users/types';
 import {
   createRetiredInternalBotBlockedReason,
   isRetiredInternalBotBlockedReason,
@@ -75,7 +73,7 @@ export const RemoveInternalBotUserInputSchema = z.strictObject({
   userId: z
     .string()
     .regex(
-      new RegExp(`^${INTERNAL_BOT_USER_ID_PREFIX}[a-z0-9][a-z0-9-]{0,40}$`),
+      INTERNAL_BOT_USER_ID_PATTERN,
       'User id must be an internal bot id (bot-internal-<slug>)'
     ),
   reason: z.string().trim().min(1).max(200).optional(),
@@ -141,6 +139,7 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
       }
       const organizationId = KILO_CI_BOT_PAYER_ORGANIZATION_ID;
       addAdminAuditMetadata({ organizationId, bots: CI_BOTS.map(bot => bot.slug) });
+
       const [organization] = await db
         .select({ id: organizations.id, requireSeats: organizations.require_seats })
         .from(organizations)
@@ -260,6 +259,7 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
       }
       const target = ensurableInternalBotAccount(input.bot);
       setAdminAuditTarget(userActionTarget(target.userId));
+
       addAdminAuditMetadata({ bot: input.bot, organizationId: target.organizationId });
       const [eligible] = await db
         .select({ id: kilocode_users.id })

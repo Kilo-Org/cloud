@@ -8,7 +8,6 @@ import {
   DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS,
   DEFAULT_ORG_AUTO_TOP_UP_THRESHOLD_CENTS,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
-import { isFeatureFlagEnabled } from '@kilocode/web-shared/lib/posthog-feature-flags';
 import {
   createTopUpCheckoutSession,
   mergeServiceFeeCommercialMetadata,
@@ -18,13 +17,6 @@ import {
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
 import { getEffectiveOrganizationServiceFeeExemption } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
 import { getOrganizationPaymentTrustMetadata } from './organization-billing';
-
-export async function isOrgAutoTopUpFeatureEnabled(organizationId: string): Promise<boolean> {
-  return (
-    process.env.NODE_ENV === 'development' ||
-    (await isFeatureFlagEnabled('org-auto-topup', organizationId))
-  );
-}
 
 function createOrgAutoTopUpFeeDeps(client: Stripe): ServiceFeeCheckoutDependencies {
   const stores = createServiceFeeStores();

@@ -13,7 +13,9 @@ export const wiringSuites = [
   'scripts/changes-filter-retry.test.mjs',
   'scripts/typecheck-ci.test.mjs',
   'scripts/deploy-bundle.test.mjs',
+  'scripts/deploy-prebuilt-worker.test.mjs',
   'scripts/deployment-workflows.test.mjs',
+  'scripts/sync-eas-secrets.test.mjs',
   'scripts/preserve-kiloclaw-image.test.mjs',
   'scripts/vercel-live-commit.test.mjs',
   'scripts/vercel-app-decision.test.mjs',
@@ -30,9 +32,18 @@ export const wiringSuites = [
   'scripts/sts-bundle-action.test.mjs',
   'scripts/sts-db-lease-action.test.mjs',
   'scripts/prod-operator-runner.test.mjs',
+  'scripts/prod-operator-http-loop.test.mjs',
   'scripts/sts-github-app-token.test.mjs',
   'scripts/vercel-oidc-token-action.test.mjs',
+  'scripts/firewall-rule-inventory.test.mjs',
+  'scripts/vercel-firewall-rules.test.mjs',
   'scripts/ci/mcp-catalog-token.test.mjs',
+  'scripts/ci/resolve-base-sha.test.mjs',
+  'scripts/ci/verify-main-tree-reuse.test.mjs',
+  'scripts/ci/match-path-filters.test.mjs',
+  'scripts/pnpm-store-node-cache.test.mjs',
+  'scripts/ci/check-cache-key.test.mjs',
+  'scripts/ci/check-uts-migrations-needed.test.mjs',
 ];
 
 export const wiringCommand = `node --test ${wiringSuites.join(' ')}`;

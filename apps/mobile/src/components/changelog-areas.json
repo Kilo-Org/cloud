@@ -56,5 +56,22 @@
     "sessions": "cloudAgent",
     "sign-in": "signIn",
     "transcript": "chat"
-  }
+  },
+  "limits": { "new": 6, "changes": 6, "areas": 3 },
+  "internalTypes": ["build", "chore", "ci", "docs", "refactor", "style", "test"],
+  "noChangeNotes": [
+    "Initial release: no earlier build to compare against.",
+    "No user-visible changes since the previous build."
+  ],
+  "unseenWorkPatterns": [
+    "\\bdemo\\b",
+    "\\bflag[- ]gated\\b",
+    "\\bnative sync\\b",
+    "\\bsocket generation\\b",
+    "\\btransport failures?\\b",
+    "\\bcard padding\\b",
+    "\\bsection label\\b",
+    "^align .*\\bpadding\\b"
+  ],
+  "unreadableSubjects": ["answer the request a glanceable approval names"]
 }

@@ -10,10 +10,12 @@ import {
 import type { ExistingReviewState } from './generate-prompt';
 import {
   REVIEW_INSTRUCTIONS_FILE,
+  cleanReviewInstructions,
   normalizeRepositoryReviewInstructions,
 } from './repository-review-instructions';
 import { REVIEW_SUMMARY_HISTORY_START } from '../summary/history';
 import { resolveReviewGuidelines } from '../resolve-review-guidelines';
+import { getPlatformConfig } from './platform-helpers';
 
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   fetchGitHubRepositoryDefaultBranchSha: jest.fn(async () => 'a'.repeat(40)),
@@ -44,6 +46,31 @@ const baseConfig = {
   custom_instructions: '',
   model_slug: 'test-model',
 } satisfies CodeReviewAgentConfig;
+
+describe('getPlatformConfig', () => {
+  it('exposes only prTerm for each platform', () => {
+    expect(getPlatformConfig('github')).toEqual({ prTerm: 'PR' });
+    expect(getPlatformConfig('gitlab')).toEqual({ prTerm: 'MR' });
+    expect(getPlatformConfig('bitbucket')).toEqual({ prTerm: 'PR' });
+  });
+
+  it('uses platform terminology in generated prompts', async () => {
+    const github = await generateReviewPrompt(baseConfig, 'owner/repo', 42);
+    expect(github.prompt).toContain('# CONTEXT FOR THIS PR');
+    expect(github.prompt).toContain('**PR Number:** 42');
+
+    const gitlab = await generateReviewPrompt(baseConfig, 'group/project', 10, {
+      platform: 'gitlab',
+      gitlabContext: { baseSha: 'base123', startSha: 'start123', headSha: 'head123' },
+    });
+    expect(gitlab.prompt).toContain('# CONTEXT FOR THIS MR');
+    expect(gitlab.prompt).toContain('**MR Number:** 10');
+  });
+
+  it('throws for unknown platforms', () => {
+    expect(() => getPlatformConfig('unknown' as never)).toThrow('Unknown platform: unknown');
+  });
+});
 
 describe('generateReviewPrompt', () => {
   it('renders imported blocks in order, labels every source, and gives repository text precedence', async () => {
@@ -384,6 +411,21 @@ describe('normalizeRepositoryReviewInstructions', () => {
       `[${REVIEW_INSTRUCTIONS_FILE} truncated after 20000 characters.]`
     );
     expect(normalized?.truncated).toBe(true);
+  });
+
+  it('removes only unsafe control characters and preserves Unicode while cleaning without per-character splitting', () => {
+    const unsafeCodes = [0, 8, 11, 12, 14, 31, 127];
+    const safeCodes = [9, 10, 32, 126, 0x00a0, 0x20ac];
+    const unsafe = unsafeCodes.map(code => String.fromCharCode(code)).join('');
+    const safe = safeCodes.map(code => String.fromCharCode(code)).join('');
+    const raw = ` \r\n${unsafe}a${safe}b\r\nc\r d\u0001 `;
+    const splitSpy = jest.spyOn(String.prototype, 'split');
+    const result = cleanReviewInstructions(raw);
+    const splitCalled = splitSpy.mock.calls.length > 0;
+    splitSpy.mockRestore();
+
+    expect(splitCalled).toBe(false);
+    expect(result).toBe(`a${safe}b\nc\n d`);
   });
 });
 

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { UTS_PREVIEW_TICKET_AUDIENCE, UTS_PREVIEW_TICKET_SCOPE } from './preview-session';
 import { UtsAudienceSchema } from './token';
 
 /**
@@ -14,6 +15,8 @@ export const UTS_DEVICE_VERIFICATION_PATH = '/device';
 export const UTS_DEVICE_DECISION_PATH = '/device/decision';
 /** The approval page's same-origin form for ending the issuer session. */
 export const UTS_DEVICE_SIGN_OUT_PATH = '/device/sign-out';
+/** The approval pages' same-origin form that ends the issuer session and signs in again. */
+export const UTS_SWITCH_ACCOUNT_PATH = '/signin/switch-account';
 
 /** The passkey pages' JSON calls: ceremony options, then the authenticator's response. */
 export const UTS_PASSKEY_OPTIONS_PATH = '/signin/passkey/options';
@@ -35,6 +38,8 @@ export const UTS_PASSKEYS_PAGE_PATH = '/signin/passkeys';
  * (design 5.9); the withdrawal is a same-origin form POST to the same path.
  */
 export const UTS_APPS_PAGE_PATH = '/signin/apps';
+/** The page where a signed-in user adds an OAuth sign-in method (Tier A `method_add`). */
+export const UTS_SIGN_IN_METHODS_PAGE_PATH = '/signin/methods';
 /** The one script of the sign-in pages. */
 export const UTS_SIGNIN_SCRIPT_PATH = '/signin/assets/signin.js';
 
@@ -61,6 +66,21 @@ export const UTS_TICKETS_PATH = '/tickets';
 
 /** Design 5.3: a one-time ticket lives 60 seconds and is consumed by its first redemption. */
 export const UTS_TICKET_LIFETIME_SECONDS = 60;
+
+/** Prefer ES384, with ES256 for authenticators that only support P-256. */
+export const PASSKEY_REGISTRATION_ALGORITHMS = [-35, -7];
+
+/** A passkey ceremony's challenge lifetime; the browser timeout matches it but grants nothing. */
+export const UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS = 300;
+
+/**
+ * The header a step-up ceremony names its context (`staff` or `device`) on. Header names are
+ * case-insensitive; this spelling is the one the sign-in pages' script has always sent.
+ */
+export const UTS_PASSKEY_STEP_UP_CONTEXT_HEADER = 'X-UTS-Step-Up-Context';
+
+/** An email sign-in challenge's lifetime: its row, its cookie and its message text. */
+export const UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS = 600;
 
 /** RFC 8628 section 3.2. */
 export const DeviceAuthorizationResponseSchema = z.strictObject({
@@ -117,9 +137,9 @@ export const UTS_TICKET_SCOPE_MAPPING: Readonly<Record<string, UtsTicketScopeMap
     audience: 'cloud-agent-terminal',
     service: 'cloud-agent-next',
   },
-  'cloud-agent-next:preview': {
+  [UTS_PREVIEW_TICKET_SCOPE]: {
     purpose: 'preview',
-    audience: 'cloud-agent-preview',
+    audience: UTS_PREVIEW_TICKET_AUDIENCE,
     service: 'cloud-agent-next',
   },
 };
@@ -138,16 +158,22 @@ export function ticketMappingOfAudience(audience: string): UtsTicketScopeMapping
   );
 }
 
-/**
- * The exact Cloud Agent object an entry ticket opens: one session's event stream, or one
- * server-issued PTY of one session. The Web app mints and the Worker redeems with the same value,
- * so a ticket for another session or PTY redeems nothing.
- */
-export function cloudAgentEntryTicketResource(
-  target:
-    | { purpose: 'stream'; cloudAgentSessionId: string }
-    | { purpose: 'terminal'; cloudAgentSessionId: string; ptyId: string }
-): string {
+/** The Cloud Agent entry-ticket target; the Web app mints and the Worker redeems it. */
+export type CloudAgentEntryTicketTarget =
+  | { purpose: 'stream'; cloudAgentSessionId: string }
+  | { purpose: 'terminal'; cloudAgentSessionId: string; ptyId: string };
+
+export function cloudAgentEntryTicketScopeAndAudience(
+  purpose: CloudAgentEntryTicketTarget['purpose']
+): { scope: string; audience: string } {
+  const scope = `cloud-agent-next:${purpose}`;
+  const mapping = ticketMappingOfScope(scope);
+  if (mapping === null) throw new Error(`No ticket mapping for ${scope}`);
+  return { scope, audience: mapping.audience };
+}
+
+/** The exact Cloud Agent object an entry ticket opens: one session stream, or one PTY of it. */
+export function cloudAgentEntryTicketResource(target: CloudAgentEntryTicketTarget): string {
   return target.purpose === 'stream'
     ? `stream:${target.cloudAgentSessionId}`
     : `terminal:${target.cloudAgentSessionId}:${target.ptyId}`;

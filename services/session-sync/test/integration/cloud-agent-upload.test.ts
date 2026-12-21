@@ -19,7 +19,8 @@ async function fixture() {
     async (input: { handle: string; sessionID?: string; originProof?: string }) => {
       if (!active || input.handle !== handle || input.originProof !== 'synthetic-origin-proof')
         return null;
-      if (input.sessionID && input.sessionID !== id) throw new Error('Ownership is not available');
+      if (input.sessionID && input.sessionID !== id)
+        return { retryable: 'ownership_unproven' as const };
       return { userID, expiresAt: Date.now() + 3_600_000 };
     }
   );
@@ -196,6 +197,8 @@ describe('Cloud Agent upload-only access', () => {
 
   it('fails closed and retries ownership that has not reached Cloud yet', async () => {
     const f = await fixture();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const foreign = newSessionID();
     const response = await f.request('PUT', `/v1/sessions/${foreign}`, {
       version: 1,
@@ -203,6 +206,16 @@ describe('Cloud Agent upload-only access', () => {
     });
     expect(response.status).toBe(503);
     expect(response.headers.get('Retry-After')).toBe('3');
+    expect(await response.json()).toMatchObject({
+      error: { code: 'auth_unavailable', retryable: true },
+    });
+    expect(warn).toHaveBeenCalledWith({
+      event: 'session_sync_cloud_agent_upload_authorization_retry',
+      operation: 'cloud-agent-upload',
+      retryable: 'ownership_unproven',
+      durationMs: expect.any(Number),
+    });
+    expect(error).not.toHaveBeenCalled();
     expect((await client(personal(f.userID)).state(foreign)).status).toBe(404);
   });
 

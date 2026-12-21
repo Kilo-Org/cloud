@@ -34,6 +34,7 @@ import {
 import { recordBotRequestCloudAgentSession } from '@/lib/bot/request-logging';
 import { resolveOrganizationBotModel } from '@/lib/bot/organization-model';
 import { botInferenceAuthorization } from './inference-authorization';
+import { isBotUserAccountAvailable } from './platform-helpers';
 import { botCloudAgentToken, BotCloudAgentReconnectRequired } from './cloud-agent-authorization';
 import { generateCloudAgentWorkflowToken } from '@/lib/auth/kilo-token-signing';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
@@ -51,6 +52,9 @@ type AgentOptions = {
 const mockAgentOptions = jest.fn<void, [AgentOptions]>();
 const mockGenerate = jest.fn<Promise<{ text: string }>, [{ prompt: string }]>();
 const mockGetConversationContext = jest.fn<Promise<string>, []>();
+const mockGetRequesterInfo = jest.fn<Promise<{ displayName: string; platform: string }>, [unknown]>(
+  async () => ({ displayName: 'Requester', platform: 'github' })
+);
 const mockGetGitHubIntegrationById = jest.fn<Promise<PlatformIntegration | null>, unknown[]>();
 const mockPrepareSession = jest.fn<
   Promise<{ cloudAgentSessionId: string; kiloSessionId: string }>,
@@ -73,6 +77,9 @@ jest.mock('@ai-sdk/openai-compatible', () => ({
 jest.mock('./inference-authorization', () => ({
   botInferenceAuthorization: jest.fn(async () => null),
 }));
+jest.mock('./platform-helpers', () => ({
+  isBotUserAccountAvailable: jest.fn(() => true),
+}));
 jest.mock('./cloud-agent-authorization', () => ({
   botCloudAgentToken: jest.fn(async () => null),
   BotCloudAgentReconnectRequired: class BotCloudAgentReconnectRequired extends Error {},
@@ -82,7 +89,10 @@ jest.mock('@/lib/bot/platforms', () => ({
   getBotPlatform: async () => ({
     documentationUrl: 'https://kilo.ai/docs',
     getConversationContext: () => mockGetConversationContext(),
-    getRequesterInfo: async () => ({ displayName: 'Requester', platform: 'github' }),
+    getRequesterInfo: (params: unknown) => mockGetRequesterInfo(params),
+    withAuthContext: async ({ fn }: { fn: () => Promise<unknown> }) => await fn(),
+    getIdentity: jest.fn(async () => ({ platform: 'github', teamId: 'team-1', userId: 'u-1' })),
+    promptLinkAccount: jest.fn(async () => {}),
   }),
 }));
 jest.mock('@/lib/bot/organization-model', () => ({
@@ -91,7 +101,6 @@ jest.mock('@/lib/bot/organization-model', () => ({
   ),
 }));
 jest.mock('@/lib/bot/request-logging', () => ({
-  linkBotRequestToSession: jest.fn(),
   recordBotRequestCloudAgentSession: jest.fn(),
   updateBotRequest: jest.fn(),
 }));
@@ -425,6 +434,7 @@ describe.each(['initial', 'continuation'] as const)('GitHub %s execution', execu
 
     expect(result.finalText).toContain('Could not resolve the GitHub repository for this thread');
     expect(result.startedCloudAgentSession).toBe(false);
+    expect(mockGetRequesterInfo).not.toHaveBeenCalled();
     expect(mockAgentOptions).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
     expect(getGitHubRepositoryContext).not.toHaveBeenCalled();
@@ -448,6 +458,22 @@ describe.each(['initial', 'continuation'] as const)('GitHub %s execution', execu
     expect(mockPrepareSession).not.toHaveBeenCalled();
     expect(getGitLabTokenForOrganization).not.toHaveBeenCalled();
   });
+});
+
+it('refuses unavailable accounts before repository lookups, token minting, or inference', async () => {
+  jest.mocked(isBotUserAccountAvailable).mockReturnValueOnce(false);
+  jest.mocked(generateApiToken).mockClear();
+  jest.mocked(generateCloudAgentWorkflowToken).mockClear();
+
+  const result = await runBotAgent(runParams('linear'));
+
+  expect(result.startedCloudAgentSession).toBe(false);
+  expect(result.finalText).toMatch(/reconnect your account/i);
+  expect(botInferenceAuthorization).not.toHaveBeenCalled();
+  expect(generateApiToken).not.toHaveBeenCalled();
+  expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+  expect(getGitLabRepositoryContext).not.toHaveBeenCalled();
+  expect(mockGenerate).not.toHaveBeenCalled();
 });
 
 describe('Cloud Agent launch token', () => {
@@ -488,6 +514,7 @@ describe('Cloud Agent launch token', () => {
     expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
     expect(createCloudAgentNextClient).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
+    expect(mockGetRequesterInfo).not.toHaveBeenCalled();
   });
 });
 
@@ -591,7 +618,7 @@ describe.each(['slack', 'linear'] as const)('%s repository selection', platform 
     }
   );
 
-  it('rejects inaccessible GitLab projects before looking up a token or preparing a session', async () => {
+  it('rejects inaccessible GitLab projects without preparing a session', async () => {
     jest.mocked(validateGitLabRepoAccessForOrganization).mockResolvedValue(false);
     toolInput = { ...toolInput, gitlabProject };
 
@@ -604,7 +631,6 @@ describe.each(['slack', 'linear'] as const)('%s repository selection', platform 
       'bot-user-1',
       gitlabProject
     );
-    expect(getGitLabTokenForOrganization).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
     expect(createCloudAgentNextClient).not.toHaveBeenCalled();
   });
@@ -621,4 +647,80 @@ describe('organization model resolution', () => {
       expect.objectContaining({ model: 'org/allowed-model' })
     );
   });
+});
+
+it('starts inference authorization, model resolution, and system prompt setup concurrently', async () => {
+  let resolveAuthorization!: (value: null) => void;
+  let resolveModel!: (value: string) => void;
+  let resolveConversation!: (value: string) => void;
+  const authorizationPromise = new Promise<null>(resolve => {
+    resolveAuthorization = resolve;
+  });
+  const modelPromise = new Promise<string>(resolve => {
+    resolveModel = resolve;
+  });
+  const conversationPromise = new Promise<string>(resolve => {
+    resolveConversation = resolve;
+  });
+  jest.mocked(botInferenceAuthorization).mockReturnValueOnce(authorizationPromise);
+  jest.mocked(resolveOrganizationBotModel).mockReturnValueOnce(modelPromise);
+  mockGetConversationContext.mockReturnValueOnce(conversationPromise);
+
+  const resultPromise = runBotAgent(runParams());
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(botInferenceAuthorization).toHaveBeenCalledTimes(1);
+    expect(resolveOrganizationBotModel).toHaveBeenCalledTimes(1);
+    expect(mockGetConversationContext).toHaveBeenCalledTimes(1);
+    expect(mockGetRequesterInfo).not.toHaveBeenCalled();
+  } finally {
+    resolveAuthorization(null);
+    resolveModel('model-slug');
+    resolveConversation('Conversation');
+    await resultPromise;
+  }
+});
+
+it('does not resolve requester info for a direct reply without spawning a session', async () => {
+  mockGenerate.mockResolvedValueOnce({ text: 'answer' });
+
+  const result = await runBotAgent(runParams());
+
+  expect(result.startedCloudAgentSession).toBe(false);
+  expect(mockGetRequesterInfo).not.toHaveBeenCalled();
+});
+
+it('resolves requester info only when spawning and memoizes it across spawns in one run', async () => {
+  mockGenerate.mockImplementationOnce(async () => {
+    expect(mockGetRequesterInfo).not.toHaveBeenCalled();
+    const spawnTool = agentOptions().tools.spawnCloudAgentSession;
+    const first = await spawnTool.execute(toolInput);
+    await spawnTool.execute(toolInput);
+    return { text: first.response };
+  });
+
+  const result = await runBotAgent(runParams());
+
+  expect(result.startedCloudAgentSession).toBe(true);
+  expect(mockGetRequesterInfo).toHaveBeenCalledTimes(1);
+});
+
+it('does not resolve requester info when the Cloud Agent launch requires reconnect', async () => {
+  jest.mocked(botCloudAgentToken).mockRejectedValueOnce(new BotCloudAgentReconnectRequired());
+
+  const result = await runBotAgent(runParams());
+
+  expect(result.startedCloudAgentSession).toBe(false);
+  expect(mockGetRequesterInfo).not.toHaveBeenCalled();
+});
+
+it('continues spawning when requester info lookup fails', async () => {
+  mockGetRequesterInfo.mockRejectedValueOnce(new Error('requester lookup failed'));
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+  const result = await runBotAgent(runParams());
+
+  expect(result.startedCloudAgentSession).toBe(true);
+  expect(mockPrepareSession).toHaveBeenCalledTimes(1);
+  warn.mockRestore();
 });

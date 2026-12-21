@@ -1,12 +1,14 @@
 import { DurableObject } from 'cloudflare:workers';
 import { AUDIT_BATCH_MAX_COMPRESSED_BYTES, decodeAuditBatch } from '@kilocode/sts-contracts';
 import type { AuditBatch } from '@kilocode/sts-contracts';
+import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { Env } from '../env';
+import { auditStreamNs } from '../env';
 import { archiveObjectKey, readArchivedObjectBounded, type ArchivedRead } from '../relay/archive';
 import { canonicalJson } from '../relay/canonical';
 import { deliverAxiom, deliverBatch } from '../relay/direct-archive';
-import { noteAxiomAcked, noteCustodyStream } from './RegistryDO';
+import { AckConflictError, noteAxiomAcked, noteCustodyStream } from './RegistryDO';
 import { errorName } from '../relay/error-name';
 import * as backup from './stream/dead-letter-backup';
 
@@ -24,11 +26,12 @@ const UNREADABLE_KEY = 'unreadable';
 const HOT_COPY_PREFIX = 'hot_copy:';
 const HOT_COPY_PARKED_PREFIX = 'hot_copy_parked:';
 /** Custody counts are capped: the delete gate only ever compares them against zero. */
-const CUSTODY_COUNT_CAP = 1000;
+const CUSTODY_COUNT_CAP = 1;
 const PENDING_STATE_KEY = 'pending_state';
 const PENDING_CURSOR_KEY = 'pending_cursor';
 const PENDING_COUNTERS_KEY = 'pending_counters';
 const PENDING_PREFIX = 'pending:';
+const PENDING_PARKED_PREFIX = 'pending_parked:';
 const LEGACY_CURSOR_KEY = 'legacy_cursor';
 const LEGACY_STREAM_KEY = 'legacy_stream';
 const LEGACY_DRAINED_KEY = 'legacy_drained';
@@ -85,10 +88,11 @@ type LegacyCursor = { pending: string | null; hot: string | null; next: LegacyLa
 type LegacyDrained = { stream: string; at: number };
 
 /**
- * The one-way drain of the state the previous relay build left in this object. New queue and DLQ
- * deliveries no longer come here: they write directly to R2 and Axiom and ack only after both.
- * What remains is three kinds of legacy custody, each finished on its own original terms and then
- * deleted from this object's storage (never from R2):
+ * The one-way drain of the state the previous relay build left in this object. New queue and
+ * direct DLQ deliveries no longer come here: they write directly to R2 and Axiom and ack only
+ * after both. New DLQ deliveries reach this object only through the final-attempt
+ * `holdDeadLetterBackup` admission path. What remains is three kinds of legacy custody, each
+ * finished on its own original terms and then deleted from this object's storage (never from R2):
  *
  * - `pending:` rows, batches held whole because they arrived out of order. Each is validated
  *   (envelope, stream and range identity, canonical content hash) and delivered to both sinks
@@ -98,8 +102,9 @@ type LegacyDrained = { stream: string; at: number };
  *   owed. Each is delivered from its original chain archive object, which is read but never
  *   rewritten or deleted. `hot_copy_parked:` rows are a manual-resend record of the previous
  *   build: they are left exactly as stored and never resent here.
- * - dead-letter backup rows already held, drained to their existing immutable keys by
- *   `stream/dead-letter-backup`. No new backup is admitted.
+ * - dead-letter backup rows, drained to their existing immutable keys by
+ *   `stream/dead-letter-backup`. New rows are admitted only through the final-attempt
+ *   `holdDeadLetterBackup` handoff when no sink yet has custody.
  *
  * Failures are logged and retried from the alarm; nothing here pages, orders, or stores a new
  * batch. The class keeps its name so every existing actor, including streams no registry lists,
@@ -107,7 +112,8 @@ type LegacyDrained = { stream: string; at: number };
  * or `resumeLegacyDrain`.
  *
  * Quarantined old evidence is never disposed of here: an invalid held row, a `hot_copy_parked:`
- * row and a parked dead-letter backup row keep their exact retained bytes. The one-time
+ * row, a `pending_parked:` row and a parked dead-letter backup row keep their exact retained
+ * bytes. The one-time
  * `legacy_drained` marker therefore means only that no deliverable legacy work remains — while
  * any parked retained bytes remain in an actor, they bar removing this class (and its storage)
  * until an operator has dealt with them.
@@ -115,7 +121,10 @@ type LegacyDrained = { stream: string; at: number };
 export class StreamDO extends DurableObject<Env> {
   // Serialises alarm runs and stray previous-build calls inside the instance: R2 and fetch
   // awaits open the input gate, so without it two runs could deliver and delete the same row.
-  private tail: Promise<unknown> = Promise.resolve();
+  private drainTail: Promise<unknown> = Promise.resolve();
+  // Serialises dead-letter backup state read-modify-writes and alarm arming without ever
+  // holding the lock across external network awaits.
+  private backupStateTail: Promise<unknown> = Promise.resolve();
   /** The stream this instance already registered in the registry custody inventory. */
   private registeredStream: string | null = null;
 
@@ -130,7 +139,8 @@ export class StreamDO extends DurableObject<Env> {
         ((await this.ctx.storage.get(LEGACY_STREAM_KEY)) !== undefined &&
           (await this.ctx.storage.get(LEGACY_DRAINED_KEY)) === undefined)
       ) {
-        if ((await this.ctx.storage.getAlarm()) === null) {
+        const scheduled = await this.ctx.storage.getAlarm();
+        if (scheduled === null || isStalePastAlarm(scheduled)) {
           await this.ctx.storage.setAlarm(Date.now());
         }
       }
@@ -146,7 +156,7 @@ export class StreamDO extends DurableObject<Env> {
    * object, and a misrouted call changes and marks nothing.
    */
   resumeLegacyDrain(stream?: string): Promise<void> {
-    return this.serialised(async () => {
+    return this.serialiseDrain(async () => {
       if (stream !== undefined) {
         if (!this.ownsStream(stream)) {
           console.error(JSON.stringify({ event: 'audit_relay.legacy_resume_misrouted', stream }));
@@ -157,9 +167,12 @@ export class StreamDO extends DurableObject<Env> {
       if (!(await this.registerCustodyStreams())) throw new Error('custody_registration_failed');
       if (await this.hasLegacyWork()) {
         // A retry of this wake must not replace a failed delivery's scheduled backoff.
-        if ((await this.ctx.storage.getAlarm()) === null) {
-          await this.ctx.storage.setAlarm(Date.now());
-        }
+        await this.serialiseBackupState(async () => {
+          const scheduled = await this.ctx.storage.getAlarm();
+          if (scheduled === null || isStalePastAlarm(scheduled)) {
+            await this.ctx.storage.setAlarm(Date.now());
+          }
+        });
       } else {
         await this.noteDrainedIfDone();
       }
@@ -167,7 +180,7 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    await this.serialised(async () => {
+    await this.serialiseDrain(async () => {
       // Before any I/O, keep a watchdog wake while rows remain: the alarm that woke this run is
       // already consumed, and a kill mid-run must not strand custody.
       if (await this.hasLegacyWork()) {
@@ -244,13 +257,23 @@ export class StreamDO extends DurableObject<Env> {
       noteStream: async name => {
         await this.registerCustody(name);
       },
+      serialiseState: work => this.serialiseBackupState(work),
       backoffMs,
     };
   }
 
-  private serialised<T>(work: () => Promise<T>): Promise<T> {
-    const run = this.tail.then(work, work);
-    this.tail = run.then(
+  private serialiseDrain<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.drainTail.then(work, work);
+    this.drainTail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private serialiseBackupState<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.backupStateTail.then(work, work);
+    this.backupStateTail = run.then(
       () => undefined,
       () => undefined
     );
@@ -340,6 +363,37 @@ export class StreamDO extends DurableObject<Env> {
       );
       return true;
     } catch (error) {
+      if (error instanceof AckConflictError || errorName(error) === 'AckConflictError') {
+        // This range was already acked with different content: re-delivering it on every
+        // alarm can never reconcile the digests. Park the row exactly as stored under
+        // `pending_parked:` (never resent, keeper of its evidence) and remove it from the
+        // live pending lane with its accounting in `removePendingRow`, so the alarm stops
+        // retrying it forever.
+        try {
+          await this.ctx.storage.put(pendingParkedKey(row.fromSeq), row);
+          await this.removePendingRow(key, row);
+        } catch (parkError) {
+          console.error(
+            JSON.stringify({
+              event: 'audit_relay.legacy_pending_failed',
+              stream: row.stream,
+              fromSeq: row.fromSeq,
+              toSeq: row.toSeq,
+              error: errorName(parkError),
+            })
+          );
+          return false;
+        }
+        console.error(
+          JSON.stringify({
+            event: 'audit_relay.legacy_pending_ack_conflict_parked',
+            stream: row.stream,
+            fromSeq: row.fromSeq,
+            toSeq: row.toSeq,
+          })
+        );
+        return true;
+      }
       console.error(
         JSON.stringify({
           event: 'audit_relay.legacy_pending_failed',
@@ -447,7 +501,11 @@ export class StreamDO extends DurableObject<Env> {
       // Axiom only: the range is already archived in its legacy chain object, and no new R2
       // object is written for it.
       await deliverAxiom(this.env, batch);
-      await noteAxiomAcked(this.env, batch.stream, batch.fromSeq, batch.toSeq);
+      await noteAxiomAcked(this.env, batch.stream, batch.fromSeq, batch.toSeq, {
+        digest: await sha256Hex(canonicalJson(batch)),
+        key: archiveObjectKey(batch.stream, batch.toSeq),
+        ackedAt: Date.now(),
+      });
       await this.ctx.storage.delete(key);
       console.log(
         JSON.stringify({
@@ -459,6 +517,36 @@ export class StreamDO extends DurableObject<Env> {
       );
       return true;
     } catch (error) {
+      if (error instanceof AckConflictError || errorName(error) === 'AckConflictError') {
+        // This range was already acked with different content: re-posting it to Axiom on
+        // every alarm can never reconcile the digests. Park the row exactly as stored
+        // under `hot_copy_parked:` (never resent, keeper of its evidence) and delete it
+        // from the live retry lane, so the alarm stops re-posting it forever.
+        try {
+          await this.ctx.storage.put(hotCopyParkedKey(row.toSeq), row);
+          await this.ctx.storage.delete(key);
+        } catch (parkError) {
+          console.error(
+            JSON.stringify({
+              event: 'audit_relay.legacy_hot_copy_failed',
+              stream: row.stream,
+              fromSeq: row.fromSeq,
+              toSeq: row.toSeq,
+              error: errorName(parkError),
+            })
+          );
+          return false;
+        }
+        console.error(
+          JSON.stringify({
+            event: 'audit_relay.legacy_hot_copy_ack_conflict',
+            stream: row.stream,
+            fromSeq: row.fromSeq,
+            toSeq: row.toSeq,
+          })
+        );
+        return true;
+      }
       console.error(
         JSON.stringify({
           event: 'audit_relay.legacy_hot_copy_failed',
@@ -527,24 +615,45 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /**
+   * Admits one final-attempt dead letter into backup custody (see
+   * `stream/dead-letter-backup.hold`): the queue calls this only when its last DLQ delivery
+   * proved no R2 write, and acks only on a `held` outcome. On admission this actor remembers
+   * the stream and arms an immediate alarm, so the shared drain writes the exact bytes to R2.
+   */
+  async holdDeadLetterBackup(
+    input: backup.DeadLetterBackupInput
+  ): Promise<backup.DeadLetterBackupAdmission> {
+    const outcome = await backup.hold(this.backupContext(), input);
+    if (outcome.kind === 'held') {
+      try {
+        if (input.owner !== null) await this.noteStream(input.owner);
+      } finally {
+        await this.armAt(Date.now());
+      }
+    }
+    return outcome;
+  }
+
+  /**
    * This actor's retained-custody counts for the delete gate's sweep log: parked
    * manual-resend records (`hot_copy_parked:`), and everything whose Axiom copy is not
    * proven — owed hot copies, held pending batches and dead-letter backup rows. Counts
    * are capped; only zero-vs-nonzero is consumed.
    */
-  custodyCounts(): Promise<{ hotCopyParked: number; axiomOwed: number }> {
-    return this.serialised(async () => {
-      const [parked, hot, pending, counters] = await Promise.all([
-        this.ctx.storage.list({ prefix: HOT_COPY_PARKED_PREFIX, limit: CUSTODY_COUNT_CAP }),
-        this.ctx.storage.list({ prefix: HOT_COPY_PREFIX, limit: CUSTODY_COUNT_CAP }),
-        this.ctx.storage.list({ prefix: PENDING_PREFIX, limit: CUSTODY_COUNT_CAP }),
-        this.ctx.storage.get<backup.BackupCounters>(backup.DEAD_LETTER_BACKUP_COUNTERS_KEY),
-      ]);
-      return {
-        hotCopyParked: parked.size,
-        axiomOwed: hot.size + pending.size + (counters?.rows ?? 0),
-      };
-    });
+  async custodyCounts(): Promise<{ hotCopyParked: number; axiomOwed: number }> {
+    const [parked, pendingParked, hot, pending, counters] = await Promise.all([
+      this.ctx.storage.list({ prefix: HOT_COPY_PARKED_PREFIX, limit: CUSTODY_COUNT_CAP }),
+      this.ctx.storage.list({ prefix: PENDING_PARKED_PREFIX, limit: CUSTODY_COUNT_CAP }),
+      this.ctx.storage.list({ prefix: HOT_COPY_PREFIX, limit: CUSTODY_COUNT_CAP }),
+      this.ctx.storage.list({ prefix: PENDING_PREFIX, limit: CUSTODY_COUNT_CAP }),
+      this.ctx.storage.get<backup.BackupCounters>(backup.DEAD_LETTER_BACKUP_COUNTERS_KEY),
+    ]);
+    return {
+      // Both parked lanes are retained evidence barring class removal; the field name is
+      // the pre-existing gate total over parked rows.
+      hotCopyParked: parked.size + pendingParked.size,
+      axiomOwed: hot.size + pending.size + (counters?.rows ?? 0),
+    };
   }
 
   /**
@@ -577,6 +686,7 @@ export class StreamDO extends DurableObject<Env> {
     if (noted !== undefined && this.ownsStream(noted)) return this.registerCustody(noted);
     for (const prefix of [
       PENDING_PREFIX,
+      PENDING_PARKED_PREFIX,
       HOT_COPY_PREFIX,
       HOT_COPY_PARKED_PREFIX,
       backup.CONFLICT_PREFIX,
@@ -639,14 +749,16 @@ export class StreamDO extends DurableObject<Env> {
 
   /** This object is the namespace's stable id for `stream`; no network. */
   private ownsStream(stream: string): boolean {
-    return this.ctx.id.equals(this.env.AUDIT_STREAM.idFromName(stream));
+    return this.ctx.id.equals(auditStreamNs(this.env).idFromName(stream));
   }
 
   /** Moves the one alarm earlier when `due` is sooner; never delays an earlier wake. */
-  private async armAt(due: number): Promise<void> {
-    if (!Number.isFinite(due)) return;
-    const scheduled = await this.ctx.storage.getAlarm();
-    if (scheduled === null || scheduled > due) await this.ctx.storage.setAlarm(due);
+  private armAt(due: number): Promise<void> {
+    if (!Number.isFinite(due)) return Promise.resolve();
+    return this.serialiseBackupState(async () => {
+      const scheduled = await this.ctx.storage.getAlarm();
+      if (shouldReplaceAlarm(scheduled, due)) await this.ctx.storage.setAlarm(due);
+    });
   }
 }
 
@@ -655,9 +767,19 @@ function pendingKey(fromSeq: number): string {
   return `${PENDING_PREFIX}${String(fromSeq).padStart(12, '0')}`;
 }
 
+/** One parked held row's key, keyed by its `fromSeq` like the live row it replaces. */
+function pendingParkedKey(fromSeq: number): string {
+  return `${PENDING_PARKED_PREFIX}${String(fromSeq).padStart(12, '0')}`;
+}
+
 /** One owed hot-copy row's key, keyed by its `toSeq` as the previous build wrote it. */
 function hotCopyKey(toSeq: number): string {
   return `${HOT_COPY_PREFIX}${String(toSeq).padStart(12, '0')}`;
+}
+
+/** One parked hot-copy row's key, keyed by its `toSeq` like the live row it replaces. */
+function hotCopyParkedKey(toSeq: number): string {
+  return `${HOT_COPY_PARKED_PREFIX}${String(toSeq).padStart(12, '0')}`;
 }
 
 /** 30 s, 60 s, 120 s … capped at 15 minutes, each scaled by a jitter in [0.5, 1). */
@@ -667,8 +789,8 @@ export function backoffMs(attempts: number): number {
 }
 
 export function getStreamDOStub(
-  env: Pick<Env, 'AUDIT_STREAM'>,
+  env: Pick<Env, 'AUDIT_STREAM' | 'AUDIT_DO_JURISDICTION'>,
   stream: string
 ): DurableObjectStub<StreamDO> {
-  return env.AUDIT_STREAM.getByName(stream);
+  return auditStreamNs(env).getByName(stream);
 }

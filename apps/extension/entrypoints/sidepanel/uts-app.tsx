@@ -25,6 +25,7 @@ import {
   LEGACY_ACCOUNT_FENCE_KEY,
   migrateAccountStorage,
   quarantineAccountStorage,
+  RETIRED_AUTH_STORAGE_KEY,
 } from '@/src/shared/account-storage';
 import { resetAnalyticsUser } from '@/src/shared/analytics';
 import { retireUtsOrgSessions, revokeRetiredUtsOrgSessions } from '@/src/shared/uts-org-session';
@@ -289,6 +290,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
   const queryClient = useQueryClient();
   const mounted = useRef(false);
   const operation = useRef<AbortController | null>(null);
+  const pendingOrgRevocations = useRef(new Set<string>());
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stateRef = useRef<ViewState>(state);
   /* The mirror is written with the state, so an async callback or a click always sees the latest transition. */
@@ -317,10 +319,33 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
    * One cross-document lock covers cleanup, the owner marker and admission: two panels can never
    * sweep each other's stores or claim the same unkeyed data twice.
    */
+  const flushOrgRevocations = useCallback((): void => {
+    if (pendingOrgRevocations.current.size === 0) {
+      return;
+    }
+    const subjects = [...pendingOrgRevocations.current];
+    pendingOrgRevocations.current.clear();
+    for (const subject of subjects) {
+      void (async () => {
+        try {
+          await revokeRetiredUtsOrgSessions(target, subject);
+        } catch {
+          /* Best effort: a failure stays in its durable retiring record for the next attempt. */
+        }
+      })();
+    }
+  }, [target]);
+
   const withStoresLock = useCallback(
-    <Value,>(work: () => Promise<Value>): Promise<Value> =>
-      navigator.locks.request(ACCOUNT_STORES_LOCK, work),
-    []
+    async <Value,>(work: () => Promise<Value>): Promise<Value> => {
+      try {
+        return await navigator.locks.request(ACCOUNT_STORES_LOCK, work);
+      } finally {
+        /* Remote revocations start only after the cross-document lock is released. */
+        flushOrgRevocations();
+      }
+    },
+    [flushOrgRevocations]
   );
 
   /**
@@ -369,8 +394,11 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         } catch {
           return false;
         }
-        /* A held lock or refused store never blocks the local sign-out this already completed. */
-        await revokeRetiredUtsOrgSessions(target, active.subject ?? null).catch(() => null);
+        /* Remote organization retirement starts once the stores lock is released. */
+        const signoutSubject = active.subject ?? null;
+        if (signoutSubject !== null) {
+          pendingOrgRevocations.current.add(signoutSubject);
+        }
         update(
           revoked.kind === 'signedOut'
             ? revoked
@@ -386,7 +414,11 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
       } catch {
         return false;
       }
-      await revokeRetiredUtsOrgSessions(target, active.subject ?? null).catch(() => null);
+      /* Remote organization retirement starts once the stores lock is released. */
+      const subject = active.subject ?? null;
+      if (subject !== null) {
+        pendingOrgRevocations.current.add(subject);
+      }
       if (next?.kind === 'signedIn') {
         setAccountScope(next.grant.subject);
       }
@@ -396,31 +428,12 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
     [queryClient, target, update]
   );
 
-  /* Retry is single-flight: the operation latch refuses a second attempt while one runs. */
-  const retryCleanup = useCallback((): void => {
-    const { current } = stateRef;
-    if (current.kind !== 'cleaning' || operation.current !== null) {
-      return;
-    }
-    const capture = new AbortController();
-    operation.current = capture;
-    void (async () => {
-      try {
-        await withStoresLock(() => runBarrier(current.intent, current.retry));
-      } finally {
-        if (operation.current === capture) {
-          operation.current = null;
-        }
-      }
-    })();
-  }, [runBarrier, withStoresLock]);
-
-  /*
-   * A previous sign-out is retried only against its own grant. A durable intent is resumed;
-   * otherwise this is a remote revocation only, never an unfenced local cleanup.
-   */
-  const retrySignOut = useCallback(
-    (grantId: string | null): void => {
+  /* Single-flight latch: refuses a second lifecycle operation until the holder releases it. */
+  const startOperation = useCallback(
+    (
+      work: (capture: AbortController) => Promise<void>,
+      after?: (capture: AbortController) => void
+    ): void => {
       if (!mounted.current || operation.current !== null) {
         return;
       }
@@ -428,33 +441,58 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
       operation.current = capture;
       void (async () => {
         try {
-          await withStoresLock(async () => {
-            const pending = await readPendingIntent();
-            if (pending === 'unreadable') {
-              update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
-              return;
-            }
-            if (pending !== null) {
-              await runBarrier(pending, null);
-              return;
-            }
-            /* `null` still retries a stored revoking record; it never touches an active grant. */
-            const revoked = await signOutUts(target, grantId).catch(() => null);
-            setAccountScope(null);
-            if (revoked !== null && revoked.kind === 'signedOut') {
-              update({ kind: 'signedOut' });
-              return;
-            }
-            update({ grant: grantId, kind: 'revocationPending' });
-          });
+          await work(capture);
         } finally {
           if (operation.current === capture) {
             operation.current = null;
           }
         }
+        after?.(capture);
       })();
     },
-    [runBarrier, target, update, withStoresLock]
+    []
+  );
+
+  /* Retry is single-flight: the operation latch refuses a second attempt while one runs. */
+  const retryCleanup = useCallback((): void => {
+    const { current } = stateRef;
+    if (current.kind !== 'cleaning') {
+      return;
+    }
+    startOperation(async () => {
+      await withStoresLock(() => runBarrier(current.intent, current.retry));
+    });
+  }, [runBarrier, startOperation, withStoresLock]);
+
+  /*
+   * A previous sign-out is retried only against its own grant. A durable intent is resumed;
+   * otherwise this is a remote revocation only, never an unfenced local cleanup.
+   */
+  const retrySignOut = useCallback(
+    (grantId: string | null): void => {
+      startOperation(async () => {
+        await withStoresLock(async () => {
+          const pending = await readPendingIntent();
+          if (pending === 'unreadable') {
+            update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
+            return;
+          }
+          if (pending !== null) {
+            await runBarrier(pending, null);
+            return;
+          }
+          /* `null` still retries a stored revoking record; it never touches an active grant. */
+          const revoked = await signOutUts(target, grantId).catch(() => null);
+          setAccountScope(null);
+          if (revoked !== null && revoked.kind === 'signedOut') {
+            update({ kind: 'signedOut' });
+            return;
+          }
+          update({ grant: grantId, kind: 'revocationPending' });
+        });
+      });
+    },
+    [runBarrier, startOperation, target, update, withStoresLock]
   );
 
   /* One transition from a confirmed status; every branch either keeps a grant or runs the barrier. */
@@ -639,14 +677,9 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
 
   const run = useCallback(
     (kind: Operation) => {
-      if (!mounted.current || operation.current !== null) {
-        return;
-      }
-      signInSource.current = kind === 'authorizing' ? 'uts' : 'stored_session';
-      const capture = new AbortController();
-      operation.current = capture;
-      update({ kind });
-      void (async () => {
+      startOperation(async capture => {
+        signInSource.current = kind === 'authorizing' ? 'uts' : 'stored_session';
+        update({ kind });
         try {
           const status = await operate(kind, target, capture.signal);
           if (operation.current !== capture || capture.signal.aborted) {
@@ -658,162 +691,147 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           if (operation.current === capture && !capture.signal.aborted) {
             update({ action: 'check', canSignOut: false, grant: null, kind: 'unavailable' });
           }
-        } finally {
-          if (operation.current === capture) {
-            operation.current = null;
-          }
         }
-      })();
+      });
     },
-    [commit, target, update]
+    [commit, startOperation, target, update]
   );
 
   /* Resume a durable transition before any panel may mount; only a successful read ends it. */
   const resume = useCallback((): void => {
-    if (!mounted.current || operation.current !== null) {
-      return;
-    }
-    const capture = new AbortController();
-    operation.current = capture;
-    void (async () => {
-      let proceed = false;
-      let switchCleanup = false;
-      try {
-        await withStoresLock(async () => {
-          const pending = await readPendingIntent();
-          if (pending === 'unreadable') {
-            update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
-            return;
-          }
-          if (pending !== null) {
-            switchCleanup = pending.reason === 'switch';
-            if (!(await runBarrier(pending, null))) {
+    let proceed = false;
+    let switchCleanup = false;
+    startOperation(
+      async () => {
+        try {
+          await withStoresLock(async () => {
+            /*
+             * The device-code credential of an older build is removed, never used. Its unkeyed
+             * stores belong to an account UTS cannot name, so admission must clear them instead
+             * of adopting them.
+             */
+            const retired = await storage.getItem<unknown>(RETIRED_AUTH_STORAGE_KEY);
+            if (retired !== null && retired !== undefined) {
+              await storage.setItem(LEGACY_ACCOUNT_FENCE_KEY, true);
+              await storage.removeItem(RETIRED_AUTH_STORAGE_KEY);
+            }
+            const pending = await readPendingIntent();
+            if (pending === 'unreadable') {
+              update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
               return;
             }
-          }
-          const remaining = await readPendingIntent();
-          if (remaining !== null) {
-            if (remaining === 'unreadable') {
-              update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
+            if (pending !== null) {
+              switchCleanup = pending.reason === 'switch';
+              if (!(await runBarrier(pending, null))) {
+                return;
+              }
             }
-            return;
+            const remaining = await readPendingIntent();
+            if (remaining !== null) {
+              if (remaining === 'unreadable') {
+                update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
+              }
+              return;
+            }
+            proceed = true;
+          });
+        } catch {
+          /* The cleanup marker or the stores lock failed: Retry re-runs the same resume. */
+          update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
+        }
+      },
+      () => {
+        if (!proceed) {
+          return;
+        }
+        void (async () => {
+          /* A switch cleanup resumes its active grant; every other replay still checks. */
+          const stored = switchCleanup
+            ? await readSession(target.environment).catch(() => null)
+            : undefined;
+          if (!switchCleanup || stored?.kind === 'active') {
+            run('checking');
           }
-          proceed = true;
-        });
-      } catch {
-        /* The cleanup marker or the stores lock failed: Retry re-runs the same resume. */
-        update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
-      } finally {
-        if (operation.current === capture) {
-          operation.current = null;
-        }
+        })();
       }
-      if (proceed) {
-        /* A switch cleanup resumes its active grant; every other replay still checks. */
-        const stored = switchCleanup
-          ? await readSession(target.environment).catch(() => null)
-          : undefined;
-        if (!switchCleanup || stored?.kind === 'active') {
-          run('checking');
-        }
-      }
-    })();
-  }, [run, runBarrier, target.environment, update, withStoresLock]);
+    );
+  }, [run, runBarrier, startOperation, target.environment, update, withStoresLock]);
 
   /* Sign-out names the exact grant: an unidentified grant gets no action at all. */
   const signOut = useCallback(
     (grant: AccountGrant): void => {
-      if (!mounted.current || operation.current !== null) {
-        return;
-      }
-      const capture = new AbortController();
-      operation.current = capture;
-      signInSource.current = 'stored_session';
-      void resetAnalyticsUser({ reason: 'explicit' });
-      update({ kind: 'signingOut' });
-      void (async () => {
-        try {
-          await withStoresLock(() =>
-            runBarrier({ grant: grant.grantId, reason: 'signout', subject: grant.subject }, null)
-          );
-        } finally {
-          if (operation.current === capture) {
-            operation.current = null;
-          }
-        }
-      })();
+      startOperation(async () => {
+        signInSource.current = 'stored_session';
+        void resetAnalyticsUser({ reason: 'explicit' });
+        update({ kind: 'signingOut' });
+        await withStoresLock(() =>
+          runBarrier({ grant: grant.grantId, reason: 'signout', subject: grant.subject }, null)
+        );
+      });
     },
-    [runBarrier, update, withStoresLock]
+    [runBarrier, startOperation, update, withStoresLock]
   );
 
   /* A credential store this build cannot read is cleared here, then checked again. */
   const reset = useCallback((): void => {
-    if (!mounted.current || operation.current !== null) {
-      return;
-    }
-    const capture = new AbortController();
-    operation.current = capture;
-    update({ kind: 'checking' });
-    void (async () => {
-      try {
-        await navigator.locks.request(utsSessionStore(target.environment), async () => {
-          /*
-           * The failed check may have raced a sign-in that stored a healthy record since, so the
-           * record is re-read inside the lock: only corrupt data is deleted, and a failed read
-           * deletes nothing at all.
-           */
-          if (await isStoredSessionCorrupt(target.environment)) {
-            await writeSession(target.environment);
-          }
-        });
-      } catch {
-        /* A store that refuses the reset stays recoverable: the check reports it again. */
-      } finally {
-        if (operation.current === capture) {
-          operation.current = null;
+    startOperation(
+      async () => {
+        update({ kind: 'checking' });
+        try {
+          await navigator.locks.request(utsSessionStore(target.environment), async () => {
+            /*
+             * The failed check may have raced a sign-in that stored a healthy record since, so the
+             * record is re-read inside the lock: only corrupt data is deleted, and a failed read
+             * deletes nothing at all.
+             */
+            if (await isStoredSessionCorrupt(target.environment)) {
+              await writeSession(target.environment);
+            }
+          });
+        } catch {
+          /* A store that refuses the reset stays recoverable: the check reports it again. */
         }
+      },
+      () => {
+        run('checking');
       }
-      run('checking');
-    })();
-  }, [run, target.environment, update]);
+    );
+  }, [run, startOperation, target.environment, update]);
 
   /* A background recheck never unmounts a working panel; its result decides the next attempt. */
   const revalidateRef = useRef<() => void>(() => {});
   const revalidate = useCallback(() => {
-    if (!mounted.current || operation.current !== null) {
-      return;
-    }
-    const capture = new AbortController();
-    operation.current = capture;
-    void (async () => {
-      const status: UtsSessionStatus = await checkUtsSession(target, capture.signal).catch(
-        (): UtsSessionStatus => ({ canSignOut: true, kind: 'unavailable' })
-      );
-      try {
+    let status: UtsSessionStatus = { canSignOut: true, kind: 'unavailable' };
+    startOperation(
+      async capture => {
         /* The latch is released even when the check itself rejects. */
-      } finally {
-        if (operation.current === capture) {
-          operation.current = null;
+        status = await checkUtsSession(target, capture.signal).catch((): UtsSessionStatus => ({
+          canSignOut: true,
+          kind: 'unavailable',
+        }));
+      },
+      capture => {
+        if (!mounted.current || capture.signal.aborted) {
+          return;
         }
+        void (async () => {
+          try {
+            await commit(status);
+          } catch {
+            /* A failed transition keeps the working panel; the next check retries. */
+            return;
+          }
+          if (status.kind === 'unavailable' && retryTimer.current === null) {
+            /* Scheduled from the result, so a failure at the expiry timer still rechecks. */
+            retryTimer.current = setTimeout(() => {
+              retryTimer.current = null;
+              revalidateRef.current();
+            }, TRANSIENT_RECHECK_MS);
+          }
+        })();
       }
-      if (!mounted.current || capture.signal.aborted) {
-        return;
-      }
-      try {
-        await commit(status);
-      } catch {
-        /* A failed transition keeps the working panel; the next check retries. */
-        return;
-      }
-      if (status.kind === 'unavailable' && retryTimer.current === null) {
-        /* Scheduled from the result, so a failure at the expiry timer still rechecks. */
-        retryTimer.current = setTimeout(() => {
-          retryTimer.current = null;
-          revalidateRef.current();
-        }, TRANSIENT_RECHECK_MS);
-      }
-    })();
-  }, [commit, target]);
+    );
+  }, [commit, startOperation, target]);
   revalidateRef.current = revalidate;
 
   useEffect(() => {

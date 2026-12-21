@@ -1,7 +1,3 @@
-import {
-  sameVercelAccount,
-  vercelSnapshotBaseImage,
-} from '../byoc/vercel-snapshot-compatibility.js';
 import type { CompareSnapshotBase, PublishedSnapshot, SnapshotBase } from './policy.js';
 import type { BuildTargetResolution } from './target.js';
 
@@ -11,10 +7,8 @@ const baseComparisons: Record<PublishedSnapshot['provider'], CompareSnapshotBase
     if (captured.runtimeRelease === null) return 'incompatible';
     return current === null || current === captured.baseImage ? 'current' : 'previous';
   },
-  vercel: (captured, current) => {
-    if (current === null || !sameVercelAccount(captured.baseImage, current)) return 'incompatible';
-    return current === captured.baseImage ? 'current' : 'previous';
-  },
+  // Vercel BYOC compute is retired, so no session can reuse its snapshot.
+  vercel: () => 'incompatible',
   'aws-ec2': (captured, current) => (captured.baseImage === current ? 'current' : 'incompatible'),
 };
 
@@ -50,7 +44,7 @@ export async function resolveBuilderSnapshotBase(
     case 'aws-ec2':
       return base(target.target.provider, target.target.baseImage);
     case 'vercel':
-      return base(target.target.provider, vercelSnapshotBaseImage(target.target));
+      return base(target.target.provider, null);
     case 'cloudflare-containers':
       return base(target.target.provider, await nativeImage(input.sandboxId));
   }

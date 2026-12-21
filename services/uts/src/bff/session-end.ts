@@ -1,4 +1,4 @@
-import { UTS_FIRST_PARTY_CLIENTS } from '@kilocode/uts-contracts';
+import { KILO_WEB_CLIENT_ID, UTS_FIRST_PARTY_CLIENTS } from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
@@ -10,13 +10,17 @@ import {
   revocations,
   workflowGrants,
 } from '../db/schema';
-import { type FeedMode, endGrant } from '../grants/end';
+import { type FeedMode, revokeFirstPartyGrants } from '../grants/end';
 import { StoredFeedEntrySchema } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 
 import { revokeWorkflowGrant } from '../workflow-grants/store';
 import { writeSessionAudit } from './session-audit';
-import { acceptClientAssertion, byteaParameter, lockWebSessionForWrite } from './session-queries';
+import {
+  acceptClientAssertion,
+  byteaParameter,
+  lockWebSessionForWriteWithAssertion,
+} from './session-queries';
 import type { DeviceRevokeResult, EndAllResult, EndResult, HandleInput } from './store';
 
 const endedAt = {
@@ -45,7 +49,7 @@ async function auditEnd(
     activity: 2,
     accountId: named.accountId,
     attributes: {
-      ...(web ? { clientId: 'kilo-web' } : {}),
+      ...(web ? { clientId: KILO_WEB_CLIENT_ID } : {}),
       sessionKind: 'browser',
       sessionId: named.id,
       reason: 'sign_out',
@@ -85,11 +89,13 @@ export async function endWebSession(tx: UtsDb, input: HandleInput): Promise<EndR
 
 export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<EndAllResult> {
   const { handleHash, assertion } = input;
-  const state = await lockWebSessionForWrite(tx, handleHash);
+  const { state, proofAccepted } = await lockWebSessionForWriteWithAssertion(
+    tx,
+    handleHash,
+    assertion
+  );
   if (state?.sessionLive && state.accountHeld) return { outcome: 'temporarily_unavailable' };
-  const { jkt, jti, expiresAt } = assertion;
-  if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt)))
-    return { outcome: 'assertion_replay' };
+  if (!proofAccepted) return { outcome: 'assertion_replay' };
   if (!state) return { outcome: 'invalid_session' };
   const { session: named, sessionLive, accountActive } = state;
   if (sessionLive && accountActive) {
@@ -134,18 +140,12 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
   }
   const rows = await tx
     .select({ id: browserSessions.id })
-    .from(revocations)
-    .innerJoin(
-      browserSessions,
-      sql`${browserSessions.id} = CASE
-        WHEN ${revocations.kind} = 'session' AND ${revocations.subjectId} ~ ${UUID_TEXT}
-        THEN ${revocations.subjectId}::uuid END`
-    )
+    .from(browserSessions)
     .where(
       and(
-        eq(revocations.kind, 'session'),
-        eq(revocations.revokedAt, revokedAt),
         eq(browserSessions.accountId, named.accountId),
+        eq(browserSessions.status, 'revoked'),
+        eq(browserSessions.revokedAt, revokedAt),
         eq(browserSessions.revokeReason, revokeReason)
       )
     );
@@ -185,30 +185,25 @@ export async function revokeWebDevice(
   input: HandleInput & { sid: string }
 ): Promise<DeviceRevokeResult> {
   const { environment, sid, assertion } = input;
-  const state = await lockWebSessionForWrite(tx, input.handleHash);
+  const { state, proofAccepted } = await lockWebSessionForWriteWithAssertion(
+    tx,
+    input.handleHash,
+    assertion
+  );
   if (state?.sessionLive && state.accountHeld) return { outcome: 'temporarily_unavailable' };
-  if (!(await acceptClientAssertion(tx, assertion.jkt, assertion.jti, assertion.expiresAt)))
-    return { outcome: 'assertion_replay' };
+  if (!proofAccepted) return { outcome: 'assertion_replay' };
   if (!state?.sessionLive || !state.accountActive) return { outcome: 'invalid_session' };
   const caller = state.session;
-  const grants = await tx
-    .select({ id: refreshGrants.id })
-    .from(refreshGrants)
-    .where(
-      and(
-        eq(refreshGrants.accountId, caller.accountId),
-        or(
-          eq(refreshGrants.id, sid),
-          eq(refreshGrants.deviceSessionId, sid),
-          eq(refreshGrants.parentGrantId, sid)
-        )
-      )
+  const grantsMatch = and(
+    eq(refreshGrants.accountId, caller.accountId),
+    or(
+      eq(refreshGrants.id, sid),
+      eq(refreshGrants.deviceSessionId, sid),
+      eq(refreshGrants.parentGrantId, sid)
     )
-    .orderBy(refreshGrants.id);
-  const ended: string[] = [];
-  for (const { id } of grants) {
-    if ((await endGrant(tx, 'first_party', id, 'user_revoke')) !== null) ended.push(id);
-  }
+  ) as SQL;
+  const revoked = await revokeFirstPartyGrants(tx, grantsMatch, 'user_revoke');
+  const ended = revoked.filter(row => row.root).map(row => row.id);
   if (ended.length > 0)
     await writeSessionAudit(tx, {
       environment,
@@ -217,7 +212,7 @@ export async function revokeWebDevice(
       activity: 2,
       accountId: caller.accountId,
       attributes: {
-        clientId: 'kilo-web',
+        clientId: KILO_WEB_CLIENT_ID,
         clientKind: 'first_party',
         grantIds: ended,
         sessionId: caller.id,
@@ -241,7 +236,7 @@ export async function revokeWebDevice(
       activity: 2,
       accountId: caller.accountId,
       attributes: {
-        clientId: 'kilo-web',
+        clientId: KILO_WEB_CLIENT_ID,
         clientKind: 'confidential_web',
         grantIds: [endedWorkflow.id],
         sessionId: caller.id,
@@ -257,38 +252,84 @@ export async function revokeWebDevice(
           ...(await liveFeedEntries(
             tx,
             'grant',
-            grants.map(row => row.id)
+            await tx
+              .select({ id: refreshGrants.id })
+              .from(refreshGrants)
+              .where(grantsMatch)
+              .orderBy(refreshGrants.id)
+              .then(rows => rows.map(row => row.id))
           )),
           ...(namedWorkflow ? await liveFeedEntries(tx, 'workflow_grant', namedWorkflow.id) : []),
         ];
   return { outcome: 'ended', feedEntries };
 }
 
-export async function endBrowserSessionsOf(
-  tx: UtsDb,
-  subject: string,
-  reason: RevokeReason,
-  feedMode: FeedMode
-) {
+export async function endBrowserSessionRows(tx: UtsDb, subject: string, reason: RevokeReason) {
   const rows = await tx
     .update(browserSessions)
     .set({ ...endedAt, revokeReason: reason })
     .where(and(eq(browserSessions.accountId, subject), eq(browserSessions.status, 'active')))
     .returning({ id: browserSessions.id });
-  return rows.length + (await endSubjectSessionGrants(tx, subject, reason, true, feedMode));
+  return rows.length;
 }
 
-/** A canonical lowercase or uppercase UUID text, so the guarded cast can never fail. */
-const UUID_TEXT = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
+export async function endBrowserSessionGrants(
+  tx: UtsDb,
+  subject: string,
+  reason: RevokeReason,
+  feedMode: FeedMode,
+  feedOut?: string[]
+) {
+  return endSubjectSessionGrants(tx, subject, reason, true, feedMode, feedOut);
+}
+
+export async function endBrowserSessionsOf(
+  tx: UtsDb,
+  subject: string,
+  reason: RevokeReason,
+  feedMode: FeedMode,
+  feedOut?: string[]
+) {
+  const rows = await endBrowserSessionRows(tx, subject, reason);
+  return rows + (await endSubjectSessionGrants(tx, subject, reason, true, feedMode, feedOut));
+}
 
 /**
  * The drizzle query behind `liveBrowserSessionFeedEntries`, exported so the plan test can prove
- * both primary-key probes. It starts from unexpired `uts.revocations` rows and guards the UUID
- * cast on `subject_id`, so the planner can probe `browser_sessions_pkey` and `refresh_grants_pkey`
- * instead of scanning either table as `id::text = …` forced.
+ * the partial-index lookups. It starts from the subject's revoked browser sessions and
+ * `kilo-web` grants, so the planner probes their account indexes instead of scanning unexpired
+ * `uts.revocations` rows and casting `subject_id` with a per-row correlated probe. The join's
+ * `feed_expires_at` guard bounds the result to expiry entries. It references only columns readable
+ * by both `uts_app` and `uts_import` on the session and grant tables, so it cannot filter target
+ * rows by `revoked_at`.
  */
 export function liveBrowserSessionFeedEntriesQuery(tx: UtsDb, subject: string) {
+  const targets = tx.$with('targets').as(
+    tx
+      .select({
+        targetKind: sql<string>`'session'::uts.revocation_kind`.as('target_kind'),
+        targetSubjectId: sql<string>`${browserSessions.id}::text`.as('target_subject_id'),
+      })
+      .from(browserSessions)
+      .where(and(eq(browserSessions.accountId, subject), eq(browserSessions.status, 'revoked')))
+      .unionAll(
+        tx
+          .select({
+            targetKind: sql<string>`'grant'::uts.revocation_kind`.as('target_kind'),
+            targetSubjectId: sql<string>`${refreshGrants.id}::text`.as('target_subject_id'),
+          })
+          .from(refreshGrants)
+          .where(
+            and(
+              eq(refreshGrants.accountId, subject),
+              eq(refreshGrants.clientId, KILO_WEB_CLIENT_ID),
+              eq(refreshGrants.status, 'revoked')
+            )
+          )
+      )
+  );
   return tx
+    .with(targets)
     .select({
       kind: revocations.kind,
       id: revocations.subjectId,
@@ -296,36 +337,24 @@ export function liveBrowserSessionFeedEntriesQuery(tx: UtsDb, subject: string) {
       revoked_at: sql`floor(extract(epoch FROM ${revocations.revokedAt}) * 1000)::float8`,
       expires_at: sql`floor(extract(epoch FROM ${revocations.feedExpiresAt}) * 1000)::float8`,
     })
-    .from(revocations)
-    .where(
+    .from(targets)
+    .innerJoin(
+      revocations,
       and(
-        gt(revocations.feedExpiresAt, sql`now()`),
-        or(
-          and(
-            eq(revocations.kind, 'session'),
-            sql`EXISTS (SELECT 1 FROM ${browserSessions} bs WHERE bs.id = CASE
-              WHEN ${revocations.kind} = 'session' AND ${revocations.subjectId} ~ ${UUID_TEXT}
-              THEN ${revocations.subjectId}::uuid END
-              AND bs.account_id = ${subject} AND bs.status = 'revoked')`
-          ),
-          and(
-            eq(revocations.kind, 'grant'),
-            sql`EXISTS (SELECT 1 FROM ${refreshGrants} rg WHERE rg.id = CASE
-              WHEN ${revocations.kind} = 'grant' AND ${revocations.subjectId} ~ ${UUID_TEXT}
-              THEN ${revocations.subjectId}::uuid END
-              AND rg.account_id = ${subject} AND rg.client_id = 'kilo-web' AND rg.status = 'revoked')`
-          )
-        )
+        eq(revocations.kind, targets.targetKind),
+        eq(revocations.subjectId, targets.targetSubjectId)
       )
     )
+    .where(gt(revocations.feedExpiresAt, sql`now()`))
     .orderBy(revocations.id);
 }
 
 /**
  * Still-live revocation-feed entries of this subject's revoked browser sessions and `kilo-web`
- * grants, read in one constant-bind query starting from unexpired `uts.revocations` rows. Merged
- * into a subject-wide `end-browser-sessions` batch so a fresh confirmation after a failed feed
- * publish never reports success while the feed is still unavailable or missing the earlier entries.
+ * grants, read in one constant-bind query through the account indexes and bounded via
+ * `feed_expires_at`. Merged into a subject-wide `end-browser-sessions` batch so a fresh
+ * confirmation after a failed feed publish never reports success while the feed is still
+ * unavailable or missing the earlier entries.
  */
 export async function liveBrowserSessionFeedEntries(tx: UtsDb, subject: string) {
   const rows = await liveBrowserSessionFeedEntriesQuery(tx, subject);
@@ -337,9 +366,10 @@ export async function endDeviceGrantsOf(
   subject: string,
   reason: RevokeReason,
   feedMode: FeedMode,
-  codeScope: 'first_party' | 'all' = 'first_party'
+  codeScope: 'first_party' | 'all' = 'first_party',
+  feedOut?: string[]
 ) {
-  const deviceGrants = await endSubjectSessionGrants(tx, subject, reason, false, feedMode);
+  const deviceGrants = await endSubjectSessionGrants(tx, subject, reason, false, feedMode, feedOut);
   const { rowCount } = await tx
     .update(deviceCodes)
     .set({
@@ -388,21 +418,20 @@ async function endSubjectSessionGrants(
   subject: string,
   reason: RevokeReason,
   browser: boolean,
-  feedMode: FeedMode
+  feedMode: FeedMode,
+  feedOut?: string[]
 ) {
-  const rows = await tx
-    .select({ id: refreshGrants.id })
-    .from(refreshGrants)
-    .where(
-      and(
-        eq(refreshGrants.accountId, subject),
-        eq(refreshGrants.status, 'active'),
-        browser ? eq(refreshGrants.clientId, 'kilo-web') : ne(refreshGrants.clientId, 'kilo-web')
-      )
-    );
-  let ended = 0;
-  for (const { id } of rows) {
-    if ((await endGrant(tx, 'first_party', id, reason, feedMode)) !== null) ended++;
-  }
-  return ended;
+  const revoked = await revokeFirstPartyGrants(
+    tx,
+    and(
+      eq(refreshGrants.accountId, subject),
+      browser
+        ? eq(refreshGrants.clientId, KILO_WEB_CLIENT_ID)
+        : ne(refreshGrants.clientId, KILO_WEB_CLIENT_ID)
+    ) as SQL,
+    reason,
+    feedMode,
+    feedOut
+  );
+  return revoked.filter(row => row.root).length;
 }

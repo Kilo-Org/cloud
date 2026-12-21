@@ -17,6 +17,7 @@ import type { BenchmarkJobMessage } from './run';
 import {
   CATALOG_CONTEXT_TOO_SMALL_REASON,
   CATALOG_NO_TOOL_SUPPORT_REASON,
+  invalidateBenchmarkModelCatalogCache,
 } from './platform-models';
 import {
   claimScheduledChunks,
@@ -88,6 +89,7 @@ vi.mock('./profile-failure-history', async importOriginal => ({
 
 vi.mock('./db', async importOriginal => {
   const actual = await importOriginal<typeof DbModule>();
+  const getLatestRoutingTable = vi.fn<typeof actual.getLatestRoutingTable>();
   return {
     ...actual,
     getConfigRows: vi.fn(),
@@ -98,6 +100,7 @@ vi.mock('./db', async importOriginal => {
     insertRun: vi.fn(),
     markStaleRunsFailed: vi.fn(),
     listStaleRunningDeciderRuns: vi.fn(),
+    listPendingOutputRecoveries: vi.fn(),
     listPendingCurrentProfiles: vi.fn(),
     markProfilesFailedForEntries: vi.fn(),
     failPendingProfiles: vi.fn(),
@@ -109,6 +112,7 @@ vi.mock('./db', async importOriginal => {
     markRunCompleted: vi.fn(),
     markRunFailed: vi.fn(),
     countCaseResultsByLane: vi.fn(),
+    readRunLaneAccounting: vi.fn(),
     listLaneFailures: vi.fn(),
     getCaseResults: vi.fn(),
     getCaseResultsWithCopiedSlots: vi.fn(),
@@ -124,7 +128,13 @@ vi.mock('./db', async importOriginal => {
     getRoutingCaseResultsForEntries: vi.fn(),
     countCurrentProfilesByStatus: vi.fn(),
     listCurrentPlatformProfileStatuses: vi.fn(),
-    getLatestRoutingTable: vi.fn(),
+    getLatestRoutingTable,
+    getLatestRoutingTablePublication: vi.fn<typeof actual.getLatestRoutingTablePublication>(
+      async (...args) => {
+        const latest = await getLatestRoutingTable(...args);
+        return latest ? { version: latest.table.version, publishedAt: latest.publishedAt } : null;
+      }
+    ),
     syncPlatformRegistryRows: vi.fn(),
     recordLaneFailure: vi.fn(),
     failOrphanedRunningProfiles: vi.fn(),
@@ -137,6 +147,7 @@ vi.mock('./db', async importOriginal => {
 
 import {
   countCaseResultsByLane,
+  readRunLaneAccounting,
   existsNewerCompletedRun,
   getCaseResults,
   getCaseResultsWithCopiedSlots,
@@ -161,6 +172,7 @@ import {
   listReadyCurrentProfilesForEntries,
   listQueuedRemeasures,
   listStaleRunningDeciderRuns,
+  listPendingOutputRecoveries,
   failOrphanedRunningProfiles,
   failPendingProfiles,
   recordLaneFailure,
@@ -326,6 +338,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 beforeEach(() => {
   vi.clearAllMocks();
+  invalidateBenchmarkModelCatalogCache();
   preparedStatements = [];
   mockConfig();
   vi.stubGlobal('fetch', catalogFetch);
@@ -442,6 +455,7 @@ beforeEach(() => {
   vi.mocked(reuseDeciderCaseResults).mockReset().mockResolvedValue(0);
   vi.mocked(markStaleRunsFailed).mockResolvedValue(undefined);
   vi.mocked(listStaleRunningDeciderRuns).mockResolvedValue([]);
+  vi.mocked(listPendingOutputRecoveries).mockResolvedValue([]);
   vi.mocked(listPendingCurrentProfiles).mockResolvedValue([]);
   vi.mocked(listQueuedRemeasures).mockResolvedValue([]);
   vi.mocked(markProfilesRunningForRun).mockImplementation(async (_db, _runId, entries) => [
@@ -454,6 +468,14 @@ beforeEach(() => {
   vi.mocked(markRunFailed).mockResolvedValue(undefined);
   vi.mocked(countCaseResultsByLane).mockResolvedValue([]);
   vi.mocked(listLaneFailures).mockResolvedValue([]);
+  vi.mocked(readRunLaneAccounting).mockImplementation(async (db, id) => ({
+    initialized: false,
+    laneCounts: await vi.mocked(countCaseResultsByLane)(db, id),
+    laneFailures: await vi.mocked(listLaneFailures)(db, id),
+    expectations: new Map(),
+    cancelled: new Map(),
+    missingScheduled: undefined,
+  }));
   vi.mocked(existsNewerCompletedRun).mockResolvedValue(false);
   vi.mocked(replaceModelSummaries).mockResolvedValue(undefined);
   vi.mocked(saveRoutingTable).mockResolvedValue(undefined);
@@ -692,6 +714,18 @@ describe('startRun — registry-backed decider runs', () => {
     expect(getLatestSummariesByModel).not.toHaveBeenCalled();
   });
 
+  it('persists the admission marker it generates when starting a run', async () => {
+    await startRun(env, 'decider', {
+      purpose: 'platform',
+      entries: [{ model: 'platform/a', variant: null }],
+    });
+
+    const [, runArg] = vi.mocked(insertRun).mock.calls[0];
+    expect(runArg.admission_marker).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+    );
+  });
+
   it.each(['platform', 'user'] as const)(
     'snapshots zero reserved concurrency for a %s run',
     async purpose => {
@@ -750,7 +784,12 @@ describe('startRun — registry-backed decider runs', () => {
     expect(result.runId).toMatch(/^decider-/);
     const [, , modelRows] = vi.mocked(insertRun).mock.calls[0];
     expect(modelRows).toEqual([
-      expect.objectContaining({ model: 'platform/a', variant: 'max', enqueued: true }),
+      expect.objectContaining({
+        model: 'platform/a',
+        variant: 'max',
+        enqueued: true,
+        reasoning_effort: null,
+      }),
     ]);
   });
 
@@ -1417,6 +1456,49 @@ describe('decider run completion', () => {
     expect(
       table.routes['implementation/code_generation'].map(candidate => candidate.model)
     ).toEqual(['platform/a', 'platform/b']);
+  });
+
+  it('starts probe eligibility concurrently with the routing-table reads', async () => {
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
+      { model: 'platform/a', variant: '', run_id: 'probe-run' },
+    ]);
+    vi.mocked(getSummariesForRuns).mockResolvedValue(
+      TAXONOMY_ROUTE_KEYS.map(routeKey => ({
+        model: 'platform/a',
+        variant: null,
+        runId: 'probe-run',
+        routeKey,
+        accuracy: 0.9,
+        avgCostUsd: 0.002,
+        avgLatencyMs: 100,
+        p50LatencyMs: 100,
+        p95LatencyMs: 150,
+        cases: 10,
+        errors: 0,
+        timeouts: 0,
+        routeAccuracy: null,
+        avgInputTokens: null,
+        avgCachedInputTokens: null,
+        avgOutputTokens: null,
+        avgReasoningTokens: null,
+      }))
+    );
+    let releaseProbes: (missing: Set<string>) => void = () => {};
+    const probes = new Promise<Set<string>>(resolve => {
+      releaseProbes = resolve;
+    });
+    missingProbeResults.mockImplementationOnce(() => probes);
+
+    const publishing = publishPlatformRoutingTable(env, catalogFetch);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(missingProbeResults).toHaveBeenCalled();
+      expect(getSummariesForRuns).toHaveBeenCalled();
+      expect(getRoutingCaseResultsForEntries).toHaveBeenCalled();
+    } finally {
+      releaseProbes(new Set());
+    }
+    await expect(publishing).resolves.not.toBeNull();
   });
 
   it('records exact membership on a pre-cutover artifact without rebuilding it', async () => {
@@ -2116,6 +2198,41 @@ describe('sweepStaleRunsAndDrain', () => {
     expect(markRunCompleted).toHaveBeenCalledWith(env.BENCH_DB, runId);
   });
 
+  it('sends pending output recoveries in a single queue batch', async () => {
+    vi.mocked(listPendingOutputRecoveries).mockResolvedValue([
+      { run_id: 'run-1', model: 'platform/a', variant: '', rep: 0, case_id: 'case-1' },
+      { run_id: 'run-2', model: 'platform/b', variant: 'high', rep: 1, case_id: 'case-2' },
+    ]);
+
+    await sweepStaleRunsAndDrain(env, 'efficient', undefined, { skipSchedulerDispatch: true });
+
+    expect(queueSend).not.toHaveBeenCalled();
+    expect(queueSendBatch).toHaveBeenCalledExactlyOnceWith([
+      {
+        body: {
+          runId: 'run-1',
+          kind: 'decider',
+          model: 'platform/a',
+          variant: null,
+          rep: 0,
+          caseIds: ['case-1'],
+          recoverOutput: true,
+        },
+      },
+      {
+        body: {
+          runId: 'run-2',
+          kind: 'decider',
+          model: 'platform/b',
+          variant: 'high',
+          rep: 1,
+          caseIds: ['case-2'],
+          recoverOutput: true,
+        },
+      },
+    ]);
+  });
+
   it('does not throw when a queue is still starting a run after the sweep', async () => {
     vi.mocked(getQueueRunOccupancy).mockResolvedValue({
       activeRuns: 1,
@@ -2713,15 +2830,29 @@ it('dispatches every claim of one scheduler pass and stops when a pass claims no
     env.BENCH_DB,
     expect.objectContaining({ slots: 2 }),
     expect.any(Number),
-    expect.any(String)
+    expect.any(String),
+    expect.any(Object)
   );
-  expect(queueSend).toHaveBeenCalledTimes(3);
-  expect(queueSend).toHaveBeenCalledWith({
-    runId: 'decider-existing',
-    kind: 'decider',
-    model: 'platform/a',
-    claimId: 'claim-1',
-    claimToken: 'claim-token',
-  });
-  expect(queueSendBatch).not.toHaveBeenCalled();
+  expect(queueSend).toHaveBeenCalledTimes(1);
+  expect(queueSendBatch).toHaveBeenCalledTimes(1);
+  expect(queueSendBatch).toHaveBeenCalledWith([
+    {
+      body: {
+        runId: 'decider-existing',
+        kind: 'decider',
+        model: 'platform/a',
+        claimId: 'claim-1',
+        claimToken: 'claim-token',
+      },
+    },
+    {
+      body: {
+        runId: 'decider-existing',
+        kind: 'decider',
+        model: 'platform/a',
+        claimId: 'claim-2',
+        claimToken: 'claim-token-2',
+      },
+    },
+  ]);
 });

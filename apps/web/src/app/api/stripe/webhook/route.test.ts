@@ -123,11 +123,16 @@ describe('Stripe webhook responses', () => {
     expect(consoleError).toHaveBeenCalledWith('STRIPE_WEBHOOK_SECRET is not set');
   });
 
-  test('refuses delivery when the enrolled signing-secret read fails', async () => {
+  test('answers 503 when the enrolled signing-secret read is transiently unavailable', async () => {
+    const failure = Object.assign(new Error('STS did not return a usable bundle'), {
+      name: 'SecretUnavailableError',
+      reason: 'unavailable',
+      retryable: true,
+    });
     installServerSecretRead(
       Object.assign(
         async () => {
-          throw new Error('sts unavailable');
+          throw failure;
         },
         { fromSts: (name: string) => name === 'STRIPE_WEBHOOK_SECRET' }
       )
@@ -138,10 +143,38 @@ describe('Stripe webhook responses', () => {
 
     // The environment fixture still holds a secret; a failed enrolled read
     // must refuse delivery rather than verify against it.
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'TEMPORARILY_UNAVAILABLE' });
+    expect(response.headers.get('Retry-After')).toBe('5');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(processStripePaymentEventHook).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  test('refuses delivery when the enrolled signing-secret read reports it missing', async () => {
+    const failure = Object.assign(
+      new Error('Secret "STRIPE_WEBHOOK_SECRET" is missing from the bundle'),
+      { name: 'SecretUnavailableError', reason: 'missing', retryable: false }
+    );
+    installServerSecretRead(
+      Object.assign(
+        async () => {
+          throw failure;
+        },
+        { fromSts: (name: string) => name === 'STRIPE_WEBHOOK_SECRET' }
+      )
+    );
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await deliver();
+
     expect(response.status).toBe(500);
     expect(await response.text()).toBe('Missing STRIPE_WEBHOOK_SECRET');
     expect(processStripePaymentEventHook).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledWith('STRIPE_WEBHOOK_SECRET is not set');
+    expect(captureException).toHaveBeenCalledTimes(1);
+    expect(captureException).toHaveBeenCalledWith(failure);
   });
 
   test('acknowledges event delivery', async () => {

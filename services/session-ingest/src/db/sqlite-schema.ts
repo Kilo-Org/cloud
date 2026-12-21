@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { index, sqliteTable, text, integer, real } from 'drizzle-orm/sqlite-core';
 
 export const ingestItems = sqliteTable(
@@ -16,7 +17,17 @@ export const ingestItems = sqliteTable(
      */
     cost_usd: real('cost_usd'),
   },
-  table => [index('ingest_items_ingested_at_id_idx').on(table.ingested_at, table.id)]
+  table => [
+    index('ingest_items_ingested_at_id_idx').on(table.ingested_at, table.id),
+    // Legacy-layout probes filter on item_type plus item_id ranges; without this composite index
+    // SQLite walks every item_id index entry below the current part prefix.
+    index('ingest_items_item_type_item_id_idx').on(table.item_type, table.item_id),
+    // Running-cost seeding reads inline message rows in id order; a partial index keeps the scan
+    // off part rows and R2-offloaded rows and avoids sorting messages into a temporary B-tree.
+    index('ingest_items_inline_message_id_idx')
+      .on(table.id)
+      .where(sql`${table.item_type} = 'message' AND ${table.item_data_r2_key} IS NULL`),
+  ]
 );
 
 export const ingestMeta = sqliteTable('ingest_meta', {

@@ -4,14 +4,13 @@ import jwt from 'jsonwebtoken';
 import type { SignOptions } from 'jsonwebtoken';
 import type { User } from '@kilocode/db/schema';
 import {
-  IMPACT_ADVOCATE_ACCOUNT_SID,
   IMPACT_ADVOCATE_API_BASE_URL,
   IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID,
   IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID,
   IMPACT_ADVOCATE_TENANT_ALIAS,
 } from '@kilocode/web-shared/lib/config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import { readServerSecrets, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { logImpactReferralDebug, truncateForLog } from '@/lib/impact/debug';
 import { ImpactAdvocateProgramKey, ImpactReferralProduct } from '@kilocode/db/schema-types';
 
@@ -237,7 +236,7 @@ function reusesRetiredKiloClawIdentifiers(params: {
   );
 }
 
-type ImpactAdvocatePublicConfig = Omit<ImpactAdvocateConfig, 'authToken'>;
+type ImpactAdvocatePublicConfig = Omit<ImpactAdvocateConfig, 'accountSid' | 'authToken'>;
 
 function getImpactAdvocatePublicConfig(
   scope?: ImpactAdvocateConfigScope
@@ -254,7 +253,9 @@ function getImpactAdvocatePublicConfig(
     widgetId: configuredValue(IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID),
   };
 
-  const accountSid = configuredValue(IMPACT_ADVOCATE_ACCOUNT_SID);
+  const accountSidConfigured =
+    serverSecretFromSts('IMPACT_ADVOCATE_ACCOUNT_SID') ||
+    configuredValue(getEnvVariable('IMPACT_ADVOCATE_ACCOUNT_SID'));
   const authTokenConfigured = Boolean(
     serverSecretFromSts('IMPACT_ADVOCATE_AUTH_TOKEN') ||
     configuredValue(getEnvVariable('IMPACT_ADVOCATE_AUTH_TOKEN'))
@@ -263,7 +264,7 @@ function getImpactAdvocatePublicConfig(
   const programId = scopedValues.programId;
   const rawWidgetId = scopedValues.widgetId;
 
-  if (!accountSid || !authTokenConfigured || !tenantAlias || !programId || !rawWidgetId) {
+  if (!accountSidConfigured || !authTokenConfigured || !tenantAlias || !programId || !rawWidgetId) {
     return null;
   }
 
@@ -278,7 +279,6 @@ function getImpactAdvocatePublicConfig(
   }
 
   return {
-    accountSid,
     tenantAlias,
     programId,
     widgetId,
@@ -294,16 +294,21 @@ async function getImpactAdvocateConfig(
     return null;
   }
 
-  const selected = serverSecretFromSts('IMPACT_ADVOCATE_AUTH_TOKEN');
-  const token = await readServerSecret('IMPACT_ADVOCATE_AUTH_TOKEN').catch(() => {
+  const [sid, token] = await readServerSecrets([
+    'IMPACT_ADVOCATE_ACCOUNT_SID',
+    'IMPACT_ADVOCATE_AUTH_TOKEN',
+  ]).catch(() => {
     throw new Error('Impact Advocate API auth token is unavailable');
   });
-  const authToken = selected ? token : configuredValue(token);
-  if (!authToken) {
+  const accountSid = configuredValue(sid);
+  const authToken = serverSecretFromSts('IMPACT_ADVOCATE_AUTH_TOKEN')
+    ? token
+    : configuredValue(token);
+  if (!accountSid || !authToken) {
     return null;
   }
 
-  return { ...publicConfig, authToken };
+  return { ...publicConfig, accountSid, authToken };
 }
 
 export function isImpactAdvocateConfigured(scope?: ImpactAdvocateConfigScope): boolean {
@@ -494,11 +499,25 @@ function getImpactAdvocateRedeemRewardUrl(config: ImpactAdvocateConfig, rewardId
   return `${base}/api/v1/${tenant}/credit/${encodeURIComponent(rewardId)}/redeem`;
 }
 
-export async function sendImpactAdvocateRegisterParticipantPayload(
-  payload: ImpactAdvocateRegisterParticipantPayload,
-  scope?: ImpactAdvocateConfigScope
-): Promise<ImpactAdvocateDispatchResult> {
-  const config = await getImpactAdvocateConfig(scope);
+type ImpactAdvocateDispatchSuccess = {
+  ok: true;
+  statusCode: number;
+  responseBody: string;
+};
+
+async function dispatchImpactAdvocateRequest(params: {
+  operation: string;
+  scope?: ImpactAdvocateConfigScope;
+  prepare: (config: ImpactAdvocateConfig) => {
+    url: string;
+    debugUrl: string;
+    method: 'GET' | 'POST' | 'PUT';
+    requestDebug: Record<string, unknown>;
+    jsonBody?: unknown;
+  };
+  mapSuccess?: (success: ImpactAdvocateDispatchSuccess) => ImpactAdvocateRewardListResult;
+}): Promise<ImpactAdvocateRewardListResult> {
+  const config = await getImpactAdvocateConfig(params.scope);
   if (!config) {
     return {
       ok: false,
@@ -508,47 +527,39 @@ export async function sendImpactAdvocateRegisterParticipantPayload(
   }
 
   try {
-    const url = getImpactAdvocateRegisterParticipantUrl(config, payload);
-    const sanitizedPayload = sanitizeRegisterParticipantPayloadForWire(
-      payload as unknown as Record<string, unknown>
-    );
-    logImpactReferralDebug('[impact-advocate] sending register participant request', {
-      url: getDebuggableImpactAdvocateRegisterParticipantUrl(config),
-      method: 'PUT',
-      headers: {
-        Authorization: 'not_logged',
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      },
-      payload: getDebuggableRegisterParticipantPayload(
-        sanitizedPayload as ImpactAdvocateRegisterParticipantPayload
-      ),
+    const { url, debugUrl, method, requestDebug, jsonBody } = params.prepare(config);
+    logImpactReferralDebug(`[impact-advocate] sending ${params.operation} request`, {
+      url: debugUrl,
+      method,
+      ...requestDebug,
     });
 
-    const response = await fetch(url, {
-      method: 'PUT',
-      headers: {
-        Authorization: getImpactAdvocateAuthorizationHeader(config),
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(sanitizedPayload),
-    });
+    const headers: Record<string, string> = {
+      Authorization: getImpactAdvocateAuthorizationHeader(config),
+      Accept: 'application/json',
+    };
+    const init: RequestInit = { method, headers };
+    if (jsonBody !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(jsonBody);
+    }
 
+    const response = await fetch(url, init);
     const responseBody = await response.text();
-    logImpactReferralDebug('[impact-advocate] register participant response', {
-      url: getDebuggableImpactAdvocateRegisterParticipantUrl(config),
+    logImpactReferralDebug(`[impact-advocate] ${params.operation} response`, {
+      url: debugUrl,
       ok: response.ok,
       statusCode: response.status,
       responseBody: truncateAndRedactAdvocateResponseForLog(responseBody),
     });
 
     if (response.ok) {
-      return {
+      const success: ImpactAdvocateDispatchSuccess = {
         ok: true,
         statusCode: response.status,
         responseBody,
       };
+      return params.mapSuccess ? params.mapSuccess(success) : success;
     }
 
     return {
@@ -558,152 +569,99 @@ export async function sendImpactAdvocateRegisterParticipantPayload(
       responseBody,
     };
   } catch (error) {
-    logImpactReferralDebug('[impact-advocate] register participant network error', {
-      error: error instanceof Error ? error.message : String(error),
+    const message = error instanceof Error ? error.message : String(error);
+    logImpactReferralDebug(`[impact-advocate] ${params.operation} network error`, {
+      error: message,
     });
     return {
       ok: false,
       failureKind: 'network',
-      error: error instanceof Error ? error.message : String(error),
+      error: message,
     };
   }
+}
+
+export async function sendImpactAdvocateRegisterParticipantPayload(
+  payload: ImpactAdvocateRegisterParticipantPayload,
+  scope?: ImpactAdvocateConfigScope
+): Promise<ImpactAdvocateDispatchResult> {
+  return dispatchImpactAdvocateRequest({
+    operation: 'register participant',
+    scope,
+    prepare: config => {
+      const url = getImpactAdvocateRegisterParticipantUrl(config, payload);
+      const sanitizedPayload = sanitizeRegisterParticipantPayloadForWire(
+        payload as unknown as Record<string, unknown>
+      );
+      return {
+        url,
+        debugUrl: getDebuggableImpactAdvocateRegisterParticipantUrl(config),
+        method: 'PUT',
+        requestDebug: {
+          headers: {
+            Authorization: 'not_logged',
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+          },
+          payload: getDebuggableRegisterParticipantPayload(
+            sanitizedPayload as ImpactAdvocateRegisterParticipantPayload
+          ),
+        },
+        jsonBody: sanitizedPayload,
+      };
+    },
+  });
 }
 
 export async function sendImpactAdvocateRewardLookupPayload(
   payload: ImpactAdvocateRewardLookupPayload,
   scope?: ImpactAdvocateConfigScope
 ): Promise<ImpactAdvocateRewardListResult> {
-  const config = await getImpactAdvocateConfig(scope);
-  if (!config) {
-    return {
-      ok: false,
-      failureKind: 'http_4xx',
-      error: 'Impact Advocate is unconfigured',
-    };
-  }
-
-  try {
-    const url = getImpactAdvocateRewardsUrl(config, payload);
-    logImpactReferralDebug('[impact-advocate] sending reward lookup request', {
-      url: getDebuggableImpactAdvocateRewardsUrl(config, payload),
+  return dispatchImpactAdvocateRequest({
+    operation: 'reward lookup',
+    scope,
+    prepare: config => ({
+      url: getImpactAdvocateRewardsUrl(config, payload),
+      debugUrl: getDebuggableImpactAdvocateRewardsUrl(config, payload),
       method: 'GET',
-      accountIdPresent: Boolean(payload.accountId.trim()),
-      userIdPresent: Boolean(payload.userId?.trim()),
-      rewardTypeFilter: payload.rewardTypeFilter ?? null,
-    });
-
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: {
-        Authorization: getImpactAdvocateAuthorizationHeader(config),
-        Accept: 'application/json',
+      requestDebug: {
+        accountIdPresent: Boolean(payload.accountId.trim()),
+        userIdPresent: Boolean(payload.userId?.trim()),
+        rewardTypeFilter: payload.rewardTypeFilter ?? null,
       },
-    });
-    const responseBody = await response.text();
-
-    logImpactReferralDebug('[impact-advocate] reward lookup response', {
-      url: getDebuggableImpactAdvocateRewardsUrl(config, payload),
-      ok: response.ok,
-      statusCode: response.status,
-      responseBody: truncateAndRedactAdvocateResponseForLog(responseBody),
-    });
-
-    if (response.ok) {
-      return {
-        ok: true,
-        statusCode: response.status,
-        responseBody,
-        rewards: extractImpactAdvocateRewards(responseBody),
-      };
-    }
-
-    return {
-      ok: false,
-      failureKind: response.status >= 500 ? 'http_5xx' : 'http_4xx',
-      statusCode: response.status,
-      responseBody,
-    };
-  } catch (error) {
-    logImpactReferralDebug('[impact-advocate] reward lookup network error', {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return {
-      ok: false,
-      failureKind: 'network',
-      error: error instanceof Error ? error.message : String(error),
-    };
-  }
+    }),
+    mapSuccess: success => ({
+      ...success,
+      rewards: extractImpactAdvocateRewards(success.responseBody),
+    }),
+  });
 }
 
 export async function sendImpactAdvocateRewardRedemptionPayload(
   payload: ImpactAdvocateRewardRedemptionPayload,
   scope?: ImpactAdvocateConfigScope
 ): Promise<ImpactAdvocateDispatchResult> {
-  const config = await getImpactAdvocateConfig(scope);
-  if (!config) {
-    return {
-      ok: false,
-      failureKind: 'http_4xx',
-      error: 'Impact Advocate is unconfigured',
-    };
-  }
-
-  try {
-    const url = getImpactAdvocateRedeemRewardUrl(config, payload.rewardId);
-    const body = {
-      amount: payload.amount,
-      unit: payload.unit,
-    };
-    logImpactReferralDebug('[impact-advocate] sending reward redemption request', {
-      url,
-      method: 'POST',
-      rewardIdPresent: Boolean(payload.rewardId.trim()),
-      amount: payload.amount,
-      unit: payload.unit,
-    });
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: getImpactAdvocateAuthorizationHeader(config),
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-    });
-    const responseBody = await response.text();
-
-    logImpactReferralDebug('[impact-advocate] reward redemption response', {
-      url,
-      ok: response.ok,
-      statusCode: response.status,
-      responseBody: truncateAndRedactAdvocateResponseForLog(responseBody),
-    });
-
-    if (response.ok) {
+  return dispatchImpactAdvocateRequest({
+    operation: 'reward redemption',
+    scope,
+    prepare: config => {
+      const url = getImpactAdvocateRedeemRewardUrl(config, payload.rewardId);
       return {
-        ok: true,
-        statusCode: response.status,
-        responseBody,
+        url,
+        debugUrl: url,
+        method: 'POST',
+        requestDebug: {
+          rewardIdPresent: Boolean(payload.rewardId.trim()),
+          amount: payload.amount,
+          unit: payload.unit,
+        },
+        jsonBody: {
+          amount: payload.amount,
+          unit: payload.unit,
+        },
       };
-    }
-
-    return {
-      ok: false,
-      failureKind: response.status >= 500 ? 'http_5xx' : 'http_4xx',
-      statusCode: response.status,
-      responseBody,
-    };
-  } catch (error) {
-    logImpactReferralDebug('[impact-advocate] reward redemption network error', {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return {
-      ok: false,
-      failureKind: 'network',
-      error: error instanceof Error ? error.message : String(error),
-    };
-  }
+    },
+  });
 }
 
 export async function issueImpactAdvocateVerifiedAccessToken(
@@ -730,7 +688,7 @@ export async function issueImpactAdvocateVerifiedAccessToken(
   const token = jwt.sign(payload, config.authToken, options);
 
   logImpactReferralDebug('[impact-advocate] issued verified access token', {
-    jwtHeader: header,
+    jwtHeader: { alg: header.alg, kid: 'omitted' },
     jwtPayload: getDebuggableVerifiedAccessTokenPayload(payload),
     signOptions: {
       algorithm: options.algorithm,

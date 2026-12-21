@@ -2,10 +2,14 @@ import 'server-only';
 
 import { createHash } from 'node:crypto';
 import { headers } from 'next/headers';
+import { decodeJwt } from 'jose';
+import { TRPCError } from '@trpc/server';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   agent_configs,
+  kilocode_users,
+  organizations,
   platform_access_token_credentials,
   platform_integrations,
   platform_oauth_credentials,
@@ -13,8 +17,12 @@ import {
 } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
+import { GITLAB_CREDENTIALS_READ_SCOPE } from '@kilocode/uts-contracts';
 import {
-  GITLAB_CREDENTIALS_READ_SCOPE,
+  isGitLabMaintainerRoleRefusalMessage,
+  isGitLabProjectAccessTokenGroupPlanRefusalMessage,
+} from '@kilocode/app-shared/code-review';
+import {
   GITLAB_FORGE_GRANT_METADATA_KEY,
   readGitLabForgeGrantBinding,
   type GitLabForgeGrantBinding,
@@ -23,6 +31,7 @@ import {
   gitLabReviewProjectSelected,
   type AgentConfigOwner,
 } from '@/lib/agent-config/db/agent-configs';
+import { RetryableWorkGrantEnrollmentError } from '@/lib/agent-config/db/unattended-work-grants';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
 import {
   createGitForgeGrant,
@@ -32,6 +41,138 @@ import {
   mintGitForgeToken,
   type GitForgeGrantCreation,
 } from '../git-forge-grants';
+import {
+  GitLabAuthenticationError,
+  GitLabProjectAccessTokenPermissionError,
+  GitLabProjectAccessTokenRequestError,
+} from './adapter';
+
+/** A GitLab project turned off during partial enrollment so the remaining selection can enable. */
+export type SkippedGitLabRepository = {
+  projectId: number;
+  repoFullName: string;
+  reason: string;
+  webhookCleanupFailed?: boolean;
+};
+
+export type GitLabProjectEnrollmentFailureClassification =
+  | { kind: 'abort' }
+  | { kind: 'project_permanent'; reason: string }
+  | { kind: 'project_server_error'; reason: string };
+
+/**
+ * Classifies one per-project preparation error during partial GitLab enrollment.
+ * Connection-wide failures (401, 429, broker/UTS unavailability, conflicts, network/DB errors)
+ * always abort so the user's selection stays untouched. Only clear per-project failures may be
+ * skipped, with 5xx server errors capped separately so a GitLab outage still fails fast.
+ */
+export function classifyGitLabProjectEnrollmentError(
+  error: unknown
+): GitLabProjectEnrollmentFailureClassification {
+  if (error instanceof GitLabAuthenticationError) {
+    if (error.statusCode === 403) {
+      return {
+        kind: 'project_permanent',
+        reason: 'Missing Maintainer role or higher on this GitLab project.',
+      };
+    }
+    return { kind: 'abort' };
+  }
+
+  if (error instanceof GitLabProjectAccessTokenPermissionError) {
+    return {
+      kind: 'project_permanent',
+      reason:
+        error.statusCode === 400
+          ? 'Project Access Tokens are not allowed by this project or group settings.'
+          : 'Missing Maintainer role or higher on this GitLab project.',
+    };
+  }
+
+  if (error instanceof GitLabProjectAccessTokenRequestError) {
+    if (error.statusCode === 404) {
+      return {
+        kind: 'project_permanent',
+        reason: 'Project was not found or Project Access Tokens are disabled for this project.',
+      };
+    }
+    if (error.statusCode === 400) {
+      return {
+        kind: 'project_permanent',
+        reason: 'GitLab rejected Project Access Token creation for this project (HTTP 400).',
+      };
+    }
+    if (error.statusCode >= 500 && error.statusCode <= 599) {
+      return {
+        kind: 'project_server_error',
+        reason: `GitLab returned a server error (HTTP ${error.statusCode}) while setting up this project.`,
+      };
+    }
+    return { kind: 'abort' };
+  }
+
+  if (error instanceof TRPCError) {
+    if (error.code === 'FORBIDDEN') {
+      if (isGitLabProjectAccessTokenGroupPlanRefusalMessage(error.message)) {
+        return {
+          kind: 'project_permanent',
+          reason: 'Project Access Tokens are not allowed by this project or group settings.',
+        };
+      }
+      if (isGitLabMaintainerRoleRefusalMessage(error.message)) {
+        return {
+          kind: 'project_permanent',
+          reason: 'Missing Maintainer role or higher on this GitLab project.',
+        };
+      }
+      return { kind: 'project_permanent', reason: error.message };
+    }
+    return { kind: 'abort' };
+  }
+
+  return { kind: 'abort' };
+}
+
+function resolveGitLabProjectFullName(
+  integration: Pick<PlatformIntegration, 'repositories'>,
+  config: unknown,
+  projectId: number
+): string {
+  if (Array.isArray(integration.repositories)) {
+    for (const entry of integration.repositories) {
+      if (typeof entry !== 'object' || entry === null) continue;
+      const record = entry as Record<string, unknown>;
+      if (parseLegacyGitLabProjectId(record.id) !== projectId) continue;
+      if (typeof record.full_name === 'string' && record.full_name.length > 0) {
+        return record.full_name;
+      }
+      if (typeof record.name === 'string' && record.name.length > 0) {
+        return record.name;
+      }
+    }
+  }
+  const parsed = selectionSchema.safeParse(config);
+  if (parsed.success && Array.isArray(parsed.data.manually_added_repositories)) {
+    for (const entry of parsed.data.manually_added_repositories) {
+      if (typeof entry !== 'object' || entry === null) continue;
+      const record = entry as Record<string, unknown>;
+      if (parseLegacyGitLabProjectId(record.id) !== projectId) continue;
+      if (typeof record.full_name === 'string' && record.full_name.length > 0) {
+        return record.full_name;
+      }
+      if (typeof record.name === 'string' && record.name.length > 0) {
+        return record.name;
+      }
+    }
+  }
+  return `Project ${projectId}`;
+}
+
+class ForgeGrantTransactionRefusedError extends Error {
+  constructor(readonly aborted: boolean = false) {
+    super('GitLab forge grant transaction refused');
+  }
+}
 
 /** The actor a GitLab credential or forge-grant request is resolved for. */
 export type GitLabCredentialActor = {
@@ -105,6 +246,8 @@ export function retireGitLabForgeGrantMetadata(metadata: unknown): {
   set?: Record<string, unknown>;
   delete: string[];
 } {
+  const binding = readGitLabForgeGrantBinding(metadata);
+  if (binding !== null) invalidateGitLabForgeTokenCache(binding.grant_id);
   return hasForgeGrantMetadataKey(metadata, GITLAB_FORGE_GRANT_METADATA_KEY)
     ? { set: { [GITLAB_FORGE_GRANT_METADATA_KEY]: null }, delete: [] }
     : { delete: [GITLAB_FORGE_GRANT_METADATA_KEY] };
@@ -180,6 +323,14 @@ export type GitLabForgeGrantEnrollmentOptions = {
    * see. The backfill reads the outcome itself and passes false; the default keeps the throwing.
    */
   throwOnEnrollmentFailure?: boolean;
+  /**
+   * Enables partial enrollment on interactive enable: per-project failures skip that project and
+   * pass the skipped list into `onCommitInTx` so config pruning commits atomically with the grant.
+   */
+  partialEnrollment?: {
+    onSkippedProjects?: (skipped: readonly SkippedGitLabRepository[]) => void;
+    maxServerErrorProjects?: number;
+  };
 };
 
 /**
@@ -286,7 +437,10 @@ export async function enrollGitLabForgeGrant(
    * Return false to abort the binding write (`connection_changed`); a throw rolls the whole
    * transaction back.
    */
-  onCommitInTx?: (tx: DrizzleTransaction) => Promise<boolean>,
+  onCommitInTx?: (
+    tx: DrizzleTransaction,
+    skippedProjects: readonly SkippedGitLabRepository[]
+  ) => Promise<boolean>,
   /**
    * The config row identity the caller's own write produced. When the live row no longer
    * matches, a newer save superseded this one, so enrolment refuses (`connection_changed`)
@@ -367,6 +521,7 @@ export async function enrollGitLabForgeGrant(
     const abandoned = mintedGrantId;
     mintedGrantId = null;
     if (abandoned === null) return;
+    invalidateGitLabForgeTokenCache(abandoned);
     try {
       await options?.onAbandonedGrant?.(abandoned);
     } catch {
@@ -392,50 +547,213 @@ export async function enrollGitLabForgeGrant(
       string,
       { digest: string; credentialId: string; credentialVersion: number }
     >();
+    const partial = options?.partialEnrollment;
+    const maxServerErrorProjects =
+      partial?.maxServerErrorProjects ?? Math.min(3, Math.floor(projectIds.length / 2));
+    const skippedProjects: SkippedGitLabRepository[] = [];
+    let serverErrorCount = 0;
+    let firstFailureError: unknown = undefined;
+
     // A grant enrolment does not bind must be retired by the caller; it cannot release a
     // credential because the release path requires the exact active binding.
-    for (const projectId of projectIds) {
-      // A run whose budget ended starts no further provider work: the minted grant is retired
-      // and no partial binding is written.
-      if (options?.signal?.aborted) {
+    if (options?.signal?.aborted) {
+      await abandonMintedGrant();
+      return 'aborted';
+    }
+    type ProjectOutcome =
+      | {
+          kind: 'prepared';
+          value: { digest: string; credentialId: string; credentialVersion: number };
+        }
+      | { kind: 'error'; error: unknown }
+      | { kind: 'superseded' }
+      | { kind: 'aborted' }
+      | { kind: 'stopped' };
+    const outcomes: Array<ProjectOutcome | undefined> = Array.from({ length: projectIds.length });
+    const child = new AbortController();
+    const abortChild = (reason?: unknown): void => {
+      if (!child.signal.aborted) child.abort(reason);
+    };
+    const onParentAbort = (): void => abortChild(options?.signal?.reason);
+    if (options?.signal) {
+      if (options.signal.aborted) abortChild(options.signal.reason);
+      else options.signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+    let nextIndex = 0;
+    let observedServerErrors = 0;
+    let stopReason: 'fatal' | 'superseded' | 'aborted' | null = null;
+    const stop = (reason: 'fatal' | 'superseded' | 'aborted', cause?: unknown): void => {
+      if (stopReason === null) stopReason = reason;
+      abortChild(cause);
+    };
+    const CONCURRENCY = 5;
+    const worker = async (): Promise<void> => {
+      while (true) {
+        if (child.signal.aborted || stopReason !== null) return;
+        if (options?.signal?.aborted) {
+          stop('aborted', options.signal.reason);
+          return;
+        }
+        if (nextIndex >= projectIds.length) return;
+        const index = nextIndex++;
+        const projectId = projectIds[index];
+        if (expectedConfig) {
+          // The grant mint and each preparation above are external calls; a save superseding this
+          // one may have landed meanwhile. Recheck the expected identity before preparing
+          // (rotating or provisioning) each provider credential for a config this write no
+          // longer owns, so a mid-loop supersession never prepares the remaining projects.
+          const [liveConfig] = await db
+            .select({
+              id: agent_configs.id,
+              configRevision: agent_configs.config_revision,
+              updatedAt: agent_configs.updated_at,
+            })
+            .from(agent_configs)
+            .where(eq(agent_configs.id, expectedConfig.id))
+            .limit(1);
+          if (
+            !liveConfig ||
+            liveConfig.configRevision !== expectedConfig.configRevision ||
+            new Date(liveConfig.updatedAt).getTime() !==
+              new Date(expectedConfig.updatedAt).getTime()
+          ) {
+            outcomes[index] = { kind: 'superseded' };
+            stop('superseded');
+            return;
+          }
+        }
+        if (child.signal.aborted || stopReason !== null) {
+          outcomes[index] = { kind: 'stopped' };
+          return;
+        }
+        try {
+          const { token, credentialId, credentialVersion } = await prepareProject(
+            snapshot.integration,
+            projectId,
+            actor,
+            child.signal
+          );
+          outcomes[index] = {
+            kind: 'prepared',
+            value: {
+              digest: createHash('sha256').update(token).digest('hex'),
+              credentialId,
+              credentialVersion,
+            },
+          };
+        } catch (error) {
+          if (child.signal.aborted && !options?.signal?.aborted && isAbortLikeError(error)) {
+            outcomes[index] = { kind: 'stopped' };
+            return;
+          }
+          outcomes[index] = { kind: 'error', error };
+          if (!partial) {
+            stop('fatal', error);
+            return;
+          }
+          const classification = classifyGitLabProjectEnrollmentError(error);
+          if (classification.kind === 'abort') {
+            stop('fatal', error);
+            return;
+          }
+          if (classification.kind === 'project_server_error') {
+            observedServerErrors += 1;
+            if (observedServerErrors > maxServerErrorProjects) {
+              stop('fatal', error);
+              return;
+            }
+          }
+        }
+      }
+    };
+    try {
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, projectIds.length) }, () => worker())
+      );
+    } finally {
+      options?.signal?.removeEventListener('abort', onParentAbort);
+    }
+
+    const failProject = async (projectId: string, error: unknown): Promise<never> => {
+      if (!partial || options?.signal?.aborted) throw error;
+      const classification = classifyGitLabProjectEnrollmentError(error);
+      if (classification.kind === 'abort') throw error;
+      const numericProjectId = Number(projectId);
+      const repoFullName = resolveGitLabProjectFullName(
+        snapshot.integration,
+        snapshot.config,
+        numericProjectId
+      );
+      if (classification.kind === 'project_server_error') {
+        serverErrorCount += 1;
+        if (serverErrorCount > maxServerErrorProjects) {
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message:
+              projectIds.length === 1
+                ? `GitLab returned a server error while setting up ${repoFullName}. Try enabling again later.`
+                : 'GitLab returned server errors for multiple repositories. Your repository selection was not changed. Try enabling again later.',
+            cause: error,
+          });
+        }
+      }
+      if (firstFailureError === undefined) firstFailureError = error;
+      skippedProjects.push({
+        projectId: numericProjectId,
+        repoFullName,
+        reason: classification.reason,
+      });
+      throw new ProjectSetupFailed();
+    };
+
+    for (let index = 0; index < projectIds.length; index++) {
+      const outcome = outcomes[index];
+      if (outcome === undefined) break;
+      if (outcome.kind === 'stopped') continue;
+      if (outcome.kind === 'superseded') {
+        await abandonMintedGrant();
+        return 'connection_changed';
+      }
+      if (outcome.kind === 'aborted') {
         await abandonMintedGrant();
         return 'aborted';
       }
-      if (expectedConfig) {
-        // The grant mint and each preparation above are external calls; a save superseding this
-        // one may have landed meanwhile. Recheck the expected identity before preparing
-        // (rotating or provisioning) each provider credential for a config this write no
-        // longer owns, so a mid-loop supersession never prepares the remaining projects.
-        const [liveConfig] = await db
-          .select({
-            id: agent_configs.id,
-            configRevision: agent_configs.config_revision,
-            updatedAt: agent_configs.updated_at,
-          })
-          .from(agent_configs)
-          .where(eq(agent_configs.id, expectedConfig.id))
-          .limit(1);
-        if (
-          !liveConfig ||
-          liveConfig.configRevision !== expectedConfig.configRevision ||
-          new Date(liveConfig.updatedAt).getTime() !== new Date(expectedConfig.updatedAt).getTime()
-        ) {
-          await abandonMintedGrant();
-          return 'connection_changed';
-        }
+      if (outcome.kind === 'prepared') {
+        prepared.set(projectIds[index], outcome.value);
+        continue;
       }
-      const { token, credentialId, credentialVersion } = await prepareProject(
-        snapshot.integration,
-        projectId,
-        actor,
-        options?.signal
-      );
-      prepared.set(projectId, {
-        digest: createHash('sha256').update(token).digest('hex'),
-        credentialId,
-        credentialVersion,
+      try {
+        await failProject(projectIds[index], outcome.error);
+      } catch (error) {
+        if (!(error instanceof ProjectSetupFailed)) throw error;
+      }
+    }
+    if (options?.signal?.aborted) {
+      await abandonMintedGrant();
+      return 'aborted';
+    }
+
+    if (prepared.size === 0) {
+      await abandonMintedGrant();
+      if (skippedProjects.length === 1 && firstFailureError !== undefined) {
+        if (firstFailureError instanceof TRPCError) {
+          throw firstFailureError;
+        }
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: `Could not set up ${skippedProjects[0].repoFullName}: ${skippedProjects[0].reason}`,
+          cause: firstFailureError,
+        });
+      }
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message:
+          'Could not set up any of the selected GitLab repositories. Check project permissions or adjust your repository selection, then try enabling again.',
+        cause: firstFailureError,
       });
     }
+
+    const enrolledProjectIds = [...prepared.keys()];
 
     // Enrolment rotates and binds project credentials, and the binding lives in the integration
     // row: that write advances the row's xmin and timestamp. The reconnect fence compares against
@@ -449,8 +767,8 @@ export async function enrollGitLabForgeGrant(
     const expectedConnectionVersion = ownWrite?.version ?? snapshot.connectionVersion;
 
     let abortedInCommit = false;
-    const stored = await db.transaction(
-      async (tx): Promise<'stored' | 'already_bound' | 'refused'> => {
+    const commit = () =>
+      db.transaction(async (tx): Promise<'stored' | 'already_bound' | 'refused'> => {
         // Lock in the same order as the agent-config writers — advisory config lock before any
         // row lock — so a concurrent save and this enrolment serialize instead of deadlocking.
         await tx.execute(
@@ -523,34 +841,41 @@ export async function enrollGitLabForgeGrant(
                 platform_access_token_credentials.provider_credential_type,
                 'project_access_token'
               ),
-              inArray(platform_access_token_credentials.provider_resource_id, projectIds)
+              inArray(platform_access_token_credentials.provider_resource_id, enrolledProjectIds)
             )
           );
+        if (rows.length !== enrolledProjectIds.length) return 'refused';
+        const rowsByProject = new Map(rows.map(row => [row.project, row] as const));
         const projects: GitLabForgeGrantBinding['projects'] = {};
-        for (const row of rows) {
-          if (row.project === null) return 'refused';
-          const entry = prepared.get(row.project);
-          if (entry === undefined) return 'refused';
+        for (const projectId of enrolledProjectIds) {
+          const row = rowsByProject.get(projectId);
+          const entry = prepared.get(projectId);
+          if (row === undefined || entry === undefined) return 'refused';
           // The digest belongs to the exact credential the preparation wrote: pairing an old
           // digest with a newer stored identity or version would bind a credential the caller
           // never prepared.
           if (entry.credentialId !== row.id || entry.credentialVersion !== row.version)
             return 'refused';
-          projects[row.project] = {
+          projects[projectId] = {
             credential_id: row.id,
             credential_version: row.version,
             token_digest: entry.digest,
           };
         }
-        if (rows.length !== projectIds.length) return 'refused';
-        if (onCommitInTx && !(await onCommitInTx(tx))) return 'refused';
-        if (options?.beforeCommitInTx && !(await options.beforeCommitInTx(tx, grant.grantId)))
-          return 'refused';
         // The deadline may have ended during the provider work above: bind nothing and let the
         // caller retire the minted grant instead of committing a write the run no longer owns.
         if (options?.signal?.aborted) {
           abortedInCommit = true;
           return 'refused';
+        }
+        if (onCommitInTx && !(await onCommitInTx(tx, skippedProjects))) {
+          throw new ForgeGrantTransactionRefusedError(false);
+        }
+        if (options?.beforeCommitInTx && !(await options.beforeCommitInTx(tx, grant.grantId))) {
+          throw new ForgeGrantTransactionRefusedError(false);
+        }
+        if (options?.signal?.aborted) {
+          throw new ForgeGrantTransactionRefusedError(true);
         }
         // The binding write is the fence: a concurrent save that bound this connection after the
         // snapshot must win, so a repair never overwrites it. A `null` tombstone is a retirement,
@@ -583,9 +908,29 @@ export async function enrollGitLabForgeGrant(
             )
           )
           .returning({ id: platform_integrations.id });
-        return bound !== undefined ? 'stored' : 'refused';
+        if (bound === undefined) {
+          throw new ForgeGrantTransactionRefusedError(false);
+        }
+        return 'stored';
+      });
+    const commitWithRetry = async (): Promise<'stored' | 'already_bound' | 'refused'> => {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await commit();
+        } catch (error) {
+          if (error instanceof ForgeGrantTransactionRefusedError) {
+            abortedInCommit = error.aborted;
+            return 'refused';
+          }
+          if (attempt === 0 && error instanceof RetryableWorkGrantEnrollmentError) {
+            await error.enroll();
+            continue;
+          }
+          throw error;
+        }
       }
-    );
+    };
+    const stored = await commitWithRetry();
     if (stored === 'already_bound') {
       mintedGrantId = null;
       return 'enrolled';
@@ -594,13 +939,129 @@ export async function enrollGitLabForgeGrant(
       await abandonMintedGrant();
       return abortedInCommit ? 'aborted' : 'connection_changed';
     }
-    // The binding committed: the grant is no longer abandoned.
+    // The binding committed: the grant is no longer abandoned. A displaced grant's cached
+    // tokens are dropped now that the connection no longer binds it.
+    const displaced = readGitLabForgeGrantBinding(snapshot.integration.metadata)?.grant_id;
+    if (displaced !== undefined && displaced !== grant.grantId) {
+      invalidateGitLabForgeTokenCache(displaced);
+    }
     mintedGrantId = null;
+    if (skippedProjects.length > 0) {
+      partial?.onSkippedProjects?.(skippedProjects);
+    }
     return 'enrolled';
   } catch (error) {
     await abandonMintedGrant();
     throw error;
   }
+}
+
+class ProjectSetupFailed extends Error {}
+
+function isAbortLikeError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === 'AbortError' || error.name === 'TimeoutError' || /abort/i.test(error.message))
+  );
+}
+
+const GITLAB_TOKEN_CACHE_MAX_SIZE = 256;
+const GITLAB_TOKEN_CACHE_TTL_MS = 120_000;
+const GITLAB_TOKEN_CACHE_EXP_SAFETY_MS = 15_000;
+
+type CachedGitLabForgeToken = { grantId: string; token: string; expiresAt: number };
+
+const gitLabForgeTokenCache = new Map<string, CachedGitLabForgeToken>();
+const gitLabForgeTokenMints = new Map<
+  string,
+  { grantId: string; promise: Promise<Awaited<ReturnType<typeof mintGitForgeToken>>> }
+>();
+let gitLabForgeTokenCacheEpoch = 0;
+
+function gitLabForgeTokenCacheKey(input: {
+  grantId: string;
+  scope: string;
+  userId: string;
+  org: string | null;
+  destination: string;
+}): string {
+  return JSON.stringify([input.grantId, input.scope, input.userId, input.org, input.destination]);
+}
+
+function gitLabForgeTokenExpiresAt(token: string, now: number): number {
+  const fallback = now + GITLAB_TOKEN_CACHE_TTL_MS;
+  try {
+    const { exp } = decodeJwt(token);
+    if (typeof exp === 'number' && Number.isFinite(exp)) {
+      return Math.min(fallback, exp * 1000 - GITLAB_TOKEN_CACHE_EXP_SAFETY_MS);
+    }
+  } catch {
+    // Non-JWT test fixtures fall back to the bounded process-local TTL.
+  }
+  return fallback;
+}
+
+/**
+ * Drops cached minted GitLab git-forge tokens. Passing no grant clears every entry; passing a
+ * grant drops only tokens minted from it. In-flight mints that started before the invalidation
+ * are never written to the cache when they settle.
+ */
+export function invalidateGitLabForgeTokenCache(grantId?: string): void {
+  gitLabForgeTokenCacheEpoch += 1;
+  if (grantId === undefined) {
+    gitLabForgeTokenCache.clear();
+    gitLabForgeTokenMints.clear();
+    return;
+  }
+  for (const [key, entry] of gitLabForgeTokenCache) {
+    if (entry.grantId === grantId) gitLabForgeTokenCache.delete(key);
+  }
+  for (const [key, entry] of gitLabForgeTokenMints) {
+    if (entry.grantId === grantId) gitLabForgeTokenMints.delete(key);
+  }
+}
+
+async function mintGitLabForgeTokenCached(input: {
+  grantId: string;
+  scope: string;
+  userId: string;
+  org: string | null;
+  destination: string;
+}): Promise<Awaited<ReturnType<typeof mintGitForgeToken>>> {
+  const key = gitLabForgeTokenCacheKey(input);
+  const now = Date.now();
+  const cached = gitLabForgeTokenCache.get(key);
+  if (cached !== undefined) {
+    if (cached.expiresAt > now) {
+      gitLabForgeTokenCache.delete(key);
+      gitLabForgeTokenCache.set(key, cached);
+      return { kind: 'ok', token: cached.token };
+    }
+    gitLabForgeTokenCache.delete(key);
+  }
+  const inFlight = gitLabForgeTokenMints.get(key);
+  if (inFlight !== undefined) return inFlight.promise;
+  const epoch = gitLabForgeTokenCacheEpoch;
+  const promise: Promise<Awaited<ReturnType<typeof mintGitForgeToken>>> = (async () => {
+    const minted = await mintGitForgeToken(input);
+    if (minted.kind === 'ok' && epoch === gitLabForgeTokenCacheEpoch) {
+      const expiresAt = gitLabForgeTokenExpiresAt(minted.token, Date.now());
+      if (expiresAt > Date.now()) {
+        gitLabForgeTokenCache.delete(key);
+        while (gitLabForgeTokenCache.size >= GITLAB_TOKEN_CACHE_MAX_SIZE) {
+          const oldest = gitLabForgeTokenCache.keys().next().value;
+          if (oldest === undefined) break;
+          gitLabForgeTokenCache.delete(oldest);
+        }
+        gitLabForgeTokenCache.set(key, { grantId: input.grantId, token: minted.token, expiresAt });
+      }
+    }
+    return minted;
+  })().finally(() => {
+    if (gitLabForgeTokenMints.get(key)?.promise === promise) gitLabForgeTokenMints.delete(key);
+  });
+  gitLabForgeTokenMints.set(key, { grantId: input.grantId, promise });
+  return promise;
 }
 
 /** The runtime answer of a GitLab project credential gate. */
@@ -639,14 +1100,28 @@ export async function gitLabForgeBearer(
         eq(agent_configs.is_enabled, true)
       )
     )
+    .leftJoin(organizations, eq(platform_integrations.owned_by_organization_id, organizations.id))
+    .leftJoin(kilocode_users, eq(platform_integrations.owned_by_user_id, kilocode_users.id))
     .where(
       and(
         eq(platform_integrations.id, integrationId),
         eq(platform_integrations.platform, 'gitlab'),
         eq(platform_integrations.integration_status, 'active'),
+        isNull(platform_integrations.suspended_at),
         organizationId === null
-          ? eq(platform_integrations.owned_by_user_id, actor.userId)
-          : eq(platform_integrations.owned_by_organization_id, organizationId)
+          ? and(
+              eq(platform_integrations.owned_by_user_id, actor.userId),
+              isNull(platform_integrations.owned_by_organization_id),
+              eq(kilocode_users.id, actor.userId),
+              isNull(kilocode_users.blocked_at),
+              isNull(kilocode_users.blocked_reason)
+            )
+          : and(
+              eq(platform_integrations.owned_by_organization_id, organizationId),
+              isNull(platform_integrations.owned_by_user_id),
+              eq(organizations.id, organizationId),
+              isNull(organizations.deleted_at)
+            )
       )
     );
   if (!integration) return { kind: 'refused' } as const;
@@ -680,7 +1155,7 @@ export async function gitLabForgeBearer(
   ) {
     return { kind: 'refused' } as const;
   }
-  const minted = await mintGitForgeToken({
+  const minted = await mintGitLabForgeTokenCached({
     grantId: binding.grant_id,
     scope: GITLAB_CREDENTIALS_READ_SCOPE,
     userId: binding.subject_user_id,

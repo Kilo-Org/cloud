@@ -1,9 +1,16 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { readEnvironmentReference, type EnvironmentReference } from '@kilocode/cloud-agent-profile';
+import {
+  loadEnvironmentBuildInput,
+  readEnvironmentReference,
+  type EnvironmentReference,
+} from '@kilocode/cloud-agent-profile';
 import { validateBalanceOnly } from '../../balance-validation.js';
 import { getPgDb } from '../../db/pg.js';
+import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { environmentActorAccess } from '../../environment-build/access.js';
+import { resolveEnvironmentBuildTarget } from '../../environment-build/target.js';
+import { environmentBuildTargetPolicy, managedComputeSkipsBalance } from '../../v1/admission.js';
 import {
   environmentBuildCancelResultSchema,
   environmentBuildLogsSchema,
@@ -14,6 +21,8 @@ import {
 import type { TRPCContext } from '../../types.js';
 import { collectEnvironmentSecretPins } from '../../v1/environment-secret-pins.js';
 import { personalEnvironmentBuildReadProcedure, protectedProcedure } from '../auth.js';
+import { canonicalOrganizationUuidSchema } from '../../shared/organization-id.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 
 /**
  * Environment build operations (plan "Build admission and execution"). Every
@@ -26,7 +35,7 @@ import { personalEnvironmentBuildReadProcedure, protectedProcedure } from '../au
 const environmentScopeSchema = z
   .object({
     environmentId: z.string().uuid(),
-    kilocodeOrganizationId: z.string().uuid().optional(),
+    kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
   })
   .strict();
 
@@ -39,6 +48,7 @@ async function authorize(
   scope: Scope,
   required: Access
 ): Promise<EnvironmentReference> {
+  assertHostedTenant(effectiveHostedTenant(ctx), scope.kilocodeOrganizationId);
   const db = getPgDb(ctx.env);
   const actor = ctx.utsEnvironmentBuildReadUserId ?? ctx.userId;
   // A scoped personal read names no tenant, and an organization scope is never its environment.
@@ -69,6 +79,7 @@ async function authorize(
       message: 'Managing environment builds requires an organization owner or admin',
     });
   }
+  await requireInteractiveSessionSso(ctx.env, scope.kilocodeOrganizationId);
   return reference;
 }
 
@@ -87,15 +98,41 @@ export const buildEnvironment = protectedProcedure
   .output(environmentBuildRequestResultSchema)
   .mutation(async ({ input, ctx }) => {
     const reference = await authorize(ctx, input, 'manage');
-    // A manual build fails fast with a specific, recoverable billing reason.
-    const balance = await validateBalanceOnly(
-      ctx.authToken,
-      input.kilocodeOrganizationId,
+    const database = getPgDb(ctx.env);
+    const buildInput = await loadEnvironmentBuildInput(database, input.environmentId);
+    if (buildInput === null) return { status: 'rejected' as const, reason: 'not_found' as const };
+    const target = await resolveEnvironmentBuildTarget({
+      env: ctx.env,
+      ctx: ctx.executionCtx,
+      db: database,
+      reference: buildInput.reference,
+      repoFullName: buildInput.repoFullName,
+      commands: buildInput.commands,
+      sandboxAllocation: buildInput.sandboxAllocation,
+      egressMode: buildInput.egressMode,
+    });
+    if (!target.ok) {
+      return { status: 'rejected' as const, reason: 'unsupported_provider' as const };
+    }
+    const policy = await environmentBuildTargetPolicy(
       ctx.env,
-      ctx.executionCtx
+      {
+        userId: ctx.userId,
+        orgId: input.kilocodeOrganizationId ?? null,
+      },
+      target.target
     );
-    if (!balance.success && balance.status === 402) {
-      return { status: 'rejected' as const, reason: 'billing_blocked' as const };
+    if (policy === null || !managedComputeSkipsBalance(policy)) {
+      // A manual build fails fast with a specific, recoverable billing reason.
+      const balance = await validateBalanceOnly(
+        ctx.authToken,
+        input.kilocodeOrganizationId,
+        ctx.env,
+        ctx.executionCtx
+      );
+      if (!balance.success && balance.status === 402) {
+        return { status: 'rejected' as const, reason: 'billing_blocked' as const };
+      }
     }
     return coordinator(ctx, input.environmentId)().requestBuild({
       environmentId: input.environmentId,
@@ -104,6 +141,7 @@ export const buildEnvironment = protectedProcedure
       requestId: input.requestId,
       trigger: 'manual',
       actorUserId: ctx.userId,
+      expectedTarget: target.target,
     });
   });
 
@@ -166,6 +204,7 @@ export const getEnvironmentNetworkSecretPins = protectedProcedure
     if (ctx.utsEnvironmentBuildReadUserId !== undefined) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Environment write access required' });
     }
+    assertHostedTenant(effectiveHostedTenant(ctx), input.kilocodeOrganizationId);
     const owner: EnvironmentReference['owner'] = input.kilocodeOrganizationId
       ? { type: 'organization', id: input.kilocodeOrganizationId }
       : { type: 'user', id: ctx.userId };
@@ -177,6 +216,7 @@ export const getEnvironmentNetworkSecretPins = protectedProcedure
           message: 'Managing environment builds requires an organization owner or admin',
         });
       }
+      await requireInteractiveSessionSso(ctx.env, input.kilocodeOrganizationId);
     }
     const reference = await readEnvironmentReference(getPgDb(ctx.env), input.environmentId);
     if (

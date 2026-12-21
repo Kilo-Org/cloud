@@ -34,6 +34,14 @@ function postTopUp(organizationId: string): Promise<Response> {
   );
 }
 
+function postPersonalTopUp(query = ''): Promise<Response> {
+  return POST(
+    new NextRequest(`https://app.example.test/payments/topup?amount=20${query}`, {
+      method: 'POST',
+    })
+  );
+}
+
 async function organizationOf(): Promise<string> {
   const owner = await insertTestUser();
   return (await createTestOrganization('Top-up org', owner.id, 0)).id;
@@ -99,5 +107,82 @@ describe('POST /payments/topup for an organization', () => {
 
     expect(response.status).toBe(303);
     expect(response.headers.get('location')).toBe(CHECKOUT_URL);
+  });
+
+  it('starts a checkout for a token bound to the requested organization', async () => {
+    const organizationId = await organizationOf();
+    const billingManager = await insertTestUser();
+    await addUserToOrganization(organizationId, billingManager.id, 'billing_manager');
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: billingManager,
+      authFailedResponse: null,
+      signedOrganizationId: organizationId,
+    });
+
+    const response = await postTopUp(organizationId);
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(CHECKOUT_URL);
+  });
+
+  it('refuses an organization-scoped token when the requested organization differs', async () => {
+    const organizationId = await organizationOf();
+    const billingManager = await insertTestUser();
+    await addUserToOrganization(organizationId, billingManager.id, 'billing_manager');
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: billingManager,
+      authFailedResponse: null,
+      signedOrganizationId: '00000000-0000-0000-0000-000000000001',
+    });
+
+    const response = await postTopUp(organizationId);
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(mockedChargeGate).not.toHaveBeenCalled();
+    expect(mockedCustomerId).not.toHaveBeenCalled();
+    expect(mockedCheckoutUrl).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /payments/topup for a personal account', () => {
+  it.each([
+    ['omitted', ''],
+    ['empty', '&organization-id='],
+  ])('refuses an organization-scoped token when organization-id is %s', async (_label, query) => {
+    const user = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      signedOrganizationId: '00000000-0000-0000-0000-000000000001',
+    });
+
+    const response = await postPersonalTopUp(query);
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(mockedChargeGate).not.toHaveBeenCalled();
+    expect(mockedCheckoutUrl).not.toHaveBeenCalled();
+  });
+
+  it('starts a personal checkout when the credential is not organization-scoped', async () => {
+    const user = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user, authFailedResponse: null });
+
+    const response = await postPersonalTopUp();
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(CHECKOUT_URL);
+    expect(mockedCheckoutUrl).toHaveBeenCalledWith(
+      user.id,
+      user.stripe_customer_id,
+      20,
+      'web',
+      null,
+      null,
+      expect.anything()
+    );
   });
 });

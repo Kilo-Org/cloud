@@ -1,12 +1,19 @@
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  revokeWebSessionById,
+  revokeWebSessions,
+} from '@kilocode/web-shared/lib/web-session-revocation';
+import { revokeStepUpProofsForSession } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { bumpBrowserSessionReadEpoch } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   existingBrowserSessionSetup,
   isAppOriginSubmission,
   retiredNextAuthSessionCookies,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { expiredDbscCookies } from '@kilocode/web-shared/lib/uts-bff/dbsc';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
   endInitialBrowserSession,
@@ -18,6 +25,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import { endUtsBrowserSessionsFor, signOutEndedSession } from '@/lib/auth/uts-sign-out-everywhere';
+import { SIGN_OUT_CLEAR_SITE_DATA } from '@/lib/auth/sign-out-scope';
 import {
   auditAuthRoute,
   authAuditRequestFromHeaders,
@@ -63,14 +71,47 @@ async function readExpectedUserId(
  * caller needs no second, unbound NextAuth sign-out request: between the two requests another tab
  * could sign in, and the second request would then discard that newer session's cookie. The
  * `x-kilo-session-cleared` header tells a current caller no second NextAuth sign-out is needed.
+ * The DBSC bound cookie the request presented expires with them.
  */
 function revokedBrowserSessionResponse(cookieHeader: string | null): NextResponse {
   const response = NextResponse.json(successResult({ revoked: true }));
-  for (const setCookie of retiredNextAuthSessionCookies(cookieHeader)) {
+  for (const setCookie of [
+    ...retiredNextAuthSessionCookies(cookieHeader),
+    ...expiredDbscCookies(cookieHeader),
+  ]) {
     response.headers.append('set-cookie', setCookie);
   }
   response.headers.set('x-kilo-session-cleared', '1');
+  response.headers.set('Clear-Site-Data', SIGN_OUT_CLEAR_SITE_DATA);
   return response;
+}
+
+/** A revoked legacy session id stays refused for 30 days, past any legacy JWT lifetime. */
+const WEB_SESSION_REVOCATION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * Revoke this one legacy session and its step-up proofs in a single
+ * transaction, then bump the read epoch so this isolate stops answering the
+ * session from a warm read. False when the revocation could not be written:
+ * the caller answers 503 and expires no cookie, so the sign-out can retry
+ * instead of leaving a copied JWT live behind a cleared cookie.
+ */
+async function revokeLocalWebSession(userId: string, webSessionId: string): Promise<boolean> {
+  try {
+    await db.transaction(async tx => {
+      await revokeWebSessionById(
+        userId,
+        webSessionId,
+        new Date(Date.now() + WEB_SESSION_REVOCATION_TTL_MS),
+        tx
+      );
+      await revokeStepUpProofsForSession(userId, webSessionId, 'session_revoked', tx);
+    });
+  } catch {
+    return false;
+  }
+  bumpBrowserSessionReadEpoch();
+  return true;
 }
 
 /**
@@ -80,7 +121,7 @@ function revokedBrowserSessionResponse(cookieHeader: string | null): NextRespons
  */
 function localNoSessionResponse(): NextResponse {
   return NextResponse.json(successResult({ revoked: false }), {
-    headers: { 'x-kilo-session-cleared': '1' },
+    headers: { 'x-kilo-session-cleared': '1', 'Clear-Site-Data': SIGN_OUT_CLEAR_SITE_DATA },
   });
 }
 
@@ -151,7 +192,19 @@ export async function POST(request: Request) {
           }
           if (localOnly) {
             // Clear only this browser's cookies: no pepper rotation and no UTS end touches
-            // the account's other browsers.
+            // the account's other browsers. A named session is revoked first, in one
+            // transaction with its step-up proofs, so a copied JWT stops resolving; a
+            // failure answers 503 and expires no cookie.
+            if (
+              auth.webSessionId &&
+              !(await revokeLocalWebSession(auth.user.id, auth.webSessionId))
+            ) {
+              attempt.failureReason = 'revocation_unavailable';
+              return NextResponse.json(
+                { error: 'revocation_unavailable', retryable: true },
+                { status: 503 }
+              );
+            }
             delete attempt.failureReason;
             attempt.userId = auth.user.id;
             return revokedBrowserSessionResponse(cookie);
@@ -215,7 +268,16 @@ export async function POST(request: Request) {
         }
         if (localOnly) {
           // Clear only this browser's cookies: no pepper rotation and no UTS end touches
-          // the account's other browsers.
+          // the account's other browsers. A named session is revoked first, in one
+          // transaction with its step-up proofs, so a copied JWT stops resolving; a
+          // failure answers 503 and expires no cookie.
+          if (auth.webSessionId && !(await revokeLocalWebSession(user.id, auth.webSessionId))) {
+            attempt.failureReason = 'revocation_unavailable';
+            return NextResponse.json(
+              { error: 'revocation_unavailable', retryable: true },
+              { status: 503 }
+            );
+          }
           delete attempt.failureReason;
           attempt.userId = user.id;
           return revokedBrowserSessionResponse(cookie);

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { UtsConfig } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { emailSignIn, noticeEmailTransport } from '../../src/signin/email/delivery';
+import { issueMailboxRecovery } from '../../src/signin/email/recovery';
 import { handleEmailRequest } from '../../src/signin/email/routes';
 import { type SignInMethods, signInChoices } from '../../src/signin/flows';
 import { readSignInConfig } from '../../src/signin/providers/config';
@@ -74,6 +75,7 @@ function storeRecording(withCode = true) {
     completeFlow: unexpected,
     readEmailLink: unexpected,
     completeEmailLink: unexpected,
+    readRecoveryDeadline: unexpected,
     beginSignUp: unexpected,
     readSignUp: unexpected,
     consumeSignUp: unexpected,
@@ -99,7 +101,8 @@ function methods(
   fetcher: typeof fetch,
   store: ProviderSignInStore,
   vars: FlatSettings = MAIL_ENV,
-  utsConfig: UtsConfig = config
+  utsConfig: UtsConfig = config,
+  background?: (work: Promise<unknown>) => void
 ): SignInMethods {
   const settings = readSignInConfig(signInInput(vars), utsConfig);
   return {
@@ -107,14 +110,15 @@ function methods(
     settings,
     store: work => work(store),
     email: emailSignIn(settings, ISSUER, null, fetcher),
+    ...(background === undefined ? {} : { background }),
   };
 }
 
 let clientCounter = 0;
 /** A form post from the issuer's page, each from its own client address (the start limiter). */
-function start(fields: Record<string, string>) {
+function start(fields: Record<string, string>, path = '/signin/email/start') {
   clientCounter += 1;
-  return new Request(`${ISSUER}/signin/email/start`, {
+  return new Request(`${ISSUER}${path}`, {
     method: 'POST',
     headers: {
       Origin: ISSUER,
@@ -140,6 +144,113 @@ function textField(form: FormData, name: string): string {
 afterEach(() => vi.restoreAllMocks());
 
 describe('email start with Turnstile and Mailgun', () => {
+  it.each([
+    { mailStatus: 200, pageStatus: 200 },
+    { mailStatus: 429, pageStatus: 503 },
+    { mailStatus: 400, pageStatus: 502 },
+  ])(
+    'keeps recovery bound through Turnstile and mail delivery ($mailStatus)',
+    async ({ mailStatus, pageStatus }) => {
+      const { calls, fetcher } = standIns({
+        siteverify: vi
+          .fn()
+          .mockReturnValueOnce(Response.json({ success: false }))
+          .mockImplementation(passed),
+        mailgun: () =>
+          mailStatus === 200 ? accepted() : new Response('no', { status: mailStatus }),
+      });
+      const { calls: stored, store } = storeRecording();
+      const settings = {
+        ...methods(fetcher, store),
+        resolve: async () => ({ outcome: 'retry' as const }),
+      };
+      if (settings.email.status !== 'on') throw new Error('test email must be on');
+      const observedAt = new Date(Date.now() - 179_000).toISOString();
+      const returnTo = '/signin/done';
+      const recovery = await issueMailboxRecovery(settings.email.hashKey, {
+        accountId: 'original-account',
+        provider: 'linkedin',
+        subject: 'original-subject',
+        stateHash: new Uint8Array(32).fill(1),
+        binderHash: new Uint8Array(32).fill(2),
+        observedAt,
+        returnTo,
+      });
+      if (!recovery) throw new Error('fixture must seal');
+      const deadline = new Date(Date.parse(observedAt) + 600_000);
+      const startEmail = vi.spyOn(store, 'startEmail').mockImplementation(async input => {
+        if (!input.recovery) throw new Error('recovery cannot start as ordinary email');
+        return {
+          outcome: 'stored',
+          id: '11111111-1111-4111-8111-111111111111',
+          withCode: true,
+          expiresAt: input.recovery.expiresAt,
+        };
+      });
+      const path = '/signin/email/recovery/start';
+      const fields = {
+        email: 'person@example.com',
+        return_to: returnTo,
+        'cf-turnstile-response': TOKEN,
+      };
+      const cookie = recovery.cookie.split(';')[0];
+      const ordinary = start({ ...fields, mailbox_recovery: recovery.selector });
+      ordinary.headers.set('Cookie', cookie);
+      expect((await handleEmailRequest(ordinary, '/signin/email/start', settings))?.status).toBe(
+        400
+      );
+      expect((await handleEmailRequest(start(fields, path), path, settings))?.status).toBe(400);
+      expect(calls).toEqual([]);
+      expect(startEmail).not.toHaveBeenCalled();
+      for (const token of ['', TOKEN, TOKEN]) {
+        const request = start(
+          {
+            ...fields,
+            mailbox_recovery: recovery.selector,
+            'cf-turnstile-response': token,
+          },
+          path
+        );
+        request.headers.set('Cookie', cookie);
+        const response = await handleEmailRequest(request, path, settings);
+        const html = await response?.text();
+        if (calls.length < 2) {
+          expect(html).toContain(`action="${path}" id="email-check-form"`);
+          expect(html).toContain(`name="mailbox_recovery" value="${recovery.selector}"`);
+          expect(startEmail).not.toHaveBeenCalled();
+        } else {
+          expect(response?.status).toBe(pageStatus);
+          expect(response?.headers.get('Set-Cookie')).toContain(
+            `__Host-uts_recovery_${recovery.selector}=; Path=/; Max-Age=0`
+          );
+          if (pageStatus === 200) {
+            expect(html).toContain('action="/signin/email/recovery/code" id="email-code-form"');
+            expect(html).toContain(
+              `in this browser until ${deadline.toISOString().slice(11, 19)} UTC`
+            );
+          } else {
+            expect(html).toContain('Start again with your original sign-in provider.');
+            expect(html).not.toContain('Try again in a moment');
+            expect(response?.headers.get('Retry-After')).toBe(pageStatus === 503 ? '2' : null);
+            expect(response?.headers.get('Set-Cookie')).not.toContain('__Host-uts_email_');
+          }
+        }
+        expect(html).not.toMatch(/original-account|original-subject/);
+      }
+      expect(startEmail).toHaveBeenCalledTimes(1);
+      expect(stored).toEqual([`settleEmailStart:${pageStatus === 200}`]);
+      const message = formOf(calls[2]);
+      for (const mime of ['text', 'html']) {
+        const content = textField(message, mime);
+        expect(content).toContain(
+          `only in the browser where you started, until ${deadline.toISOString().slice(11, 19)} UTC`
+        );
+        expect(content).not.toMatch(/original-account|original-subject|10 minutes/);
+        expect(content).not.toContain(recovery.selector);
+      }
+    }
+  );
+
   it('checks the token once, stores the email, then sends one text and HTML message', async () => {
     const { calls, fetcher } = standIns();
     const { calls: stored, store } = storeRecording();
@@ -180,6 +291,50 @@ describe('email start with Turnstile and Mailgun', () => {
     expect(html.split(`${ISSUER}/${link}`)).toHaveLength(3);
     expect(html).toContain(`>${/sign-in page: (\d{6})/.exec(text)?.[1]}</span>`);
     expect(html).toContain('until 12:10 UTC');
+  });
+
+  it('returns the response before settlement finishes, tracks it, and catches settlement errors', async () => {
+    const { fetcher } = standIns();
+    const { store } = storeRecording();
+    let settleStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      settleStarted = resolve;
+    });
+    let finishSettle!: (error?: Error) => void;
+    const settlement = new Promise<void>((resolve, reject) => {
+      finishSettle = error => (error ? reject(error) : resolve());
+    });
+    vi.spyOn(store, 'settleEmailStart').mockImplementation(async () => {
+      settleStarted();
+      await settlement;
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const tracked: Promise<unknown>[] = [];
+    const pending = handleEmailRequest(
+      start({ email: 'person@example.com', 'cf-turnstile-response': TOKEN }),
+      '/signin/email/start',
+      methods(fetcher, store, MAIL_ENV, config, work => {
+        tracked.push(work);
+      })
+    );
+    let responded = false;
+    const response = pending.then(value => {
+      responded = true;
+      return value;
+    });
+    try {
+      await started;
+      for (let index = 0; index < 50; index++) await Promise.resolve();
+      expect(responded).toBe(true);
+      expect(tracked).toHaveLength(1);
+    } finally {
+      finishSettle(new Error('settlement failed'));
+    }
+    expect((await response)?.status).toBe(200);
+    await tracked[0];
+    expect(errorSpy.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
+      event: 'uts.signin.mail_settle_failed',
+    });
   });
 
   it('sends the link alone while codes are stopped', async () => {
@@ -388,6 +543,7 @@ describe('email start with Turnstile and Mailgun', () => {
   });
 
   it('answers 503 when Mailgun fails retryably and 502 when it refuses, after the store', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     for (const [status, page] of [
       [429, 503],
       [500, 503],
@@ -406,6 +562,18 @@ describe('email start with Turnstile and Mailgun', () => {
       expect(response?.status).toBe(page);
       expect(stored).toEqual(['startEmail', 'settleEmailStart:false']);
       expect(calls.map(call => call.url)).toEqual([SITEVERIFY, MESSAGES]);
+      const line = errors.mock.calls
+        .map(call => String(call[0]))
+        .find(value => value.includes('"event":"uts.signin.mail_failed"'));
+      expect(line).toBeDefined();
+      expect(JSON.parse(line ?? '{}')).toEqual({
+        event: 'uts.signin.mail_failed',
+        result: status === 429 || status >= 500 ? 'retryable' : 'failed',
+        reason: `http_${status}`,
+      });
+      expect(line).not.toContain('a@example.com');
+      expect(line).not.toContain(MAILGUN_KEY);
+      errors.mockClear();
     }
   });
 });

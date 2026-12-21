@@ -15,6 +15,27 @@ export LC_ALL=C
 readonly EXCHANGE_URL='https://api.vercel.com/login/oauth/token'
 readonly CLIENT_ID='cl_HYyOPBNtFMfHhaUn9L4QPfTZz6TP47bp'
 readonly MAX_BODY_BYTES=65536
+readonly MAX_ATTEMPTS=3
+
+retryable_curl_exit() {
+  case $1 in
+    6 | 7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 92) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+retryable_http_status() {
+  [[ $1 == 429 || $1 =~ ^5[0-9][0-9]$ ]]
+}
+
+retry_sleep() {
+  local attempt=$1 base=2
+  if [[ ${VERCEL_OIDC_TOKEN_TEST:-} == 1 && ${VERCEL_OIDC_TOKEN_TEST_RETRY_DELAY:-} =~ ^[0-9]+$ ]]; then
+    base=$VERCEL_OIDC_TOKEN_TEST_RETRY_DELAY
+  fi
+  local wait_seconds=$((base * attempt))
+  (( wait_seconds > 0 )) && sleep "$wait_seconds" || true
+}
 
 # Prints one error line and exits. The message keeps only a small printable character set and is
 # capped, so text from a response can neither inject a workflow command nor flood the log.
@@ -54,14 +75,37 @@ curl_options=(--silent --proto '=https' --max-filesize "$MAX_BODY_BYTES" --write
 # token rides in a header file so no argv element carries it.
 printf 'Authorization: Bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" >"$tmp/headers"
 
-curl_exit=0
-status=$(
-  curl -q -G -H @"$tmp/headers" "${curl_options[@]}" --max-time 30 \
-    --data-urlencode "audience=$audience" --url "$ACTIONS_ID_TOKEN_REQUEST_URL" \
-    --output "$tmp/oidc.json" 2>/dev/null
-) || curl_exit=$?
-((curl_exit == 0)) || fail "GitHub OIDC token request failed (curl exit $curl_exit)"
-[[ $status == 200 ]] || fail "GitHub OIDC token request returned HTTP ${status:0:3}"
+attempt=1
+while :; do
+  curl_exit=0
+  status=""
+  status=$(
+    curl -q -G -H @"$tmp/headers" "${curl_options[@]}" --max-time 30 \
+      --data-urlencode "audience=$audience" --url "$ACTIONS_ID_TOKEN_REQUEST_URL" \
+      --output "$tmp/oidc.json" 2>/dev/null
+  ) || curl_exit=$?
+  if ((curl_exit == 0)) && [[ $status == 200 ]]; then
+    break
+  fi
+  if ((attempt < MAX_ATTEMPTS)); then
+    if ((curl_exit == 0)) && retryable_http_status "$status"; then
+      printf '::warning title=vercel-oidc-token::GitHub OIDC token request returned HTTP %s (attempt %d of %d); retrying\n' \
+        "${status:0:3}" "$attempt" "$MAX_ATTEMPTS" >&2
+      retry_sleep "$attempt"
+      attempt=$((attempt + 1))
+      continue
+    fi
+    if ((curl_exit != 0)) && retryable_curl_exit "$curl_exit"; then
+      printf '::warning title=vercel-oidc-token::GitHub OIDC token request failed (curl exit %d, attempt %d of %d); retrying\n' \
+        "$curl_exit" "$attempt" "$MAX_ATTEMPTS" >&2
+      retry_sleep "$attempt"
+      attempt=$((attempt + 1))
+      continue
+    fi
+  fi
+  ((curl_exit == 0)) || fail "GitHub OIDC token request failed (curl exit $curl_exit)"
+  fail "GitHub OIDC token request returned HTTP ${status:0:3}"
+done
 jq -s -e '
   length == 1 and (.[0] | type == "object"
     and (.value | type == "string" and test("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\z")))
@@ -71,20 +115,43 @@ jq -s -e '
 # carries it; `--data-urlencode` percent-encodes only the file's content.
 jq -j '.value' "$tmp/oidc.json" >"$tmp/subject-token" 2>/dev/null ||
   fail "could not read the GitHub OIDC token"
-curl_exit=0
-status=$(
-  curl -q "${curl_options[@]}" --max-time 30 \
-    --data 'grant_type=urn:ietf:params:oauth:grant-type:token-exchange' \
-    --data "client_id=$CLIENT_ID" \
-    --data 'subject_token_type=urn:ietf:params:oauth:token-type:id_token' \
-    --data 'requested_token_type=urn:ietf:params:oauth:token-type:access_token' \
-    --data-urlencode "team_id_or_slug=$team_id" \
-    --data-urlencode "policy_id=$policy_id" \
-    --data-urlencode "subject_token@$tmp/subject-token" \
-    --url "$EXCHANGE_URL" --output "$tmp/exchange.json" 2>/dev/null
-) || curl_exit=$?
-((curl_exit == 0)) || fail "Vercel token exchange failed (curl exit $curl_exit)"
-[[ $status == 200 ]] || fail "Vercel token exchange returned HTTP ${status:0:3}"
+attempt=1
+while :; do
+  curl_exit=0
+  status=""
+  status=$(
+    curl -q "${curl_options[@]}" --max-time 30 \
+      --data 'grant_type=urn:ietf:params:oauth:grant-type:token-exchange' \
+      --data "client_id=$CLIENT_ID" \
+      --data 'subject_token_type=urn:ietf:params:oauth:token-type:id_token' \
+      --data 'requested_token_type=urn:ietf:params:oauth:token-type:access_token' \
+      --data-urlencode "team_id_or_slug=$team_id" \
+      --data-urlencode "policy_id=$policy_id" \
+      --data-urlencode "subject_token@$tmp/subject-token" \
+      --url "$EXCHANGE_URL" --output "$tmp/exchange.json" 2>/dev/null
+  ) || curl_exit=$?
+  if ((curl_exit == 0)) && [[ $status == 200 ]]; then
+    break
+  fi
+  if ((attempt < MAX_ATTEMPTS)); then
+    if ((curl_exit == 0)) && retryable_http_status "$status"; then
+      printf '::warning title=vercel-oidc-token::Vercel token exchange returned HTTP %s (attempt %d of %d); retrying\n' \
+        "${status:0:3}" "$attempt" "$MAX_ATTEMPTS" >&2
+      retry_sleep "$attempt"
+      attempt=$((attempt + 1))
+      continue
+    fi
+    if ((curl_exit != 0)) && retryable_curl_exit "$curl_exit"; then
+      printf '::warning title=vercel-oidc-token::Vercel token exchange failed (curl exit %d, attempt %d of %d); retrying\n' \
+        "$curl_exit" "$attempt" "$MAX_ATTEMPTS" >&2
+      retry_sleep "$attempt"
+      attempt=$((attempt + 1))
+      continue
+    fi
+  fi
+  ((curl_exit == 0)) || fail "Vercel token exchange failed (curl exit $curl_exit)"
+  fail "Vercel token exchange returned HTTP ${status:0:3}"
+done
 
 # 3. The answer must be exactly one object, with a Bearer token type and a token in a charset that
 # survives masking unchanged. Anything else fails closed before the value is read.

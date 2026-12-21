@@ -3,13 +3,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { benchmarkPairKey } from '@kilocode/auto-routing-contracts';
 import { countProbeCaseResults, reuseDeciderCaseResults } from '../db';
 import { DECIDER_CASES } from '../datasets/decider-cases';
-import { PROBE_CASES } from '../datasets/probe-cases';
+import { getProbeCases } from '../datasets/probe-cases';
 import {
   deciderCasesForRouter,
   minimumCaseRevisions,
   PROBE_REVISION,
 } from '../measurement-revision';
 import type { OfflineSweep } from '../scoreboard/schema';
+import { sqliteD1 } from '../../test/sqlite-d1';
 import {
   PROBE_ROUTE_KEYS,
   agenticRoutesWithoutCandidates,
@@ -17,6 +18,8 @@ import {
   dropIneligibleAgenticSummaries,
   pairsMissingProbeResults,
 } from './eligibility';
+
+const PROBE_CASES = getProbeCases();
 
 const SCHEMA_SQL = `
   CREATE TABLE benchmark_runs (
@@ -46,38 +49,6 @@ const SCHEMA_SQL = `
     PRIMARY KEY (run_id, model, variant, case_id, rep)
   );
 `;
-
-function binding(sqlite: DatabaseSync): D1Database {
-  return {
-    prepare(sqlText: string) {
-      const statement = sqlite.prepare(sqlText);
-      return {
-        bind(...params: unknown[]) {
-          return {
-            async all() {
-              return { results: statement.all(...(params as never[])) };
-            },
-            async run() {
-              const outcome = statement.run(...(params as never[]));
-              return { success: true, results: [], meta: { changes: Number(outcome.changes) } };
-            },
-            async raw() {
-              return statement.all(...(params as never[])).map(row => Object.values(row));
-            },
-          };
-        },
-        async all() {
-          return { results: statement.all() };
-        },
-      };
-    },
-    async batch(statements: { run(): Promise<unknown> }[]) {
-      const results = [];
-      for (const statement of statements) results.push(await statement.run());
-      return results;
-    },
-  } as unknown as D1Database;
-}
 
 const MODEL = 'meta/muse-ember';
 const VARIANT = 'high';
@@ -146,7 +117,7 @@ describe('probe eligibility (real SQLite)', () => {
   beforeEach(() => {
     sqlite = new DatabaseSync(':memory:');
     sqlite.exec(SCHEMA_SQL);
-    db = binding(sqlite);
+    db = sqliteD1(sqlite);
     sqlite
       .prepare(
         `INSERT INTO benchmark_runs (id, router, kind, status, started_at, engine_identity, repetitions)
@@ -307,6 +278,17 @@ describe('probe eligibility (real SQLite)', () => {
     expect(new Set(rows.map(probeRowKey)).size).toBe(31);
     expect(rows.find(row => row.model === 'vendor/model-30')!.probes).toBe(1);
     expect(rows.filter(row => row.probes === 0)).toHaveLength(30);
+  });
+
+  it('skips D1 round trips when there are no entries', async () => {
+    let roundTrips = 0;
+    const emptyDb = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    expect(
+      await pairsMissingProbeResults(emptyDb, { entries: [], revision: PROBE_REVISION })
+    ).toEqual(new Set());
+    expect(roundTrips).toBe(0);
   });
 
   it('declares a pair probe-complete only with every probe case, and re-admits it once measured', async () => {

@@ -130,9 +130,13 @@ export function passkeyRef(id: Buffer) {
 }
 
 export function importBytes(value: string) {
-  // The contract checks the alphabet. A one-character final group is not valid base64url.
+  // The contract checks the alphabet. A one-character final group is not valid base64url, and
+  // Buffer.from ignores non-zero trailing pad bits and non-alphabet bytes, so re-encoding is the
+  // canonicality check that keeps distinct accepted strings from decoding to the same bytes.
   if (value.length % 4 === 1) rejectAuthorityEffect('22023');
-  return Buffer.from(value, 'base64url');
+  const bytes = Buffer.from(value, 'base64url');
+  if (bytes.toString('base64url') !== value) rejectAuthorityEffect('22023');
+  return bytes;
 }
 
 export function lockMailboxes(tx: UtsDb, ...addresses: (string | undefined)[]) {

@@ -1,4 +1,4 @@
-import type { AccountImportRequest } from '@kilocode/uts-contracts';
+import { AccountImportRequestSchema, type AccountImportRequest } from '@kilocode/uts-contracts';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
@@ -15,7 +15,7 @@ import {
 } from '../../src/db/schema';
 import { abortedImport, importAccountRows } from '../../src/subjects/account-import';
 import type { ImportAuthority } from '../../src/subjects/account-import';
-import { identityRef } from '../../src/subjects/credential-authority';
+import { identityRef, importBytes } from '../../src/subjects/credential-authority';
 import type { OrgAuthority } from '../../src/sso-authority/ports';
 
 const dialect = new PgDialect();
@@ -478,6 +478,65 @@ describe('account import transaction locks and readiness queries', () => {
     expect(abortedImport(thrown)).toEqual({ outcome: 'not_ready' });
     expect(readinessQueries()).toBe(2);
     expect(writes()).toBeGreaterThan(0);
+  });
+});
+
+describe('base64url import decoding', () => {
+  const canonicalId = 'AAAAAAAAAAAAAAAAAAAAAA';
+  const nonCanonicalId = 'AAAAAAAAAAAAAAAAAAAAAB';
+  const importError = (value: string) => {
+    try {
+      importBytes(value);
+    } catch (error) {
+      return error;
+    }
+    return undefined;
+  };
+
+  it('round-trips canonical unpadded base64url inputs and is injective over accepted strings', () => {
+    for (const bytes of [
+      Buffer.alloc(0),
+      Buffer.alloc(1),
+      Buffer.from([0xff]),
+      Buffer.alloc(16),
+      Buffer.alloc(16, 0xff),
+      Buffer.alloc(32, 1),
+    ]) {
+      const value = bytes.toString('base64url');
+      expect(importBytes(value)).toEqual(bytes);
+      expect(importBytes(value).toString('base64url')).toBe(value);
+    }
+    expect(importBytes(canonicalId)).toEqual(Buffer.alloc(16));
+    expect(importError(canonicalId)).toBeUndefined();
+    expect(importError(nonCanonicalId)).toMatchObject({ failure: 'permanent', sqlState: '22023' });
+  });
+
+  it.each([
+    ['non-zero trailing pad bits (length % 4 === 2)', 'AAAAAAAAAAAAAAAAAAAAAB'],
+    ['non-zero trailing pad bits (length % 4 === 3)', 'AAAAAAAAAAAAAAAAAAAAAAB'],
+    ['padding', 'AAAAAAAAAAAAAAAAAAAAAA=='],
+    ['standard base64 characters', 'AAAAAAAAAAAAAAAAAAAAA+'],
+    ['whitespace', 'AAAAAAAAAAAAAAAAAAAA A'],
+    ['invalid alphabet character', 'AAAAAAAAAAAAAAAAAAAAA!'],
+    ['one-character final group', 'AAAAAAAAAAAAAAAAAAAAA'],
+  ])('rejects %s with SQLSTATE 22023', (_name, value) => {
+    expect(importError(value)).toMatchObject({ failure: 'permanent', sqlState: '22023' });
+  });
+
+  it('rejects a schema-valid import whose distinct passkey IDs are the minimal non-canonical collision', async () => {
+    const requestWithCollidingIds = AccountImportRequestSchema.parse(
+      request({
+        passkeys: [
+          { ...passkey(), credential_id: canonicalId },
+          { ...passkey(), credential_id: nonCanonicalId },
+        ],
+      })
+    );
+    const { tx } = fixture();
+
+    await expect(
+      importAccountRows(tx, input(requestWithCollidingIds), false, notRequired)
+    ).rejects.toMatchObject({ failure: 'permanent', sqlState: '22023' });
   });
 });
 

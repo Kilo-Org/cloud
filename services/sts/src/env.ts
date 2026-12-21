@@ -257,12 +257,15 @@ export const EnvVarsSchema = z.object({
   JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: z
     .union([
       z.literal(''),
-      z.string().refine(value => {
-        const pins = parseJwksSnapshotPins(value);
-        return pins !== null && pins.length === 1;
-      }, {
-        message: 'JWKS_SNAPSHOT_PUBLIC_KEY_NEXT must hold a single Ed25519 or ML-DSA-87 pin',
-      }),
+      z.string().refine(
+        value => {
+          const pins = parseJwksSnapshotPins(value);
+          return pins !== null && pins.length === 1;
+        },
+        {
+          message: 'JWKS_SNAPSHOT_PUBLIC_KEY_NEXT must hold a single Ed25519 or ML-DSA-87 pin',
+        }
+      ),
     ])
     .optional(),
 });

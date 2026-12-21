@@ -8,7 +8,7 @@ import {
   identityStoreAttestations,
 } from '../../src/attest/store';
 import { IdentityStore, IdentityStoreError } from '../../src/db/client';
-import { maintainAttestationRows } from '../../src/attest/statements';
+import { maintainAttestationRows, reservePlayDecode } from '../../src/attest/statements';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { TestDatabase, insertAccount, proofOf, sqlStateOf, waitForLockWaiters } from './harness';
 import { AuthorityFixture } from './sso-stub';
@@ -39,16 +39,22 @@ let db: TestDatabase;
 let owner: pg.Client;
 let app: pg.Client;
 let grants: GrantStore;
+let identity: IdentityStore;
 let attestations: AttestationStore;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  grants = identityStoreGrants(new IdentityStore(app), authorityFixture.ports);
-  attestations = identityStoreAttestations(new IdentityStore(app));
+  identity = new IdentityStore(app);
+  grants = identityStoreGrants(identity, authorityFixture.ports);
+  attestations = identityStoreAttestations(identity);
 });
 afterAll(() => db.drop());
+
+function reserve(accountId: string, clientIp?: string | null) {
+  return identity.drizzle(db => reservePlayDecode(db, accountId, clientIp, true));
+}
 
 const environment = 'development';
 const REDIRECT = 'com.kilocode.kiloapp:/oauth/callback';
@@ -503,7 +509,7 @@ describe('settle_code_attestation', () => {
       })
     ).toBe('refused');
     // B3-C3: the refused verdict exhausts the account's daily Play decode budget.
-    expect(await attestations.reservePlayDecode(fixture.accountId)).toBe(false);
+    expect(await reserve(fixture.accountId)).toBe(false);
     expect(await claim(fixture, { type: 'play_integrity', keyId: null })).toEqual({
       outcome: 'refused',
     });
@@ -657,14 +663,14 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
   it('B3-29: reserves one decode of the account and of the exchange on the Pacific day, up to 5 for the account', async () => {
     await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
     const accountId = await insertAccount(owner);
-    expect(await attestations.reservePlayDecode(accountId)).toBe(true);
+    expect(await reserve(accountId)).toBe(true);
     expect(await budgetRows(accountId)).toEqual([
       { scope: 'account', key: accountId, decodes: 1, today: true },
       { scope: 'project', key: 'exchange', decodes: 1, today: true },
     ]);
-    expect(await attestations.reservePlayDecode(accountId)).toBe(true);
+    expect(await reserve(accountId)).toBe(true);
     await setDecodes('account', accountId, 5);
-    expect(await attestations.reservePlayDecode(accountId)).toBe(false);
+    expect(await reserve(accountId)).toBe(false);
     expect(await budgetRows(accountId)).toEqual([
       { scope: 'account', key: accountId, decodes: 5, today: true },
       { scope: 'project', key: 'exchange', decodes: 2, today: true },
@@ -725,10 +731,10 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
     const network = '198.51.100.9';
     for (let round = 0; round < 20; round += 1) {
       const accountId = await insertAccount(owner);
-      expect(await attestations.reservePlayDecode(accountId, network)).toBe(true);
+      expect(await reserve(accountId, network)).toBe(true);
     }
     const refusedAccount = await insertAccount(owner);
-    expect(await attestations.reservePlayDecode(refusedAccount, network)).toBe(false);
+    expect(await reserve(refusedAccount, network)).toBe(false);
     expect(await budgetRows(refusedAccount)).toEqual([
       { scope: 'project', key: 'exchange', decodes: 20, today: true },
     ]);
@@ -747,7 +753,7 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
       `DELETE FROM uts.play_decode_budget WHERE scope = 'account' AND key = 'network:0.0.0.0/32'`
     );
     const accountId = await insertAccount(owner);
-    expect(await attestations.reservePlayDecode(accountId)).toBe(true);
+    expect(await reserve(accountId)).toBe(true);
     const [row] = (
       await owner.query<{ decodes: number }>(
         `SELECT decodes FROM uts.play_decode_budget
@@ -761,7 +767,7 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
     const accountId = await insertAccount(owner);
     await setDecodes('project', 'exchange', 5000);
     try {
-      expect(await attestations.reservePlayDecode(accountId)).toBe(false);
+      expect(await reserve(accountId)).toBe(false);
       expect(await budgetRows(accountId)).toEqual([
         { scope: 'project', key: 'exchange', decodes: 5000, today: true },
       ]);
@@ -781,7 +787,7 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
         )
       )
     ).toBe('23514');
-    expect(await attestations.reservePlayDecode(accountId)).toBe(true);
+    expect(await reserve(accountId)).toBe(true);
     expect(
       await sqlStateOf(() =>
         app.query(
@@ -801,7 +807,7 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
     );
     const accountId = await insertAccount(owner);
     const network = '203.0.113.77';
-    expect(await attestations.reservePlayDecode(accountId, network)).toBe(true);
+    expect(await reserve(accountId, network)).toBe(true);
     const blocker = await db.connectAsOwner();
     const {
       rows: [{ pid }],
@@ -813,7 +819,7 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
          AND day = (now() AT TIME ZONE 'America/Los_Angeles')::date
        FOR UPDATE`
     );
-    const pending = attestations.reservePlayDecode(accountId, network);
+    const pending = reserve(accountId, network);
     try {
       await waitForLockWaiters(owner, pid, 1);
       const aside = await db.connectAsOwner();

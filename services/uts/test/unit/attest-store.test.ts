@@ -151,6 +151,10 @@ describe('identityStoreAttestations', () => {
     ).rejects.toBe(error);
   });
 
+  function reserve(store: IdentityStore, accountId: string, clientIp?: string | null) {
+    return store.drizzle(db => reservePlayDecode(db, accountId, clientIp, true));
+  }
+
   it.each([
     [[{ reserved: 3 }], true],
     [[{ reserved: 0 }], false],
@@ -158,7 +162,7 @@ describe('identityStoreAttestations', () => {
     'reserves a Play decode in one autocommit statement (rows %j)',
     async (rows, expected) => {
       const { calls, store } = fakeStore({ reservedRows: [...rows] });
-      const result = await identityStoreAttestations(store).reservePlayDecode('account');
+      const result = await reserve(store, 'account');
       expect(result).toBe(expected);
       expect(calls).toEqual(['drizzle', 'statement']);
     }
@@ -172,9 +176,7 @@ describe('identityStoreAttestations', () => {
       systemCode: undefined,
     });
     const { calls, store } = fakeStore({ error });
-    await expect(identityStoreAttestations(store).reservePlayDecode('account')).resolves.toBe(
-      false
-    );
+    await expect(reserve(store, 'account')).resolves.toBe(false);
     expect(calls).toEqual(['drizzle', 'statement']);
   });
 
@@ -201,14 +203,12 @@ describe('identityStoreAttestations', () => {
       systemCode: undefined,
     });
     const failed = fakeStore({ error });
-    await expect(identityStoreAttestations(failed.store).reservePlayDecode('account')).rejects.toBe(
-      error
-    );
+    await expect(reserve(failed.store, 'account')).rejects.toBe(error);
 
     const missing = fakeStore();
-    await expect(
-      identityStoreAttestations(missing.store).reservePlayDecode(undefined as unknown as string)
-    ).rejects.toMatchObject({ sqlState: '22004' });
+    await expect(reserve(missing.store, undefined as unknown as string)).rejects.toMatchObject({
+      sqlState: '22004',
+    });
     expect(missing.calls).toEqual(['drizzle']);
   });
 

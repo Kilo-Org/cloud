@@ -89,10 +89,6 @@ function recordingStore(
       settles.push(input);
       return input.result.kind === 'released' ? 'released' : settle;
     },
-    async reservePlayDecode(accountId) {
-      reservations.push(accountId);
-      return await reserve();
-    },
     async exempt() {
       throw new Error('unexpected exempt');
     },
@@ -739,9 +735,6 @@ describe('token endpoint: kilo-mobile code exchange', () => {
         async settle() {
           throw new Error('the store is down');
         },
-        async reservePlayDecode() {
-          return true;
-        },
         async exempt() {
           throw new Error('unexpected exempt');
         },
@@ -793,9 +786,6 @@ describe('token endpoint: kilo-mobile code exchange', () => {
         },
         settle: async () => {
           throw new Error('unexpected settle');
-        },
-        reservePlayDecode: async () => {
-          throw new Error('unexpected reservePlayDecode');
         },
         exempt: async input => {
           exempted.push(input.codeHash);

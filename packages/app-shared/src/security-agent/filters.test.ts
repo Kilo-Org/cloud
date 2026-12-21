@@ -10,6 +10,17 @@ import {
   toSecurityFindingParams,
   toSecurityFindingQuery,
 } from './filters';
+import { SECURITY_DISMISSAL_REASONS } from './presentation';
+
+const STATUS_IMPLYING_OUTCOMES_IN_TEST = [
+  'exploitable',
+  'not_exploitable',
+  'safe_to_dismiss',
+  'needs_review',
+  'triage_complete',
+  'fixed',
+  'dismissed',
+] as const;
 
 describe('DEFAULT_SECURITY_FINDING_FILTERS', () => {
   it('opens on open findings, unfiltered otherwise, sorted by severity', () => {
@@ -64,25 +75,28 @@ describe('toSecurityFindingQuery', () => {
     ).toMatchObject({ overdue: true });
   });
 
-  it('omits status when the selected outcome already implies a terminal status', () => {
-    expect(
-      toSecurityFindingQuery({ ...DEFAULT_SECURITY_FINDING_FILTERS, outcome: 'fixed' })
-    ).not.toHaveProperty('status');
-    expect(
-      toSecurityFindingQuery({ ...DEFAULT_SECURITY_FINDING_FILTERS, outcome: 'dismissed' })
-    ).not.toHaveProperty('status');
-  });
+  it.each(STATUS_IMPLYING_OUTCOMES_IN_TEST)(
+    'omits status when outcome %s already implies a status',
+    outcome => {
+      expect(
+        toSecurityFindingQuery({ ...DEFAULT_SECURITY_FINDING_FILTERS, outcome })
+      ).not.toHaveProperty('status');
+    }
+  );
 });
 
 describe('parseSecurityFindingFilters', () => {
-  it('drops a conflicting status when a route selects a terminal outcome', () => {
-    expect(
-      parseSecurityFindingFilters({ status: 'closed', outcomeFilter: 'dismissed' })
-    ).toMatchObject({
-      status: 'all',
-      outcome: 'dismissed',
-    });
-  });
+  it.each(STATUS_IMPLYING_OUTCOMES_IN_TEST)(
+    'drops a conflicting status when a route selects a status-implying outcome %s',
+    outcome => {
+      expect(
+        parseSecurityFindingFilters({ status: 'closed', outcomeFilter: outcome })
+      ).toMatchObject({
+        status: 'all',
+        outcome,
+      });
+    }
+  );
 
   it('falls back to defaults for missing params', () => {
     expect(parseSecurityFindingFilters({})).toEqual(DEFAULT_SECURITY_FINDING_FILTERS);
@@ -123,26 +137,31 @@ describe('parseSecurityFindingFilters', () => {
 });
 
 describe('filter selection', () => {
-  it('clears a terminal outcome when a concrete status is selected', () => {
-    expect(
-      selectSecurityFindingStatus(
-        { ...DEFAULT_SECURITY_FINDING_FILTERS, status: 'all', outcome: 'dismissed' },
-        'closed'
-      )
-    ).toMatchObject({ status: 'closed', outcome: 'all' });
-  });
+  it.each(STATUS_IMPLYING_OUTCOMES_IN_TEST)(
+    'clears a status-implying outcome %s when a concrete status is selected',
+    outcome => {
+      expect(
+        selectSecurityFindingStatus(
+          { ...DEFAULT_SECURITY_FINDING_FILTERS, status: 'all', outcome },
+          'closed'
+        )
+      ).toMatchObject({ status: 'closed', outcome: 'all' });
+    }
+  );
 
-  it('clears status when a terminal outcome is selected', () => {
-    expect(selectSecurityFindingOutcome(DEFAULT_SECURITY_FINDING_FILTERS, 'fixed')).toMatchObject({
-      status: 'all',
-      outcome: 'fixed',
-    });
-  });
+  it.each(STATUS_IMPLYING_OUTCOMES_IN_TEST)(
+    'clears status when a status-implying outcome %s is selected',
+    outcome => {
+      expect(selectSecurityFindingOutcome(DEFAULT_SECURITY_FINDING_FILTERS, outcome)).toMatchObject(
+        { status: 'all', outcome }
+      );
+    }
+  );
 
   it('preserves status for outcomes that do not imply one', () => {
     expect(
-      selectSecurityFindingOutcome(DEFAULT_SECURITY_FINDING_FILTERS, 'exploitable')
-    ).toMatchObject({ status: 'open', outcome: 'exploitable' });
+      selectSecurityFindingOutcome(DEFAULT_SECURITY_FINDING_FILTERS, 'analyzing')
+    ).toMatchObject({ status: 'open', outcome: 'analyzing' });
   });
 });
 
@@ -206,6 +225,18 @@ describe('hasActiveSecurityFindingFilters', () => {
   });
 });
 
+describe('SECURITY_DISMISSAL_REASONS', () => {
+  it('exposes the five GitHub dismissal reasons including fix_started', () => {
+    expect(SECURITY_DISMISSAL_REASONS).toEqual([
+      'fix_started',
+      'no_bandwidth',
+      'tolerable_risk',
+      'inaccurate',
+      'not_used',
+    ]);
+  });
+});
+
 describe('toSecurityFindingParams', () => {
   it('leaves every param unset for the default filters', () => {
     expect(toSecurityFindingParams(DEFAULT_SECURITY_FINDING_FILTERS)).toEqual({
@@ -225,7 +256,7 @@ describe('toSecurityFindingParams', () => {
     const filters = {
       status: 'closed' as const,
       severity: 'high' as const,
-      outcome: 'needs_review' as const,
+      outcome: 'analyzing' as const,
       repoFullName: 'kilocode/cloud',
       sortBy: 'sla_due_at_asc' as const,
       overdue: true,

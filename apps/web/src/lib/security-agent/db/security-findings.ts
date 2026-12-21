@@ -15,6 +15,10 @@ import {
 } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type { SecurityFinding } from '@kilocode/db/schema';
+import type {
+  SecurityFindingSortBy,
+  SecurityOutcomeFilter,
+} from '@kilocode/app-shared/security-agent';
 import {
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
@@ -282,19 +286,6 @@ export async function getSecurityFindingById(findingId: string): Promise<Securit
   }
 }
 
-type OutcomeFilter =
-  | 'all'
-  | 'not_analyzed'
-  | 'analyzing'
-  | 'failed'
-  | 'exploitable'
-  | 'not_exploitable'
-  | 'safe_to_dismiss'
-  | 'needs_review'
-  | 'triage_complete'
-  | 'fixed'
-  | 'dismissed';
-
 type ListFindingsParams = {
   owner: SecurityReviewOwner;
   limit?: number;
@@ -303,9 +294,9 @@ type ListFindingsParams = {
   severity?: SecuritySeverity;
   repoFullName?: string;
   packageName?: string;
-  outcomeFilter?: OutcomeFilter;
+  outcomeFilter?: SecurityOutcomeFilter;
   overdue?: boolean;
-  sortBy?: 'severity_desc' | 'severity_asc' | 'sla_due_at_asc';
+  sortBy?: SecurityFindingSortBy;
 };
 
 export type SecurityFindingListRow = Omit<SecurityFinding, 'raw_data'> & {

@@ -23,6 +23,7 @@ import type {
 } from '@kilocode/container-usage';
 import { heartbeatIdempotencyKey } from '@kilocode/container-usage';
 import { computeMemberId } from '@kilocode/worker-utils/compute-member';
+import { isCloudAgentContainersService } from '@kilocode/worker-utils/cloud-agent-compute';
 import { checkContainerCapacity } from './capacity';
 import {
   findOrganizationMemberBalanceRow,
@@ -154,10 +155,7 @@ function intervalValues(
 type BillingAttribution = Pick<UsageContext, 'service' | 'subject' | 'actor' | 'metadata'>;
 
 function isNativeOrganizationUsage(context: BillingAttribution): boolean {
-  return (
-    context.subject.type === 'org' &&
-    context.service.startsWith('cloud-agent-next-sandbox-containers-')
-  );
+  return context.subject.type === 'org' && isCloudAgentContainersService(context.service);
 }
 
 function organizationMemberId(context: BillingAttribution): string | undefined {

@@ -6,6 +6,50 @@ export const SANDBOX_USAGE_SKUS = {
   SandboxContainersCodeReview: 'cloud-agent-code-review-2026-07',
 } as const;
 
+export type SandboxClassName = keyof typeof SANDBOX_USAGE_SKUS;
+
+export type SandboxCapacity = { vcpu: number; memoryMiB: number; diskMB: number };
+
+export type ContainersBillingClassName =
+  | 'SandboxContainersStandard3'
+  | 'SandboxContainersStandard4'
+  | 'SandboxContainersCodeReview';
+
+export type LegacySandboxClassName = Exclude<SandboxClassName, ContainersBillingClassName>;
+
+// Production values mirror services/cloud-agent-next/wrangler.jsonc.
+// Development intentionally uses different named instance types and does not query Analytics.
+export const SANDBOX_CAPACITIES: Record<LegacySandboxClassName, SandboxCapacity> = {
+  SandboxContainment: { vcpu: 4, memoryMiB: 12_288, diskMB: 20_000 },
+  SandboxSmallContainment: { vcpu: 2, memoryMiB: 6_144, diskMB: 20_000 },
+};
+
+// One `SandboxContainers` Durable Object serves every instance size, so there is no per-size
+// wrangler class; these billing classes carry the instance-keyed metering capacity.
+export const CONTAINERS_BILLING_CAPACITIES: Record<ContainersBillingClassName, SandboxCapacity> = {
+  SandboxContainersStandard3: { vcpu: 2, memoryMiB: 8_192, diskMB: 16_000 },
+  SandboxContainersStandard4: { vcpu: 4, memoryMiB: 12_288, diskMB: 20_000 },
+  SandboxContainersCodeReview: { vcpu: 1, memoryMiB: 4_096, diskMB: 8_000 },
+};
+
+export const CLOUD_AGENT_SERVICE = 'cloud-agent-next';
+export const CLOUD_AGENT_SERVICE_PREFIX = `${CLOUD_AGENT_SERVICE}-`;
+export const CLOUD_AGENT_CONTAINERS_SERVICE_PREFIX = `${CLOUD_AGENT_SERVICE}-sandbox-containers-`;
+
+export const CLOUD_AGENT_SANDBOX_SERVICE = `${CLOUD_AGENT_SERVICE}-sandbox`;
+export const CLOUD_AGENT_SANDBOX_SMALL_SERVICE = `${CLOUD_AGENT_SERVICE}-sandbox-small`;
+export const CLOUD_AGENT_SANDBOX_DIND_SERVICE = `${CLOUD_AGENT_SERVICE}-sandbox-dind`;
+export const CLOUD_AGENT_SANDBOX_CODE_REVIEW_SERVICE = `${CLOUD_AGENT_SERVICE}-sandbox-code-review`;
+export const CLOUD_AGENT_SANDBOX_CODE_REVIEW_CONTAINMENT_SERVICE = `${CLOUD_AGENT_SANDBOX_CODE_REVIEW_SERVICE}-containment`;
+
+export function isCloudAgentService(service: string): boolean {
+  return service === CLOUD_AGENT_SERVICE || service.startsWith(CLOUD_AGENT_SERVICE_PREFIX);
+}
+
+export function isCloudAgentContainersService(service: string): boolean {
+  return service.startsWith(CLOUD_AGENT_CONTAINERS_SERVICE_PREFIX);
+}
+
 export const CLOUD_AGENT_CONTAINER_CLASSES = {
   'standard-3': 'SandboxContainersStandard3',
   'standard-4': 'SandboxContainersStandard4',
@@ -24,15 +68,68 @@ export const CLOUD_AGENT_CONTAINER_SKUS = Object.fromEntries(
   ])
 ) as ContainerSkus;
 
-const USAGE_SERVICE_ROOT = 'cloud-agent-next';
-
-export function usageServiceForSandboxClass(
-  sandboxClassName: keyof typeof SANDBOX_USAGE_SKUS
-): string {
+export function usageServiceForSandboxClass(sandboxClassName: SandboxClassName): string {
   const suffix = sandboxClassName.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase();
-  return `${USAGE_SERVICE_ROOT}-${suffix}`;
+  return `${CLOUD_AGENT_SERVICE}-${suffix}`;
+}
+
+export function isContainersBillingClassName(
+  sandboxClassName: SandboxClassName
+): sandboxClassName is ContainersBillingClassName {
+  return Object.hasOwn(CONTAINERS_BILLING_CAPACITIES, sandboxClassName);
+}
+
+export function billingCapacityForSandboxClass(
+  sandboxClassName: SandboxClassName
+): SandboxCapacity {
+  if (isContainersBillingClassName(sandboxClassName)) {
+    return CONTAINERS_BILLING_CAPACITIES[sandboxClassName];
+  }
+  return SANDBOX_CAPACITIES[sandboxClassName];
 }
 
 export const CODE_REVIEW_CONTAINERS_BILLING_SERVICE = usageServiceForSandboxClass(
   'SandboxContainersCodeReview'
 );
+
+const SANDBOX_CLASS_BY_USAGE_SERVICE = new Map<string, SandboxClassName>(
+  (Object.keys(SANDBOX_USAGE_SKUS) as SandboxClassName[]).map(className => [
+    usageServiceForSandboxClass(className),
+    className,
+  ])
+);
+
+const LEGACY_SMALL_SANDBOX_CAPACITY: SandboxCapacity = {
+  vcpu: 2,
+  memoryMiB: 6_144,
+  diskMB: 10_000,
+};
+
+const LEGACY_CODE_REVIEW_CONTAINMENT_CAPACITY: SandboxCapacity = {
+  vcpu: 1,
+  memoryMiB: 4_096,
+  diskMB: 20_000,
+};
+
+/**
+ * Resolves the metering capacity for any production container usage service name,
+ * including legacy sandbox services and the current containers billing classes.
+ */
+export function sandboxCapacityForService(service: string): SandboxCapacity | null {
+  const className = SANDBOX_CLASS_BY_USAGE_SERVICE.get(service);
+  if (className !== undefined) return billingCapacityForSandboxClass(className);
+  switch (service) {
+    case 'gastown':
+    case CLOUD_AGENT_SANDBOX_SERVICE:
+      return SANDBOX_CAPACITIES.SandboxContainment;
+    case CLOUD_AGENT_SANDBOX_SMALL_SERVICE:
+    case CLOUD_AGENT_SANDBOX_DIND_SERVICE:
+      return LEGACY_SMALL_SANDBOX_CAPACITY;
+    case CLOUD_AGENT_SANDBOX_CODE_REVIEW_SERVICE:
+      return CONTAINERS_BILLING_CAPACITIES.SandboxContainersCodeReview;
+    case CLOUD_AGENT_SANDBOX_CODE_REVIEW_CONTAINMENT_SERVICE:
+      return LEGACY_CODE_REVIEW_CONTAINMENT_CAPACITY;
+    default:
+      return null;
+  }
+}

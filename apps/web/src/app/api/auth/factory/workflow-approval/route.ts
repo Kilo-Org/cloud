@@ -33,10 +33,48 @@ function refused(error: string, status: number) {
   return Response.json({ error }, { status, headers: { 'Cache-Control': 'no-store' } });
 }
 
+type ApprovalAction = 'approve' | 'deny' | 'revoke' | 'unknown';
+type ApprovalStage =
+  | 'setup'
+  | 'validation'
+  | 'approval_lookup'
+  | 'revoke'
+  | 'transition'
+  | 'eligibility'
+  | 'issuance'
+  | 'grant'
+  | 'finalize';
+
+function boundedErrorToken(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(value)) return null;
+  return value;
+}
+
+function logApprovalUnavailable(stage: ApprovalStage, action: ApprovalAction, error: unknown) {
+  const errorName =
+    error instanceof Error ? (boundedErrorToken(error.name) ?? 'Error') : 'UnknownError';
+  const errorCode =
+    error !== null && typeof error === 'object'
+      ? boundedErrorToken((error as { code?: unknown }).code)
+      : null;
+  console.error(
+    JSON.stringify({
+      event: 'factory.workflow_approval.unavailable',
+      stage,
+      action,
+      errorName,
+      errorCode,
+    })
+  );
+}
+
 export async function POST(request: Request) {
+  let stage: ApprovalStage = 'setup';
+  let action: ApprovalAction = 'unknown';
   try {
     const setup = factoryApprovalSetup();
     if (!setup) return refused('not_found', 404);
+    stage = 'validation';
     if (request.headers.has('authorization') || !isAppOriginSubmission(setup.browser, request)) {
       return refused('forbidden', 403);
     }
@@ -52,7 +90,8 @@ export async function POST(request: Request) {
     const parsed = submission.safeParse(Object.fromEntries(params));
     if (!parsed.success || params.size !== 3) return refused('invalid_request', 400);
 
-    const { request: activation, csrf, action } = parsed.data;
+    const { request: activation, csrf } = parsed.data;
+    action = parsed.data.action;
     const location = new URL(approvalPath(activation), setup.browser.appOrigin).href;
     const back = () =>
       new Response(null, {
@@ -60,6 +99,7 @@ export async function POST(request: Request) {
         headers: { Location: location, 'Cache-Control': 'no-store' },
       });
     const key = approvalKey(setup.browser.appOrigin, setup.deployment, activation);
+    stage = 'approval_lookup';
     const [auth, record] = await Promise.all([
       approvalBrowserAuth(request.headers),
       readApproval(key),
@@ -73,6 +113,7 @@ export async function POST(request: Request) {
       return refused('forbidden', 403);
     }
     if (!timingSafeEqual(csrf, approvalCsrf(setup, record, auth))) return refused('forbidden', 403);
+    stage = 'revoke';
     if (action === 'revoke') {
       if (
         record.phase !== 'issuing' &&
@@ -86,16 +127,19 @@ export async function POST(request: Request) {
     }
     if (record.phase !== 'pending' || Date.now() >= record.expiresAt)
       return refused('invalid_state', 409);
+    stage = 'transition';
     if (action === 'deny') {
       await transitionApproval(key, record, 'denied');
       return back();
     }
 
+    stage = 'eligibility';
     const [eligibility, handle] = await Promise.all([
       approvalEligibility(auth, key, record),
       browserGrantHandle(setup, auth, request.headers.get('cookie')),
     ]);
     if (eligibility.status !== 'eligible' || !handle) return back();
+    stage = 'issuance';
     const issuing = await startApprovalIssuance(
       key,
       eligibility.approval,
@@ -103,6 +147,7 @@ export async function POST(request: Request) {
     );
     if (!issuing) return back();
 
+    stage = 'grant';
     const result = await setup.browser.client.createWorkflowGrant(handle, {
       purpose: 'factory-workflow',
       scopes: [SANDBOX_V1_SCOPES.use],
@@ -110,6 +155,7 @@ export async function POST(request: Request) {
       factory: issuing.binding.factory,
       idempotency_key: issuing.idempotencyKey,
     });
+    stage = 'finalize';
     if (result.kind === 'ok' && !(await transitionApproval(key, issuing, 'approved'))) {
       const latest = await readApproval(key);
       if (latest?.phase === 'revoking' && sameBinding(latest.binding, issuing.binding))
@@ -126,7 +172,8 @@ export async function POST(request: Request) {
       await transitionApproval(key, issuing, 'refused');
     }
     return back();
-  } catch {
+  } catch (error) {
+    logApprovalUnavailable(stage, action, error);
     return refused('approval_unavailable', 503);
   }
 }

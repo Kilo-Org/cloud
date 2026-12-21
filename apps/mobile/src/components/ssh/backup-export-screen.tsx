@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { DetailScreenScrollView } from '@/components/detail-screen';
-import { EmptyState } from '@/components/empty-state';
+import { EmptyState, StateAction } from '@/components/empty-state';
 import { ScreenHeader } from '@/components/screen-header';
 import { SshBackupLoading } from '@/components/ssh/backup-loading';
 import { SshBackupSummary } from '@/components/ssh/backup-summary';
@@ -13,7 +13,7 @@ import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
-import { Lock, Server } from '@/components/ui/icons';
+import { Lock, Plus, Server } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -84,14 +84,13 @@ export function SshBackupExportScreen({ dev }: { dev?: string }) {
         icon={Server}
         title={t('ssh.backup.empty')}
         action={
-          <Button
-            className={STATE_ACTION_CLASS}
+          <StateAction
+            icon={Plus}
+            label={t('ssh.hosts.addHost')}
             onPress={() => {
               router.push(SSH_HOST_NEW_ROUTE);
             }}
-          >
-            <Text>{t('ssh.hosts.addHost')}</Text>
-          </Button>
+          />
         }
       />
     );

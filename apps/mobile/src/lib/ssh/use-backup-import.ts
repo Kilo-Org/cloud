@@ -5,6 +5,8 @@ import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
+import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
+
 import { trackSshImport } from './analytics';
 import {
   openSshBackup,
@@ -22,6 +24,7 @@ import { useSshInvalidation } from './use-ssh';
 export function useSshBackupImport(dev?: string) {
   const { t } = useTranslation();
   const router = useRouter();
+  const safeReplace = useStackSafeReplace();
   const existing = useSshBackup();
   const invalidate = useSshInvalidation();
   const passphrase = useRef('');
@@ -132,7 +135,7 @@ export function useSshBackupImport(dev?: string) {
         router.back();
         return;
       }
-      router.replace(SSH_HOSTS_ROUTE);
+      safeReplace.replace(SSH_HOSTS_ROUTE);
     } catch {
       setFailure('storage');
       trackSshImport('failed', 'local_io');

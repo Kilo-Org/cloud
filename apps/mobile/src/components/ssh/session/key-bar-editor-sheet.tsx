@@ -7,8 +7,10 @@ import Animated, { useAnimatedRef } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Sortable from 'react-native-sortables';
 
+import { SheetHeader } from '@/components/sheet-header';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { ChevronDown, ChevronUp, GripVertical } from '@/components/ui/icons';
 import { Sheet } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -28,7 +30,7 @@ import { cn } from '@/lib/utils';
 
 const SortableHandle = styled(Sortable.Handle, { className: 'style' });
 
-const ROW_CLASS = 'flex-row items-center gap-1 rounded-lg bg-secondary py-1 pl-1 pr-2';
+const ROW_CLASS = 'flex-row items-center gap-1 py-1 pl-1 pr-2';
 
 /** The tallest the list may grow before it scrolls, as a share of the window. */
 const LIST_MAX_WINDOW_FRACTION = 0.5;
@@ -60,7 +62,7 @@ function KeyBarRow({
   const { t } = useTranslation();
   const colors = useThemeColors();
   return (
-    <View className={ROW_CLASS}>
+    <Card padding="none" className={ROW_CLASS}>
       <SortableHandle className={COMPACT_CONTROL_BOX_CLASS}>
         <GripVertical size={18} color={colors.mutedForeground} />
       </SortableHandle>
@@ -98,7 +100,7 @@ function KeyBarRow({
           onHiddenChange(!visible);
         }}
       />
-    </View>
+    </Card>
   );
 }
 
@@ -130,7 +132,7 @@ export function KeyBarEditorSheet({ visible, state, onClose }: KeyBarEditorSheet
     body = (
       <View className="gap-2">
         {[0, 1, 2].map(row => (
-          <Skeleton key={row} className="h-[52px] rounded-lg" />
+          <Skeleton key={row} className="h-12 rounded-lg" />
         ))}
       </View>
     );
@@ -201,20 +203,18 @@ export function KeyBarEditorSheet({ visible, state, onClose }: KeyBarEditorSheet
 
   return (
     <Sheet visible={visible} onClose={onClose} dismissGestures={false}>
-      <View className="gap-4 px-4 pt-2" style={{ paddingBottom: bottom + FOOTER_CLEARANCE_DP }}>
-        <View className="gap-1">
-          <Text
-            accessibilityRole="header"
-            className="text-center text-base font-semibold text-foreground"
-          >
-            {t('ssh.keyBar.title')}
+      <SheetHeader
+        title={t('ssh.keyBar.title')}
+        underHandle
+        topInset="never"
+        onDone={onClose}
+      />
+      <View className="gap-4 px-4 pt-3" style={{ paddingBottom: bottom + FOOTER_CLEARANCE_DP }}>
+        {state.status === 'ready' ? (
+          <Text className="text-center text-xs text-muted-foreground">
+            {t('ssh.keyBar.subtitle')}
           </Text>
-          {state.status === 'ready' ? (
-            <Text className="text-center text-xs text-muted-foreground">
-              {t('ssh.keyBar.subtitle')}
-            </Text>
-          ) : null}
-        </View>
+        ) : null}
         {body}
         <View className="h-px bg-border" />
         <View className="flex-row gap-2">

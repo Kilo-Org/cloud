@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
 import { BACKUP_COLLECTIONS, type SshBackup } from '@/lib/ssh/backup-payload';
 import { type SshBackupPlan } from '@/lib/ssh/backup-merge';
@@ -16,7 +17,7 @@ const COLLECTION_COPY = {
 export function SshBackupSummary({ backup }: { backup: SshBackup }) {
   const { t } = useTranslation();
   return (
-    <View className="gap-3 rounded-xl border border-border bg-card p-4">
+    <Card>
       <Text className="font-semibold">{t('ssh.backup.previewTitle')}</Text>
       {BACKUP_COLLECTIONS.map(collection => (
         <View key={collection} className="flex-row items-center justify-between gap-4">
@@ -26,7 +27,7 @@ export function SshBackupSummary({ backup }: { backup: SshBackup }) {
           <Text className="text-sm tabular-nums">{backup[collection].length}</Text>
         </View>
       ))}
-    </View>
+    </Card>
   );
 }
 
@@ -41,7 +42,7 @@ export function SshBackupOutcome({ plan }: { plan: SshBackupPlan }) {
     { label: 'ssh.backup.toSkip', count: plan.conflicts.length },
   ];
   return (
-    <View className="gap-3 rounded-xl border border-border bg-card p-4">
+    <Card>
       <Text className="font-semibold">{t('ssh.backup.outcomeTitle')}</Text>
       {outcomes.map(outcome => (
         <View key={outcome.label} className="flex-row items-center justify-between gap-4">
@@ -49,7 +50,7 @@ export function SshBackupOutcome({ plan }: { plan: SshBackupPlan }) {
           <Text className="text-sm tabular-nums">{outcome.count}</Text>
         </View>
       ))}
-    </View>
+    </Card>
   );
 }
 
@@ -62,7 +63,7 @@ export function SshBackupConflicts({ plan }: { plan: SshBackupPlan }) {
         <Text className="text-sm text-muted-foreground">{t('ssh.backup.mergeDescription')}</Text>
       </View>
       {plan.conflicts.length > 0 ? (
-        <View className="gap-3 rounded-xl border border-border bg-card p-4">
+        <Card>
           <Text className="font-semibold">{t('ssh.backup.conflicts')}</Text>
           {BACKUP_COLLECTIONS.map(collection => {
             const conflicts = plan.conflicts.filter(conflict => conflict.collection === collection);
@@ -82,7 +83,7 @@ export function SshBackupConflicts({ plan }: { plan: SshBackupPlan }) {
               </View>
             );
           })}
-        </View>
+        </Card>
       ) : null}
     </View>
   );

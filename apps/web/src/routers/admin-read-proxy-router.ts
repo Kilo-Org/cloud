@@ -9,6 +9,7 @@ import {
   requireInternalReadProxyR2BucketBinding,
 } from '@kilocode/sts-contracts';
 import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { UTS_STEP_UP_REQUIRED_MESSAGE } from '@kilocode/web-shared/lib/admin/admin-step-up-messages';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { revokeInternalReadProxyForSubjects } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -26,7 +27,7 @@ import { internalReadProxyProcedure, superadminProcedure } from '@/lib/trpc/admi
 
 function toTrpcError(error: unknown, operation: 'list' | 'mint' | 'revoke'): never {
   if (error instanceof InternalReadProxyStepUpRequiredError) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'uts_step_up_required' });
+    throw new TRPCError({ code: 'FORBIDDEN', message: UTS_STEP_UP_REQUIRED_MESSAGE });
   }
   if (error instanceof InternalReadProxyClientError) {
     if (error.status === 403) {

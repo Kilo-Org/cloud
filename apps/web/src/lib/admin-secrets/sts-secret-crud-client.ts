@@ -11,6 +11,10 @@ import {
 } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS, UTS_SECRET_CRUD_CONFIRM_PATH } from '@kilocode/uts-contracts';
 import {
+  APPROVAL_CONFIRMATION_EXPIRED_MESSAGE,
+  UTS_STEP_UP_REQUIRED_MESSAGE,
+} from '@kilocode/web-shared/lib/admin/admin-step-up-messages';
+import {
   localStsIssuer,
   stsServiceToken,
   stsServiceTokenFrom,
@@ -64,7 +68,7 @@ export class StsSecretCrudError extends Error {
  */
 export class StsStaffStepUpRequiredError extends Error {
   constructor() {
-    super('uts_step_up_required');
+    super(UTS_STEP_UP_REQUIRED_MESSAGE);
   }
 }
 
@@ -75,7 +79,7 @@ export class StsStaffStepUpRequiredError extends Error {
  */
 export class StsConfirmationExpiredError extends Error {
   constructor() {
-    super('approval_confirmation_expired');
+    super(APPROVAL_CONFIRMATION_EXPIRED_MESSAGE);
   }
 }
 

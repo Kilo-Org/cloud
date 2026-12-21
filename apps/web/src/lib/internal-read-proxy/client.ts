@@ -12,6 +12,7 @@ import {
   type InternalReadProxyRevokeRequest,
   type InternalReadProxyRevokeSubjectRequest,
 } from '@kilocode/sts-contracts';
+import { UTS_STEP_UP_REQUIRED_MESSAGE } from '@kilocode/web-shared/lib/admin/admin-step-up-messages';
 import {
   StsTokenTimeoutError,
   localStsIssuer,
@@ -69,7 +70,7 @@ async function readBoundedJson(response: Response): Promise<unknown> {
 
 export class InternalReadProxyStepUpRequiredError extends Error {
   constructor() {
-    super('uts_step_up_required');
+    super(UTS_STEP_UP_REQUIRED_MESSAGE);
   }
 }
 

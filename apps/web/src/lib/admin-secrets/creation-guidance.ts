@@ -6,6 +6,8 @@
  * is about to create.
  */
 
+import { UTS_STEP_UP_REQUIRED_MESSAGE } from '@kilocode/web-shared/lib/admin/admin-step-up-messages';
+
 export type SecretKeyHintKind = 'non_secret' | 'tokenless' | 'infisical_integration';
 export type SecretKeyHintSeverity = 'error' | 'warning' | 'info';
 
@@ -236,7 +238,7 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
     'The original approver is no longer an active super-admin, so this approval cannot execute. Have an active super-admin use Revoke approval to release the key, then submit and approve a fresh request.',
   operation_mismatch:
     'This request does not match the selected action. Refresh the page and use the matching action for its operation.',
-  uts_step_up_required:
+  [UTS_STEP_UP_REQUIRED_MESSAGE]:
     'A fresh Kilo sign-in is required before this change can continue. Sign in again in this browser, then retry.',
 };
 

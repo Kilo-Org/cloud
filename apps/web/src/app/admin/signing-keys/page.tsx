@@ -18,6 +18,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useTRPC } from '@/lib/trpc/utils';
+import { UTS_STEP_UP_REQUIRED_MESSAGE } from '@kilocode/web-shared/lib/admin/admin-step-up-messages';
 
 const MAX_REASON_LENGTH = 500;
 
@@ -65,7 +66,7 @@ export default function AdminSigningKeysPage() {
         toast.success(`Signing key ${data.kid} revoked.`);
       },
       onError: error => {
-        if (error.message === 'uts_step_up_required') {
+        if (error.message === UTS_STEP_UP_REQUIRED_MESSAGE) {
           setStepUpRequired(true);
           toast.error('Verify with your passkey to revoke a signing key.');
           return;

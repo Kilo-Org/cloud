@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { UTS_STEP_UP_REQUIRED_MESSAGE } from '@kilocode/web-shared/lib/admin/admin-step-up-messages';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   decodeBrowserSessionCookie,
@@ -84,7 +85,7 @@ export async function mintOperatorBrowserToken(
   if (mint.kind === 'invalid_session') throw staleBrowserSession();
   if (mint.kind === 'retryable') throw params.unavailable();
   if (mint.error === 'insufficient_user_authentication') {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'uts_step_up_required' });
+    throw new TRPCError({ code: 'FORBIDDEN', message: UTS_STEP_UP_REQUIRED_MESSAGE });
   }
   if (mint.reason === 'denied') {
     throw new TRPCError({

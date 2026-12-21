@@ -120,7 +120,10 @@ export type TimingErrorInfo = { code?: string; status?: number; reason?: string 
  * status (`data.httpStatus` wins over the code mapping), and `reason` a slug
  * from the error's structured `data.reason` / `reason` fields. A server-side
  * `TRPCError` carries structured context on `cause` instead of `data`, so a
- * plain-object cause's own `reason` / `httpStatus` / `status` fields apply too.
+ * plain-object cause's own `reason` applies too — but never its status: a
+ * wrapped upstream error's status is not the status tRPC returned, so `status`
+ * derives only from `data.httpStatus`, the error's own `httpStatus`, or the
+ * tRPC code mapping.
  */
 export function extractTimingError(error: unknown): TimingErrorInfo {
   if (error === null || typeof error !== 'object') return {};
@@ -134,7 +137,7 @@ export function extractTimingError(error: unknown): TimingErrorInfo {
     typeof rawCode === 'string' && Object.hasOwn(TRPC_ERROR_CODE_STATUS, rawCode)
       ? rawCode
       : undefined;
-  const rawStatus = data.httpStatus ?? record.httpStatus ?? cause.httpStatus ?? cause.status;
+  const rawStatus = data.httpStatus ?? record.httpStatus;
   const status =
     typeof rawStatus === 'number' &&
     Number.isInteger(rawStatus) &&

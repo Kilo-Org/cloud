@@ -239,7 +239,7 @@ describe('extractTimingError / normalizeTimingReason', () => {
     });
   });
 
-  test('reads bounded reason and status from a plain-object cause (server TRPCError)', () => {
+  test('reads only the bounded reason from a plain-object cause (server TRPCError)', () => {
     expect(
       extractTimingError({
         code: 'TOO_MANY_REQUESTS',
@@ -247,9 +247,20 @@ describe('extractTimingError / normalizeTimingReason', () => {
         cause: { reason: 'quota_exceeded' },
       })
     ).toEqual({ code: 'TOO_MANY_REQUESTS', status: 429, reason: 'quota_exceeded' });
+    // The wrapped cause's status is not the status tRPC returned: status comes
+    // from the BAD_REQUEST mapping (400), never the cause's 422.
     expect(
-      extractTimingError({ code: 'BAD_REQUEST', cause: { status: 422, reason: 'Invalid Input!' } })
-    ).toEqual({ code: 'BAD_REQUEST', status: 422 });
+      extractTimingError({
+        code: 'BAD_REQUEST',
+        cause: { status: 422, reason: 'quota_exceeded' },
+      })
+    ).toEqual({ code: 'BAD_REQUEST', status: 400, reason: 'quota_exceeded' });
+    expect(
+      extractTimingError({
+        code: 'SERVICE_UNAVAILABLE',
+        cause: { httpStatus: 500, status: 500, reason: 'Invalid Input!' },
+      })
+    ).toEqual({ code: 'SERVICE_UNAVAILABLE', status: 503 });
   });
 
   test('prefers data.httpStatus and drops unknown codes and unsafe reasons', () => {

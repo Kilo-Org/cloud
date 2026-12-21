@@ -34,7 +34,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy', () => ({
 jest.mock('@vercel/functions', () => ({ waitUntil: jest.fn() }));
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import { BENCHMARK_ADMISSION_HEADER } from '@kilocode/auto-routing-contracts';
 import { handleBenchmarkCaseInference } from './benchmark-case-inference';
 
 const originalEnv = process.env;
@@ -66,7 +65,7 @@ describe('benchmark case inference during a verifier outage', () => {
 
     expect(response.status).toBe(503);
     expect(response.headers.get(ADMISSION_HEADER_CONTRACT_DRIFT)).toBe('refused');
-    expect(response.headers.get(BENCHMARK_ADMISSION_HEADER)).toBe('refused');
+    expect(response.headers.get('x-kilo-benchmark-admission')).toBeNull();
     expect(response.headers.get('retry-after')).toBe('30');
     expect(response.headers.get('cache-control')).toBe('no-store');
     await expect(response.json()).resolves.toEqual({
@@ -91,6 +90,6 @@ describe('benchmark case inference during a verifier outage', () => {
 
     expect(response.status).toBe(401);
     expect(response.headers.get(ADMISSION_HEADER_CONTRACT_DRIFT)).toBe('refused');
-    expect(response.headers.get(BENCHMARK_ADMISSION_HEADER)).toBe('refused');
+    expect(response.headers.get('x-kilo-benchmark-admission')).toBeNull();
   });
 });

@@ -2495,28 +2495,27 @@ it('refuses a malformed or combined split credential without starting a CLI', as
 });
 
 it('strips CLI-supplied benchmark admission headers and mints one model request id per call', async () => {
-  const ids: string[] = [];
-  const fetch = vi.fn(async (_url: URL, init: RequestInit) => {
-    const headers = init.headers as Record<string, string>;
-    expect(headers).not.toHaveProperty(BENCHMARK_ADMISSION_HEADER);
-    expect(headers).not.toHaveProperty(BENCHMARK_CASE_STOP_HEADER);
-    ids.push(headers[BENCHMARK_MODEL_REQUEST_ID_HEADER]);
-    return new Response('{}', { status: 200 });
-  });
+  const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
   vi.stubGlobal('fetch', fetch);
   await loadServer();
   const running = request('/run', { ...runBody, inferenceProxy: caseInferenceProxy });
   await flushServer();
 
-  await beginProxyRequest('POST', '/api/gateway/v1/responses', '{}', {
-    [BENCHMARK_MODEL_REQUEST_ID_HEADER]: '11111111-1111-4111-8111-111111111111',
-    [BENCHMARK_ADMISSION_HEADER]: 'refused',
-    [BENCHMARK_CASE_STOP_HEADER]: 'paused',
-  }).done;
-  await flushServer();
+  expect(
+    await beginProxyRequest('POST', '/api/gateway/v1/responses', '{}', {
+      [BENCHMARK_MODEL_REQUEST_ID_HEADER]: '11111111-1111-4111-8111-111111111111',
+      [BENCHMARK_ADMISSION_HEADER]: 'refused',
+      [BENCHMARK_CASE_STOP_HEADER]: 'paused',
+    }).done
+  ).toEqual({ status: 200, body: '{}' });
 
-  expect(ids[0]).not.toBe('11111111-1111-4111-8111-111111111111');
-  expect(ids[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  const [, init] = fetch.mock.calls[0] as unknown as [URL, RequestInit];
+  const headers = init.headers as Record<string, string>;
+  expect(headers).not.toHaveProperty(BENCHMARK_ADMISSION_HEADER);
+  expect(headers).not.toHaveProperty(BENCHMARK_CASE_STOP_HEADER);
+  const id = headers[BENCHMARK_MODEL_REQUEST_ID_HEADER];
+  expect(id).not.toBe('11111111-1111-4111-8111-111111111111');
+  expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 
   mocks.children[0].emit('close', 0);
   await running.done;

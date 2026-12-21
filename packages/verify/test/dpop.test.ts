@@ -277,7 +277,10 @@ describe('RFC 9449 DPoP sender-constrained access tokens', () => {
     ).toMatchObject({ ok: false, status: 401, reason: 'dpop_required' });
 
     // Case-sensitive HTTP method check (RFC 9110 §9.1 / RFC 9449 §4.3): lowercase `post` fails.
-    const lowercaseHtmProof = await signProof({ htm: 'post', ath: await computeDpopAth(boundToken) });
+    const lowercaseHtmProof = await signProof({
+      htm: 'post',
+      ath: await computeDpopAth(boundToken),
+    });
     expect(
       await verifier.verify(
         new Request(TARGET_URL, {

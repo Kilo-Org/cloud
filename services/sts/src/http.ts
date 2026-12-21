@@ -612,7 +612,7 @@ async function tokenRequest(
           recordDenial(env, config, waitUntil, {
             kind: 'token',
             channel: 'http',
-            reason: checked.reason,
+            reason: 'identity_rejected',
             actor: caller.workload,
             claims: caller.claims,
           });

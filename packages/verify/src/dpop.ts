@@ -264,7 +264,10 @@ export async function verifyDpopProof(input: {
     return { ok: false, reason: 'dpop_invalid' };
   }
   const jkt = await computeJwkThumbprint(header.data.jwk);
-  if (input.consumeJti !== undefined && !(await input.consumeJti(claims.data.jti, claims.data.iat))) {
+  if (
+    input.consumeJti !== undefined &&
+    !(await input.consumeJti(claims.data.jti, claims.data.iat))
+  ) {
     return { ok: false, reason: 'dpop_replayed' };
   }
   return {

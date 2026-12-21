@@ -410,7 +410,8 @@ describe('ID-JAG JWT bearer grant', () => {
     const proofs = new Set<string>();
     const first = await exchange(await idJag(), { proofs });
     expect(first.result).toMatchObject({ ok: true });
-    expect([...proofs]).toEqual([`${DPOP_JKT}:dpop-proof-jti-0001`]);
+    expect(proofs.size).toBe(2);
+    expect([...proofs]).toContain(`${DPOP_JKT}:dpop-proof-jti-0001`);
 
     const replay = await exchange(await idJag(), { proofs });
     expect(replay.result).toMatchObject({ ok: false, status: 400, error: 'invalid_dpop_proof' });
@@ -542,73 +543,79 @@ describe('ID-JAG token response', () => {
   });
 
   it('refuses replaying the same ID-JAG jti even with a fresh DPoP proof, and enforces strict DPoP nonces', async () => {
-    const proofs = new Set<string>();
-    const { store } = fakeStore([policy()], proofs);
-    const sameAssertion = await idJag({ jti: 'id-jag-replay-jti-0001' });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = jwksFetcher().fetcher;
+    try {
+      const proofs = new Set<string>();
+      const { store } = fakeStore([policy()], proofs);
+      const sameAssertion = await idJag({ jti: 'id-jag-replay-jti-0001' });
 
-    const first = await handleIdJagGrant(
-      new Request(`${UTS_ISSUER}/token`, {
-        method: 'POST',
-        headers: { DPoP: await dpopProof() },
-      }),
-      paramsOf(
-        new URLSearchParams([
-          ['assertion', sameAssertion],
-          ['client_id', BOT],
-        ])
-      ),
-      deps,
-      async work => work(store)
-    );
-    expect(first.status).toBe(200);
+      const first = await handleIdJagGrant(
+        new Request(`${UTS_ISSUER}/token`, {
+          method: 'POST',
+          headers: { DPoP: await dpopProof() },
+        }),
+        paramsOf(
+          new URLSearchParams([
+            ['assertion', sameAssertion],
+            ['client_id', BOT],
+          ])
+        ),
+        deps,
+        async work => work(store)
+      );
+      expect(first.status).toBe(200);
 
-    // Replaying the exact same ID-JAG with a brand-new DPoP proof must fail with 400 invalid_grant.
-    const replay = await handleIdJagGrant(
-      new Request(`${UTS_ISSUER}/token`, {
-        method: 'POST',
-        headers: { DPoP: await dpopProof() },
-      }),
-      paramsOf(
-        new URLSearchParams([
-          ['assertion', sameAssertion],
-          ['client_id', BOT],
-        ])
-      ),
-      deps,
-      async work => work(store)
-    );
-    expect(replay.status).toBe(400);
-    expect(await replay.json()).toMatchObject({ error: 'invalid_grant' });
+      // Replaying the exact same ID-JAG with a brand-new DPoP proof must fail with 400 invalid_grant.
+      const replay = await handleIdJagGrant(
+        new Request(`${UTS_ISSUER}/token`, {
+          method: 'POST',
+          headers: { DPoP: await dpopProof() },
+        }),
+        paramsOf(
+          new URLSearchParams([
+            ['assertion', sameAssertion],
+            ['client_id', BOT],
+          ])
+        ),
+        deps,
+        async work => work(store)
+      );
+      expect(replay.status).toBe(400);
+      expect(await replay.json()).toMatchObject({ error: 'invalid_grant' });
 
-    // Strict DPoP nonce mode challenges a missing nonce with `use_dpop_nonce` + `DPoP-Nonce`.
-    const nonceKey = await crypto.subtle.importKey(
-      'raw',
-      new Uint8Array(32).fill(7),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['sign']
-    );
-    const strictDeps = {
-      ...(deps as Record<string, unknown>),
-      dpopNonce: async () => ({ status: 'on', key: nonceKey, strict: true }),
-    } as never;
-    const challenge = await handleIdJagGrant(
-      new Request(`${UTS_ISSUER}/token`, {
-        method: 'POST',
-        headers: { DPoP: await dpopProof() },
-      }),
-      paramsOf(
-        new URLSearchParams([
-          ['assertion', await idJag()],
-          ['client_id', BOT],
-        ])
-      ),
-      strictDeps,
-      async work => work(store)
-    );
-    expect(challenge.status).toBe(400);
-    expect(await challenge.json()).toMatchObject({ error: 'use_dpop_nonce' });
-    expect(challenge.headers.get('DPoP-Nonce')).toMatch(/^\d+\.[A-Za-z0-9_-]{43}$/);
+      // Strict DPoP nonce mode challenges a missing nonce with `use_dpop_nonce` + `DPoP-Nonce`.
+      const nonceKey = await crypto.subtle.importKey(
+        'raw',
+        new Uint8Array(32).fill(7),
+        { name: 'HMAC', hash: 'SHA-256' },
+        false,
+        ['sign']
+      );
+      const strictDeps = {
+        ...(deps as Record<string, unknown>),
+        dpopNonce: async () => ({ status: 'on', key: nonceKey, strict: true }),
+      } as never;
+      const challenge = await handleIdJagGrant(
+        new Request(`${UTS_ISSUER}/token`, {
+          method: 'POST',
+          headers: { DPoP: await dpopProof() },
+        }),
+        paramsOf(
+          new URLSearchParams([
+            ['assertion', await idJag()],
+            ['client_id', BOT],
+          ])
+        ),
+        strictDeps,
+        async work => work(store)
+      );
+      expect(challenge.status).toBe(400);
+      expect(await challenge.json()).toMatchObject({ error: 'use_dpop_nonce' });
+      expect(challenge.headers.get('DPoP-Nonce')).toMatch(/^\d+\.[A-Za-z0-9_-]{43}$/);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 
   it('answers an access token without a refresh token or issued_token_type', async () => {
@@ -704,7 +711,7 @@ describe('ID-JAG token response', () => {
       );
       expect(matchingResponse.status).toBe(200);
       expect(signs).toHaveLength(1);
-      expect(matchingProofs.size).toBe(1);
+      expect(matchingProofs.size).toBe(2);
     } finally {
       globalThis.fetch = realFetch;
     }

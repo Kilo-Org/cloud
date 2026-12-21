@@ -110,6 +110,7 @@ export function usageContextFromBillingContext(context: BillingContext): UsageCo
     actor: context.actor,
     onBehalfOf: context.onBehalfOf,
     sessionId: context.sessionId,
+    workspaceId: context.workspaceId,
     metadata: context.metadata,
   });
 }

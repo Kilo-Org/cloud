@@ -7,6 +7,9 @@ import {
 import * as z from 'zod';
 
 import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+
+import { APPLE_OFFICIAL_ROOT_CERTIFICATES_PEM } from './apple-root-certificates';
 
 export const APPLE_STORE_BUNDLE_ID = 'com.kilocode.kiloapp';
 
@@ -74,10 +77,8 @@ function getAppleRootCertificates(pemBundle: string): Buffer[] {
 }
 
 export function createAppleStoreSignedDataVerifier(): SignedDataVerifier {
-  const pemBundle = requireEnv(
-    'APPLE_ROOT_CERTIFICATES_PEM',
-    getEnvVariable('APPLE_ROOT_CERTIFICATES_PEM')
-  );
+  const pemBundle =
+    getEnvVariable('APPLE_ROOT_CERTIFICATES_PEM').trim() || APPLE_OFFICIAL_ROOT_CERTIFICATES_PEM;
   const environment = getAppleEnvironment();
   const appAppleId = getAppleAppAppleId();
   const key = JSON.stringify([pemBundle, environment, appAppleId ?? null]);
@@ -96,10 +97,10 @@ export function createAppleStoreSignedDataVerifier(): SignedDataVerifier {
   return verifier;
 }
 
-export function createAppleStoreServerApiClient(): AppStoreServerAPIClient {
+export async function createAppleStoreServerApiClient(): Promise<AppStoreServerAPIClient> {
   const privateKey = requireEnv(
     'APPLE_IAP_PRIVATE_KEY',
-    getEnvVariable('APPLE_IAP_PRIVATE_KEY')
+    await readServerSecret('APPLE_IAP_PRIVATE_KEY')
   ).replace(/\\n/g, '\n');
   const keyId = requireEnv('APPLE_IAP_KEY_ID', getEnvVariable('APPLE_IAP_KEY_ID'));
   const issuerId = requireEnv('APPLE_IAP_ISSUER_ID', getEnvVariable('APPLE_IAP_ISSUER_ID'));

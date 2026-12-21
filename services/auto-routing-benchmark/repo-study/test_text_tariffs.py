@@ -11,6 +11,7 @@ import json
 import math
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import time
@@ -20,6 +21,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import analyze
 import text_tariffs as tariffs
 import study
 
@@ -583,6 +585,93 @@ class PaidSettlement(unittest.TestCase):
             state, _, _, bound = self.row(out)
             self.assertEqual(state, "unknown")
             self.assertEqual(Decimal(bound), Decimal(study.load(receipt_path)["reservation_usd"]))
+
+
+class StudyAnalyze(unittest.TestCase):
+    def fixture(self, root):
+        out = Path(root)
+        cfg = {
+            "total_cost_limit_usd": "10",
+            "study_cost_limit_usd": "10",
+            "run_cost_limit_usd": "1",
+            "candidates": [
+                {"label": "frontier-alpha", "model": "x/alpha", "effort": "effort=low"},
+                {"label": "frontier-beta", "model": "x/beta", "effort": "effort=low"},
+                {"label": "frontier-opus", "model": "x/opus", "effort": "effort=high"},
+            ],
+        }
+        tasks = [
+            {"instance_id": "repo__a-1", "repo": "org/a", "split": "discovery", "problem_statement": "fix alpha parser bug"},
+            {"instance_id": "repo__b-1", "repo": "org/b", "split": "discovery", "problem_statement": "fix beta cache bug"},
+        ]
+        panel = {"config_sha256": study.digest(cfg), "tasks": tasks}
+        plan = {"panel_sha256": study.digest(panel)}
+        excluded = cfg["candidates"][2]
+        authorization = {
+            "authorized": True,
+            "action": "exclude-candidate",
+            "candidate": "frontier-opus",
+            "model": excluded["model"],
+            "reasoning_effort": excluded["effort"],
+            "user_approval": "Continue without Opus",
+            "total_cap_usd": cfg["total_cost_limit_usd"],
+            "new_study_cap_usd": cfg["study_cost_limit_usd"],
+            "per_run_cap_usd": cfg["run_cost_limit_usd"],
+            "reason": "Provider refusal",
+        }
+        exclusion = {
+            "version": 1,
+            "application": "prospective-unrun-only",
+            "excluded_candidates": [excluded],
+            "authorization": authorization,
+            "authorization_sha256": study.digest(authorization),
+            "reason": authorization["reason"],
+            "original_config_sha256": study.digest(cfg),
+            "original_panel_sha256": study.digest(panel),
+            "original_execution_plan_sha256": study.digest(plan),
+        }
+        study.save(out / "panel.json", panel)
+        study.save(out / "execution-plan.json", plan)
+        study.save(out / "candidate-exclusion-v1.json", exclusion)
+        (out / "receipts").mkdir()
+        with sqlite3.connect(out / "budget.sqlite") as db:
+            db.execute("CREATE TABLE requests (run TEXT, bound TEXT, actual TEXT, state TEXT)")
+            for task in tasks:
+                for label in ("frontier-alpha", "frontier-beta"):
+                    for rep in range(2):
+                        run = f"{task['instance_id']}--{label}--{rep}"
+                        study.save(out / "rollouts" / run / "result.json", {"status": "submitted", "elapsed_seconds": 1.0})
+                        study.save(out / "rollouts" / run / "evaluation.json", {"grade_valid": True, "result": ["ok", {task["instance_id"]: {"resolved": label == "frontier-alpha"}}]})
+                        db.execute("INSERT INTO requests VALUES (?, ?, ?, ?)", (run, "0.02", "0.01", "settled"))
+            excluded_run = f"{tasks[0]['instance_id']}--frontier-opus--0"
+            study.save(out / "rollouts" / excluded_run / "result.json", {"status": "provider_refused"})
+            db.execute("INSERT INTO requests VALUES (?, ?, ?, ?)", (excluded_run, "0.03", "0.02", "settled"))
+            db.commit()
+        return out, cfg, tasks
+
+    def test_phase_data_and_analyze_resolve_active_candidates_once_per_call(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out, cfg, tasks = self.fixture(temporary)
+            with mock.patch.object(analyze, "config", return_value=cfg):
+                with mock.patch.object(analyze, "active_candidates", wraps=analyze.active_candidates) as active:
+                    _, phase_tasks, rows, missing = analyze.phase_data(out, "discovery")
+                self.assertEqual(active.call_count, 1)
+                self.assertEqual(len(phase_tasks), 2)
+                self.assertEqual(missing, [])
+                self.assertEqual(
+                    set(rows),
+                    {(task["instance_id"], label) for task in tasks for label in ("frontier-alpha", "frontier-beta")},
+                )
+
+                with mock.patch.object(analyze, "active_candidates", wraps=analyze.active_candidates) as active:
+                    report = analyze.analyze(out, "discovery")
+                self.assertEqual(active.call_count, 1)
+                self.assertEqual(report["missingOrInvalidRuns"], [])
+                self.assertEqual(report["excludedOutcomes"]["candidates"], ["frontier-opus"])
+                self.assertEqual(report["excludedOutcomes"]["attemptedRollouts"], 1)
+                self.assertEqual(report["excludedOutcomes"]["statuses"], {"provider_refused": 1})
+                self.assertEqual(report["pools"]["frontier"]["status"], "complete")
+                self.assertEqual(sorted(report["pools"]["frontier"]["fixedReferences"]), ["frontier-alpha", "frontier-beta"])
 
 
 if __name__ == "__main__":

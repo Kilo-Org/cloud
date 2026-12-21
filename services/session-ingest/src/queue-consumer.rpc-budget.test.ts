@@ -23,6 +23,10 @@ vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(),
 }));
 
+vi.mock('./ingest/staged-upload-completion', () => ({
+  markStagedUploadProcessed: async () => {},
+}));
+
 vi.mock('./dos/SessionIngestDO', () => ({
   getSessionIngestDO: vi.fn(),
 }));

@@ -8,7 +8,6 @@ import {
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
-  USER_DELETION_DEFAULT_SUBSTACK_PUBLICATION_URL,
   USER_DELETION_SUBSTACK_PAGE_SIZE,
   USER_DELETION_SUBSTACK_TIMEOUT_MS,
   USER_DELETION_SUBSTACK_USER_AGENT,
@@ -27,6 +26,7 @@ import {
   applyResponseCookies,
   isSubstackReauthRequired,
   reauthenticateSubstackSession,
+  resolvePublicationBaseUrl,
   type SubstackReauthFailure,
 } from '@/lib/user/deletion-queue/substack-session';
 import {
@@ -44,46 +44,9 @@ import type {
   DeletionHandlerOutcome,
 } from '@/lib/user/deletion-queue/deletion-types';
 
+export { resolvePublicationBaseUrl };
+
 const ALREADY_GONE_ERRORS = new Set(['User not found', 'Subscription not found']);
-
-export function resolvePublicationBaseUrl(input: string): string {
-  const trimmed = input.trim();
-  if (!trimmed) return USER_DELETION_DEFAULT_SUBSTACK_PUBLICATION_URL;
-
-  let hostname: string;
-  let localBaseUrl: string | undefined;
-  try {
-    const url = /^https?:\/\//i.test(trimmed) ? new URL(trimmed) : new URL(`https://${trimmed}`);
-    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) {
-      throw new Error('invalid');
-    }
-    hostname = url.hostname.toLowerCase();
-    const isLoopback = hostname === '127.0.0.1' || hostname === 'localhost';
-    if (isLoopback && process.env.NODE_ENV !== 'production') {
-      localBaseUrl = `${url.protocol}//${url.host}`;
-    } else if (url.port && url.port !== '80' && url.port !== '443') {
-      throw new Error('invalid');
-    }
-  } catch {
-    throw new Error('Invalid Substack publication URL.');
-  }
-
-  if (localBaseUrl) return localBaseUrl;
-
-  if (hostname !== 'localhost' && hostname !== '127.0.0.1' && !hostname.includes('.')) {
-    hostname = `${hostname}.substack.com`;
-  }
-  if (!isAllowedPublicationHost(hostname)) {
-    throw new Error('Publication URL must be blog.kilo.ai or a substack.com host.');
-  }
-  return `https://${hostname}`;
-}
-
-function isAllowedPublicationHost(hostname: string): boolean {
-  return (
-    hostname === 'blog.kilo.ai' || hostname === 'substack.com' || hostname.endsWith('.substack.com')
-  );
-}
 
 function isAlreadyRemovedDelete(status: number, payload: unknown): boolean {
   if (status === 404) return true;
@@ -209,7 +172,9 @@ export const handleSubstack: DeletionHandler = async ({ request, step, context }
 
     let parsed: SubstackCredentialParseResult;
     try {
-      parsed = parseSubstackCredential(decryptDeletionCredential(credential.encrypted_material));
+      parsed = parseSubstackCredential(
+        await decryptDeletionCredential(credential.encrypted_material)
+      );
     } catch (error) {
       if (error instanceof DeletionCryptoError) {
         return { kind: 'manual_action_required', errorCode: 'credential_missing' };

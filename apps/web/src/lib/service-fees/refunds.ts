@@ -12,7 +12,12 @@ import {
   type ServiceFeeAssessmentRecord,
   type ServiceFeeAssessmentStore,
 } from '@kilocode/web-shared/lib/service-fees/assessments';
-import { calculateCumulativeFeeRefundMinor } from '@kilocode/web-shared/lib/service-fees/calculation';
+import {
+  isCountedRefund,
+  parseServiceFeeRefundAllocationMetadata,
+  type ServiceFeeRefundAllocation,
+  type ServiceFeeRefundPage,
+} from '@kilocode/web-shared/lib/service-fees/refund-allocation';
 import {
   getInvoiceLineInvoiceItemId,
   isKiloClawInvoiceLine,
@@ -20,29 +25,24 @@ import {
   isServiceFeeInvoiceLine,
 } from '@kilocode/web-shared/lib/service-fees/stripe-lines';
 
+export {
+  buildServiceFeeRefundAllocationMetadata,
+  isCountedRefund,
+  isLiveRefund,
+  isServiceFeeOnlyRefundedCharge,
+  listAllChargeRefunds,
+  parseServiceFeeRefundAllocationMetadata,
+  SERVICE_FEE_REFUND_FEE_METADATA_KEY,
+  SERVICE_FEE_REFUND_PRODUCT_METADATA_KEY,
+  type ServiceFeeRefundAllocation,
+  type ServiceFeeRefundPage,
+} from '@kilocode/web-shared/lib/service-fees/refund-allocation';
+
 export const SERVICE_FEE_REFUND_ALLOCATION_UNRESOLVED = 'refund_allocation_unresolved';
 export const SERVICE_FEE_REFUND_ALLOCATION_UNRESOLVED_SENTRY_TAG =
   'service_fee_refund_allocation_unresolved';
-export const SERVICE_FEE_REFUND_PRODUCT_METADATA_KEY = 'serviceFeeRefundProductMinor';
-export const SERVICE_FEE_REFUND_FEE_METADATA_KEY = 'serviceFeeRefundFeeMinor';
 
 const PAGE_SIZE = 100;
-const COUNTED_REFUND_STATUSES = new Set(['succeeded', 'pending']);
-const DEAD_REFUND_STATUSES = new Set(['failed', 'canceled']);
-
-/** A refund that moved, or is moving, money: the statuses fee allocation sums. */
-export function isCountedRefund(refund: Pick<Stripe.Refund, 'status'>): boolean {
-  return COUNTED_REFUND_STATUSES.has(refund.status ?? '');
-}
-
-/**
- * A refund that has not failed or been canceled, including ones that still
- * need customer action. Use this wherever an unfinished refund must block a
- * duplicate or count against a fee-only decision.
- */
-export function isLiveRefund(refund: Pick<Stripe.Refund, 'status'>): boolean {
-  return !DEAD_REFUND_STATUSES.has(refund.status ?? '');
-}
 
 export class ServiceFeeObservationNotReadyError extends Error {
   readonly name = 'ServiceFeeObservationNotReadyError';
@@ -62,11 +62,6 @@ export type ServiceFeeRefundAssessmentStore = ServiceFeeAssessmentStore & {
     stripePaymentIntentId: string
   ): Promise<ServiceFeeAssessmentRecord | null>;
   findByStripeChargeId(stripeChargeId: string): Promise<ServiceFeeAssessmentRecord | null>;
-};
-
-export type ServiceFeeRefundPage<T> = {
-  data: T[];
-  has_more: boolean;
 };
 
 export type ServiceFeeCreditNoteObservation = Pick<
@@ -99,19 +94,6 @@ export type ServiceFeeRefundStripeClient = {
       params?: Stripe.InvoiceListLineItemsParams
     ): Promise<ServiceFeeRefundPage<Stripe.InvoiceLineItem>>;
   };
-};
-
-export type ServiceFeeRefundAllocation = {
-  productMinor: number;
-  feeMinor: number;
-};
-
-export type ServiceFeeRefundIncrement = {
-  cumulativeProductRefundMinor: number;
-  cumulativeFeeRefundMinor: number;
-  incrementalProductRefundMinor: number;
-  incrementalFeeRefundMinor: number;
-  incrementalGrossRefundMinor: number;
 };
 
 export type ServiceFeeChargeRefundObservation = {
@@ -186,122 +168,6 @@ export async function resolveServiceFeeAssessmentFromStripeRefs(params: {
     if (byInvoice) return byInvoice;
   }
   return null;
-}
-
-export function calculateServiceFeeRefundIncrement(input: {
-  originalProductMinor: number;
-  originalFeeMinor: number;
-  alreadyRefundedProductMinor: number;
-  alreadyRefundedFeeMinor: number;
-  additionalProductRefundMinor: number;
-}): ServiceFeeRefundIncrement {
-  assertNonNegativeSafeInteger(input.originalProductMinor, 'originalProductMinor');
-  assertNonNegativeSafeInteger(input.originalFeeMinor, 'originalFeeMinor');
-  assertNonNegativeSafeInteger(input.alreadyRefundedProductMinor, 'alreadyRefundedProductMinor');
-  assertNonNegativeSafeInteger(input.alreadyRefundedFeeMinor, 'alreadyRefundedFeeMinor');
-  assertNonNegativeSafeInteger(input.additionalProductRefundMinor, 'additionalProductRefundMinor');
-
-  if (input.alreadyRefundedProductMinor > input.originalProductMinor) {
-    throw new Error('alreadyRefundedProductMinor cannot exceed originalProductMinor');
-  }
-  if (input.alreadyRefundedFeeMinor > input.originalFeeMinor) {
-    throw new Error('alreadyRefundedFeeMinor cannot exceed originalFeeMinor');
-  }
-
-  const remainingProductMinor = input.originalProductMinor - input.alreadyRefundedProductMinor;
-  const incrementalProductRefundMinor = Math.min(
-    input.additionalProductRefundMinor,
-    remainingProductMinor
-  );
-  const cumulativeProductRefundMinor =
-    input.alreadyRefundedProductMinor + incrementalProductRefundMinor;
-  const targetFeeMinor = calculateCumulativeFeeRefundMinor({
-    originalProductMinor: input.originalProductMinor,
-    originalFeeMinor: input.originalFeeMinor,
-    cumulativeProductRefundMinor,
-  });
-  const remainingFeeMinor = input.originalFeeMinor - input.alreadyRefundedFeeMinor;
-  const incrementalFeeRefundMinor = Math.max(
-    0,
-    Math.min(targetFeeMinor - input.alreadyRefundedFeeMinor, remainingFeeMinor)
-  );
-
-  return {
-    cumulativeProductRefundMinor,
-    cumulativeFeeRefundMinor: input.alreadyRefundedFeeMinor + incrementalFeeRefundMinor,
-    incrementalProductRefundMinor,
-    incrementalFeeRefundMinor,
-    incrementalGrossRefundMinor: incrementalProductRefundMinor + incrementalFeeRefundMinor,
-  };
-}
-
-export function buildServiceFeeRefundAllocationMetadata(allocation: ServiceFeeRefundAllocation): {
-  [SERVICE_FEE_REFUND_PRODUCT_METADATA_KEY]: string;
-  [SERVICE_FEE_REFUND_FEE_METADATA_KEY]: string;
-} {
-  assertNonNegativeSafeInteger(allocation.productMinor, 'productMinor');
-  assertNonNegativeSafeInteger(allocation.feeMinor, 'feeMinor');
-  return {
-    [SERVICE_FEE_REFUND_PRODUCT_METADATA_KEY]: String(allocation.productMinor),
-    [SERVICE_FEE_REFUND_FEE_METADATA_KEY]: String(allocation.feeMinor),
-  };
-}
-
-export function parseServiceFeeRefundAllocationMetadata(
-  metadata: Stripe.Metadata | Stripe.MetadataParam | null | undefined
-): ServiceFeeRefundAllocation | null {
-  if (!metadata) return null;
-  const productMinor = parseMinorMetadata(metadata[SERVICE_FEE_REFUND_PRODUCT_METADATA_KEY]);
-  const feeMinor = parseMinorMetadata(metadata[SERVICE_FEE_REFUND_FEE_METADATA_KEY]);
-  if (productMinor === null || feeMinor === null) return null;
-  return { productMinor, feeMinor };
-}
-
-export async function listAllChargeRefunds(
-  stripe: Pick<ServiceFeeRefundStripeClient, 'refunds'>,
-  chargeId: string
-): Promise<Stripe.Refund[]> {
-  return listAllPages(startingAfter =>
-    stripe.refunds.list({
-      charge: chargeId,
-      limit: PAGE_SIZE,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    })
-  );
-}
-
-/**
- * True when the charge's refunds returned only service fee and left the
- * purchase intact, so they must not trigger adverse-payment handling. Every
- * live refund must claim fee only in its metadata and its amount must equal
- * that fee, the fee refunds together cannot exceed the charged fee, and the
- * charge cannot be fully refunded.
- */
-export async function isServiceFeeOnlyRefundedCharge(params: {
-  charge: Pick<Stripe.Charge, 'id' | 'amount' | 'amount_refunded'>;
-  chargedFeeMinor: number;
-  stripe: Pick<ServiceFeeRefundStripeClient, 'refunds'>;
-}): Promise<boolean> {
-  if (params.chargedFeeMinor <= 0 || params.charge.amount_refunded >= params.charge.amount) {
-    return false;
-  }
-  const live = (await listAllChargeRefunds(params.stripe, params.charge.id)).filter(isLiveRefund);
-  if (live.length === 0) return false;
-
-  let feeRefundedMinor = 0;
-  for (const refund of live) {
-    const allocation = parseServiceFeeRefundAllocationMetadata(refund.metadata);
-    if (
-      !allocation ||
-      allocation.productMinor !== 0 ||
-      allocation.feeMinor <= 0 ||
-      refund.amount !== allocation.feeMinor
-    ) {
-      return false;
-    }
-    feeRefundedMinor += refund.amount;
-  }
-  return feeRefundedMinor <= params.chargedFeeMinor;
 }
 
 /**
@@ -717,21 +583,42 @@ async function collectCreditNoteAllocations(params: {
     return { allocation: { productMinor: 0, feeMinor: 0 }, complete: false };
   }
 
-  const creditNotes = await listInvoiceCreditNotes(
-    params.invoiceId,
-    params.stripe,
-    params.currentCreditNote
-  );
-  const invoiceLines = await listInvoiceLines(params.invoiceId, params.stripe);
+  const { invoiceId, stripe } = params;
+  const creditNotesPromise = listInvoiceCreditNotes(invoiceId, stripe, params.currentCreditNote);
+  const currentActive =
+    params.currentCreditNote !== undefined && params.currentCreditNote.status !== 'void';
+  const invoiceLinesPromise = currentActive ? listInvoiceLines(invoiceId, stripe) : undefined;
+  invoiceLinesPromise?.catch(() => {});
+
+  const creditNotes = await creditNotesPromise;
+
+  const activeCreditNotes = creditNotes.items.filter(creditNote => creditNote.status !== 'void');
+  if (activeCreditNotes.length === 0) {
+    if (!invoiceLinesPromise) {
+      return {
+        allocation: { productMinor: 0, feeMinor: 0 },
+        complete: creditNotes.complete && Boolean(stripe?.invoices),
+      };
+    }
+    const invoiceLines = await invoiceLinesPromise;
+    return {
+      allocation: { productMinor: 0, feeMinor: 0 },
+      complete: creditNotes.complete && invoiceLines.complete,
+    };
+  }
+
+  const invoiceLinesRequest = invoiceLinesPromise ?? listInvoiceLines(invoiceId, stripe);
+  const [invoiceLines, ...creditNoteLines] = await Promise.all([
+    invoiceLinesRequest,
+    ...activeCreditNotes.map(creditNote => listCreditNoteLines(creditNote, stripe)),
+  ]);
   const invoiceLinesById = new Map(invoiceLines.items.map(line => [line.id, line]));
 
   let productMinor = 0;
   let feeMinor = 0;
   let complete = creditNotes.complete && invoiceLines.complete;
 
-  for (const creditNote of creditNotes.items) {
-    if (creditNote.status === 'void') continue;
-    const lines = await listCreditNoteLines(creditNote, params.stripe);
+  for (const lines of creditNoteLines) {
     if (!lines.complete) complete = false;
     for (const line of lines.items) {
       const classified = classifyCreditNoteLine(line, params.assessment, invoiceLinesById);
@@ -870,13 +757,6 @@ function ignoredResult(
   };
 }
 
-function parseMinorMetadata(value: unknown): number | null {
-  if (typeof value !== 'string' && typeof value !== 'number') return null;
-  const parsed = typeof value === 'number' ? value : Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed < 0) return null;
-  return parsed;
-}
-
 function nonEmpty(value: string | null | undefined): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -887,10 +767,4 @@ function toIsoTimestamp(value: Date | string): string {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return 'invalid_timestamp';
   return date.toISOString();
-}
-
-function assertNonNegativeSafeInteger(value: number, label: string): void {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-    throw new Error(`${label} must be a non-negative safe integer`);
-  }
 }

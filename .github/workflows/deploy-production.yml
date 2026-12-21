@@ -2,14 +2,16 @@ name: Deploy to Production
 
 on:
   # A completed main CI run is the normal start: a new deployable candidate can
-  # only appear when CI turns a main push green. The hourly poll is the catch-up
-  # path when a completion event is missed, and dispatch stays manual.
+  # only appear when CI turns a main push green. The 15-minute poll is the
+  # auto-reconciler catch-up path when a completion event is missed or a
+  # transient provider outage clears (pauseable via vars.DEPLOY_RECONCILER_PAUSED,
+  # managed in Git via config/env/github.yaml as DEPLOY_RECONCILER_PAUSED: 'false').
   workflow_run:
     workflows: [CI]
     types: [completed]
     branches: [main]
   schedule:
-    - cron: '7 * * * *'
+    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -22,24 +24,46 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  VERCEL_VERSION: '59.5.0'
   VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
 
 jobs:
-  # Only a successful CI run may start an automatic deploy; the poll and the
-  # dispatch pass the same guard unchanged. Every later job depends on this one,
-  # so a CI completion that must not deploy skips the whole run. The deployed
-  # SHA is still chosen by check-deployment-changes.yml, which also verifies
-  # main and records the admitted trigger.
+  # Only a successful CI run for a canonical main push may start an automatic
+  # deploy. The 15-minute reconciler (unless paused via vars.DEPLOY_RECONCILER_PAUSED)
+  # and manual dispatch still reach the candidate lookup.
   check-changes:
     # Guard: privileged workflow — only the canonical repo may run it.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
+      (github.event_name != 'schedule' || vars.DEPLOY_RECONCILER_PAUSED != 'true') &&
       (github.event_name != 'workflow_run' ||
-      github.event.workflow_run.conclusion == 'success')
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == 'Kilo-Org/cloud' &&
+      github.event.workflow_run.head_branch == 'main'))
     uses: ./.github/workflows/check-deployment-changes.yml
     with:
       workflow_file: deploy-production.yml
+
+  # The app decision is its own job beside the database gate: it reads the
+  # deployment each app serves with that project's own token and decides from the
+  # diff to this candidate. It is advisory — a failed, cancelled or timed-out
+  # decision publishes no output, which the stage jobs below read as "stage", and
+  # the Worker deploy and the release record never wait for it.
+  decide-apps:
+    needs: check-changes
+    # Guard: privileged workflow — only the canonical repo may run it.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' &&
+      needs.check-changes.outputs.should_deploy == 'true'
+    # The called verify job reads its bundle with a GitHub OIDC token; nothing
+    # else in this workflow may request one.
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/decide-vercel-apps.yml
+    with:
+      target_environment: production
+      source_sha: ${{ needs.check-changes.outputs.target_sha }}
 
   # One checkout and one install gate both database checks: the startup probe
   # runs first, so an unreachable database fails here before the migrations try
@@ -48,17 +72,21 @@ jobs:
     needs: check-changes
     # Guard: privileged workflow — only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 45
     environment: production
+    permissions:
+      contents: read
+      id-token: write
 
     env:
-      DATABASE_CA: ${{ secrets.DATABASE_CA }}
-      POSTGRES_URL: ${{ secrets.POSTGRES_URL }}
+      DATABASE_CA: ${{ vars.DATABASE_CA }}
 
     steps:
       - name: Checkout code
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           ref: ${{ needs.check-changes.outputs.target_sha }}
 
@@ -80,63 +108,186 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter '@kilocode/db...' --filter kilocode-monorepo
 
+      - name: Issue DB migration lease from STS
+        id: db-lease
+        uses: ./.github/actions/sts-db-lease
+        with:
+          target: app
+          sts-url: https://sts.kilo-sts.dev
+
       - name: Check production DB startup path
+        env:
+          POSTGRES_URL: ${{ steps.db-lease.outputs.DATABASE_URL }}
         run: NODE_ENV=production pnpm exec tsx scripts/check-production-db-startup.ts
 
       - name: Run Drizzle migrations
+        env:
+          POSTGRES_URL: ${{ steps.db-lease.outputs.DATABASE_URL }}
         run: NODE_ENV=production pnpm run drizzle migrate
 
-  stage-app:
+      - name: Revoke DB migration lease
+        if: always() && steps.db-lease.outputs.LEASE_ID != ''
+        uses: ./.github/actions/sts-db-lease
+        with:
+          mode: revoke
+          lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
+          sts-url: https://sts.kilo-sts.dev
+  # Blocking pre-promote gate: verifies every SDK rate_limit_api_id rule in the
+  # candidate manifest is active and properly keyed in Vercel Firewall before
+  # promoting kilocode-app or kilocode-ai-gateway.
+  firewall-gate:
+    needs: [check-changes, decide-apps]
+    # Guard: privileged workflow — only the canonical repo on main may run it,
+    # and skip on Worker-only releases when neither Vercel app stages.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      !cancelled() &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      (needs.decide-apps.outputs.app != 'false' || needs.decide-apps.outputs.ai_gateway != 'false')
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/check-vercel-firewall-rules.yml
+    with:
+      source_sha: ${{ needs.check-changes.outputs.target_sha }}
+      environment: production-vercel-decision
+      policy_id: ${{ vars.VERCEL_FIREWALL_OIDC_POLICY_ID }}
+
+  # One Vercel CLI per run, installed without id-token as soon as the gate
+  # opens, for both stage and both promote calls below.
+  vercel-cli:
     needs: check-changes
     # Guard: privileged workflow — only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    permissions: {}
+    uses: ./.github/workflows/install-vercel-cli.yml
+
+  # Sync centralized non-secret Vercel plain production vars BEFORE staging
+  # kilocode-app or kilocode-ai-gateway so build-time and runtime vars match the
+  # exact candidate commit. Skips cleanly when ENV_SYNC_VERCEL_OIDC_POLICY_ID is
+  # unset or neither app stages.
+  sync-vercel-env:
+    needs: [check-changes, decide-apps]
+    # Guard: privileged workflow — only the canonical repo on main may run it.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      !cancelled() &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      needs.check-changes.outputs.has_env_manifest == 'true' &&
+      vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID != '' &&
+      (needs.decide-apps.outputs.app != 'false' || needs.decide-apps.outputs.ai_gateway != 'false')
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/reconcile-env-vars.yml
+    with:
+      mode: apply
+      engine_ref: ${{ needs.check-changes.outputs.target_sha }}
+      manifest_path: config/env
+      visibility: public
+      kind: vercel
+      target: vercel:kilocode-app,vercel:kilocode-ai-gateway
+      source_sha: ${{ needs.check-changes.outputs.target_sha }}
+      target_environment: production-vercel-env-sync
+      vercel_oidc_policy_id: ${{ vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID }}
+      vercel_team_id: ${{ vars.VERCEL_ORG_ID }}
+
+  # Each app stages only when its own build inputs changed (the `app` /
+  # `ai_gateway` outputs of decide-vercel-apps.yml): a Worker-only or other-app
+  # merge leaves the live deployment in place instead of rebuilding an identical
+  # one. The condition names `!cancelled()` so a failed decision job (empty
+  # output, never `false`) still stages the app.
+  stage-app:
+    needs: [check-changes, decide-apps, vercel-cli, sync-vercel-env]
+    # Guard: privileged workflow — only the canonical repo may run it.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      !cancelled() &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      needs.decide-apps.outputs.app != 'false' &&
+      (needs.sync-vercel-env.result == 'success' || needs.sync-vercel-env.result == 'skipped')
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
       target_environment: production
-      vercel_project_id_var: VERCEL_PROJECT_ID_APP
+      vercel_project: app
+      vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
+      vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets:
-      VERCEL_PROJECT_TOKEN: ${{ secrets.VERCEL_TOKEN_APP }}
 
   stage-ai-gateway:
-    needs: check-changes
+    needs: [check-changes, decide-apps, vercel-cli, sync-vercel-env]
     # Guard: privileged workflow — only the canonical repo may run it.
-    if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      !cancelled() &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      needs.decide-apps.outputs.ai_gateway != 'false' &&
+      (needs.sync-vercel-env.result == 'success' || needs.sync-vercel-env.result == 'skipped')
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
       target_environment: production
-      vercel_project_id_var: VERCEL_PROJECT_ID_AI_GATEWAY
+      vercel_project: ai-gateway
+      vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
+      vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets:
-      VERCEL_PROJECT_TOKEN: ${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}
 
   promote-app:
-    needs: [stage-app, db-gate, stage-ai-gateway, promote-ai-gateway]
+    needs: [stage-app, db-gate, firewall-gate, stage-ai-gateway, promote-ai-gateway, vercel-cli]
     # Guard: privileged workflow — only the canonical repo may run it.
     if: >-
       ${{
         github.repository == 'Kilo-Org/cloud' &&
+        github.ref == 'refs/heads/main' &&
         !cancelled() &&
         needs.stage-app.result == 'success' &&
         needs.db-gate.result == 'success' &&
+        needs.firewall-gate.result == 'success' &&
+        needs.vercel-cli.result == 'success' &&
         (
           (needs.stage-ai-gateway.result == 'success' && needs.promote-ai-gateway.result == 'success') ||
           (needs.stage-ai-gateway.result == 'skipped' && needs.promote-ai-gateway.result == 'skipped')
         )
       }}
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
       deployment_url: ${{ needs.stage-app.outputs.deployment_url }}
       axiom_annotation_dataset: kilocode-app
-    secrets:
-      AXIOM_ANNOTATION_TOKEN: ${{ secrets.AXIOM_ANNOTATION_TOKEN }}
-      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
+      vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
 
   promote-ai-gateway:
-    needs: [stage-ai-gateway, db-gate]
-    # stage-ai-gateway skips when there is nothing to deploy, which skips this job too.
+    needs: [stage-ai-gateway, db-gate, firewall-gate, vercel-cli]
     # Guard: privileged workflow — only the canonical repo may run it.
-    if: github.repository == 'Kilo-Org/cloud'
+    # Names `!cancelled()` and every direct dependency explicitly so a skipped
+    # `sync-vercel-env` or failed advisory `decide-apps` upstream of
+    # `stage-ai-gateway` cannot trip GitHub Actions' implicit transitive
+    # `success()` check and skip promotion (actions/runner#2205).
+    if: >-
+      ${{
+        github.repository == 'Kilo-Org/cloud' &&
+        github.ref == 'refs/heads/main' &&
+        !cancelled() &&
+        needs.stage-ai-gateway.result == 'success' &&
+        needs.db-gate.result == 'success' &&
+        needs.firewall-gate.result == 'success' &&
+        needs.vercel-cli.result == 'success'
+      }}
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
       deployment_url: ${{ needs.stage-ai-gateway.outputs.deployment_url }}
@@ -145,9 +296,8 @@ jobs:
       # dataset, so annotate promotes there.
       axiom_annotation_dataset: vercel
       axiom_expected_project: kilocode-ai-gateway
-    secrets:
-      AXIOM_ANNOTATION_TOKEN: ${{ secrets.AXIOM_ANNOTATION_TOKEN }}
-      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
+      vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
 
   # Worker change detection reads only the SHAs check-changes publishes, so this
   # call runs beside the Vercel staging chain instead of after it: the matrix is
@@ -156,34 +306,125 @@ jobs:
     needs: check-changes
     # Guard: privileged workflow — only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    # Ceiling of the called workflow: GitHub validates every job in it, including the
+    # ones this call skips (only detect-changes runs). Its `-sts` deploy jobs request
+    # id-token, so it must be granted here too.
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     uses: ./.github/workflows/deploy-workers.yml
     with:
       base_sha: ${{ needs.check-changes.outputs.base_sha }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
 
+  # The GitHub App relay runs on one fixed-IP GCP VM for allowlisted STS GitHub
+  # App token calls. It deploys only when its own sources, deploy files, or
+  # workspace dependencies changed, and must be live and healthy before
+  # deploy-workers rolls out STS.
+  deploy-github-app-relay:
+    needs: check-changes
+    # Guard: privileged workflow — only the canonical repo on main may run it.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      needs.check-changes.outputs.github_app_relay_changed == 'true'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 15
+    environment: production-github-app-relay
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ needs.check-changes.outputs.target_sha }}
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+
+      - name: Install relay dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter 'github-app-relay...' --filter kilocode-monorepo
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_GITHUB_APP_RELAY_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_GITHUB_APP_RELAY_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Setup Google Cloud CLI
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Deploy GitHub App relay
+        run: bash services/github-app-relay/deploy/deploy.sh
+
+  # GitHub egress verifies STS tokens, so it rolls before STS and other Workers
+  # whenever its sources, deploy templates, or STS/verify deps change.
+  deploy-github-egress:
+    needs: check-changes
+    # Guard: privileged workflow — only the canonical repo on main may run it.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      needs.check-changes.outputs.github_egress_changed == 'true'
+    # Ceiling for the reusable workflow's deploy job (AWS OIDC role assumption).
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy-github-egress.yml
+    with:
+      source_sha: ${{ needs.check-changes.outputs.target_sha }}
+
   # The Worker deploy consumes the detected matrix and the SHAs, so it opens as
   # soon as the gate and the matrix are done, beside the Vercel stage-and-promote
-  # chain; deploy-staging.yml runs it the same way. The previous web release runs
+  # chain. The previous web release runs
   # against the new Workers until promotion finishes, so a Worker change keeps
   # every route that release calls until promotion replaces it (ADR 0003,
   # deploy-order contract). record-deployment below still requires every Vercel
   # leg and this deploy.
   deploy-workers:
-    needs: [db-gate, check-changes, detect-workers]
+    needs: [db-gate, check-changes, detect-workers, deploy-github-app-relay, deploy-github-egress]
     if: >-
       ${{
         github.repository == 'Kilo-Org/cloud' &&
         !cancelled() &&
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.detect-workers.result == 'success' &&
-        needs.db-gate.result == 'success'
+        needs.db-gate.result == 'success' &&
+        (needs.deploy-github-app-relay.result == 'success' || needs.deploy-github-app-relay.result == 'skipped') &&
+        (needs.deploy-github-egress.result == 'success' || needs.deploy-github-egress.result == 'skipped')
       }}
+    # The ceiling of the called jobs: only its `-sts` deploy jobs request id-token, and their
+    # tokens name deploy-workers.yml, so they match the ci-deploy-cloud policy.
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     uses: ./.github/workflows/deploy-workers.yml
     with:
       worker_matrix: ${{ needs.detect-workers.outputs.matrix }}
       deploy_cloud_agent_after_session_ingest: ${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest }}
+      deploy_cloud_agent_after_session_sync: ${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-sync }}
+      deploy_uts: ${{ needs.detect-workers.outputs.deploy-uts }}
+      deploy_uts_feed: ${{ needs.detect-workers.outputs.deploy-uts-feed }}
+      deploy_audit_relay: ${{ needs.detect-workers.outputs.deploy-audit-relay }}
+      deploy_internal_read_proxy: ${{ needs.detect-workers.outputs.deploy-internal-read-proxy }}
+      deploy_cloud_agent_next: ${{ needs.detect-workers.outputs.deploy-cloud-agent-next }}
+      deploy_sts_first: ${{ needs.detect-workers.outputs.deploy-sts-first }}
+      deploy_o11y: ${{ needs.detect-workers.outputs.deploy-o11y }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets: inherit
 
   # The kilo-mcp changelog, GitHub Release and SBOM. It runs after every
   # successful worker deploy and releases only when the kilo-mcp bundle changed.
@@ -191,29 +432,30 @@ jobs:
     needs: [check-changes, deploy-workers]
     if: ${{ github.repository == 'Kilo-Org/cloud' && !cancelled() && needs.deploy-workers.result == 'success' }}
     # Ceiling for the reusable workflow's GITHUB_TOKEN (a called workflow cannot
-    # exceed the caller).
+    # exceed the caller). The release job's tag and open-pr steps mint scoped
+    # Kilo Maintainer App tokens from STS, so id-token must be granted here too.
     permissions:
       contents: write
       pull-requests: write
       issues: write
+      id-token: write
     uses: ./.github/workflows/kilo-mcp-release.yml
     with:
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets: inherit
-
-  # The KiloClaw image and worker deploy (deploy-kiloclaw.yml) is not part of
-  # the scheduled pipeline. It runs manually via workflow_dispatch from the
-  # Actions tab.
-
   record-deployment:
     needs:
       [
         check-changes,
+        decide-apps,
         db-gate,
+        firewall-gate,
+        sync-vercel-env,
         stage-app,
         stage-ai-gateway,
         promote-app,
         promote-ai-gateway,
+        deploy-github-app-relay,
+        deploy-github-egress,
         deploy-workers,
       ]
     if: >-
@@ -222,13 +464,24 @@ jobs:
         !cancelled() &&
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.db-gate.result == 'success' &&
-        needs.stage-app.result == 'success' &&
-        needs.stage-ai-gateway.result == 'success' &&
-        needs.promote-app.result == 'success' &&
-        needs.promote-ai-gateway.result == 'success' &&
+        (needs.sync-vercel-env.result == 'success' || needs.sync-vercel-env.result == 'skipped') &&
+        (
+          (needs.stage-app.result == 'skipped' && needs.stage-ai-gateway.result == 'skipped') ||
+          needs.firewall-gate.result == 'success'
+        ) &&
+        (
+          (needs.stage-app.result == 'success' && needs.promote-app.result == 'success') ||
+          (needs.stage-app.result == 'skipped' && needs.promote-app.result == 'skipped')
+        ) &&
+        (
+          (needs.stage-ai-gateway.result == 'success' && needs.promote-ai-gateway.result == 'success') ||
+          (needs.stage-ai-gateway.result == 'skipped' && needs.promote-ai-gateway.result == 'skipped')
+        ) &&
+        (needs.deploy-github-app-relay.result == 'success' || needs.deploy-github-app-relay.result == 'skipped') &&
+        (needs.deploy-github-egress.result == 'success' || needs.deploy-github-egress.result == 'skipped') &&
         needs.deploy-workers.result == 'success'
       }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     permissions:
       deployments: write
@@ -245,3 +498,18 @@ jobs:
           gh api --method POST "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses" \
             -f state=success > /dev/null
           echo "Production release completed: \`$SOURCE_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+
+  byoc-proxy-release:
+    needs: [check-changes, record-deployment]
+    if: >-
+      !cancelled() && needs.record-deployment.result == 'success' &&
+      github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' &&
+      vars.BYOC_PROXY_RELEASE_ENABLED == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/byoc-proxy-release.yml
+    with:
+      source_sha: ${{ needs.check-changes.outputs.target_sha }}
+    secrets:
+      PROXY_TARGETS: ${{ secrets.PROXY_TARGETS }}

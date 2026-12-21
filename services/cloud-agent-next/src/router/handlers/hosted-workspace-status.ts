@@ -1,10 +1,14 @@
 import { TRPCError } from '@trpc/server';
+import { billingActorSchema, billingSubjectSchema } from '@kilocode/container-usage';
 import { cloud_billing_sku, container_usage_interval } from '@kilocode/db/schema';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import { desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { getPgDb } from '../../db/pg.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
+import { getSandboxControlStub } from '../../sandbox-control/stub.js';
+import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import type { ControlPlaneSandboxPeer } from '../../control-plane/session/session-do.js';
 import {
   SandboxLifecycleStatusSchema,
   SandboxProviderLabelSchema,
@@ -12,20 +16,18 @@ import {
   type SandboxStatusSnapshot,
 } from '../../shared/sandbox-status.js';
 import type { WorkspaceRuntimeStatus } from '../../shared/workspace-runtime-status.js';
+import { sessionIngest } from '../../session-ingest-auth.js';
 import type { TRPCContext } from '../../types.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { protectedProcedure } from '../auth.js';
 import { getAuthorizedHostedWorkspace } from './hosted-workspace-access.js';
+import { canonicalOrganizationUuidSchema } from '../../shared/organization-id.js';
 
 const ROOT_STATUS_ATTEMPTS = 3;
-
-const workspacePayerSchema = z.object({ type: z.enum(['user', 'org']), id: z.string() }).strict();
-const workspaceActorSchema = z.object({ type: z.enum(['user', 'bot']), id: z.string() }).strict();
 
 export const getHostedWorkspaceStatusInput = z
   .object({
     workspaceId: cloudAgentWorktreeIdSchema,
-    kilocodeOrganizationId: z.uuid().optional(),
+    kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
   })
   .strict();
 
@@ -63,9 +65,9 @@ export const getHostedWorkspaceStatusOutput = z
       .strict(),
     billing: z
       .object({
-        payer: workspacePayerSchema.nullable(),
-        actor: workspaceActorSchema.nullable(),
-        onBehalfOf: workspacePayerSchema.nullable(),
+        payer: billingSubjectSchema.nullable(),
+        actor: billingActorSchema.nullable(),
+        onBehalfOf: billingSubjectSchema.nullable(),
         sku: z.string().min(1).max(128).nullable(),
         blocked: z.boolean().nullable(),
         enforcementRequested: z.boolean(),
@@ -118,7 +120,7 @@ export const getHostedWorkspaceStatus = protectedProcedure
     const workspace = await getAuthorizedHostedWorkspace(ctx, input, {
       sessionLimit: ROOT_STATUS_ATTEMPTS,
     });
-    const status = await ctx.env.SESSION_INGEST.getCloudAgentWorkspaceStatus({
+    const status = await sessionIngest(ctx.env, ctx.executionCtx).getCloudAgentWorkspaceStatus({
       kiloUserId: ctx.userId,
       workspaceId: input.workspaceId,
       authorizedWorkspace: {
@@ -132,7 +134,9 @@ export const getHostedWorkspaceStatus = protectedProcedure
     }
 
     const runtime =
-      status.deletionState === 'deleted' ? null : await readWorkspaceRuntime(ctx, workspace);
+      status.deletionState === 'deleted'
+        ? null
+        : await readWorkspaceRuntime(ctx, workspace, status.sandboxId);
     const billingBlocked = runtime?.billing?.blocked ?? null;
     const billingStatusUnavailable =
       runtime?.billing?.enforcementRequested === true && billingBlocked === null;
@@ -168,17 +172,35 @@ export const getHostedWorkspaceStatus = protectedProcedure
 
 async function readWorkspaceRuntime(
   ctx: TRPCContext,
-  workspace: { sessions: ReadonlyArray<{ cloudAgentSessionId: string }> }
+  workspace: { sessions: ReadonlyArray<{ cloudAgentSessionId: string }> },
+  sandboxId: string | null
 ): Promise<WorkspaceRuntimeStatus | null> {
+  // A workspace placed before its first chat has no Session DO. The sandbox DO
+  // owns its compute, so a placed workspace is read directly from it.
+  if (sandboxId !== null) {
+    try {
+      const stub = getSandboxControlStub(ctx.env, sandboxId) as unknown as ControlPlaneSandboxPeer;
+      const direct = await stub.getWorkspaceSandboxStatus();
+      return direct.runtime;
+    } catch {
+      // Fall through to the session projection; a transient DO error must not
+      // turn a legible workspace into an error page.
+      logControlDiagnostic(
+        'hosted_workspace_status_fallback',
+        { sandboxId, reason: 'sandbox_do_unavailable' },
+        'warn'
+      );
+    }
+  }
   let fallback: WorkspaceRuntimeStatus | null = null;
   for (const session of workspace.sessions.slice(0, ROOT_STATUS_ATTEMPTS)) {
     let candidate: WorkspaceRuntimeStatus;
     try {
-      candidate = await withDORetry(
-        () => getSandboxSessionStub(ctx.env, ctx.userId, session.cloudAgentSessionId),
-        stub => stub.getWorkspaceRuntimeStatus(),
-        'getWorkspaceRuntimeStatus'
-      );
+      candidate = await getSandboxSessionStub(
+        ctx.env,
+        ctx.userId,
+        session.cloudAgentSessionId
+      ).getWorkspaceRuntimeStatus();
     } catch {
       continue;
     }

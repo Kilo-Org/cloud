@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 
 import { cli_sessions_v2, kilocode_users } from '@kilocode/db/schema';
-import { signKiloToken } from '@kilocode/worker-utils';
 import { and, eq } from 'drizzle-orm';
 
 import type { SeedResult } from '../index';
@@ -15,7 +14,7 @@ import {
   parseSessionIngestServiceStatus,
   type SessionIngestItem,
 } from '../lib/mobile-sheet-fixtures';
-import { seedTokenSigningParams } from '../lib/token-signing';
+import { localUtsAccessToken } from '../lib/local-user-token';
 
 export const usage = '<email> [--causal-order]';
 
@@ -28,9 +27,10 @@ const PART_RICH = 'prtMdLibsRich000001';
 const PART_BIG = 'prtMdLibsBig0000001';
 const PART_MERMAID = 'prtMdLibsMermaid001';
 const PART_HTML = 'prtMdLibsHtml000001';
+const PART_PROMPT = 'prtMdLibsPrompt00001';
 const PART_READ = 'prtMdLibsRead000001';
 const PART_FILE = 'prtMdLibsFile000001';
-const EXPECTED = [PART_RICH, PART_BIG, PART_MERMAID, PART_HTML, PART_READ, PART_FILE];
+const EXPECTED = [PART_PROMPT, PART_RICH, PART_BIG, PART_MERMAID, PART_HTML, PART_READ, PART_FILE];
 const MD_DOC = [
   '# Notes file',
   '',
@@ -172,6 +172,14 @@ const HTML = [
   '  </tbody>',
   '</table>',
   '',
+  // An attribute keeps this table on the HTML path, so the renderer sizes the
+  // cells itself instead of drawing a markdown table.
+  '<table border="1">',
+  '  <tr><th align="left">Term</th><th align="left">Meaning</th><th align="left">Notes</th></tr>',
+  '  <tr><td>renderer</td><td>the component that draws HTML</td><td>sizes its own cells</td></tr>',
+  '  <tr><td>container</td><td>the frame the host provides</td><td>narrower than the window</td></tr>',
+  '</table>',
+  '',
   '<details>',
   '<summary>Show the <b>details</b></summary>',
   '',
@@ -203,6 +211,21 @@ function textPart(id: string, text: string, messageID = ASSISTANT_ID): SessionIn
     data: { id, sessionID: SESSION_ID, messageID, type: 'text', text },
   };
 }
+
+/**
+ * The prompt in the user bubble. A chat bubble keeps 82 % of the row and pads
+ * its content, so this is the narrowest host the HTML renderer draws in: the
+ * attributed table here must fit inside that box rather than the window.
+ */
+const USER_PROMPT = [
+  'Sizing check: this bubble is narrower than the screen.',
+  '',
+  '<table border="1">',
+  '  <tr><th align="left">Host</th><th align="left">Box</th><th align="left">Fits</th></tr>',
+  '  <tr><td>user bubble</td><td>82% of the row, padded</td><td>the table wraps inside it</td></tr>',
+  '  <tr><td>assistant row</td><td>the row minus its gutter</td><td>the table wraps inside it</td></tr>',
+  '</table>',
+].join('\n');
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -242,18 +265,13 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     throw new Error('email is required');
   }
   const causalOrder = args.includes('--causal-order');
-  const secret = process.env.NEXTAUTH_SECRET;
-  if (!secret) {
-    throw new Error('NEXTAUTH_SECRET is not set for this worktree.');
-  }
 
   assertLocalSeedDatabase('app:mobile-markdown-fixture');
   const db = getSeedDb();
   const [user] = await db
     .select({
       id: kilocode_users.id,
-      apiTokenPepper: kilocode_users.api_token_pepper,
-      isAdmin: kilocode_users.is_admin,
+      email: kilocode_users.google_user_email,
     })
     .from(kilocode_users)
     .where(eq(kilocode_users.google_user_email, email))
@@ -282,12 +300,13 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     created_on_platform: 'cli',
   });
 
-  const { token } = await signKiloToken({
-    userId: user.id,
-    pepper: user.apiTokenPepper,
-    secret,
-    ...seedTokenSigningParams(3600),
-    extra: user.isAdmin ? { isAdmin: true } : undefined,
+  const { token } = await localUtsAccessToken({
+    account: { userId: user.id, email: user.email },
+    scope: 'session-ingest:sessions.write',
+  });
+  const { token: readToken } = await localUtsAccessToken({
+    account: { userId: user.id, email: user.email },
+    scope: 'session-ingest:sessions.read',
   });
 
   const items: SessionIngestItem[] = [
@@ -314,6 +333,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     textPart(PART_BIG, BIG),
     textPart(PART_MERMAID, MERMAID),
     textPart(PART_HTML, HTML),
+    textPart(PART_PROMPT, USER_PROMPT, USER_ID),
     buildToolPartItem({
       partId: PART_READ,
       sessionId: SESSION_ID,
@@ -377,7 +397,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   if (!response.ok) {
     throw new Error(`ingest failed (${response.status}): ${await response.text()}`);
   }
-  await waitForParts(baseUrl, token, expected);
+  await waitForParts(baseUrl, readToken, expected);
   console.log(
     causalOrder
       ? 'This fixture represents: a phone-clock prompt and CLI-clock replies whose IDs and creation times put the replies first.'

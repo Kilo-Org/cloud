@@ -1,6 +1,8 @@
+import { startupFailureReportSchema } from '../sandbox-control/startup-failure.js';
 import type { Context, Hono } from 'hono';
 import { z } from 'zod';
-import { resolveSecret } from '../auth.js';
+import { readCloudAgentNextSecret } from '../secrets.js';
+import { requestContext } from '../request-context.js';
 import type { HonoContext } from '../hono-context.js';
 import {
   environmentBuildEventsSchema,
@@ -40,7 +42,9 @@ async function authenticate(c: RunnerContext): Promise<RunnerAuth | Response> {
   if (!environmentId.success || !buildId.success) return c.json({ error: 'not found' }, 404);
   const token = parseRunnerBearer(c.req.header('authorization') ?? null);
   if (token === null) return c.json({ error: 'unauthorized' }, 401);
-  const secret = await resolveSecret(c.env.NEXTAUTH_SECRET).catch(() => null);
+  const secret = await readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', requestContext(c)).catch(
+    () => null
+  );
   if (!secret) return c.json({ error: 'temporarily unavailable' }, 503);
   const claims = verifyRunnerCredential(token, secret);
   if (claims === null) return c.json({ error: 'unauthorized' }, 401);
@@ -66,6 +70,28 @@ function coordinator(c: RunnerContext, environmentId: string) {
 }
 
 export function registerEnvironmentBuildRoutes(app: Hono<HonoContext>): void {
+  app.post('/environment-build/:environmentId/:buildId/retire-scm', async c => {
+    const auth = await authenticate(c);
+    if (auth instanceof Response) return auth;
+    const reply = await coordinator(c, auth.environmentId).runnerRetireScm(auth);
+    if (reply !== 'ok') return refusalResponse(c, reply);
+    return c.json({ ok: true }, 200, { 'cache-control': 'no-store' });
+  });
+  app.post('/environment-build/:environmentId/:buildId/startup-failure', async c => {
+    const auth = await authenticate(c);
+    if (auth instanceof Response) return auth;
+    let report;
+    try {
+      report = startupFailureReportSchema.parse(await readJson(c));
+    } catch {
+      return c.json({ error: 'invalid startup report' }, 400);
+    }
+    if (report.allocationId !== auth.allocationId) return c.json({ error: 'unauthorized' }, 401);
+    const reply = await coordinator(c, auth.environmentId).runnerStartupFailure(auth, report.code);
+    if (reply !== 'ok') return refusalResponse(c, reply);
+    return c.json({ ok: true });
+  });
+
   app.get('/environment-build/:environmentId/:buildId/input', async c => {
     const auth = await authenticate(c);
     if (auth instanceof Response) return auth;

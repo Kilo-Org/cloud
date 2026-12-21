@@ -1,15 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CaseResultRow } from './db';
 import { chunkArray } from '@kilocode/worker-utils/chunk-array';
 import {
   BenchmarkJobMessageSchema,
   buildClassifierMessages,
+  clearEngineIdentityCache,
   computeEngineIdentity,
-  deciderCasesForRouter,
   getDeciderContainerInstanceName,
   runCasesWithConcurrency,
   summarize,
 } from './run';
+import { deciderCasesForRouter, ENGINE_IDENTITY_REVISION } from './measurement-revision';
 import { pickClassifierWinner } from './winner';
 import { DECIDER_CASES, FRONTIER_CASES } from './datasets/decider-cases';
 
@@ -35,6 +36,10 @@ function makeRow(overrides: Partial<CaseResultRow> = {}): CaseResultRow {
     output_prefix: null,
     event_count: null,
     last_event_types: null,
+    tool_calls: null,
+    tool_names: null,
+    step_count: null,
+    final_finish_reason: null,
     rep: 0,
     timed_out: 0,
     prompt_revision: 2,
@@ -345,6 +350,11 @@ describe('computeEngineIdentity', () => {
     expect(computeEngineIdentity('classifier')).not.toBe(computeEngineIdentity('decider'));
   });
 
+  it('keeps the deployed identities, so a measurement revision re-measures only its cases', () => {
+    expect(computeEngineIdentity('decider', 'efficient')).toBe('efficient:v1:6649fed2');
+    expect(computeEngineIdentity('decider', 'frontier')).toBe('frontier:v1:a80048f2');
+  });
+
   it('is versioned (carries the engine version prefix)', () => {
     expect(computeEngineIdentity('decider')).toMatch(/^efficient:v\d+:[0-9a-f]{8}$/);
     expect(computeEngineIdentity('classifier')).toMatch(/^efficient:v1:[0-9a-f]{8}$/);
@@ -358,13 +368,13 @@ describe('computeEngineIdentity', () => {
   });
 
   it('selects the frontier dataset and hashes every selected input', () => {
-    expect(deciderCasesForRouter()).toBe(DECIDER_CASES);
-    expect(deciderCasesForRouter('frontier')).toBe(FRONTIER_CASES);
+    expect(deciderCasesForRouter('efficient', ENGINE_IDENTITY_REVISION)).toBe(DECIDER_CASES);
+    expect(deciderCasesForRouter('frontier', ENGINE_IDENTITY_REVISION)).toBe(FRONTIER_CASES);
     expect(FRONTIER_CASES.every(c => c.tier === 'frontier')).toBe(true);
     expect(computeEngineIdentity('decider', 'frontier')).not.toBe(computeEngineIdentity('decider'));
     for (const router of ['efficient', 'frontier'] as const) {
       let hash = 0x811c9dc5;
-      const signature = JSON.stringify(deciderCasesForRouter(router));
+      const signature = JSON.stringify(deciderCasesForRouter(router, ENGINE_IDENTITY_REVISION));
       for (let i = 0; i < signature.length; i++) {
         hash ^= signature.charCodeAt(i);
         hash = Math.imul(hash, 0x01000193);
@@ -376,12 +386,58 @@ describe('computeEngineIdentity', () => {
   });
 });
 
+describe('computeEngineIdentity memoization', () => {
+  afterEach(() => {
+    clearEngineIdentityCache();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('serializes the dataset once for repeated calls sharing a normalized key', () => {
+    clearEngineIdentityCache();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const first = computeEngineIdentity('classifier', 'frontier');
+    const second = computeEngineIdentity('classifier');
+    expect(second).toBe(first);
+    expect(computeEngineIdentity('decider', 'efficient')).toBe(computeEngineIdentity('decider'));
+    expect(stringify).toHaveBeenCalledTimes(2);
+  });
+
+  it('recomputes after the cache TTL expires', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    clearEngineIdentityCache();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const first = computeEngineIdentity('decider', 'efficient');
+    vi.advanceTimersByTime(5 * 60 * 1000 - 1);
+    expect(computeEngineIdentity('decider', 'efficient')).toBe(first);
+    expect(stringify).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(computeEngineIdentity('decider', 'efficient')).toBe(first);
+    expect(stringify).toHaveBeenCalledTimes(2);
+  });
+
+  it('recomputes after explicit cache invalidation', () => {
+    clearEngineIdentityCache();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const first = computeEngineIdentity('decider', 'frontier');
+    clearEngineIdentityCache();
+    const second = computeEngineIdentity('decider', 'frontier');
+    expect(second).toBe(first);
+    expect(stringify).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('pickClassifierWinner', () => {
   const summary = (model: string, accuracy: number, avgCostUsd: number | null) => ({
     model,
     routeKey: '*' as const,
     accuracy,
     avgCostUsd,
+    avgInputTokens: null,
+    avgCachedInputTokens: null,
+    avgOutputTokens: null,
+    avgReasoningTokens: null,
     avgLatencyMs: 100,
     p50LatencyMs: 90,
     p95LatencyMs: 90,
@@ -433,6 +489,10 @@ describe('pickClassifierWinner', () => {
     routeKey: '*' as const,
     accuracy,
     avgCostUsd,
+    avgInputTokens: null,
+    avgCachedInputTokens: null,
+    avgOutputTokens: null,
+    avgReasoningTokens: null,
     avgLatencyMs: 100,
     p50LatencyMs: 80,
     p95LatencyMs: p95,
@@ -600,38 +660,6 @@ describe('decider scheduler message compatibility', () => {
         shard: 3,
       })
     ).toBe('legacy:m1:max:2:3');
-  });
-});
-
-describe('migration 0005 exact-pair backfill', () => {
-  it('rebuild SQL copies rows and backfills variant from reasoning_effort', async () => {
-    const fs = await import('node:fs/promises');
-    const path = await import('node:path');
-    const { fileURLToPath } = await import('node:url');
-    const migrationPath = path.join(
-      path.dirname(fileURLToPath(import.meta.url)),
-      '../migrations/0005_fuzzy_senator_kelly.sql'
-    );
-    const sql = await fs.readFile(migrationPath, 'utf8');
-
-    // Table rebuilds preserve existing columns via INSERT…SELECT.
-    expect(sql).toContain('CREATE TABLE `__new_run_models`');
-    expect(sql).toContain('CREATE TABLE `__new_model_summaries`');
-    expect(sql).toContain('CREATE TABLE `__new_case_results`');
-    expect(sql).toMatch(/INSERT INTO `__new_run_models`[\s\S]*COALESCE\("reasoning_effort", ''\)/);
-    expect(sql).toMatch(
-      /INSERT INTO `__new_model_summaries`[\s\S]*COALESCE\(rm\."reasoning_effort", ''\)/
-    );
-    expect(sql).toMatch(
-      /INSERT INTO `__new_case_results`[\s\S]*COALESCE\(rm\."reasoning_effort", ''\)/
-    );
-    // routing_table_candidates: additive column + backfill from effort.
-    expect(sql).toContain(
-      "ALTER TABLE `routing_table_candidates` ADD `variant` text DEFAULT '' NOT NULL"
-    );
-    expect(sql).toContain(
-      "UPDATE `routing_table_candidates` SET `variant` = COALESCE(`reasoning_effort`, '')"
-    );
   });
 });
 

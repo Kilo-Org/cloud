@@ -1,4 +1,5 @@
 import type { AgentStatus, CloudStatus, SdkStatusMessageCode } from './types';
+import { statusMessageFor } from './status-copy';
 
 export type SessionStatusIndicator = {
   type: 'error' | 'warning' | 'info' | 'progress';
@@ -13,24 +14,25 @@ export type SessionStatusIndicator = {
   detail?: string;
 };
 
+function indicator(
+  type: SessionStatusIndicator['type'],
+  code: SdkStatusMessageCode,
+  timestamp: number,
+  message?: string
+): SessionStatusIndicator {
+  return {
+    type,
+    message: message ?? statusMessageFor(code),
+    timestamp,
+    ...(message === undefined ? { code } : {}),
+  };
+}
+
 export function indicatorForCloudStatus(cs: CloudStatus): SessionStatusIndicator | null {
   const now = Date.now();
-  if (cs.type === 'preparing') {
-    return {
-      type: 'progress',
-      message: cs.message ?? 'Setting up environment…',
-      timestamp: now,
-      ...(cs.message === undefined ? { code: 'setting-up-environment' } : {}),
-    };
-  }
-  if (cs.type === 'finalizing') {
-    return {
-      type: 'progress',
-      message: cs.message ?? 'Wrapping up…',
-      timestamp: now,
-      ...(cs.message === undefined ? { code: 'wrapping-up' } : {}),
-    };
-  }
+  if (cs.type === 'preparing')
+    return indicator('progress', 'setting-up-environment', now, cs.message);
+  if (cs.type === 'finalizing') return indicator('progress', 'wrapping-up', now, cs.message);
   if (cs.type === 'error') {
     // The DO writes this text, so it carries no SDK copy code.
     return { type: 'error', message: cs.message, timestamp: now };
@@ -50,13 +52,17 @@ export function indicatorForStatus(s: AgentStatus): SessionStatusIndicator | nul
       ...(s.code ? { code: s.code } : {}),
     } satisfies SessionStatusIndicator;
   }
-  if (s.type === 'disconnected')
-    return {
-      type: 'error',
-      message: 'Agent connection lost',
-      timestamp: now,
-      code: 'agent-connection-lost',
-    };
+  if (s.type === 'disconnected') {
+    // A drop the transport recovers from on its own is a warning: the session
+    // is still alive and the socket is already reopening.
+    if (s.reconnecting === true) return indicator('warning', 'agent-connection-reconnecting', now);
+    if (s.code === 'connection-lost') {
+      // The exhausted loss carries the classified connection copy, so the
+      // indicator and the error sink state the same message.
+      return indicator('error', 'connection-lost', now);
+    }
+    return indicator('error', 'agent-connection-lost', now);
+  }
   if (s.type === 'error')
     return {
       type: 'error',
@@ -64,8 +70,7 @@ export function indicatorForStatus(s: AgentStatus): SessionStatusIndicator | nul
       timestamp: now,
       ...(s.code ? { code: s.code } : {}),
     };
-  if (s.type === 'interrupted')
-    return { type: 'info', message: 'Session stopped', timestamp: now, code: 'session-stopped' };
+  if (s.type === 'interrupted') return indicator('info', 'session-stopped', now);
   // A scheduled session renders no bottom-bar indicator: the session-detail
   // connection row owns that reading.
   if (s.type === 'scheduled') return null;

@@ -1,11 +1,14 @@
 import 'server-only';
 
+import { createHash } from 'node:crypto';
+
 import {
   CUSTOM_ROUTER_ERROR_HTTP_STATUS,
   CreateCustomRouterRequestSchema,
   CustomRouterClientEntryIdSchema,
   OwnerTypeSchema,
   CustomRouterSlugSchema,
+  MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE,
   MAX_CUSTOM_ROUTERS_PER_OWNER,
   MAX_CUSTOM_ROUTER_ENTRIES,
   RegisterClientEntryRequestSchema,
@@ -14,21 +17,45 @@ import {
   customRouterModelId,
   isVirtualAutoModelId,
   type AutoRouter,
+  type CreateCustomRouterRequest,
+  type CustomRouterClientEntryId,
   type CustomRouterDefinition,
   type CustomRouterEntry,
   type CustomRouterErrorCode,
   type CustomRouterErrorResponse,
   type CustomRouterListEntry,
+  type CustomRouterListResponse,
+  type CustomRouterResponse,
+  type CustomRouterBenchmarkContext,
   type OwnerType,
   type CustomRouterSummary,
   type CustomRouterVariantStatus,
+  type RegisterClientEntryRequest,
+  type UpdateCustomRouterRequest,
 } from '@kilocode/auto-routing-contracts';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
-import { auto_routing_custom_routers, type User } from '@kilocode/db/schema';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
+import {
+  auto_routing_custom_routers,
+  type AutoRoutingCustomRouter,
+  type User,
+} from '@kilocode/db/schema';
+import type { AdminActionAuditAction } from '@kilocode/db/schema-types';
+import {
+  adminActionContextFromHeaders,
+  runElevatedOrganizationWrite,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
+import {
+  isBrowserSessionCredential,
+  type PrivilegedCredentialKind,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   getCustomRouterStatus,
+  getCustomRouterStatusesBatch,
   getPlatformMeasurements,
-  registerOwnerBenchmarkProfiles,
+  lookupCustomRouterBlockedModels,
+  pausePoolBenchmark,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import {
   customRouterOwnerCondition,
@@ -40,26 +67,27 @@ import {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  KILO_API_AUTO_ROUTING_READ_SCOPE,
+  KILO_API_AUTO_ROUTING_WRITE_SCOPE,
+} from '@kilocode/uts-contracts';
+import {
+  ensureOrganizationAccess,
+  organizationRestAccessContext,
+  StaffRequestRefusal,
+  type OrganizationAccessContext,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import * as z from 'zod';
 import { buildEligibleCatalog, type EligibleCatalog } from '@/lib/auto-routing-pool-validation';
 
-const BENCHMARK_REGISTER_BATCH_SIZE = 10;
-const BENCHMARK_ADMISSION_TIMEOUT_MS = 10_000;
 // The entry bounds count UTF-16 code units while this limit counts UTF-8 bytes, so it carries
 // headroom above the ASCII size of a maximal router.
 export const MAX_CUSTOM_ROUTER_BODY_BYTES = 1024 * 1024;
-// 400 bodies from benchmark workers that cannot benchmark the requested base router: a worker
-// that predates frontier owner profiles, or one without a saved config for that router.
-const UNSUPPORTED_BASE_ROUTER_ERRORS = [
-  'only supported by the efficient router',
-  'benchmark config not set',
-];
 
 export class CustomRouterApiError extends Error {
   readonly code: CustomRouterErrorCode;
@@ -75,6 +103,13 @@ export class CustomRouterApiError extends Error {
 const routerNotFound = () =>
   new CustomRouterApiError('router_not_found', 'Custom router not found');
 
+/** A staff admission refusal that carries the REST response the route returns verbatim. */
+export class CustomRouterStaffRefusal extends Error {
+  constructor(readonly response: NextResponse) {
+    super('Staff admission refused');
+  }
+}
+
 export function customRouterErrorResponse(error: CustomRouterApiError): NextResponse {
   const body: CustomRouterErrorResponse = {
     error: {
@@ -86,6 +121,26 @@ export function customRouterErrorResponse(error: CustomRouterApiError): NextResp
   return NextResponse.json(body, { status: CUSTOM_ROUTER_ERROR_HTTP_STATUS[error.code] });
 }
 
+function isJsonContentType(headers: Headers): boolean {
+  const contentType = headers.get('content-type');
+  if (contentType === null) return false;
+  const [mediaType] = contentType.split(';', 1);
+  return mediaType.trim().toLowerCase() === 'application/json';
+}
+
+function isBrowserSessionAuth(
+  auth: { credential?: PrivilegedCredentialKind },
+  request: NextRequest
+): boolean {
+  if (isBrowserSessionCredential(auth.credential)) return true;
+  return auth.credential === undefined && !request.headers.has('authorization');
+}
+
+function isWriteMethod(method: string): boolean {
+  const upper = method.toUpperCase();
+  return upper !== 'GET' && upper !== 'HEAD' && upper !== 'OPTIONS';
+}
+
 function invalidRequest(error: z.ZodError): CustomRouterApiError {
   const issue = error.issues[0];
   const path = issue?.path.join('.');
@@ -95,12 +150,58 @@ function invalidRequest(error: z.ZodError): CustomRouterApiError {
 
 export type CustomRouterRequestContext = {
   user: User;
-  organization: { id: string; canEdit: boolean } | null;
+  /**
+   * `access` is this request's organization access context, so a write that
+   * needs an editor role it lacks can ask the shared admission for that role.
+   */
+  organization: { id: string; canEdit: boolean; access: OrganizationAccessContext } | null;
+  headers: Headers;
+  /** `uts` when a verified UTS user bearer authenticated the request, never a browser session. */
+  bearerFamily: 'legacy' | 'uts';
+  /** The organization the credential itself is bound to; null for an unbound credential. */
+  verifiedOrganizationId: string | null;
 };
 
-async function resolveRequestContext(request: NextRequest): Promise<CustomRouterRequestContext> {
-  const auth = await getUserFromAuth({ adminOnly: false });
+/** The shared guard's staff refusal, which the route returns verbatim. */
+function staffRefusalResponse(error: unknown): NextResponse | null {
+  return error instanceof TRPCError && error.cause instanceof StaffRequestRefusal
+    ? error.cause.response
+    : null;
+}
+
+/** The UTS policy one custom-router route accepts beside its legacy bearer path. */
+export type CustomRouterUtsAuth = 'read' | 'write';
+
+/** A staff refusal is the shared guard's response, returned verbatim. */
+async function resolveRequestContext(
+  request: NextRequest,
+  utsAuth: CustomRouterUtsAuth | null,
+  allowBenchmarkGrant = false
+): Promise<CustomRouterRequestContext | NextResponse> {
+  const queryOrganizationId = request.nextUrl.searchParams.get('organizationId');
+  const utsOrganizationId =
+    queryOrganizationId ?? request.headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
+  const auth = await getUserFromAuth({
+    adminOnly: false,
+    ...(utsAuth === 'read' && {
+      uts: {
+        scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
+        organizationId: utsOrganizationId,
+        // The benchmark CLI reads the same list with its signed read grant, and only the list.
+        ...(allowBenchmarkGrant ? { allowBenchmarkGrant: true } : {}),
+      },
+    }),
+    ...(utsAuth === 'write' && {
+      uts: {
+        scope: KILO_API_AUTO_ROUTING_WRITE_SCOPE,
+        organizationId: utsOrganizationId,
+      },
+    }),
+  });
   if (!auth.user) {
+    if (auth.utsRefusal || auth.utsDiscoveryChallenge || auth.utsBrowserRefusal) {
+      return auth.authFailedResponse;
+    }
     const status = auth.authFailedResponse.status;
     throw new CustomRouterApiError(
       status === 403 ? 'forbidden' : status === 400 ? 'invalid_request' : 'unauthorized',
@@ -108,30 +209,78 @@ async function resolveRequestContext(request: NextRequest): Promise<CustomRouter
     );
   }
 
-  const queryOrganizationId = request.nextUrl.searchParams.get('organizationId');
+  if (isWriteMethod(request.method) && isBrowserSessionAuth(auth, request)) {
+    if (!isAppOriginRequest(request.headers)) {
+      throw new CustomRouterApiError('forbidden', 'Cross-origin request refused');
+    }
+    if (request.method.toUpperCase() !== 'DELETE' && !isJsonContentType(request.headers)) {
+      return NextResponse.json(
+        { error: { code: 'invalid_request', message: 'Content-Type must be application/json' } },
+        { status: 415 }
+      );
+    }
+  }
+
   const authOrganizationId = auth.organizationId ?? null;
-  if (queryOrganizationId && authOrganizationId && queryOrganizationId !== authOrganizationId) {
+  const bearerFamily = auth.userBearerFamily === 'uts' ? ('uts' as const) : ('legacy' as const);
+  const verifiedOrganizationId =
+    auth.signedOrganizationId?.toLowerCase() ??
+    (auth.userBearerFamily === 'uts' ? (authOrganizationId?.toLowerCase() ?? null) : null);
+  if (verifiedOrganizationId !== null && queryOrganizationId !== null) {
+    if (!z.uuid().safeParse(queryOrganizationId).success) {
+      throw new CustomRouterApiError('invalid_request', 'Invalid organization ID');
+    }
+    if (queryOrganizationId.toLowerCase() !== verifiedOrganizationId) {
+      throw new CustomRouterApiError('forbidden', 'You do not have access to this organization');
+    }
+  }
+  if (
+    verifiedOrganizationId === null &&
+    auth.userBearerFamily !== 'uts' &&
+    queryOrganizationId &&
+    authOrganizationId &&
+    queryOrganizationId !== authOrganizationId
+  ) {
     throw new CustomRouterApiError(
       'invalid_request',
       'The organizationId query parameter does not match the organization header'
     );
   }
-  const organizationId = authOrganizationId ?? queryOrganizationId;
-  if (!organizationId) return { user: auth.user, organization: null };
+  const organizationId = verifiedOrganizationId ?? authOrganizationId ?? queryOrganizationId;
+  if (!organizationId)
+    return {
+      user: auth.user,
+      organization: null,
+      headers: request.headers,
+      bearerFamily,
+      verifiedOrganizationId,
+    };
   if (!z.uuid().safeParse(organizationId).success) {
     throw new CustomRouterApiError('invalid_request', 'Invalid organization ID');
   }
 
+  const access = organizationRestAccessContext(auth, {
+    headers: request.headers,
+    method: request.method,
+  });
   try {
-    const role = await ensureOrganizationAccess({ user: auth.user }, organizationId);
+    // Staff without a membership pass only the shared staff guard, with this
+    // request's real credential, method and headers.
+    const role = await ensureOrganizationAccess(access, organizationId);
     return {
       user: auth.user,
       organization: {
         id: organizationId,
         canEdit: ORGANIZATION_BILLING_ROLES.some(editorRole => editorRole === role),
+        access,
       },
+      headers: request.headers,
+      bearerFamily,
+      verifiedOrganizationId,
     };
   } catch (error) {
+    const refusal = staffRefusalResponse(error);
+    if (refusal) return refusal;
     if (error instanceof TRPCError) {
       throw new CustomRouterApiError('forbidden', 'You do not have access to this organization');
     }
@@ -141,14 +290,58 @@ async function resolveRequestContext(request: NextRequest): Promise<CustomRouter
 
 export async function handleCustomRouterRequest(
   request: NextRequest,
-  handler: (context: CustomRouterRequestContext) => Promise<NextResponse>
+  handler: (context: CustomRouterRequestContext) => Promise<NextResponse>,
+  utsAuth: CustomRouterUtsAuth | null = null,
+  options: { allowBenchmarkGrant?: boolean } = {}
 ): Promise<NextResponse> {
   try {
-    return await handler(await resolveRequestContext(request));
+    const context = await resolveRequestContext(
+      request,
+      utsAuth,
+      options.allowBenchmarkGrant === true
+    );
+    if (context instanceof NextResponse) return context;
+    return await handler(context);
   } catch (error) {
     if (error instanceof CustomRouterApiError) return customRouterErrorResponse(error);
+    if (error instanceof CustomRouterStaffRefusal) return error.response;
     throw error;
   }
+}
+
+/**
+ * Runs a router write for the owner `scope` names. The editor check, with any staff admission it
+ * needs, answers first, so a write that never got permission is not audited. Later refusals throw
+ * inside the audit, so an organization write a Kilo admin makes through the admin bypass is
+ * recorded as a failure when it refuses.
+ */
+async function runRouterWrite<T>(
+  context: CustomRouterRequestContext,
+  scope: OwnerType,
+  audit: { action: AdminActionAuditAction; message: string; slug: string },
+  write: (owner: CustomRouterOwner) => Promise<T>
+): Promise<T> {
+  const { owner, canEdit } = resolveScopedOwner(context, scope);
+  const editorRefusal =
+    owner.type === 'org' && !canEdit ? await admitOrganizationEditor(context, owner.id) : null;
+  if (editorRefusal instanceof NextResponse) throw new CustomRouterStaffRefusal(editorRefusal);
+  if (editorRefusal) throw editorRefusal;
+  const run = async () => {
+    if (owner.type === 'org') await requireWritableOrganization(owner.id);
+    return await write(owner);
+  };
+  if (owner.type !== 'org') return run();
+  return runElevatedOrganizationWrite(
+    adminActionContextFromHeaders(context.user, context.headers),
+    {
+      organizationId: owner.id,
+      requiredRoles: ORGANIZATION_BILLING_ROLES,
+      action: audit.action,
+      message: audit.message,
+      metadata: { slug: audit.slug },
+    },
+    run
+  );
 }
 
 function bodyTooLarge(): CustomRouterApiError {
@@ -216,34 +409,64 @@ async function readJsonBody(request: NextRequest): Promise<unknown> {
 type ScopedOwner = { owner: CustomRouterOwner; canEdit: boolean };
 
 function resolveScopedOwner(context: CustomRouterRequestContext, scope: OwnerType): ScopedOwner {
+  // A credential bound to an organization names its tenant: it never reaches a personal router,
+  // and a personal UTS token never reaches an organization router.
+  if (context.verifiedOrganizationId !== null && scope === 'user') throw routerNotFound();
   if (scope === 'user') return { owner: { type: 'user', id: context.user.id }, canEdit: true };
   if (!context.organization) throw routerNotFound();
+  if (
+    context.verifiedOrganizationId !== null &&
+    context.organization.id.toLowerCase() !== context.verifiedOrganizationId
+  ) {
+    throw routerNotFound();
+  }
+  if (context.bearerFamily === 'uts' && context.verifiedOrganizationId === null) {
+    throw routerNotFound();
+  }
   return {
     owner: { type: 'org', id: context.organization.id },
     canEdit: context.organization.canEdit,
   };
 }
 
-async function resolveEditableOwner(
+/**
+ * A staff member whose real membership lacks an editor role passed the request
+ * guard as that member, without a staff admission. This asks the shared
+ * admission for exactly the editor roles, once: null when it admitted them, the
+ * guard's refusal verbatim, or the ordinary editor refusal. A non-member was
+ * already admitted as staff by the request guard and never reaches it here.
+ */
+async function admitOrganizationEditor(
   context: CustomRouterRequestContext,
-  scope: OwnerType
-): Promise<CustomRouterOwner> {
-  const { owner, canEdit } = resolveScopedOwner(context, scope);
-  if (!canEdit) {
-    throw new CustomRouterApiError(
-      'forbidden',
-      'Only organization owners, admins, and billing managers can edit organization routers'
+  organizationId: string
+): Promise<CustomRouterApiError | NextResponse | null> {
+  const editorRequired = new CustomRouterApiError(
+    'forbidden',
+    'Only organization owners, admins, and billing managers can edit organization routers'
+  );
+  if (!context.user.is_admin || !context.organization) return editorRequired;
+  try {
+    await ensureOrganizationAccess(
+      context.organization.access,
+      organizationId,
+      ORGANIZATION_BILLING_ROLES
     );
+    return null;
+  } catch (error) {
+    const refusal = staffRefusalResponse(error);
+    if (refusal) return refusal;
+    if (error instanceof TRPCError) return editorRequired;
+    throw error;
   }
-  if (owner.type === 'org') {
-    try {
-      await requireActiveSubscriptionOrTrial(owner.id);
-    } catch (error) {
-      if (error instanceof TRPCError) throw new CustomRouterApiError('forbidden', error.message);
-      throw error;
-    }
+}
+
+async function requireWritableOrganization(organizationId: string): Promise<void> {
+  try {
+    await requireActiveSubscriptionOrTrial(organizationId);
+  } catch (error) {
+    if (error instanceof TRPCError) throw new CustomRouterApiError('forbidden', error.message);
+    throw error;
   }
-  return owner;
 }
 
 export function parseRouterParams(params: { scope: string; slug: string }): {
@@ -273,22 +496,35 @@ export function needsClientEval(
   );
 }
 
+function customRouterStatusContext(
+  router: CustomRouterDefinition,
+  clientEvalKeys: string[]
+): CustomRouterBenchmarkContext {
+  return {
+    ownerType: router.ownerType,
+    ownerId: router.ownerId,
+    baseRouter: router.baseRouter,
+    entries: router.entries,
+    clientEvalEntryKeys: clientEvalKeys,
+  };
+}
+
+function statusMapFromEntries(
+  entries: readonly { key: string; variants: CustomRouterVariantStatus[] }[]
+): Map<string, CustomRouterVariantStatus[]> {
+  return new Map(entries.map(entry => [entry.key, entry.variants]));
+}
+
 async function fetchVariantStatuses(
   router: CustomRouterDefinition,
   clientEvalKeys: string[]
 ): Promise<Map<string, CustomRouterVariantStatus[]> | null> {
   try {
-    const result = await getCustomRouterStatus({
-      ownerType: router.ownerType,
-      ownerId: router.ownerId,
-      baseRouter: router.baseRouter,
-      entries: router.entries,
-      clientEvalEntryKeys: clientEvalKeys,
-    });
+    const result = await getCustomRouterStatus(customRouterStatusContext(router, clientEvalKeys));
     if (result.status !== 200 || !('entries' in result.body)) {
       throw new Error(`Custom router status request failed: ${result.status}`);
     }
-    return new Map(result.body.entries.map(entry => [entry.key, entry.variants]));
+    return statusMapFromEntries(result.body.entries);
   } catch (error) {
     captureException(error, {
       tags: { source: 'auto_routing_custom_router_status' },
@@ -298,13 +534,81 @@ async function fetchVariantStatuses(
   }
 }
 
-async function toSummary(
+/**
+ * Looks up variant statuses for several routers with chunked batch requests. A worker that still
+ * answers 404 (rolling deploy) falls back to the per-router endpoint; a batch transport failure
+ * degrades to empty variant lists for the affected chunk.
+ */
+async function fetchVariantStatusesBatch(
+  routers: readonly CustomRouterDefinition[]
+): Promise<(Map<string, CustomRouterVariantStatus[]> | null)[]> {
+  const entries = routers.map((router, index) => {
+    const clientEvalKeys = router.entries.filter(requiresClientEval).map(customRouterEntryKey);
+    return {
+      index,
+      router,
+      clientEvalKeys,
+      context: customRouterStatusContext(router, clientEvalKeys),
+    };
+  });
+  const results: (Map<string, CustomRouterVariantStatus[]> | null)[] = new Array(
+    routers.length
+  ).fill(null);
+  const chunks: (typeof entries)[] = [];
+  for (let offset = 0; offset < entries.length; offset += MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE) {
+    chunks.push(entries.slice(offset, offset + MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE));
+  }
+  await Promise.all(
+    chunks.map(async chunk => {
+      try {
+        const result = await getCustomRouterStatusesBatch(chunk.map(item => item.context));
+        if (result.status === 404) {
+          await Promise.all(
+            chunk.map(async item => {
+              results[item.index] = await fetchVariantStatuses(item.router, item.clientEvalKeys);
+            })
+          );
+          return;
+        }
+        if (
+          result.status !== 200 ||
+          !('results' in result.body) ||
+          result.body.results.length !== chunk.length
+        ) {
+          throw new Error(`Custom router status batch request failed: ${result.status}`);
+        }
+        result.body.results.forEach((entry, offset) => {
+          const item = chunk[offset];
+          if (!item) return;
+          if (!entry.ok) {
+            captureException(new Error(entry.error), {
+              tags: { source: 'auto_routing_custom_router_status_batch_item' },
+              extra: { routerId: item.router.id },
+            });
+            results[item.index] = null;
+            return;
+          }
+          results[item.index] = statusMapFromEntries(entry.entries);
+        });
+      } catch (error) {
+        captureException(error, {
+          tags: { source: 'auto_routing_custom_router_status_batch' },
+          extra: { routerIds: chunk.map(item => item.router.id) },
+        });
+        for (const item of chunk) results[item.index] = null;
+      }
+    })
+  );
+  return results;
+}
+
+function toSummaryFromStatuses(
   router: CustomRouterDefinition,
-  canEdit: boolean
-): Promise<CustomRouterSummary> {
+  canEdit: boolean,
+  statuses: Map<string, CustomRouterVariantStatus[]> | null
+): CustomRouterSummary {
   const clientEvalKeys = router.entries.filter(requiresClientEval).map(customRouterEntryKey);
   const clientEval = new Set(clientEvalKeys);
-  const statuses = await fetchVariantStatuses(router, clientEvalKeys);
   const entries = router.entries.map((entry): CustomRouterListEntry => {
     const key = customRouterEntryKey(entry);
     const variants = statuses?.get(key) ?? [];
@@ -329,17 +633,35 @@ async function toSummary(
   };
 }
 
+async function toSummary(
+  router: CustomRouterDefinition,
+  canEdit: boolean
+): Promise<CustomRouterSummary> {
+  const clientEvalKeys = router.entries.filter(requiresClientEval).map(customRouterEntryKey);
+  const statuses = await fetchVariantStatuses(router, clientEvalKeys);
+  return toSummaryFromStatuses(router, canEdit, statuses);
+}
+
 function gatewayEntryRejection(model: string, catalog: EligibleCatalog): string | null {
   if (catalog.byId.has(model) || catalog.byokOnlyIds.has(model)) return null;
   if (isVirtualAutoModelId(model)) return 'Auto routers cannot be pool members';
-  if (
-    catalog.organizationId &&
-    catalog.managedIds.has(model) &&
-    !catalog.ownerCatalogIds.has(model)
-  ) {
-    return 'This model is not allowed for the organization';
+  if (catalog.managedIds.has(model) && !catalog.ownerCatalogIds.has(model)) {
+    return catalog.organizationId
+      ? 'This model is not allowed for the organization'
+      : 'This model requires a personal API key or billing connection that can serve it';
   }
   return 'Unknown model. Choose a model from your catalog';
+}
+
+function validateMeasuredAs(entries: readonly CustomRouterEntry[]): void {
+  for (const entry of entries) {
+    if (entry.kind === 'gateway' && !requiresClientEval(entry) && entry.measuredAs) {
+      throw new CustomRouterApiError(
+        'invalid_request',
+        'measuredAs is only for entries the platform cannot serve'
+      );
+    }
+  }
 }
 
 async function gatewayEntryRejections(params: {
@@ -348,14 +670,6 @@ async function gatewayEntryRejections(params: {
   entries: CustomRouterEntry[];
 }): Promise<ReadonlyMap<string, string>> {
   const rejections = new Map<string, string>();
-  for (const entry of params.entries) {
-    if (entry.kind === 'gateway' && !requiresClientEval(entry) && entry.measuredAs) {
-      throw new CustomRouterApiError(
-        'invalid_request',
-        'measuredAs is only for entries the platform cannot serve'
-      );
-    }
-  }
   if (!params.entries.some(entry => entry.kind === 'gateway')) return rejections;
   const catalog = await buildEligibleCatalog({
     userId: params.userId,
@@ -381,6 +695,62 @@ function validateNewGatewayEntries(params: {
       throw new CustomRouterApiError('invalid_request', `entries.${index}: ${rejection}`);
     }
   });
+}
+
+/**
+ * Models this write adds to the pool. A client entry and a `measuredAs` link are measured by the
+ * owner's CLI or by the platform measurement they name, so the platform registry says nothing
+ * about whether they can be added.
+ */
+function newlyAddedGatewayModels(
+  entries: readonly CustomRouterEntry[],
+  existingKeys: ReadonlySet<string>
+): Set<string> {
+  const models = new Set<string>();
+  for (const entry of entries) {
+    if (entry.kind !== 'gateway' || entry.measuredAs !== undefined) continue;
+    if (existingKeys.has(customRouterEntryKey(entry))) continue;
+    models.add(entry.model);
+  }
+  return models;
+}
+
+/**
+ * Refuses a new gateway model when any of its supported variant pairs is permanently unavailable
+ * at the target base router: this router benchmarks the whole model, so a partially blocked model
+ * could never be measured. A model the pool already had keeps its row; the editor shows the
+ * reason instead of deleting it.
+ *
+ * The check fails closed: an unavailable registry lookup refuses the add with a retryable error.
+ * Saves that add no gateway model make no lookup, so they keep working through a Worker rollout.
+ */
+async function validateNewGatewayModels(params: {
+  models: Set<string>;
+  entries: readonly CustomRouterEntry[];
+  baseRouter: AutoRouter;
+}): Promise<void> {
+  if (params.models.size === 0) return;
+  const blocked = await lookupCustomRouterBlockedModels({
+    router: params.baseRouter,
+    models: [...params.models],
+  }).catch(error => {
+    captureException(error, { tags: { source: 'auto_routing_custom_router_blocked_models' } });
+    throw new CustomRouterApiError(
+      'internal_error',
+      `Could not verify that the new ${params.baseRouter} pool models can be benchmarked. Try again.`
+    );
+  });
+  const first = blocked.blocked.find(item => params.models.has(item.model));
+  if (!first) return;
+  const index = params.entries.findIndex(
+    entry => entry.kind === 'gateway' && entry.model === first.model
+  );
+  const variant = first.pair.variant ? ` (variant ${first.pair.variant})` : '';
+  const reason = first.failure.reason ?? first.failure.failureClass;
+  throw new CustomRouterApiError(
+    'invalid_request',
+    `entries.${index}: ${first.model} cannot be benchmarked at the ${params.baseRouter} base router: ${first.pair.model}${variant} is permanently unavailable (${reason})`
+  );
 }
 
 export async function platformMeasurements(baseRouter: AutoRouter) {
@@ -423,132 +793,192 @@ async function validateLinkedEntries(
   });
 }
 
-type BenchmarkAdmissionPlan = {
-  baseRouter: AutoRouter;
-  models: string[];
-};
-
-function benchmarkAdmissionPlan(
-  baseRouter: AutoRouter,
-  entries: readonly CustomRouterEntry[]
-): BenchmarkAdmissionPlan {
-  return {
-    baseRouter,
-    models: entries.flatMap(entry =>
-      entry.kind === 'gateway' && !requiresClientEval(entry) ? [entry.model] : []
-    ),
-  };
+export async function lockOwner(tx: DrizzleTransaction, owner: CustomRouterOwner): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${ownerLockKey(owner)}, 0))`);
 }
 
-function sameAdmissionPlan(a: BenchmarkAdmissionPlan, b: BenchmarkAdmissionPlan): boolean {
-  return (
-    a.baseRouter === b.baseRouter &&
-    a.models.length === b.models.length &&
-    a.models.every((model, index) => model === b.models[index])
-  );
-}
-
-// One in-flight admission per owner: concurrent saves from the same owner queue here instead of on
-// an owner-locked database connection, and two saves never register the same owner's models twice.
-const ownerAdmissionSlots = new Map<string, Promise<void>>();
-
-async function withOwnerAdmissionSlot<T>(
-  owner: CustomRouterOwner,
-  run: () => Promise<T>
-): Promise<T> {
-  const key = `${owner.type}:${owner.id}`;
-  const previous = ownerAdmissionSlots.get(key) ?? Promise.resolve();
-  const current = previous.then(run);
-  const settled = current.then(
-    () => undefined,
-    () => undefined
-  );
-  ownerAdmissionSlots.set(key, settled);
-  try {
-    return await current;
-  } finally {
-    if (ownerAdmissionSlots.get(key) === settled) ownerAdmissionSlots.delete(key);
-  }
-}
-async function requestPlatformBenchmarks(params: {
-  owner: CustomRouterOwner;
-  plan: BenchmarkAdmissionPlan;
-}): Promise<void> {
-  const models = params.plan.models.map(model => ({ model }));
-  if (models.length === 0) return;
-  const signal = AbortSignal.timeout(BENCHMARK_ADMISSION_TIMEOUT_MS);
-  for (let start = 0; start < models.length; start += BENCHMARK_REGISTER_BATCH_SIZE) {
-    const registration = {
-      router: params.plan.baseRouter,
-      ownerType: params.owner.type,
-      ownerId: params.owner.id,
-      entries: models.slice(start, start + BENCHMARK_REGISTER_BATCH_SIZE),
-    };
-    const register = () => registerOwnerBenchmarkProfiles(registration, signal);
-    // Registration is idempotent for pending, running, and ready profiles, so one retry is safe.
-    const result = await register()
-      .then(
-        first => (!first.ok && first.status >= 500 && !signal.aborted ? register() : first),
-        error => {
-          if (signal.aborted) throw error;
-          return register();
-        }
-      )
-      .catch(error => {
-        captureException(error, {
-          tags: { source: 'auto_routing_custom_router_admission' },
-          extra: { ownerType: params.owner.type, baseRouter: params.plan.baseRouter },
-        });
-        throw new CustomRouterApiError('internal_error', 'Could not request benchmarks');
-      });
-    if (result.ok) continue;
-    if ('quota' in result) {
-      throw new CustomRouterApiError(
-        'quota_exceeded',
-        `${result.quota.error} New benchmarks can be requested after ${result.quota.retryAt}.`,
-        result.quota.retryAt
-      );
-    }
-    if (
-      result.status === 400 &&
-      UNSUPPORTED_BASE_ROUTER_ERRORS.some(fragment => result.error.error.includes(fragment))
-    ) {
-      throw new CustomRouterApiError(
-        'invalid_request',
-        `baseRouter: Benchmarks for the ${params.plan.baseRouter} benchmark difficulty are not available yet. Choose another benchmark difficulty.`
-      );
-    }
-    if (result.status === 400) {
-      throw new CustomRouterApiError('invalid_request', result.error.error);
-    }
-    throw new CustomRouterApiError(
-      'internal_error',
-      `Could not request benchmarks: ${result.error.error}`
-    );
-  }
+function ownerLockKey(owner: CustomRouterOwner): string {
+  return `auto-routing-custom-routers:${owner.type}:${owner.id}`;
 }
 
 /**
- * Registers the owner's platform-servable models before the write transaction opens, so a save
- * never holds a pooled database connection across the outbound call. Registration is idempotent,
- * so a save that later loses a race only repeats profiles that already exist.
+ * Serializes an alias promotion against every pool entry writer. A promotion takes this key
+ * exclusively while it snapshots the affected pools and commits their observed pins; create,
+ * update, delete and pin publication take it shared first, so their committed rows either precede
+ * the snapshot or land after the alias config already moved. Always before `lockOwner`.
  */
-async function admitPlatformBenchmarks(params: {
-  owner: CustomRouterOwner;
-  baseRouter: AutoRouter;
-  entries: readonly CustomRouterEntry[];
-}): Promise<BenchmarkAdmissionPlan> {
-  const plan = benchmarkAdmissionPlan(params.baseRouter, params.entries);
-  if (plan.models.length === 0) return plan;
-  await withOwnerAdmissionSlot(params.owner, () =>
-    requestPlatformBenchmarks({ owner: params.owner, plan })
+const ALIAS_PROMOTION_LOCK_KEY = 'auto-routing-custom-routers:alias-promotion';
+
+export async function lockAliasPromotionWrite(tx: DrizzleTransaction): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${ALIAS_PROMOTION_LOCK_KEY}, 0))`
   );
-  return plan;
 }
 
-export async function lockOwner(tx: DrizzleTransaction, owner: CustomRouterOwner): Promise<void> {
-  const key = `auto-routing-custom-routers:${owner.type}:${owner.id}`;
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+export async function lockAliasPromotionExclusive(tx: DrizzleTransaction): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${ALIAS_PROMOTION_LOCK_KEY}, 0))`
+  );
+}
+
+/**
+ * Takes every pool owner's lock, in the order every writer takes them, so an ordinary pool save
+ * cannot interleave a read of the row with the promotion's rewrite of it.
+ *
+ * A deployed instance of the previous release takes only `lockOwner`, then re-reads the pool inside
+ * its transaction and saves that read. If a promotion rewrote `entries` between that read and the
+ * save, the save would erase the new pin. Taking the same keys keeps the promotion ordered against
+ * it in both directions without any new protocol on the writer's side, and a writer that lands
+ * first still gets pinned, because the promotion re-reads the row under the lock it just took.
+ */
+export async function lockPoolOwners(
+  tx: DrizzleTransaction,
+  owners: readonly CustomRouterOwner[]
+): Promise<void> {
+  if (owners.length === 0) return;
+  const keys = [...new Set(owners.map(ownerLockKey))].sort();
+  await tx.execute(sql`
+    WITH ordered_keys AS MATERIALIZED (
+      SELECT lock_key
+      FROM unnest(${sql.param(keys)}::text[]) WITH ORDINALITY AS u(lock_key, ord)
+      ORDER BY ord
+    )
+    SELECT pg_advisory_xact_lock(hashtextextended(lock_key, 0))
+    FROM ordered_keys
+  `);
+}
+
+/**
+ * The immutable pool a benchmark request measures. Paid benchmarks derive it from the saved row,
+ * so a request can never benchmark a pool an editor has not persisted, and the Worker needs no
+ * PostgreSQL access of its own.
+ *
+ * It is the full saved pool, including a gateway entry's `servingPin`: the routing table and the
+ * per-entry status must keep serving the pinned target. Pin publication therefore changes this
+ * context, so a paid start must compare the pool *identity* (`customRouterPoolVersion`), never this
+ * object's text.
+ */
+export function customRouterBenchmarkContext(
+  router: CustomRouterDefinition
+): CustomRouterBenchmarkContext {
+  return {
+    ownerType: router.ownerType,
+    ownerId: router.ownerId,
+    baseRouter: router.baseRouter,
+    entries: router.entries,
+    clientEvalEntryKeys: router.entries.filter(requiresClientEval).map(customRouterEntryKey),
+  };
+}
+
+/**
+ * The measurement identity of a saved pool: which cases run, never how they are served. A
+ * `servingPin` is routing state, so publishing one must neither invalidate a valid quote nor reset
+ * a settlement's version, while a concrete model, link, default, or base-router change must.
+ * Entry keys are sorted, so entry order is not identity.
+ *
+ * This is the only value a paid quote needs: the Worker compares `pool_version`, never the context
+ * text, because a context has no default entry key and would gain/lose a pin over time.
+ */
+function customRouterPoolIdentity(router: CustomRouterDefinition): string {
+  const entries = router.entries
+    .map(entry => ({
+      key: customRouterEntryKey(entry),
+      entry:
+        entry.kind === 'gateway'
+          ? { kind: 'gateway' as const, model: entry.model, measuredAs: entry.measuredAs ?? null }
+          : {
+              kind: 'client' as const,
+              provider: entry.provider,
+              model: entry.model,
+              variants: entry.variants,
+              // A client link changes which measurement serves the entry, so it is identity too.
+              measuredAs: entry.measuredAs ?? null,
+            },
+    }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return JSON.stringify({
+    baseRouter: router.baseRouter,
+    defaultEntryKey: router.defaultEntryKey,
+    entries,
+  });
+}
+
+/**
+ * Names one saved pool state. A quote is bound to it, and a start carries the version of the
+ * authorized row it read, so a quote issued for an older pool can never be spent after the pool
+ * changes in a way that decides which cases run.
+ *
+ * The version is the measurement identity only — base router, default entry, and each entry's
+ * model/`measuredAs` (client entries also keep their variant list). It deliberately excludes
+ * `updated_at`, serving pins, pricing, and capabilities: a no-op client re-registration or a pin
+ * publication must not invalidate an outstanding quote, nor reset a settlement's version.
+ *
+ * A genuine link change is identity in both directions: gaining, moving, or dropping `measuredAs`
+ * on a saved entry changes which measurement serves it, so it must invalidate the quote.
+ */
+export function customRouterPoolVersion(router: CustomRouterDefinition): string {
+  return createHash('sha256').update(customRouterPoolIdentity(router)).digest('hex');
+}
+
+export type CustomRouterBenchmarkSubject = {
+  router: CustomRouterDefinition;
+  context: CustomRouterBenchmarkContext;
+  poolVersion: string;
+};
+
+async function findRouterRow(
+  executor: DrizzleTransaction | typeof db,
+  owner: CustomRouterOwner,
+  slug: string
+): Promise<AutoRoutingCustomRouter> {
+  const [row] = await executor
+    .select()
+    .from(auto_routing_custom_routers)
+    .where(and(customRouterOwnerCondition(owner), eq(auto_routing_custom_routers.slug, slug)))
+    .limit(1);
+  if (!row) throw routerNotFound();
+  return row;
+}
+
+function benchmarkSubjectFromRow(row: AutoRoutingCustomRouter): CustomRouterBenchmarkSubject {
+  const router = toCustomRouterDefinition(row);
+  return {
+    router,
+    context: customRouterBenchmarkContext(router),
+    poolVersion: customRouterPoolVersion(router),
+  };
+}
+
+/**
+ * Resolves the owner and router from the caller's authorized scope and reads the current saved
+ * row from the primary, never a replica: a benchmark quote or start must fence on the pool an
+ * editor just wrote.
+ */
+export async function loadCustomRouterBenchmarkSubject(params: {
+  owner: CustomRouterOwner;
+  slug: string;
+}): Promise<CustomRouterBenchmarkSubject> {
+  return benchmarkSubjectFromRow(await findRouterRow(db, params.owner, params.slug));
+}
+
+/**
+ * Serializes a paid start against pool edits and deletes, which take the same owner lock. The
+ * locked row is the only state `run` may act on, so an edit or delete can never commit between
+ * the read and the Worker's durable admission.
+ *
+ * `run` holds a pooled connection for one bounded Worker call. The Worker start must therefore not
+ * call back synchronously into this lock (the web pool-pins route takes it): serving-pin
+ * publication stays in the Worker's async outbox, never in the start response path.
+ */
+export async function withLockedCustomRouterBenchmarkSubject<T>(
+  params: { owner: CustomRouterOwner; slug: string },
+  run: (subject: CustomRouterBenchmarkSubject) => Promise<T>
+): Promise<T> {
+  return db.transaction(async tx => {
+    await lockOwner(tx, params.owner);
+    const row = await findRouterRow(tx, params.owner, params.slug);
+    return run(benchmarkSubjectFromRow(row));
+  });
 }
 
 async function findRouter(
@@ -580,38 +1010,64 @@ async function saveRouter(
   return toCustomRouterDefinition(row);
 }
 
-async function singleRouterResponse(
-  router: CustomRouterDefinition,
-  canEdit: boolean,
-  status = 200
-): Promise<NextResponse> {
-  const summary = await toSummary(router, canEdit);
-  return NextResponse.json({ router: summary }, { status });
+export async function listCustomRoutersCore(
+  context: CustomRouterRequestContext
+): Promise<CustomRouterListResponse> {
+  const utsTenant = context.bearerFamily === 'uts';
+  const organizationBound = context.verifiedOrganizationId !== null;
+  const personalVisible = !organizationBound;
+  const organizationVisible =
+    context.organization !== null &&
+    (organizationBound
+      ? context.organization.id.toLowerCase() === context.verifiedOrganizationId
+      : !utsTenant);
+  const owners: CustomRouterOwner[] = [];
+  if (personalVisible) owners.push({ type: 'user', id: context.user.id });
+  if (organizationVisible && context.organization)
+    owners.push({ type: 'org', id: context.organization.id });
+  const routers = await listCustomRouters(owners, db);
+  const orgCanEdit = organizationVisible ? (context.organization?.canEdit ?? false) : false;
+  const canEditFor = (router: CustomRouterDefinition) =>
+    (router.ownerType === 'user' && personalVisible) || (router.ownerType === 'org' && orgCanEdit);
+  const summaries =
+    routers.length > 1
+      ? await fetchVariantStatusesBatch(routers).then(statuses =>
+          routers.map((router, index) =>
+            toSummaryFromStatuses(router, canEditFor(router), statuses[index] ?? null)
+          )
+        )
+      : await Promise.all(routers.map(router => toSummary(router, canEditFor(router))));
+  return {
+    routers: summaries,
+    canCreate: organizationBound
+      ? orgCanEdit
+      : utsTenant
+        ? personalVisible || orgCanEdit
+        : !context.organization || orgCanEdit,
+  };
 }
 
 export async function listCustomRoutersResponse(
   context: CustomRouterRequestContext
 ): Promise<NextResponse> {
-  const owners: CustomRouterOwner[] = [{ type: 'user', id: context.user.id }];
-  if (context.organization) owners.push({ type: 'org', id: context.organization.id });
-  const routers = await listCustomRouters(owners, db);
-  const orgCanEdit = context.organization?.canEdit ?? false;
-  const summaries = await Promise.all(
-    routers.map(router => toSummary(router, router.ownerType === 'user' || orgCanEdit))
-  );
-  return NextResponse.json({
-    routers: summaries,
-    canCreate: !context.organization || orgCanEdit,
-  });
+  return NextResponse.json(await listCustomRoutersCore(context));
+}
+
+export async function getCustomRouterCore(
+  context: CustomRouterRequestContext,
+  params: { scope: string; slug: string }
+): Promise<CustomRouterResponse> {
+  const { scope, slug } = parseRouterParams(params);
+  const { owner, canEdit } = resolveScopedOwner(context, scope);
+  const router = await findRouter(db, owner, slug);
+  return { router: await toSummary(router, canEdit) };
 }
 
 export async function getCustomRouterResponse(
   context: CustomRouterRequestContext,
   params: { scope: string; slug: string }
 ): Promise<NextResponse> {
-  const { scope, slug } = parseRouterParams(params);
-  const { owner, canEdit } = resolveScopedOwner(context, scope);
-  return singleRouterResponse(await findRouter(db, owner, slug), canEdit);
+  return NextResponse.json(await getCustomRouterCore(context, params));
 }
 
 function assertCanCreate(existing: { slug: string }[], slug: string): void {
@@ -640,71 +1096,103 @@ async function ownerRouterSlugs(
 }
 
 /**
- * Catalog I/O and benchmark admission stay outside the owner lock. The transaction serializes the
- * final validation and the write only, so queued saves never hold a pooled connection across an
- * outbound benchmark request. `registerClientEntryResponse` looks a client entry's link up before
- * the lock for the same reason, and refuses when the base router changed meanwhile, because a link
- * for the new difficulty cannot be checked without that request. The other exception is
- * `updateCustomRouterResponse`, which admits the locked definition inside the transaction when a
- * concurrent save changed it after the pre-lock read.
+ * Catalog I/O stays outside the owner lock. The transaction serializes the final validation and
+ * the write only, so queued saves never hold a pooled connection across an outbound catalog or
+ * measurement request. `registerClientEntryResponse` looks a client entry's link up before the
+ * lock for the same reason, and refuses when the base router changed meanwhile, because a link
+ * for the new difficulty cannot be checked without that request.
  */
+export async function createCustomRouterCore(
+  context: CustomRouterRequestContext,
+  input: CreateCustomRouterRequest
+): Promise<CustomRouterResponse> {
+  return runRouterWrite(
+    context,
+    input.scope,
+    {
+      action: 'organization.custom_router.create',
+      message: 'Created a custom router',
+      slug: input.slug,
+    },
+    async owner => {
+      assertCanCreate(await ownerRouterSlugs(db, owner), input.slug);
+      validateMeasuredAs(input.entries);
+      const rejections = await gatewayEntryRejections({
+        userId: context.user.id,
+        owner,
+        entries: input.entries,
+      });
+      validateNewGatewayEntries({ entries: input.entries, existingKeys: new Set(), rejections });
+      await Promise.all([
+        validateNewGatewayModels({
+          models: newlyAddedGatewayModels(input.entries, new Set()),
+          entries: input.entries,
+          baseRouter: input.baseRouter,
+        }),
+        validateLinkedEntries(input.entries, input.baseRouter),
+      ]);
+
+      const router = await db.transaction(async tx => {
+        await lockAliasPromotionWrite(tx);
+        await lockOwner(tx, owner);
+        assertCanCreate(await ownerRouterSlugs(tx, owner), input.slug);
+        validateNewGatewayEntries({ entries: input.entries, existingKeys: new Set(), rejections });
+        const [row] = await tx
+          .insert(auto_routing_custom_routers)
+          .values({
+            owned_by_user_id: owner.type === 'user' ? owner.id : null,
+            owned_by_organization_id: owner.type === 'org' ? owner.id : null,
+            created_by_user_id: context.user.id,
+            slug: input.slug,
+            name: input.name,
+            base_router: input.baseRouter,
+            mode: input.mode,
+            entries: input.entries,
+            default_entry_key: input.defaultEntryKey,
+          })
+          .returning();
+        if (!row) throw new Error('Custom router insert returned no row');
+        return toCustomRouterDefinition(row);
+      });
+
+      return { router: await toSummary(router, true) };
+    }
+  );
+}
+
 export async function createCustomRouterResponse(
   context: CustomRouterRequestContext,
   request: NextRequest
 ): Promise<NextResponse> {
   const parsed = CreateCustomRouterRequestSchema.safeParse(await readJsonBody(request));
   if (!parsed.success) throw invalidRequest(parsed.error);
-  const input = parsed.data;
-  const owner = await resolveEditableOwner(context, input.scope);
-  assertCanCreate(await ownerRouterSlugs(db, owner), input.slug);
-  const rejections = await gatewayEntryRejections({
-    userId: context.user.id,
-    owner,
-    entries: input.entries,
-  });
-  validateNewGatewayEntries({ entries: input.entries, existingKeys: new Set(), rejections });
-  await validateLinkedEntries(input.entries, input.baseRouter);
-  await admitPlatformBenchmarks({
-    owner,
-    baseRouter: input.baseRouter,
-    entries: input.entries,
-  });
-
-  const router = await db.transaction(async tx => {
-    await lockOwner(tx, owner);
-    assertCanCreate(await ownerRouterSlugs(tx, owner), input.slug);
-    validateNewGatewayEntries({ entries: input.entries, existingKeys: new Set(), rejections });
-    const [row] = await tx
-      .insert(auto_routing_custom_routers)
-      .values({
-        owned_by_user_id: owner.type === 'user' ? owner.id : null,
-        owned_by_organization_id: owner.type === 'org' ? owner.id : null,
-        created_by_user_id: context.user.id,
-        slug: input.slug,
-        name: input.name,
-        base_router: input.baseRouter,
-        mode: input.mode,
-        entries: input.entries,
-        default_entry_key: input.defaultEntryKey,
-      })
-      .returning();
-    if (!row) throw new Error('Custom router insert returned no row');
-    return toCustomRouterDefinition(row);
-  });
-
-  return singleRouterResponse(router, true, 201);
+  return NextResponse.json(await createCustomRouterCore(context, parsed.data), { status: 201 });
 }
 
 function applyUpdate(
   current: CustomRouterDefinition,
   input: z.infer<typeof UpdateCustomRouterRequestSchema>
 ): CustomRouterDefinition {
+  // The write schema strips a client-sent serving pin, and only the benchmark settlement writes
+  // one. An edit must keep the stored pin, or a moved alias would stop ranking the target the
+  // owner already paid to measure.
+  const entries = (input.entries ?? current.entries).map(entry => {
+    const stored = current.entries.find(
+      candidate => customRouterEntryKey(candidate) === customRouterEntryKey(entry)
+    );
+    return stored?.kind === 'gateway' &&
+      entry.kind === 'gateway' &&
+      stored.model === entry.model &&
+      stored.servingPin
+      ? { ...entry, servingPin: stored.servingPin }
+      : entry;
+  });
   const next: CustomRouterDefinition = {
     ...current,
     name: input.name ?? current.name,
     baseRouter: input.baseRouter ?? current.baseRouter,
     mode: input.mode ?? current.mode,
-    entries: input.entries ?? current.entries,
+    entries,
     defaultEntryKey: input.defaultEntryKey ?? current.defaultEntryKey,
   };
   if (!next.entries.some(entry => customRouterEntryKey(entry) === next.defaultEntryKey)) {
@@ -716,97 +1204,267 @@ function applyUpdate(
   return next;
 }
 
+export async function updateCustomRouterCore(
+  context: CustomRouterRequestContext,
+  params: { scope: string; slug: string },
+  input: UpdateCustomRouterRequest
+): Promise<CustomRouterResponse> {
+  const { scope, slug } = parseRouterParams(params);
+  return runRouterWrite(
+    context,
+    scope,
+    { action: 'organization.custom_router.update', message: 'Updated a custom router', slug },
+    async owner => {
+      const existing = await findRouter(db, owner, slug);
+      const planned = applyUpdate(existing, input);
+      validateMeasuredAs(planned.entries);
+      const existingKeys = new Set(existing.entries.map(customRouterEntryKey));
+      const plannedNewGatewayEntries = planned.entries.filter(
+        entry => entry.kind === 'gateway' && !existingKeys.has(customRouterEntryKey(entry))
+      );
+      const plannedCheckedKeys = new Set(plannedNewGatewayEntries.map(customRouterEntryKey));
+      const rejections = await gatewayEntryRejections({
+        userId: context.user.id,
+        owner,
+        entries: plannedNewGatewayEntries,
+      });
+      validateNewGatewayEntries({
+        entries: planned.entries,
+        existingKeys,
+        rejections,
+      });
+      const plannedAdditions = newlyAddedGatewayModels(planned.entries, existingKeys);
+      const changesPoolOrBase = input.entries !== undefined || input.baseRouter !== undefined;
+      await Promise.all([
+        validateNewGatewayModels({
+          models: plannedAdditions,
+          entries: planned.entries,
+          baseRouter: planned.baseRouter,
+        }),
+        ...(changesPoolOrBase
+          ? [
+              validateLinkedEntries(
+                planned.entries,
+                planned.baseRouter,
+                planned.baseRouter === existing.baseRouter ? existing.entries : []
+              ),
+            ]
+          : []),
+      ]);
+
+      const router = await db.transaction(async tx => {
+        await lockAliasPromotionWrite(tx);
+        await lockOwner(tx, owner);
+        const current = await findRouter(tx, owner, slug);
+        const next = applyUpdate(current, input);
+        const currentKeys = new Set(current.entries.map(customRouterEntryKey));
+        const uncheckedGatewayEntries = next.entries.filter(entry => {
+          if (entry.kind !== 'gateway') return false;
+          const key = customRouterEntryKey(entry);
+          return !currentKeys.has(key) && !plannedCheckedKeys.has(key);
+        });
+        const lockedRejections = uncheckedGatewayEntries.length
+          ? new Map([
+              ...rejections,
+              ...(await gatewayEntryRejections({
+                userId: context.user.id,
+                owner,
+                entries: uncheckedGatewayEntries,
+              })),
+            ])
+          : rejections;
+        validateNewGatewayEntries({
+          entries: next.entries,
+          existingKeys: currentKeys,
+          rejections: lockedRejections,
+        });
+        if (changesPoolOrBase) {
+          // Links the pre-lock check did not see (a concurrent save or base router change) are
+          // checked again; unchanged links cost no request.
+          const lockedAdditions = newlyAddedGatewayModels(next.entries, currentKeys);
+          const additionsMoved = [...lockedAdditions].some(model => !plannedAdditions.has(model));
+          const validations: Promise<void>[] = [
+            validateLinkedEntries(
+              next.entries,
+              next.baseRouter,
+              next.baseRouter === planned.baseRouter ? planned.entries : []
+            ),
+          ];
+          // A concurrent save can change which entries this write adds, or move the base router.
+          // The blocked-model lookup then runs against the locked definition; a save that adds
+          // nothing new repeats no request.
+          if (next.baseRouter !== planned.baseRouter || additionsMoved) {
+            validations.push(
+              validateNewGatewayModels({
+                models: lockedAdditions,
+                entries: next.entries,
+                baseRouter: next.baseRouter,
+              })
+            );
+          }
+          await Promise.all(validations);
+          // A risky edit (removal, relink, or base move) stops the live request under this same
+          // lock, before the write commits, so no confirmed request keeps measuring a pool that
+          // lost a model. Additions alone change nothing in flight and start no work.
+          if (requiresPauseBeforeEdit(current, next)) {
+            await pausePoolBeforeMutation(owner, current.id);
+          }
+        }
+        return saveRouter(tx, next);
+      });
+
+      return { router: await toSummary(router, true) };
+    }
+  );
+}
+
 export async function updateCustomRouterResponse(
   context: CustomRouterRequestContext,
   params: { scope: string; slug: string },
   request: NextRequest
 ): Promise<NextResponse> {
-  const { scope, slug } = parseRouterParams(params);
-  const rawInput = await readJsonBody(request);
-  const parsed = UpdateCustomRouterRequestSchema.safeParse(rawInput);
+  const parsed = UpdateCustomRouterRequestSchema.safeParse(await readJsonBody(request));
   if (!parsed.success) throw invalidRequest(parsed.error);
-  const input = parsed.data;
-  const owner = await resolveEditableOwner(context, scope);
+  return NextResponse.json(await updateCustomRouterCore(context, params, parsed.data));
+}
 
-  const rejections = await gatewayEntryRejections({
-    userId: context.user.id,
-    owner,
-    entries: input.entries ?? [],
+/**
+ * An edit keeps or drops money already in flight: removing or relinking a gateway model the pool
+ * already had, or moving the base router, would leave a confirmed request measuring a pool that no
+ * longer exists. Additions are not risky — they start no work.
+ */
+function requiresPauseBeforeEdit(
+  current: CustomRouterDefinition,
+  next: CustomRouterDefinition
+): boolean {
+  if (next.baseRouter !== current.baseRouter) return true;
+  const nextLinks = new Map(
+    next.entries.flatMap(entry =>
+      entry.kind === 'gateway' ? [[customRouterEntryKey(entry), entry.measuredAs] as const] : []
+    )
+  );
+  return current.entries.some(entry => {
+    if (entry.kind !== 'gateway') return false;
+    const key = customRouterEntryKey(entry);
+    return !nextLinks.has(key) || nextLinks.get(key) !== entry.measuredAs;
   });
+}
 
-  const existing = await findRouter(db, owner, slug);
-  const planned = applyUpdate(existing, input);
-  validateNewGatewayEntries({
-    entries: planned.entries,
-    existingKeys: new Set(existing.entries.map(customRouterEntryKey)),
-    rejections,
+/**
+ * Stops the pool's live request before the caller commits a risky edit or a delete. It runs inside
+ * the owner advisory lock that `start` takes, so a start cannot be admitted against the pool after
+ * the pause and before the commit. The Worker resolves and pauses the latest request itself: a
+ * progress read could stage the next plan, and this fence may only stop work.
+ *
+ * Anything but a confirmed pause refuses the mutation. The one exception is a Worker that predates
+ * the paid path (404): it holds no request state, which is only reachable during the controlled
+ * deploy overlap.
+ */
+async function pausePoolBeforeMutation(owner: CustomRouterOwner, routerId: string): Promise<void> {
+  const paused = await pausePoolBenchmark({
+    ownerType: owner.type,
+    ownerId: owner.id,
+    routerId,
   });
-  const changesAdmittedPlan = input.entries !== undefined || input.baseRouter !== undefined;
-  if (changesAdmittedPlan) {
-    await validateLinkedEntries(
-      planned.entries,
-      planned.baseRouter,
-      planned.baseRouter === existing.baseRouter ? existing.entries : []
-    );
-  }
-  const admitted = changesAdmittedPlan
-    ? await admitPlatformBenchmarks({
-        owner,
-        baseRouter: planned.baseRouter,
-        entries: planned.entries,
-      })
-    : null;
+  if (paused.ok || paused.status === 404) return;
+  throw new CustomRouterApiError(
+    'internal_error',
+    'Could not stop the running benchmark before changing this pool. Nothing was changed; try again.'
+  );
+}
 
-  const router = await db.transaction(async tx => {
-    await lockOwner(tx, owner);
-    const current = await findRouter(tx, owner, slug);
-    const next = applyUpdate(current, input);
-    validateNewGatewayEntries({
-      entries: next.entries,
-      existingKeys: new Set(current.entries.map(customRouterEntryKey)),
-      rejections,
-    });
-    if (changesAdmittedPlan) {
-      // Links the pre-lock check did not see (a concurrent save or base router change) are checked
-      // again; unchanged links cost no request.
-      await validateLinkedEntries(
-        next.entries,
-        next.baseRouter,
-        next.baseRouter === planned.baseRouter ? planned.entries : []
-      );
-    }
-    if (
-      admitted !== null &&
-      !sameAdmissionPlan(admitted, benchmarkAdmissionPlan(next.baseRouter, next.entries))
-    ) {
-      // A concurrent save changed the base router or pool between the pre-lock read and the lock.
-      // Admission is idempotent, so registering the locked plan keeps the persisted router measured.
-      await admitPlatformBenchmarks({
-        owner,
-        baseRouter: next.baseRouter,
-        entries: next.entries,
+export async function deleteCustomRouterCore(
+  context: CustomRouterRequestContext,
+  params: { scope: string; slug: string }
+): Promise<void> {
+  const { scope, slug } = parseRouterParams(params);
+  await runRouterWrite(
+    context,
+    scope,
+    { action: 'organization.custom_router.delete', message: 'Deleted a custom router', slug },
+    async owner => {
+      await db.transaction(async tx => {
+        await lockAliasPromotionWrite(tx);
+        await lockOwner(tx, owner);
+        const current = await findRouter(tx, owner, slug);
+        await pausePoolBeforeMutation(owner, current.id);
+        await tx
+          .delete(auto_routing_custom_routers)
+          .where(eq(auto_routing_custom_routers.id, current.id));
       });
     }
-    return saveRouter(tx, next);
-  });
-
-  return singleRouterResponse(router, true);
+  );
 }
 
 export async function deleteCustomRouterResponse(
   context: CustomRouterRequestContext,
   params: { scope: string; slug: string }
 ): Promise<NextResponse> {
-  const { scope, slug } = parseRouterParams(params);
-  const owner = await resolveEditableOwner(context, scope);
-  await db.transaction(async tx => {
-    await lockOwner(tx, owner);
-    const current = await findRouter(tx, owner, slug);
-    await tx
-      .delete(auto_routing_custom_routers)
-      .where(eq(auto_routing_custom_routers.id, current.id));
-  });
+  await deleteCustomRouterCore(context, params);
   return new NextResponse(null, { status: 204 });
+}
+
+export async function registerClientEntryCore(
+  context: CustomRouterRequestContext,
+  params: { scope: string; slug: string },
+  input: RegisterClientEntryRequest
+): Promise<CustomRouterResponse> {
+  const { scope, slug } = parseRouterParams(params);
+  const incoming = input.entry;
+  const key = customRouterEntryKey(incoming);
+  return runRouterWrite(
+    context,
+    scope,
+    {
+      action: 'organization.custom_router.client_entry.register',
+      message: 'Registered a custom router client entry',
+      slug,
+    },
+    async owner => {
+      const planned = await findRouter(db, owner, slug);
+      // The link lookup runs before the owner lock, as in create and update, so a queued
+      // registration never holds a pooled connection across the outbound request. A registration
+      // that carries no new link validates nothing.
+      await validateLinkedEntries([incoming], planned.baseRouter, planned.entries);
+
+      const router = await db.transaction(async tx => {
+        await lockAliasPromotionWrite(tx);
+        await lockOwner(tx, owner);
+        const current = await findRouter(tx, owner, slug);
+        if (incoming.measuredAs !== undefined && current.baseRouter !== planned.baseRouter) {
+          // The link was checked against the base router read before the lock, and a concurrent
+          // save changed it. No locked state proves the link for the new difficulty, and the
+          // lookup that would is the one that must stay outside this transaction, so the caller
+          // registers again.
+          throw new CustomRouterApiError(
+            'invalid_request',
+            'baseRouter: The benchmark difficulty changed while this request was in flight. Try again.'
+          );
+        }
+        const index = current.entries.findIndex(existing => customRouterEntryKey(existing) === key);
+        if (index === -1 && current.entries.length >= MAX_CUSTOM_ROUTER_ENTRIES) {
+          throw new CustomRouterApiError(
+            'invalid_request',
+            `A custom router can include at most ${MAX_CUSTOM_ROUTER_ENTRIES} models`
+          );
+        }
+        // Re-registering refreshes capabilities and pricing; a stored link stays unless the CLI
+        // sends a new one. The web editor clears links.
+        const storedLink = index === -1 ? undefined : current.entries[index]?.measuredAs;
+        const entry =
+          incoming.measuredAs === undefined && storedLink !== undefined
+            ? { ...incoming, measuredAs: storedLink }
+            : incoming;
+        const entries =
+          index === -1
+            ? [...current.entries, entry]
+            : current.entries.map((existing, i) => (i === index ? entry : existing));
+        return saveRouter(tx, { ...current, entries });
+      });
+
+      return { router: await toSummary(router, true) };
+    }
+  );
 }
 
 export async function registerClientEntryResponse(
@@ -814,53 +1472,47 @@ export async function registerClientEntryResponse(
   params: { scope: string; slug: string },
   request: NextRequest
 ): Promise<NextResponse> {
-  const { scope, slug } = parseRouterParams(params);
   const parsed = RegisterClientEntryRequestSchema.safeParse(await readJsonBody(request));
   if (!parsed.success) throw invalidRequest(parsed.error);
-  const incoming = parsed.data.entry;
-  const key = customRouterEntryKey(incoming);
-  const owner = await resolveEditableOwner(context, scope);
+  return NextResponse.json(await registerClientEntryCore(context, params, parsed.data));
+}
 
-  const planned = await findRouter(db, owner, slug);
-  // The link lookup runs before the owner lock, as in create and update, so a queued registration
-  // never holds a pooled connection across the outbound request. A registration that carries no
-  // new link validates nothing.
-  await validateLinkedEntries([incoming], planned.baseRouter, planned.entries);
+export async function removeClientEntryCore(
+  context: CustomRouterRequestContext,
+  params: { scope: string; slug: string },
+  clientEntry: CustomRouterClientEntryId
+): Promise<CustomRouterResponse> {
+  const { scope, slug } = parseRouterParams(params);
+  const key = customRouterEntryKey({ kind: 'client', ...clientEntry });
+  return runRouterWrite(
+    context,
+    scope,
+    {
+      action: 'organization.custom_router.client_entry.remove',
+      message: 'Removed a custom router client entry',
+      slug,
+    },
+    async owner => {
+      const router = await db.transaction(async tx => {
+        await lockAliasPromotionWrite(tx);
+        await lockOwner(tx, owner);
+        const current = await findRouter(tx, owner, slug);
+        if (!current.entries.some(entry => customRouterEntryKey(entry) === key)) return current;
+        if (current.defaultEntryKey === key) {
+          throw new CustomRouterApiError(
+            'invalid_request',
+            'Choose another default member before removing this entry'
+          );
+        }
+        return saveRouter(tx, {
+          ...current,
+          entries: current.entries.filter(entry => customRouterEntryKey(entry) !== key),
+        });
+      });
 
-  const router = await db.transaction(async tx => {
-    await lockOwner(tx, owner);
-    const current = await findRouter(tx, owner, slug);
-    if (incoming.measuredAs !== undefined && current.baseRouter !== planned.baseRouter) {
-      // The link was checked against the base router read before the lock, and a concurrent save
-      // changed it. No locked state proves the link for the new difficulty, and the lookup that
-      // would is the one that must stay outside this transaction, so the caller registers again.
-      throw new CustomRouterApiError(
-        'invalid_request',
-        'baseRouter: The benchmark difficulty changed while this request was in flight. Try again.'
-      );
+      return { router: await toSummary(router, true) };
     }
-    const index = current.entries.findIndex(existing => customRouterEntryKey(existing) === key);
-    if (index === -1 && current.entries.length >= MAX_CUSTOM_ROUTER_ENTRIES) {
-      throw new CustomRouterApiError(
-        'invalid_request',
-        `A custom router can include at most ${MAX_CUSTOM_ROUTER_ENTRIES} models`
-      );
-    }
-    // Re-registering refreshes capabilities and pricing; a stored link stays unless the CLI sends
-    // a new one. The web editor clears links.
-    const storedLink = index === -1 ? undefined : current.entries[index]?.measuredAs;
-    const entry =
-      incoming.measuredAs === undefined && storedLink !== undefined
-        ? { ...incoming, measuredAs: storedLink }
-        : incoming;
-    const entries =
-      index === -1
-        ? [...current.entries, entry]
-        : current.entries.map((existing, i) => (i === index ? entry : existing));
-    return saveRouter(tx, { ...current, entries });
-  });
-
-  return singleRouterResponse(router, true);
+  );
 }
 
 export async function removeClientEntryResponse(
@@ -868,30 +1520,10 @@ export async function removeClientEntryResponse(
   params: { scope: string; slug: string },
   request: NextRequest
 ): Promise<NextResponse> {
-  const { scope, slug } = parseRouterParams(params);
   const parsed = CustomRouterClientEntryIdSchema.safeParse({
     provider: request.nextUrl.searchParams.get('provider') ?? undefined,
     model: request.nextUrl.searchParams.get('model') ?? undefined,
   });
   if (!parsed.success) throw invalidRequest(parsed.error);
-  const key = customRouterEntryKey({ kind: 'client', ...parsed.data });
-  const owner = await resolveEditableOwner(context, scope);
-
-  const router = await db.transaction(async tx => {
-    await lockOwner(tx, owner);
-    const current = await findRouter(tx, owner, slug);
-    if (!current.entries.some(entry => customRouterEntryKey(entry) === key)) return current;
-    if (current.defaultEntryKey === key) {
-      throw new CustomRouterApiError(
-        'invalid_request',
-        'Choose another default member before removing this entry'
-      );
-    }
-    return saveRouter(tx, {
-      ...current,
-      entries: current.entries.filter(entry => customRouterEntryKey(entry) !== key),
-    });
-  });
-
-  return singleRouterResponse(router, true);
+  return NextResponse.json(await removeClientEntryCore(context, params, parsed.data));
 }

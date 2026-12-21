@@ -1,5 +1,7 @@
 import 'server-only';
+import { UTS_ANTHROPIC_ISSUER } from '@kilocode/uts-contracts';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { isClaudeFederationConfigured } from './federation-jwt';
 
 /**
  * Claude Platform OAuth configuration shared by "Sign in with Claude" and
@@ -9,7 +11,7 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
  * for the whole surface. Production leaves them unset.
  */
 
-const DEFAULT_OIDC_ISSUER = 'https://identity.anthropic.com/users';
+const DEFAULT_OIDC_ISSUER = UTS_ANTHROPIC_ISSUER;
 const DEFAULT_AUTH_BASE_URL = 'https://auth.claude.com';
 const DEFAULT_API_BASE_URL = 'https://api.anthropic.com';
 
@@ -66,6 +68,13 @@ export const CLAUDE_BILLING_ASSERTION_AUDIENCE = getEnvVariable(
 );
 
 export const CLAUDE_BILLING_SCOPE = 'org:billing_attribution';
+
+export async function isClaudeBillingLinkingConfigured(): Promise<boolean> {
+  return (
+    Boolean(CLAUDE_BILLING_CLIENT_ID && CLAUDE_BILLING_ASSERTION_AUDIENCE) &&
+    (await isClaudeFederationConfigured())
+  );
+}
 
 /** Requests an organization connection, which only a billing connection uses. */
 export const CLAUDE_BILLING_CONNECTION_TYPE = 'organization_shared';

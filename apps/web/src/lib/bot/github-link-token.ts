@@ -30,16 +30,21 @@ function parseGitHubLinkToken(payload: Record<string, unknown>): VerifiedGitHubL
   };
 }
 
-export function createGitHubLinkToken(params: {
+export async function createGitHubLinkToken(params: {
   platformIntegrationId: string;
   installationId: string;
-}): string {
-  return createSignedToken({
+}): Promise<string> {
+  return await createSignedToken({
     platformIntegrationId: params.platformIntegrationId,
     installationId: params.installationId,
   });
 }
 
-export function verifyGitHubLinkToken(token: string | null): VerifiedGitHubLinkToken | null {
-  return verifySignedToken(token, { ttlSeconds: TOKEN_TTL_SECONDS, parse: parseGitHubLinkToken });
+export async function verifyGitHubLinkToken(
+  token: string | null
+): Promise<VerifiedGitHubLinkToken | null> {
+  return await verifySignedToken(token, {
+    ttlSeconds: TOKEN_TTL_SECONDS,
+    parse: parseGitHubLinkToken,
+  });
 }

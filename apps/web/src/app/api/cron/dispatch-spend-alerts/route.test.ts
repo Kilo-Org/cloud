@@ -1,6 +1,8 @@
 import { NextRequest } from 'next/server';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({ CRON_SECRET: 'cron-secret' }));
+beforeEach(() => {
+  process.env.CRON_SECRET = 'cron-secret';
+});
 jest.mock('@/lib/spend-alerts/sweep', () => ({
   createSpendAlertSweepStore: jest.fn(() => ({ loadScopeSnapshot: jest.fn() })),
   runSpendAlertSweep: jest.fn(),
@@ -25,7 +27,6 @@ describe('GET /api/cron/dispatch-spend-alerts', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockRunSpendAlertSweep.mockResolvedValue({
-      sweptScopes: 4,
       candidateScopes: 2,
       fired: 3,
       cleared: 1,

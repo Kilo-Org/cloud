@@ -5,8 +5,8 @@ import {
 } from './oauth-state';
 
 describe('gitlab oauth state', () => {
-  test('round-trips self-hosted instance metadata and user binding', () => {
-    const state = createGitLabOAuthState(
+  test('round-trips self-hosted instance metadata and user binding', async () => {
+    const state = await createGitLabOAuthState(
       {
         owner: { type: 'org', id: 'org_123' },
         instanceUrl: 'https://gitlab.example.com',
@@ -15,7 +15,7 @@ describe('gitlab oauth state', () => {
       'user_123'
     );
 
-    expect(verifyGitLabOAuthState(state)).toEqual({
+    expect(await verifyGitLabOAuthState(state)).toEqual({
       owner: { type: 'org', id: 'org_123' },
       instanceUrl: 'https://gitlab.example.com',
       customCredentialsRef: 'cached-credentials-ref',
@@ -23,23 +23,23 @@ describe('gitlab oauth state', () => {
     });
   });
 
-  test('defaults verified first-party state to gitlab.com', () => {
-    const state = createGitLabOAuthState(
+  test('defaults verified first-party state to gitlab.com', async () => {
+    const state = await createGitLabOAuthState(
       {
         owner: { type: 'user', id: 'user_123' },
       },
       'user_123'
     );
 
-    expect(verifyGitLabOAuthState(state)).toEqual({
+    expect(await verifyGitLabOAuthState(state)).toEqual({
       owner: { type: 'user', id: 'user_123' },
       instanceUrl: DEFAULT_GITLAB_OAUTH_INSTANCE_URL,
       userId: 'user_123',
     });
   });
 
-  test('rejects signed state for an http instance URL', () => {
-    const state = createGitLabOAuthState(
+  test('rejects signed state for an http instance URL', async () => {
+    const state = await createGitLabOAuthState(
       {
         owner: { type: 'user', id: 'user_123' },
         instanceUrl: 'http://gitlab.example.com',
@@ -47,11 +47,11 @@ describe('gitlab oauth state', () => {
       'user_123'
     );
 
-    expect(verifyGitLabOAuthState(state)).toBeNull();
+    expect(await verifyGitLabOAuthState(state)).toBeNull();
   });
 
-  test('round-trips a validated return path', () => {
-    const state = createGitLabOAuthState(
+  test('round-trips a validated return path', async () => {
+    const state = await createGitLabOAuthState(
       {
         owner: { type: 'user', id: 'user_123' },
         returnTo: '/claw/new?step=gitlab',
@@ -59,7 +59,7 @@ describe('gitlab oauth state', () => {
       'user_123'
     );
 
-    expect(verifyGitLabOAuthState(state)).toEqual({
+    expect(await verifyGitLabOAuthState(state)).toEqual({
       owner: { type: 'user', id: 'user_123' },
       instanceUrl: DEFAULT_GITLAB_OAUTH_INSTANCE_URL,
       returnTo: '/claw/new?step=gitlab',
@@ -67,8 +67,8 @@ describe('gitlab oauth state', () => {
     });
   });
 
-  test('rejects invalid return paths', () => {
-    const state = createGitLabOAuthState(
+  test('rejects invalid return paths', async () => {
+    const state = await createGitLabOAuthState(
       {
         owner: { type: 'user', id: 'user_123' },
         returnTo: 'https://evil.example.com/path',
@@ -76,11 +76,11 @@ describe('gitlab oauth state', () => {
       'user_123'
     );
 
-    expect(verifyGitLabOAuthState(state)).toBeNull();
+    expect(await verifyGitLabOAuthState(state)).toBeNull();
   });
 
-  test('rejects tampered state', () => {
-    const state = createGitLabOAuthState(
+  test('rejects tampered state', async () => {
+    const state = await createGitLabOAuthState(
       {
         owner: { type: 'user', id: 'user_123' },
       },
@@ -88,11 +88,11 @@ describe('gitlab oauth state', () => {
     );
 
     const tampered = `${state.slice(0, -1)}x`;
-    expect(verifyGitLabOAuthState(tampered)).toBeNull();
+    expect(await verifyGitLabOAuthState(tampered)).toBeNull();
   });
 
-  test('rejects malformed multibyte signatures without throwing', () => {
-    const state = createGitLabOAuthState(
+  test('rejects malformed multibyte signatures without throwing', async () => {
+    const state = await createGitLabOAuthState(
       {
         owner: { type: 'user', id: 'user_123' },
       },
@@ -102,6 +102,8 @@ describe('gitlab oauth state', () => {
     const payload = state.slice(0, dotIndex);
     const signature = state.slice(dotIndex + 1);
 
-    expect(verifyGitLabOAuthState(`${payload}.${'\u00e9'.repeat(signature.length)}`)).toBeNull();
+    expect(
+      await verifyGitLabOAuthState(`${payload}.${'\u00e9'.repeat(signature.length)}`)
+    ).toBeNull();
   });
 });

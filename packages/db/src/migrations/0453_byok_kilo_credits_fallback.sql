@@ -1,0 +1,1 @@
+ALTER TABLE "kilocode_users" ADD COLUMN "byok_kilo_credits_fallback" boolean DEFAULT false NOT NULL;

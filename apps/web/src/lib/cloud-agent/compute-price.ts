@@ -1,3 +1,4 @@
+import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import {
   CLOUDFLARE_CONTAINERS_INSTANCES,
   type CloudflareContainersInstance,
@@ -10,7 +11,8 @@ export function kiloContainersInstance(
   destination: SandboxAllocationRequest | SandboxDestination | undefined
 ): CloudflareContainersInstance | null {
   if (
-    destination?.provider.id !== 'cloudflare-containers' ||
+    destination === undefined ||
+    !providerSupports(destination.provider.id, 'meteredBilling') ||
     destination.provider.account !== 'kilo'
   )
     return null;
@@ -36,6 +38,15 @@ export function formatHourlyRate(hourlyUsd: number): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(hourlyUsd)}/hr`;
+}
+
+export function computePolicyLabel(status: {
+  policy?: 'charged' | 'shadow' | 'exempt';
+  admitted?: boolean;
+}) {
+  if (status.policy === 'exempt') return 'Included';
+  if (status.policy === 'shadow') return status.admitted ? 'No charge (rollout)' : 'Unavailable';
+  return undefined;
 }
 
 export type ComputeBillingMode = 'shadow' | 'paid';

@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
-import type { ArtifactObjectStore } from '../src/sandbox-control/runtime-artifact-keys.js';
+import {
+  runtimeArtifactCliSourceKey,
+  type ArtifactObjectStore,
+} from '../src/sandbox-control/runtime-artifact-keys.js';
 import { RUNTIME_HARD_MAX_TRANSFER_BYTES } from '../src/sandbox-control/runtime-release.js';
 import type { RuntimeHarness } from '../src/shared/control-plane-runtime-contract.js';
 import { KILO_CLI_VERSION } from '../src/shared/kilo-cli-version.js';
@@ -36,10 +39,10 @@ export const PINNED_CLIS = {
     reportedVersion: KILO_CLI_VERSION,
   },
   kilo2: {
-    version: '0.0.0-v2-91',
-    sha256: '9f5065586c98c190b33f5ce232d99c663abd1a007d5da13e1d26236e6d49666a',
+    version: '0.0.0-v2-273',
+    sha256: 'c8927019bd79831c8a0f70f0354f8260ee0242d7a2f14650e4f65680b5a665ed',
     executable: 'package/bin/kilo2',
-    reportedVersion: 'kilo2 v0.0.0-v2-91',
+    reportedVersion: 'kilo2 v0.0.0-v2-273',
   },
 } as const satisfies Record<
   RuntimeHarness,
@@ -56,8 +59,7 @@ const registryMetadataSchema = z.object({
 const REGISTRY_ATTEMPTS = 3;
 
 /** Version and digest both key the cache, so a version bump with a stale digest still fails. */
-export const pinnedCliSourceKey = (cli: { version: string; sha256: string }) =>
-  `runtime-artifacts/v1/sources/cli-linux-x64-baseline-${cli.version}-${cli.sha256}.tgz`;
+export const pinnedCliSourceKey = runtimeArtifactCliSourceKey;
 
 /** A definitive registry answer; retrying it cannot succeed. */
 class RegistryResponseError extends Error {}

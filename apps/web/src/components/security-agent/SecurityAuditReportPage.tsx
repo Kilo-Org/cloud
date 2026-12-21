@@ -3,6 +3,7 @@
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import React, { type FormEvent, type ReactNode, useEffect, useReducer } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { isTRPCClientError } from '@trpc/client';
 import { differenceInCalendarDays, format as formatCalendarDateLabel } from 'date-fns';
 import {
   Activity,
@@ -201,6 +202,16 @@ export function hasSecurityAgentAuditReportOwnerContext(
   return !isOrg || Boolean(organizationId);
 }
 
+export function isAuditReportPermissionError(error: unknown): boolean {
+  if (!isTRPCClientError(error)) return false;
+  const code = error.data?.code;
+  return code === 'UNAUTHORIZED' || code === 'FORBIDDEN';
+}
+
+export function shouldRetryAuditReportQuery(failureCount: number, error: unknown): boolean {
+  return !isAuditReportPermissionError(error) && failureCount < 3;
+}
+
 export function createAuditReportControlsState({
   initialRange,
   initialFilters,
@@ -273,7 +284,7 @@ export function SecurityAuditReportPage() {
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { isOrg, organizationId } = useSecurityAgent();
+  const { isOrg, organizationId, canViewAuditReport } = useSecurityAgent();
   const requestedRange = {
     startDate: searchParams.get('startDate') ?? '',
     endDate: searchParams.get('endDate') ?? '',
@@ -317,6 +328,7 @@ export function SecurityAuditReportPage() {
   const completeDraftRange = toAuditReportDateRange(draftRange);
   const latestSelectableDate = utcDateAsLocalCalendarDate(new Date());
   const hasOwnerContext = hasSecurityAgentAuditReportOwnerContext(isOrg, organizationId);
+  const canLoadReport = hasOwnerContext && canViewAuditReport;
 
   const queryOptions = isOrg
     ? trpc.organizations.securityAgent.getAuditReport.queryOptions({
@@ -330,11 +342,15 @@ export function SecurityAuditReportPage() {
     isFetching: isReportFetching,
     isLoading: isReportLoading,
     isError: isReportError,
+    error: reportError,
     refetch: refetchReport,
   } = useQuery({
     ...queryOptions,
-    enabled: hasOwnerContext,
+    enabled: canLoadReport,
+    retry: shouldRetryAuditReportQuery,
   });
+  const isPermissionError = isReportError && isAuditReportPermissionError(reportError);
+  const showPermissionNotice = !canViewAuditReport || isPermissionError;
 
   const unfilteredReport = reportQueryData?.status === 'ok' ? reportQueryData.report : null;
   const repositoryOptions = getAuditReportRepositoryOptions(unfilteredReport?.findings ?? []);
@@ -397,7 +413,18 @@ export function SecurityAuditReportPage() {
         </div>
       )}
 
-      {hasOwnerContext && (
+      {hasOwnerContext && showPermissionNotice && (
+        <Alert variant="warning">
+          <TriangleAlert aria-hidden="true" />
+          <AlertTitle>You do not have permission to view this audit report</AlertTitle>
+          <AlertDescription>
+            The Security Agent audit report is limited to organization owners, admins, and billing
+            managers. Contact an organization owner if you need access.
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {hasOwnerContext && !showPermissionNotice && (
         <>
           <SecurityAgentActionBar label="Audit report filters" asChild>
             <form onSubmit={handleGenerateReport}>
@@ -564,9 +591,9 @@ export function SecurityAuditReportPage() {
         </>
       )}
 
-      {hasOwnerContext && isReportLoading && <AuditReportSkeleton />}
+      {canLoadReport && !showPermissionNotice && isReportLoading && <AuditReportSkeleton />}
 
-      {hasOwnerContext && isReportError && (
+      {canLoadReport && isReportError && !isPermissionError && (
         <Alert variant="destructive">
           <TriangleAlert aria-hidden="true" />
           <AlertTitle>Audit report could not be loaded</AlertTitle>
@@ -577,7 +604,7 @@ export function SecurityAuditReportPage() {
         </Alert>
       )}
 
-      {hasOwnerContext && reportQueryData?.status === 'query_failed' && (
+      {canLoadReport && !showPermissionNotice && reportQueryData?.status === 'query_failed' && (
         <Alert variant="warning">
           <TriangleAlert aria-hidden="true" />
           <AlertTitle>Report query did not finish</AlertTitle>
@@ -588,7 +615,7 @@ export function SecurityAuditReportPage() {
         </Alert>
       )}
 
-      {hasOwnerContext && report && unfilteredReport && (
+      {canLoadReport && !showPermissionNotice && report && unfilteredReport && (
         <AuditReportView
           report={report}
           totalFindingCount={unfilteredReport.summary.findingCount}

@@ -1,4 +1,4 @@
-import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
+import { useOrganizationTrial } from '@/app/api/organizations/hooks';
 import { Button } from '@/components/Button';
 import { usePostHog } from 'posthog-js/react';
 import { useState } from 'react';
@@ -12,7 +12,7 @@ type Props = React.PropsWithChildren<{
 
 export function CreateSubscriptionButton(props: Props) {
   const { organizationId, variant = 'primary', className } = props;
-  const { data, isLoading, error } = useOrganizationWithMembers(organizationId);
+  const { data: trial, isLoading, isError } = useOrganizationTrial(organizationId);
   const [dialogOpen, setDialogOpen] = useState(false);
   const hog = usePostHog();
 
@@ -23,14 +23,22 @@ export function CreateSubscriptionButton(props: Props) {
       </Button>
     );
   }
-  if (error || !data) {
-    return null;
+  if (isError || !trial) return null;
+  const checkoutOrganization = trial.checkoutOrganization;
+  if (!checkoutOrganization) {
+    return trial.isParentManaged ? (
+      <p className="text-muted-foreground text-sm">
+        {trial.status === 'subscribed'
+          ? 'Your parent organization manages the subscription.'
+          : "Contact your parent organization's billing owner to subscribe."}
+      </p>
+    ) : null;
   }
 
   const buttonText = 'Create a subscription';
 
   const onClick = () => {
-    hog?.capture('create_subscription_clicked', { organizationId });
+    hog?.capture('create_subscription_clicked', { organizationId: checkoutOrganization.id });
     setDialogOpen(true);
   };
 
@@ -39,13 +47,15 @@ export function CreateSubscriptionButton(props: Props) {
       <Button onClick={onClick} variant={variant} className={className}>
         {props.children ? props.children : buttonText}
       </Button>
-      <UpgradeTrialDialog
-        open={dialogOpen}
-        onOpenChange={setDialogOpen}
-        organizationId={organizationId}
-        organizationName={data.name}
-        currentPlan={data.plan}
-      />
+      {dialogOpen && (
+        <UpgradeTrialDialog
+          open={dialogOpen}
+          onOpenChange={setDialogOpen}
+          organizationId={checkoutOrganization.id}
+          organizationName={checkoutOrganization.name}
+          currentPlan={checkoutOrganization.plan}
+        />
+      )}
     </>
   );
 }

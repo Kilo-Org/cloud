@@ -233,6 +233,19 @@ describe.each([{ type: 'integration' }, claims.source] as const)(
       }
     );
 
+    // glab posts one usage event per command here. The capability is bound to a
+    // project, so an instance-level endpoint stays outside its scope.
+    it('refuses the instance-level usage-data endpoint', () => {
+      expect(
+        validateGitLabSessionCapabilityPath(
+          'POST',
+          '/gitlab/api/v4/usage_data/track_event',
+          session,
+          '/gitlab'
+        )
+      ).toEqual({ failure: 'invalid_upstream_request', authSurface: 'api' });
+    });
+
     const project = `${prefix}Acme%2Fplatform%2Fwidgets`;
 
     it.each([
@@ -273,6 +286,30 @@ describe.each([{ type: 'integration' }, claims.source] as const)(
       ['POST', `${project}/unarchive`],
       ['POST', `${project}/transfer`],
       ['POST', `${project}/export`],
+      ['GET', `${project}/`],
+      ['GET', `${project}//variables`],
+      ['GET', `${project}/%2Fvariables`],
+      ['GET', `${project}/%5Cvariables`],
+      ['GET', `${project}/%252Fvariables`],
+      ['GET', `${project}/access_tokens%2F1`],
+      ['GET', `${project}/.variables`],
+      ['GET', `${project}/terraform/state/default`],
+      ['POST', `${project}/terraform/state/default`],
+      ['GET', `${project}/cluster_agents`],
+      ['GET', `${project}/clusters`],
+      ['GET', `${project}/pipeline_schedules`],
+      ['POST', `${project}/pipeline_schedules/1`],
+      ['GET', `${project}/external_status_checks`],
+      ['GET', `${project}/mirror`],
+      ['GET', `${project}/pages`],
+      ['GET', `${project}/feature_flags`],
+      ['GET', `${project}/error_tracking`],
+      ['GET', `${project}/freeze_periods`],
+      ['GET', `${project}/integrations/slack`],
+      ['GET', `${project}/services/slack`],
+      ['GET', `${project}/secure_files`],
+      ['GET', `${project}/deploy_keys`],
+      ['GET', `${project}/deploy_tokens`],
     ] as const)('refuses %s %s', (method, pathname) => {
       expect(validateGitLabSessionCapabilityPath(method, pathname, session, '/gitlab')).toEqual({
         failure: 'invalid_upstream_request',

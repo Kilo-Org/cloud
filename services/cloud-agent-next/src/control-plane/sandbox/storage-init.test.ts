@@ -1,0 +1,482 @@
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { deriveKiloSandboxTargets } from '../../kilo/kilo-targets.js';
+import { createControlPlaneCredential } from '../../sandbox-control/managed-credential.js';
+import {
+  persistedSessionCredentialGrantSchema,
+  type SessionCredentialGrant,
+} from '../../sandbox-control/session-credentials.js';
+import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
+import type { Platform } from './platform.js';
+import type { StoredProviderPin } from './provider-adapters.js';
+import { listRoutes, listRouteSessionIds } from './routes.js';
+import { initializeStorage, type StorageInitOwners } from './storage-init.js';
+import migrations from './drizzle/migrations.js';
+
+const { armMock } = vi.hoisted(() => ({ armMock: vi.fn(async () => {}) }));
+vi.mock('./sandbox-alarm.js', () => ({ armSandboxAlarmOnColdStart: armMock }));
+
+const SANDBOX_ID = 'ses-abcdef';
+const SESSION_ID = 'workspace_11111111-1111-4111-8111-111111111111';
+const KILO_SESSION_ID = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+function targets() {
+  const derived = deriveKiloSandboxTargets({}, '');
+  if (!derived.success) throw new Error('test targets must derive');
+  return derived.targets;
+}
+
+function grant(containmentEnabled: boolean, scopeId = 'scope-a'): SessionCredentialGrant {
+  const contained = containmentEnabled;
+  const value = {
+    version: 1,
+    containmentEnabled,
+    scopeId,
+    sandboxId: SANDBOX_ID,
+    directory: '/workspace/test',
+    userId: 'user-1',
+    provider: 'cloudflare-containers',
+    ...(contained ? { outboundContainerId: 'outbound-1' } : {}),
+    members: [{ sessionId: SESSION_ID, kiloSessionId: KILO_SESSION_ID }],
+    kilo: {
+      ...(contained ? { alias: createControlPlaneCredential(SANDBOX_ID, 'kilo') } : {}),
+      runtimeCredentialKind: 'uts-inference',
+      targets: targets(),
+      capabilities: {},
+    },
+    preparedAt: 1_000,
+    expiresAt: 2_000,
+  };
+  const parsed = persistedSessionCredentialGrantSchema.safeParse(value);
+  if (!parsed.success) throw new Error(`test grant invalid: ${parsed.error.message}`);
+  return parsed.data;
+}
+
+type RouteSeed = {
+  sessionId?: string;
+  state?: 'preparing' | 'ready' | 'failed';
+  grant?: string | null;
+  credentialSource?: string | null;
+  attemptId?: string;
+};
+
+type GrantSeed = { id: string; grant: string };
+
+async function fixture(
+  input: {
+    routes?: RouteSeed[];
+    grants?: GrantSeed[];
+    allocation?: boolean;
+    allocationState?: string;
+    kv?: Record<string, unknown>;
+  } = {}
+) {
+  const sqlite = new DatabaseSync(':memory:');
+  onTestFinished(() => sqlite.close());
+  const statements: { sql: string; params: SQLInputValue[] }[] = [];
+  const kvStore = new Map<string, unknown>(Object.entries(input.kv ?? {}));
+  const kvDeletes: string[] = [];
+  const storage = {
+    kv: {
+      get<T>(key: string): T | undefined {
+        return kvStore.get(key) as T | undefined;
+      },
+      put(key: string, value: unknown): void {
+        kvStore.set(key, value);
+      },
+      delete(key: string): boolean {
+        kvDeletes.push(key);
+        return kvStore.delete(key);
+      },
+      list(): Iterable<[string, unknown]> {
+        return kvStore.entries();
+      },
+    },
+    sql: {
+      exec(query: string, ...params: SQLInputValue[]) {
+        statements.push({ sql: query, params });
+        const statement = sqlite.prepare(query);
+        const columns = statement.columns();
+        const rows = statement.all(...params);
+        return {
+          toArray: () => rows,
+          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
+          [Symbol.iterator]: () => rows[Symbol.iterator](),
+        };
+      },
+    },
+    transactionSync<T>(action: () => T): T {
+      sqlite.exec('BEGIN');
+      try {
+        const result = action();
+        sqlite.exec('COMMIT');
+        return result;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    },
+    get: async (key: string) => (key === 'control_plane_generation' ? 2 : kvStore.get(key)),
+    put: async (key: string, value: unknown) => {
+      kvStore.set(key, value);
+    },
+    delete: async (key: string) => kvStore.delete(key),
+    list: async () => kvStore.entries(),
+    deleteAll: async () => kvStore.clear(),
+    getAlarm: async () => null,
+    setAlarm: async () => {},
+  } as unknown as DurableObjectStorage;
+  const db = drizzle(storage);
+  await migrate(db, migrations);
+  if (input.allocation !== false) {
+    sqlite
+      .prepare('INSERT INTO allocation (id, state, stop_attempt, stop_pending) VALUES (?, ?, 0, 0)')
+      .run('current', input.allocationState ?? 'stopped');
+  }
+  for (const row of input.grants ?? []) {
+    sqlite.prepare('INSERT INTO scope_grants (id, grant) VALUES (?, ?)').run(row.id, row.grant);
+  }
+  const spec = JSON.stringify({
+    sessionId: SESSION_ID,
+    kiloSessionId: KILO_SESSION_ID,
+    directory: '/workspace/test',
+    attemptId: 'attempt-1',
+  });
+  for (const [index, route] of (input.routes ?? []).entries()) {
+    sqlite
+      .prepare(
+        `INSERT INTO routes
+          (session_id, spec, grant, credential_source, state, attempt_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        route.sessionId ?? `workspace_${String(index).padStart(8, '0')}`,
+        spec,
+        route.grant === undefined ? null : route.grant,
+        route.credentialSource === undefined ? null : route.credentialSource,
+        route.state ?? 'ready',
+        route.attemptId ?? `attempt-${index}`,
+        1
+      );
+  }
+  statements.length = 0;
+  kvDeletes.length = 0;
+
+  const pin = (
+    containment: StoredProviderPin['containment'] = { kilocode: true, github: true }
+  ): StoredProviderPin => ({
+    provider: 'cloudflare-containers',
+    allocationName: null,
+    configuration: null,
+    billing: null,
+    containment,
+  });
+  const platform = {
+    sandboxId: SANDBOX_ID,
+    timers: () => CONTROL_PLANE_TIMERS.sandbox,
+  } as unknown as Platform;
+  const initialize = async (
+    containment?: StoredProviderPin['containment']
+  ): Promise<{ notified: [string, unknown][] }> => {
+    const notified: [string, unknown][] = [];
+    const owners = {
+      allocation: { adopt: async () => {} },
+      provider: {
+        build: () => {
+          throw new Error('unexpected build');
+        },
+        bind: async () => {},
+        restore: async () => pin(containment),
+      },
+      sessions: {
+        notify: async (sessionId: string, update: unknown) => {
+          notified.push([sessionId, update]);
+        },
+      },
+    } as unknown as StorageInitOwners;
+    await initializeStorage(platform, storage, db, owners);
+    return { notified };
+  };
+  const scopeGrantSelects = () =>
+    statements.filter(
+      ({ sql }) => /^\s*select\b/i.test(sql.trim()) && /\bfrom\s+"?scope_grants"?/i.test(sql)
+    );
+  const allocationState = () =>
+    sqlite.prepare("SELECT state, stop_pending FROM allocation WHERE id = 'current'").get() as
+      | { state: string; stop_pending: number }
+      | undefined;
+  const routes = () =>
+    sqlite
+      .prepare('SELECT session_id, grant, state, reason FROM routes ORDER BY session_id')
+      .all() as {
+      session_id: string;
+      grant: string | null;
+      state: string;
+      reason: string | null;
+    }[];
+  return {
+    sqlite,
+    db,
+    statements,
+    kvStore,
+    kvDeletes,
+    initialize,
+    scopeGrantSelects,
+    allocationState,
+    routes,
+  };
+}
+
+describe('sandbox storage initialization', () => {
+  it('does not delete absent legacy KV keys on a steady-state wake-up', async () => {
+    const f = await fixture({ allocation: false });
+
+    await f.initialize();
+
+    expect(f.kvDeletes).toEqual([]);
+  });
+
+  it('deletes legacy KV keys only when present', async () => {
+    const f = await fixture({
+      allocation: false,
+      kv: { 'session_disk_snapshot:v1': { stale: true }, 'session_disk_allocation:v1': {} },
+    });
+
+    await f.initialize();
+
+    expect(f.kvDeletes).toEqual(['session_disk_snapshot:v1', 'session_disk_allocation:v1']);
+    expect(f.kvStore.has('session_disk_snapshot:v1')).toBe(false);
+    expect(f.kvStore.has('session_disk_allocation:v1')).toBe(false);
+  });
+
+  it('retires in one query without parsing unreferenced contained grants', async () => {
+    const contained = JSON.stringify(grant(true));
+    const f = await fixture({
+      grants: [
+        { id: 'scope-a', grant: contained },
+        { id: 'unused', grant: contained },
+      ],
+    });
+    const parseSpy = vi.spyOn(persistedSessionCredentialGrantSchema, 'safeParse');
+    onTestFinished(() => parseSpy.mockRestore());
+
+    await f.initialize();
+
+    expect(f.allocationState()?.state).toBe('stopped');
+    expect(f.scopeGrantSelects()).toHaveLength(1);
+    expect(parseSpy).toHaveBeenCalledTimes(0);
+  });
+
+  it('parses each referenced grant once across routes sharing it', async () => {
+    const contained = grant(true);
+    const f = await fixture({
+      grants: [{ id: 'scope-a', grant: JSON.stringify(contained) }],
+      routes: [
+        { sessionId: 'workspace_a', grant: 'scope-a', credentialSource: '{}' },
+        { sessionId: 'workspace_b', grant: 'scope-a', credentialSource: '{}' },
+      ],
+    });
+    const parseSpy = vi.spyOn(persistedSessionCredentialGrantSchema, 'safeParse');
+    onTestFinished(() => parseSpy.mockRestore());
+
+    await f.initialize();
+
+    expect(f.allocationState()?.state).toBe('stopped');
+    expect(f.scopeGrantSelects()).toHaveLength(1);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {
+      name: 'uncontained pin',
+      containment: { kilocode: false, github: true },
+      routes: [] as RouteSeed[],
+      grants: [] as GrantSeed[],
+    },
+    {
+      name: 'legacy inline JSON route grant',
+      containment: { kilocode: true, github: true },
+      routes: [{ grant: '{"version":1}', credentialSource: '{}' }],
+      grants: [] as GrantSeed[],
+    },
+    {
+      name: 'ready credential-bearing route without a grant',
+      containment: { kilocode: true, github: true },
+      routes: [{ grant: null, credentialSource: '{}' }],
+      grants: [] as GrantSeed[],
+    },
+  ])('retires immediately for $name without querying scope_grants', async testCase => {
+    const f = await fixture({
+      routes: testCase.routes,
+      grants: testCase.grants,
+      allocationState: 'connected',
+    });
+    const parseSpy = vi.spyOn(persistedSessionCredentialGrantSchema, 'safeParse');
+    onTestFinished(() => parseSpy.mockRestore());
+
+    await f.initialize(testCase.containment);
+
+    expect(f.allocationState()?.state).toBe('stopping');
+    expect(f.scopeGrantSelects()).toHaveLength(0);
+    expect(parseSpy).toHaveBeenCalledTimes(0);
+  });
+
+  it.each([
+    {
+      name: 'unreferenced readable uncontained grant',
+      grants: [{ id: 'scope-a', grant: JSON.stringify(grant(false)) }],
+      routes: [] as RouteSeed[],
+      retired: true,
+    },
+    {
+      name: 'referenced readable uncontained grant',
+      grants: [{ id: 'scope-a', grant: JSON.stringify(grant(false)) }],
+      routes: [{ grant: 'scope-a', credentialSource: '{}' }],
+      retired: true,
+    },
+    {
+      name: 'missing referenced grant',
+      grants: [] as GrantSeed[],
+      routes: [{ grant: 'missing', credentialSource: '{}' }],
+      retired: true,
+    },
+    {
+      name: 'unreadable referenced grant',
+      grants: [{ id: 'scope-a', grant: '{not json' }],
+      routes: [{ grant: 'scope-a', credentialSource: '{}' }],
+      retired: true,
+    },
+    {
+      name: 'corrupt unreferenced grant',
+      grants: [{ id: 'scope-a', grant: '{not json' }],
+      routes: [] as RouteSeed[],
+      retired: false,
+    },
+    {
+      name: 'non-ready route with missing grant',
+      grants: [{ id: 'scope-a', grant: JSON.stringify(grant(true)) }],
+      routes: [{ state: 'preparing' as const, grant: 'missing', credentialSource: '{}' }],
+      retired: false,
+    },
+    {
+      name: 'credential-less ready route with missing grant',
+      grants: [{ id: 'scope-a', grant: JSON.stringify(grant(true)) }],
+      routes: [{ state: 'ready' as const, grant: 'missing', credentialSource: null }],
+      retired: false,
+    },
+  ])('matches cold-start retirement semantics for $name', async testCase => {
+    const f = await fixture({
+      grants: testCase.grants,
+      routes: testCase.routes,
+      allocationState: 'connected',
+    });
+
+    await f.initialize();
+
+    expect(f.allocationState()?.state).toBe(testCase.retired ? 'stopping' : 'connected');
+    const remainingGrants = f.sqlite
+      .prepare('SELECT id, grant FROM scope_grants ORDER BY id')
+      .all() as { id: string; grant: string }[];
+    if (testCase.retired) {
+      expect(f.scopeGrantSelects()).toHaveLength(1);
+      expect(remainingGrants).toEqual([]);
+    } else {
+      expect(remainingGrants).toEqual(
+        [...testCase.grants].sort((a, b) => a.id.localeCompare(b.id))
+      );
+    }
+  });
+
+  it('projects only the columns needed for cold-start inspection', async () => {
+    const f = await fixture({ routes: [{ grant: null, credentialSource: '{}' }] });
+
+    await f.initialize();
+
+    const routeSelects = f.statements.filter(
+      ({ sql }) => /^\s*select\b/i.test(sql.trim()) && /\bfrom\s+"?routes"?/i.test(sql)
+    );
+    expect(routeSelects).toHaveLength(1);
+    expect(routeSelects[0].sql).not.toMatch(/\b(?:spec|environment|billing_failure)\b/i);
+    expect(routeSelects[0].sql).toMatch(/\bcredential_source\b/i);
+  });
+});
+
+describe('listRouteSessionIds', () => {
+  it('selects only session ids across all route states without grant lookups or parsing', async () => {
+    const f = await fixture({
+      grants: [{ id: 'scope-a', grant: JSON.stringify(grant(true)) }],
+      routes: [
+        { sessionId: 'workspace_a', state: 'preparing', grant: 'scope-a', credentialSource: '{}' },
+        { sessionId: 'workspace_b', state: 'ready', grant: null, credentialSource: null },
+        { sessionId: 'workspace_c', state: 'failed', grant: 'missing', credentialSource: '{}' },
+      ],
+    });
+    const parseSpy = vi.spyOn(persistedSessionCredentialGrantSchema, 'safeParse');
+    onTestFinished(() => parseSpy.mockRestore());
+
+    const sessionIds = await listRouteSessionIds(f.db);
+
+    expect(sessionIds).toEqual(['workspace_a', 'workspace_b', 'workspace_c']);
+    const routeSelects = f.statements.filter(
+      ({ sql }) => /^\s*select\b/i.test(sql.trim()) && /\bfrom\s+"?routes"?/i.test(sql)
+    );
+    expect(routeSelects).toHaveLength(1);
+    expect(routeSelects[0].sql).toMatch(/\bsession_id\b/i);
+    expect(routeSelects[0].sql).not.toMatch(
+      /\b(?:spec|grant|credential_source|environment|state|attempt_id|attempt_deadline_at|reason|failure_subtype|billing_failure|updated_at)\b/i
+    );
+    expect(f.scopeGrantSelects()).toHaveLength(0);
+    expect(parseSpy).toHaveBeenCalledTimes(0);
+  });
+});
+
+describe('listRoutes batch grant loading', () => {
+  it('loads unique scope grants in a single query and parses each once', async () => {
+    const f = await fixture({
+      grants: [
+        { id: 'scope-a', grant: JSON.stringify(grant(true, 'scope-a')) },
+        { id: 'scope-b', grant: JSON.stringify(grant(true, 'scope-b')) },
+      ],
+      routes: [
+        { sessionId: 'workspace_a', grant: 'scope-a', credentialSource: null },
+        { sessionId: 'workspace_b', grant: 'scope-a', credentialSource: null },
+        { sessionId: 'workspace_c', grant: 'scope-b', credentialSource: null },
+      ],
+    });
+    const parseSpy = vi.spyOn(persistedSessionCredentialGrantSchema, 'safeParse');
+    onTestFinished(() => parseSpy.mockRestore());
+
+    const routes = await listRoutes(f.db);
+
+    expect(routes).toHaveLength(3);
+    expect(routes.map(route => route.grant?.scopeId)).toEqual(['scope-a', 'scope-a', 'scope-b']);
+    expect(f.scopeGrantSelects()).toHaveLength(1);
+    expect(parseSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('chunks scope grant lookups to stay within the Durable Object parameter limit', async () => {
+    const count = 40;
+    const ids = Array.from({ length: count }, (_, index) => `scope-${index}`);
+    const f = await fixture({
+      grants: ids.map(id => ({ id, grant: JSON.stringify(grant(true, id)) })),
+      routes: ids.map((id, index) => ({
+        sessionId: `workspace_${String(index).padStart(8, '0')}`,
+        grant: id,
+        credentialSource: null,
+      })),
+    });
+    const parseSpy = vi.spyOn(persistedSessionCredentialGrantSchema, 'safeParse');
+    onTestFinished(() => parseSpy.mockRestore());
+
+    const routes = await listRoutes(f.db);
+
+    expect(routes).toHaveLength(count);
+    expect(routes.map(route => route.grant?.scopeId)).toEqual(ids);
+    const selects = f.scopeGrantSelects();
+    expect(selects).toHaveLength(2);
+    expect(selects.every(select => select.params.length <= 32)).toBe(true);
+    expect(parseSpy).toHaveBeenCalledTimes(count);
+  });
+});

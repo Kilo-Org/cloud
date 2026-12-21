@@ -1,35 +1,20 @@
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CLASSIFIER_CASES } from './datasets/classifier-cases';
 import { DECIDER_CASES } from './datasets/decider-cases';
-import { computeEngineIdentity } from './run';
+import { deciderCasesForRouter, MEASUREMENT_REVISION } from './measurement-revision';
+import { clearEngineIdentityCache, computeEngineIdentity } from './run';
 import { loadRunProgress } from './run-progress';
+import { sqliteD1 } from '../test/sqlite-d1';
 
 const classifierIdentity = computeEngineIdentity('classifier', 'efficient');
 const deciderIdentity = computeEngineIdentity('decider', 'efficient');
-
-function sqliteD1(sqlite: DatabaseSync): D1Database {
-  return {
-    prepare(sqlText: string) {
-      const statement = sqlite.prepare(sqlText);
-      return {
-        bind(...params: unknown[]) {
-          return {
-            async raw() {
-              return statement.all(...(params as never[])).map(row => Object.values(row));
-            },
-          };
-        },
-      };
-    },
-  } as D1Database;
-}
 
 function seed(sqlite: DatabaseSync): void {
   sqlite.exec(`
     CREATE TABLE benchmark_runs (
       id TEXT, kind TEXT, router TEXT, repetitions INTEGER,
-      engine_identity TEXT, status TEXT
+      engine_identity TEXT, status TEXT, measurement_revision INTEGER
     );
     CREATE TABLE run_models (run_id TEXT, model TEXT, variant TEXT, enqueued INTEGER);
     CREATE TABLE case_results (
@@ -37,12 +22,12 @@ function seed(sqlite: DatabaseSync): void {
     );
 
     INSERT INTO benchmark_runs VALUES
-      ('run-classifier', 'classifier', 'efficient', 2, '${classifierIdentity}', 'running'),
-      ('run-just-started', 'decider', 'efficient', 1, '${deciderIdentity}', 'running'),
-      ('run-drifted', 'decider', 'frontier', 1, 'frontier:v1:stale-dataset', 'running'),
-      ('run-old-engine', 'decider', 'efficient', 1, '${deciderIdentity.replace(/:v\d+:/, ':v0:')}', 'running'),
-      ('run-terminal', 'classifier', 'efficient', 1, '${classifierIdentity}', 'completed'),
-      ('run-unlisted', 'decider', 'efficient', 1, '${deciderIdentity}', 'running');
+      ('run-classifier', 'classifier', 'efficient', 2, '${classifierIdentity}', 'running', 2),
+      ('run-just-started', 'decider', 'efficient', 1, '${deciderIdentity}', 'running', ${MEASUREMENT_REVISION}),
+      ('run-drifted', 'decider', 'frontier', 1, 'frontier:v1:stale-dataset', 'running', 2),
+      ('run-old-engine', 'decider', 'efficient', 1, '${deciderIdentity.replace(/:v\d+:/, ':v0:')}', 'running', 2),
+      ('run-terminal', 'classifier', 'efficient', 1, '${classifierIdentity}', 'completed', 2),
+      ('run-unlisted', 'decider', 'efficient', 1, '${deciderIdentity}', 'running', 2);
 
     INSERT INTO run_models VALUES
       ('run-classifier', 'classifier/a', '', 1),
@@ -87,7 +72,7 @@ describe('run progress counts', () => {
       expect(progress.get('run-just-started')).toEqual({
         completedCases: 0,
         failedCases: 0,
-        totalCases: DECIDER_CASES.length,
+        totalCases: deciderCasesForRouter('efficient', MEASUREMENT_REVISION).length,
       });
     } finally {
       sqlite.close();
@@ -138,5 +123,42 @@ describe('run progress counts', () => {
       },
     } as unknown as D1Database;
     await expect(loadRunProgress(unqueried, [])).resolves.toEqual(new Map());
+  });
+
+  describe('dataset hash deduplication', () => {
+    afterEach(() => {
+      clearEngineIdentityCache();
+      vi.restoreAllMocks();
+    });
+
+    it('hashes each distinct kind and router once per call', async () => {
+      const sqlite = new DatabaseSync(':memory:');
+      seed(sqlite);
+      clearEngineIdentityCache();
+      const stringify = vi.spyOn(JSON, 'stringify');
+      try {
+        const progress = await loadRunProgress(sqliteD1(sqlite), [
+          'run-just-started',
+          'run-old-engine',
+          'run-unlisted',
+          'run-drifted',
+        ]);
+
+        expect(progress.get('run-just-started')).toEqual({
+          completedCases: 0,
+          failedCases: 0,
+          totalCases: deciderCasesForRouter('efficient', MEASUREMENT_REVISION).length,
+        });
+        expect(progress.get('run-old-engine')?.totalCases).toBe(DECIDER_CASES.length);
+        expect(progress.get('run-drifted')).toEqual({
+          completedCases: 2,
+          failedCases: 0,
+          totalCases: null,
+        });
+        expect(stringify).toHaveBeenCalledTimes(2);
+      } finally {
+        sqlite.close();
+      }
+    });
   });
 });

@@ -3,6 +3,7 @@ export type {
   ProfileOwner,
   ProfileOwnerType,
   ProfileDatabase,
+  ProfileTransaction,
   RepositoryPlatform,
   ProfileVarResponse,
   ProfileCommandResponse,
@@ -14,6 +15,7 @@ export type {
   ProfileInstructionResponse,
   ProfileResponse,
   ProfileResponseWithOwner,
+  ProfileMetadata,
   ProfileSummary,
   ProfileSummaryWithOwner,
   CombinedProfilesResult,
@@ -33,6 +35,7 @@ export {
 // Session-config merge (main entry point for callers)
 export {
   mergeProfileConfiguration,
+  mergeExplicitProfileConfiguration,
   profileMcpServersToClientRecord,
   ProfileNotFoundError,
   type MergeProfileConfigurationArgs,
@@ -48,35 +51,117 @@ export {
 } from './profile-session-config';
 
 // Utilities
-export { buildOwnershipCondition, verifyProfileOwnership } from './profile-utils';
+export {
+  buildOwnershipCondition,
+  profileExistsForOwner,
+  verifyProfileOwnership,
+} from './profile-utils';
+
+// Profile response contracts (single source of truth for API schemas)
+export {
+  MAX_OWNER_PROFILES,
+  profileOwnerTypeSchema,
+  profileMetadataSchema,
+  profileSummarySchema,
+  profileSummaryWithOwnerSchema,
+  profileVarResponseSchema,
+  profileCommandResponseSchema,
+  mcpServerLocalConfigSchema,
+  mcpServerRemoteConfigSchema,
+  mcpServerConfigFragmentSchema,
+  profileMcpServerResponseSchema,
+  profileSkillResponseSchema,
+  profileAgentResponseSchema,
+  profileKiloCommandResponseSchema,
+  profileInstructionResponseSchema,
+  profileResponseSchema,
+  profileResponseWithOwnerSchema,
+  combinedProfilesResultSchema,
+} from './contracts/profiles';
+
+// Canonical environment and profile transport contracts
+export {
+  environmentEgressPolicySchema,
+  environmentNameSchema,
+  environmentKeySchema,
+  environmentPlainVarsSchema,
+  environmentSecretsSchema,
+  environmentCommandsSchema,
+  environmentSecretChangesSchema,
+  environmentSandboxAllocationSchema,
+  environmentRequiredHostsSchema,
+  environmentRepositorySelectionSchema,
+  environmentRepositorySelectionListSchema,
+  createEnvironmentBodySchema,
+  updateEnvironmentBodySchema,
+  environmentSummarySchema,
+  environmentResponseSchema,
+  environmentListResponseSchema,
+  createEnvironmentResponseSchema,
+  updateEnvironmentResponseSchema,
+  requestEnvironmentBuildBodySchema,
+  environmentBuildLogsQuerySchema,
+  profileNameSchema,
+  profileDescriptionSchema,
+  profileVarInputSchema,
+  profileCommandsInputSchema,
+  createProfileBodySchema,
+  updateProfileBodySchema,
+  profileListResponseSchema,
+  successResponseSchema,
+  createProfileResponseSchema,
+} from './contracts/config-schemas';
 
 // Profile CRUD + lookups
-export { MAX_OWNER_PROFILES } from './contracts/profiles';
 export {
   createProfile,
+  insertProfileRow,
   updateProfile,
   deleteProfile,
+  listProfileMetadata,
   listProfiles,
   getProfile,
   getProfileOverview,
   setDefaultProfile,
+  applyDefaultProfile,
   clearDefaultProfile,
   getDefaultProfile,
   getEffectiveDefaultProfileId,
+  resolveEffectiveDefaultProfileId,
+  type EffectiveDefaultProfileInput,
 } from './profile-service';
+
+// Composite profile creation (profile + vars + commands + default in one transaction)
+export {
+  createProfileWithContent,
+  type ProfileCreateInput,
+  type ProfileCreateVar,
+} from './profile-create-service';
 
 // Var CRUD
 export {
   MAX_PROFILE_VARS,
+  profileVarColumns,
   setVar,
   deleteVar,
   listVars,
   getVarsForSession,
+  type ProfileNetworkSecretPolicy,
   type VarForSession,
 } from './profile-vars-service';
 
+// Secret sealing (Cloud KMS, or the legacy RSA key outside production)
+export type { CloudAgentSecretSealer, SecretEncryption } from './secret-sealing';
+
 // Command CRUD
-export { setCommands, listCommands, getCommandsForSession } from './profile-commands-service';
+export {
+  MAX_PROFILE_COMMANDS,
+  MAX_PROFILE_COMMAND_LENGTH,
+  writableCommands,
+  setCommands,
+  listCommands,
+  getCommandsForSession,
+} from './profile-commands-service';
 
 // MCP server CRUD + session helpers
 export {
@@ -150,6 +235,7 @@ export {
   updateAgent,
   deleteAgent,
   getAgentsForSession,
+  type SessionAgents,
   type AgentCreateInput,
   type AgentUpdateInput,
   type AgentForSession,
@@ -161,6 +247,8 @@ export {
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
+  MAX_KILO_COMMAND_AGENT_LENGTH,
+  MAX_KILO_COMMAND_MODEL_LENGTH,
   BUILTIN_COMMAND_NAMES,
   kiloCommandNameSchema,
   kiloCommandReorderIdsSchema,
@@ -236,6 +324,8 @@ export {
   getCloudAgentBuiltinAgent,
   normalizeBuiltinAgentSettings,
   hasBuiltinAgentSettings,
+  parsePersistedBuiltinAgentSettings,
+  mergeBuiltinAgentSettingsPreservingUnknown,
   MAX_BUILTIN_AGENT_MODEL_LENGTH,
   MAX_BUILTIN_AGENT_VARIANT_LENGTH,
   type CloudAgentBuiltinAgentDefinition,
@@ -244,6 +334,37 @@ export {
   type BuiltinAgentSettings,
 } from './builtin-agents';
 export { getBuiltinAgentSettings, setBuiltinAgentSettings } from './builtin-agent-settings-service';
+
+// User-scoped per-model context-window caps
+export {
+  ModelContextLimitsSchema,
+  normalizeModelContextLimits,
+  hasModelContextLimits,
+  MAX_MODEL_CONTEXT_LIMITS,
+  MAX_MODEL_CONTEXT_LIMIT_MODEL_LENGTH,
+  MIN_MODEL_CONTEXT_TOKENS,
+  MAX_MODEL_CONTEXT_TOKENS,
+  type ModelContextLimits,
+} from './model-context-limits';
+export { getModelContextLimits, setModelContextLimits } from './model-context-limits-service';
+export { getCloudAgentUserSettings, type CloudAgentUserSettings } from './user-settings-service';
+export {
+  getWebSearchPreference,
+  parseWebSearchPreference,
+  setWebSearchPreference,
+  webSearchPreferenceSchema,
+  type WebSearchPreference,
+} from './web-search-settings-service';
+export {
+  DEFAULT_AUTO_GIT_SETTINGS,
+  autoGitSettingsSchema,
+  autoGitSettingsUpdateSchema,
+  getAutoGitSettings,
+  parseAutoGitSettings,
+  setAutoGitSettings,
+  type AutoGitSettings,
+  type AutoGitSettingsUpdate,
+} from './auto-git-settings-service';
 
 // Local config import (preview diff + selective upsert)
 export {
@@ -303,12 +424,116 @@ export {
   updateEnvironment,
   deleteEnvironment,
   getEnvironment,
+  getEnvironmentAllocation,
   listEnvironments,
   listEnvironmentsForOwner,
   loadEnvironmentForSession,
+  loadEnvironmentForSandbox,
   loadEnvironmentBuildInput,
   readEnvironmentReference,
   lockActiveOrganization,
+  type EnvironmentForSandboxResolution,
   type EnvironmentSessionResolution,
   type EnvironmentTransaction,
 } from './environment-service';
+export {
+  sandboxRepositoriesOf,
+  type EnvironmentSandboxRepository,
+} from './environment-repositories';
+export {
+  networkSecretWrites,
+  type AwsNetworkSecretStore,
+  type NetworkSecretWrites,
+} from './network-secret-storage';
+
+// Repository environment setup runs
+export {
+  ENVIRONMENT_SETUP_LIMITS,
+  ENVIRONMENT_SETUP_RUN_STATUSES,
+  ENVIRONMENT_SETUP_RUN_STATUS_METADATA,
+  OPEN_SETUP_RUN_STATUSES,
+  TERMINAL_SETUP_RUN_STATUSES,
+  ABANDONABLE_SETUP_RUN_STATUSES,
+  AGENT_WRITABLE_SETUP_RUN_STATUSES,
+  RESUMABLE_SETUP_RUN_STATUSES,
+  STALE_DRAFT_SETUP_RUN_STATUSES,
+  ENVIRONMENT_SETUP_STATUS_REASONS,
+  HIGH_PRIVILEGE_SECRET_PATTERNS,
+  isHighPrivilegeSecretKey,
+  isOpenSetupRunStatus,
+  isTerminalSetupRunStatus,
+  isResumableSetupRunStatus,
+  isAgentWritableSetupRunStatus,
+  isStaleDraftSetupRunStatus,
+  pendingRequestCount,
+  isRestrictedEgress,
+  mergeRequiredHosts,
+  evaluateCompletionGate,
+  type EnvironmentSetupCheck,
+  type EnvironmentSetupNetworkRequest,
+  type EnvironmentSetupPendingVerification,
+  type EnvironmentSetupPreviousConfiguration,
+  type EnvironmentSetupRunStatus,
+  type EnvironmentSetupSecretRequest,
+  type EnvironmentSetupTargetSettings,
+  type EnvironmentSetupVerification,
+  type EnvironmentSetupCompletionGateInput,
+  type EnvironmentSetupCompletionGateResult,
+} from './environment-setup-contracts';
+
+// Environment setup run domain service
+export {
+  createSetupRunWithDraft,
+  attachSetupSession,
+  cancelUnstartedSetupRun,
+  failSetupRunByAgent,
+  completeSetupRun,
+  getSetupRun,
+  getSetupRunBySession,
+  listSetupRunsForEnvironment,
+  updateDraftByAgent,
+  addSecretRequests,
+  resolveSecretRequests,
+  addNetworkRequests,
+  resolveNetworkRequests,
+  reserveVerification,
+  attachVerificationChild,
+  releaseVerification,
+  recordVerification,
+  getAgentWritableSetupRun,
+  publishSetupRun,
+  revertSetupRun,
+  cancelSetupRun,
+  resumeSetupRun,
+  loadSetupRunForSession,
+  cleanupSetupRuns,
+  CLEANUP_STALE_DRAFT_LIMIT,
+  CLEANUP_STALE_DRAFT_BATCH_SIZE,
+  type AddNetworkRequestsInput,
+  type AddSecretRequestsInput,
+  type AttachSetupSessionInput,
+  type AttachVerificationChildInput,
+  type CancelSetupRunInput,
+  type CleanupSetupRunsOptions,
+  type CleanupSetupRunsResult,
+  type CreateSetupRunWithDraftInput,
+  type CreateSetupRunWithDraftResult,
+  type EnvironmentSetupStatusReason,
+  type FailSetupRunInput,
+  type LoadSetupRunForSessionInput,
+  type PublishSetupRunInput,
+  type PublishSetupRunMode,
+  type PublishSetupRunResult,
+  type RecordVerificationInput,
+  type ReleaseVerificationInput,
+  type ReserveVerificationInput,
+  type ReserveVerificationResult,
+  type ResolveNetworkRequestsInput,
+  type ResolveSecretRequestsInput,
+  type ResolveSecretRequestsResult,
+  type ResumeSetupRunInput,
+  type RevertSetupRunInput,
+  type SetupNetworkRequestInput,
+  type SetupSecretRequestInput,
+  type UpdateDraftByAgentInput,
+} from './environment-setup-service';

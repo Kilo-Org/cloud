@@ -33,6 +33,15 @@ export function getWorktreeChangesQueryKey({
   ] as const;
 }
 
+export function matchesWorktreeChangesQueryKey(
+  queryKey: QueryKey,
+  { worktreeId }: { worktreeId?: string } = {}
+): boolean {
+  if (queryKey[0] !== 'worktree-changes' || queryKey.length !== 4) return false;
+  const scope = queryKey[3];
+  return Array.isArray(scope) && scope[0] === 'worktree' && scope[1] === worktreeId;
+}
+
 export function getWorktreeFileQueryKey({
   path,
   scope: fileScope,
@@ -239,11 +248,22 @@ export function buildWorktreeChangesTree(
   return tree;
 }
 
+/**
+ * The saved-changes endpoints accept only control-plane `workspace_*` session
+ * ids. A historical session can still store a retired `agent_*` id, which the
+ * server rejects, so no saved-changes request may start for one.
+ */
+export function isControlPlaneSessionId(
+  cloudAgentSessionId: string | null | undefined
+): cloudAgentSessionId is `workspace_${string}` {
+  return cloudAgentSessionId?.startsWith('workspace_') === true;
+}
+
 export function canOpenWorktreeChanges(
   cloudAgentSessionId: string | null | undefined,
   isReadOnly: boolean
 ): boolean {
-  return !isReadOnly && cloudAgentSessionId?.startsWith('workspace_') === true;
+  return !isReadOnly && isControlPlaneSessionId(cloudAgentSessionId);
 }
 
 export function preserveNewerWorktreeChanges(

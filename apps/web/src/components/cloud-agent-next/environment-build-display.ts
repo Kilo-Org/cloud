@@ -2,7 +2,7 @@ import type {
   EnvironmentBuildRequestResult,
   EnvironmentBuildStatus,
   EnvironmentBuildSummary,
-} from '../../../../../services/cloud-agent-next/src/shared/environment-build-status';
+} from '@cloud-agent-shared/environment-build-status';
 
 /**
  * Presentation rules for environment snapshot builds, kept free of React so
@@ -81,6 +81,9 @@ const FAILURE_TEXT: Record<string, string> = {
   canceled: 'The build was canceled.',
   not_found: 'The environment was not found.',
   unsupported_provider: 'Snapshot builds are unavailable for this account.',
+  network_secrets_require_cloudflare: 'Network secrets require a Cloudflare snapshot builder.',
+  network_secret_configuration_invalid:
+    'Network secret configuration is invalid. Check the allowed domains before rebuilding.',
 };
 
 export function failureText(reason: string | null): string | null {

@@ -47,13 +47,13 @@ describe('GET /github/link', () => {
       user: { id: USER_ID },
       authFailedResponse: null,
     } as never);
-    mockedVerifyGitHubLinkToken.mockReturnValue({
+    mockedVerifyGitHubLinkToken.mockResolvedValue({
       platformIntegrationId: PLATFORM_INTEGRATION_ID,
       installationId: INSTALLATION_ID,
     });
-    mockedVerifyGitHubBotLinkState.mockReturnValue(null);
-    mockedCreateGitHubBotLinkState.mockReturnValue('signed-state');
-    mockedGetGitHubAppCredentials.mockReturnValue({
+    mockedVerifyGitHubBotLinkState.mockResolvedValue(null);
+    mockedCreateGitHubBotLinkState.mockResolvedValue('signed-state');
+    mockedGetGitHubAppCredentials.mockResolvedValue({
       appId: 'app-id',
       privateKey: 'private-key',
       clientId: 'github-client-id',
@@ -72,7 +72,7 @@ describe('GET /github/link', () => {
   });
 
   test('rejects requests without a token', async () => {
-    mockedVerifyGitHubLinkToken.mockReturnValue(null);
+    mockedVerifyGitHubLinkToken.mockResolvedValue(null);
 
     const { GET } = await import('./route');
     const response = await GET(makeRequest('/github/link') as never);
@@ -83,7 +83,7 @@ describe('GET /github/link', () => {
   });
 
   test('rejects tampered or expired tokens', async () => {
-    mockedVerifyGitHubLinkToken.mockReturnValue(null);
+    mockedVerifyGitHubLinkToken.mockResolvedValue(null);
 
     const { GET } = await import('./route');
     const response = await GET(makeRequest('/github/link?token=bogus') as never);
@@ -110,10 +110,20 @@ describe('GET /github/link', () => {
   });
 
   test('redirects authenticated users to GitHub OAuth with signed state', async () => {
-    const { GET } = await import('./route');
-    const response = await GET(makeRequest('/github/link?token=signed-token') as never);
+    const { GET, POST } = await import('./route');
+    const consent = await GET(makeRequest('/github/link?token=signed-token') as never);
+    expect(consent.status).toBe(200);
+    await expect(consent.text()).resolves.toContain('Link Kilo to GitHub');
+    expect(mockedGetGitHubAppCredentials).not.toHaveBeenCalled();
 
-    expect(response.status).toBe(307);
+    const response = await POST(
+      new NextRequest('http://localhost:3000/github/link?token=signed-token', {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000' },
+      }) as never
+    );
+
+    expect(response.status).toBe(303);
     const location = response.headers.get('location');
     expect(location).toBeTruthy();
     const redirectUrl = new URL(location ?? '');
@@ -138,6 +148,84 @@ describe('GET /github/link', () => {
     expect(mockedGetGitHubAppCredentials).toHaveBeenCalledWith('standard');
   });
 
+  test('accepts the Origin: null POST produced by the no-referrer consent page', async () => {
+    const { GET, POST } = await import('./route');
+    const consent = await GET(makeRequest('/github/link?token=signed-token') as never);
+    expect(consent.headers.get('referrer-policy')).toBe('no-referrer');
+
+    const response = await POST(
+      new NextRequest('http://localhost:3000/github/link?token=signed-token', {
+        method: 'POST',
+        headers: {
+          origin: 'null',
+          'sec-fetch-site': 'same-origin',
+        },
+      }) as never
+    );
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toContain('https://github.com/login/oauth/authorize');
+    expect(mockedCreateGitHubBotLinkState).toHaveBeenCalledTimes(1);
+  });
+
+  test('accepts a concrete Origin matching an alternate addressed host', async () => {
+    const { POST } = await import('./route');
+    const response = await POST(
+      new NextRequest('https://app.kilocode.ai/github/link?token=signed-token', {
+        method: 'POST',
+        headers: {
+          host: 'app.kilocode.ai',
+          'x-forwarded-proto': 'https',
+          origin: 'https://app.kilocode.ai',
+          'sec-fetch-site': 'same-origin',
+        },
+      }) as never
+    );
+
+    expect(response.status).toBe(303);
+    expect(mockedCreateGitHubBotLinkState).toHaveBeenCalledTimes(1);
+  });
+
+  test.each<[string, Record<string, string>]>([
+    ['cross-site with Origin: null', { origin: 'null', 'sec-fetch-site': 'cross-site' }],
+    ['same-site with Origin: null', { origin: 'null', 'sec-fetch-site': 'same-site' }],
+    ['Origin: null without Sec-Fetch-Site', { origin: 'null' }],
+    ['missing Origin and Sec-Fetch-Site', {}],
+    [
+      'matching Origin with cross-site Sec-Fetch-Site',
+      { origin: 'http://localhost:3000', 'sec-fetch-site': 'cross-site' },
+    ],
+    [
+      'foreign Origin with same-origin Sec-Fetch-Site',
+      { origin: 'https://evil.example', 'sec-fetch-site': 'same-origin' },
+    ],
+    [
+      'malformed Origin with same-origin Sec-Fetch-Site',
+      { origin: 'not-a-url', 'sec-fetch-site': 'same-origin' },
+    ],
+    [
+      'scheme-downgraded Origin against https addressed host',
+      {
+        host: 'app.kilo.ai',
+        'x-forwarded-proto': 'https',
+        origin: 'http://app.kilo.ai',
+        'sec-fetch-site': 'same-origin',
+      },
+    ],
+  ])('rejects POST %s with 403', async (_label, headers) => {
+    const { POST } = await import('./route');
+    const response = await POST(
+      new NextRequest('http://localhost:3000/github/link?token=signed-token', {
+        method: 'POST',
+        headers,
+      }) as never
+    );
+
+    expect(response.status).toBe(403);
+    expect(mockedGetGitHubAppCredentials).not.toHaveBeenCalled();
+    expect(mockedCreateGitHubBotLinkState).not.toHaveBeenCalled();
+  });
+
   test("picks credentials matching the integration's github_app_type", async () => {
     mockedGetPlatformIntegrationById.mockResolvedValue({
       id: PLATFORM_INTEGRATION_ID,
@@ -147,8 +235,13 @@ describe('GET /github/link', () => {
       platform_installation_id: INSTALLATION_ID,
     } as never);
 
-    const { GET } = await import('./route');
-    await GET(makeRequest('/github/link?token=signed-token') as never);
+    const { POST } = await import('./route');
+    await POST(
+      new NextRequest('http://localhost:3000/github/link?token=signed-token', {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000' },
+      }) as never
+    );
 
     expect(mockedGetGitHubAppCredentials).toHaveBeenCalledWith('lite');
   });

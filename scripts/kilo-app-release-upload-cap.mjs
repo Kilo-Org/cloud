@@ -13,8 +13,8 @@
  * The count source is the iOS submissions themselves, not the release tags. A
  * release tag is written only after Submit iOS *and* Submit Android, so a run
  * that uploads the IPA and then fails at Submit Android is a real upload that
- * no release tag records; with the hourly schedule it re-uploads iOS every hour
- * while the tag count still reads low. The workflow therefore pushes one
+ * no release tag records; the next scheduled run re-uploads iOS while the tag
+ * count still reads low. The workflow therefore pushes one
  * annotated `kilo-app-upload/<date>-<run>` marker immediately before Submit iOS,
  * and this gate counts that prefix. Marking before the submission is what keeps
  * the ledger from under-counting: App Store Connect can accept the IPA and the
@@ -31,8 +31,8 @@
  * The chosen cap is 10, 52 percent under the 21 that were refused, so the
  * margin absorbs the gate's granularity.
  *
- * A hold is a green run, never a failure: nothing is built, and the next push
- * or the hourly schedule resumes the same unreleased change.
+ * A hold is a green run, never a failure: nothing is built, and the next
+ * scheduled run resumes the same unreleased change.
  *
  * Usage:
  *   node scripts/kilo-app-release-upload-cap.mjs [--cap 10] [--window-hours 24]
@@ -193,7 +193,7 @@ function main() {
     const oldest = window[0];
     const freeAt = isoSeconds(oldest.unix * 1000 + windowHours * MS_PER_HOUR);
     console.log(
-      `kilo-app release upload cap: HOLD - nothing is built; the oldest upload in the window (${oldest.name}, ${isoSeconds(oldest.unix * 1000)}) frees a slot at ${freeAt}; the next run (a push, or the hourly schedule) picks the release up`
+      `kilo-app release upload cap: HOLD - nothing is built; ${count} of ${cap} slots used, the oldest upload in the window (${oldest.name}, ${isoSeconds(oldest.unix * 1000)}) frees a slot at ${freeAt}`
     );
   }
   console.log(`allowed=${allowed ? 'true' : 'false'}`);

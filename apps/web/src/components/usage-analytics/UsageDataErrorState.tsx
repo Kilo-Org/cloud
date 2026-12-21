@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 
 export type UsageDataErrorStateProps = {
-  onRetry: () => void;
+  onRetry?: () => void;
 };
 
 export function UsageDataErrorState({ onRetry }: UsageDataErrorStateProps) {
@@ -14,13 +14,21 @@ export function UsageDataErrorState({ onRetry }: UsageDataErrorStateProps) {
         <div>
           <h2 className="type-heading">Usage data is unavailable</h2>
           <p className="type-body text-muted-foreground mt-1 max-w-md">
-            The usage report could not be loaded. This is not an empty period — try loading it
-            again.
+            {onRetry
+              ? 'The usage report could not be loaded. This is not an empty period — try loading it again.'
+              : 'The usage report could not be loaded. This is not an empty period.'}
           </p>
         </div>
-        <Button variant="secondary" size="sm" onClick={onRetry}>
-          Try again
-        </Button>
+        {onRetry && (
+          <Button
+            variant="secondary"
+            size="sm"
+            className="pointer-coarse:min-h-11"
+            onClick={onRetry}
+          >
+            Try again
+          </Button>
+        )}
       </CardContent>
     </Card>
   );

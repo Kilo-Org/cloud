@@ -137,15 +137,31 @@ export async function resolveAdditionalMembers(input: {
       input.refresh(repository, input.existing?.[index]?.scm)
     )
   );
+  return shareMemberAliases(
+    input.launchScm,
+    input.members.map(({ repoFullName, repository }, index) => {
+      const result = settled[index];
+      if (result?.status === 'rejected') {
+        throw new EnvironmentMemberCredentialError(repoFullName, { cause: result.reason });
+      }
+      if (result?.value === undefined) throw new Error('A capability is missing');
+      return { repository, scm: result.value };
+    })
+  );
+}
+
+/**
+ * The additional repositories with their issued capabilities, in environment order. A repository
+ * reuses the alias of an earlier entry of its purpose, the launch repository first, so the sandbox
+ * needs one alias for each purpose.
+ */
+export function shareMemberAliases(
+  launchScm: ScmGrant,
+  members: readonly AdditionalScmRepository[]
+): AdditionalScmRepository[] {
   const aliases = new Map<ScmGrant['purpose'], string>();
-  if (input.launchScm.alias) aliases.set(input.launchScm.purpose, input.launchScm.alias);
-  return input.members.map(({ repoFullName, repository }, index) => {
-    const result = settled[index];
-    if (result?.status === 'rejected') {
-      throw new EnvironmentMemberCredentialError(repoFullName, { cause: result.reason });
-    }
-    const scm = result?.value;
-    if (scm === undefined) throw new Error('A capability is missing');
+  if (launchScm.alias) aliases.set(launchScm.purpose, launchScm.alias);
+  return members.map(({ repository, scm }) => {
     const shared = aliases.get(scm.purpose);
     if (shared === undefined && scm.alias) aliases.set(scm.purpose, scm.alias);
     return { repository, scm: shared === undefined ? scm : { ...scm, alias: shared } };

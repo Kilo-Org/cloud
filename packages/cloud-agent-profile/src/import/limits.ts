@@ -40,6 +40,20 @@ export const MAX_IMPORT_ARCHIVE_EXPANDED_BYTES = 32 * 1024 * 1024;
 export const MAX_IMPORT_CONFIG_NESTING_DEPTH = 64;
 
 /**
+ * Individual duplicate-property issues reported for one imported config.
+ * Beyond this cap the remaining duplicates are summarized in one issue, so a
+ * bounded config cannot amplify into tens of thousands of issues.
+ */
+export const MAX_IMPORT_CONFIG_DUPLICATE_ISSUES = 200;
+
+/**
+ * Maximum agent or command entries read from one imported config, per
+ * definition family (`agent` + `agents`, `command` + `commands`). Entries over
+ * the cap are not validated, and one issue summarizes how many were omitted.
+ */
+export const MAX_IMPORT_CONFIG_SECTION_ENTRIES = 200;
+
+/**
  * Per-glob bounds for `kilo.json` instruction globs. A glob over either bound
  * produces an `instruction-glob-limit` issue and is skipped, and a config with
  * more globs than {@link MAX_IMPORT_INSTRUCTION_GLOBS} keeps the first ones

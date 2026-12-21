@@ -1,58 +1,46 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { WorkerDb } from '@kilocode/db/client';
 import type * as CloudAgentProfileModule from '@kilocode/cloud-agent-profile';
-import type * as ByocCredentialResolverModule from '../byoc/vercel-credential-resolver.js';
+import {
+  getSandboxAllocationRequest,
+  sandboxSelectionCapabilitiesSchema,
+  type SandboxSelectionCapabilities,
+} from '@kilocode/worker-utils/sandbox-allocation';
 import type { Env } from '../types.js';
 import {
   assertEnvironmentSupportsSandbox,
   requestedSandboxAllocation,
   resolveSavedSandboxAllocation,
   withSavedSandboxAllocation,
+  withTrustedCodeReviewAllocationFallback,
 } from './sandbox-allocation-resolution.js';
+import { CODE_REVIEW_WORKLOAD } from '../session-identity.js';
 import type { SessionCreateRequest, SessionRepositoryRequest } from './session-requests.js';
 
 const { getSandboxAllocationCandidatesMock } = vi.hoisted(() => ({
   getSandboxAllocationCandidatesMock: vi.fn(),
 }));
 
-const { fetchByocVercelEnrollmentMock, fetchByocVercelEnrollmentForUserMock } = vi.hoisted(() => ({
-  fetchByocVercelEnrollmentMock: vi.fn(),
-  fetchByocVercelEnrollmentForUserMock: vi.fn(),
-}));
-
 vi.mock('@kilocode/cloud-agent-profile', async importOriginal => ({
   ...(await importOriginal<typeof CloudAgentProfileModule>()),
   getSandboxAllocationCandidates: getSandboxAllocationCandidatesMock,
 }));
-vi.mock('../byoc/vercel-credential-resolver.js', async importActual => {
-  const actual = await importActual<typeof ByocCredentialResolverModule>();
-  return {
-    ...actual,
-    fetchByocVercelEnrollment: fetchByocVercelEnrollmentMock,
-    fetchByocVercelEnrollmentForUser: fetchByocVercelEnrollmentForUserMock,
-  };
-});
 
 const db = {} as WorkerDb;
 const owner = { userId: 'oauth/user', orgId: 'org-id' };
 
-// Selection is enabled and Vercel BYOC credentials are configured.
+const shadowPolicy = { policy: 'shadow' as const, admitted: false };
+const chargedPolicy = { policy: 'charged' as const, admitted: true };
+
+// Selection is enabled.
 const selectionEnv = Object.assign({} as Env, {
-  CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('shadow') },
+  CONTAINER_USAGE_METER: { getBillingPolicy: vi.fn().mockResolvedValue(shadowPolicy) },
   SANDBOX_SELECTION_IDS: 'org-id',
-  VERCEL_TOKEN: 'test-token',
-  VERCEL_TEAM_ID: 'team-id',
-  VERCEL_PROJECT_ID: 'project-id',
-  VERCEL_SANDBOX_SNAPSHOT_ID: 'snapshot-id',
-  VERCEL_SANDBOX_RUNTIME_BUILD_ID: 'build-id',
-  VERCEL_SANDBOX_RUNTIME: 'node24',
-  VERCEL_SANDBOX_INITIAL_TIMEOUT_MS: '300000',
-  VERCEL_SANDBOX_EXTEND_DURATION_MS: '600000',
 });
 const env = selectionEnv as Env;
 const withoutVercelEnv = { SANDBOX_SELECTION_IDS: 'org-id' } as Env;
 const disabledEnv = {
-  CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('shadow') },
+  CONTAINER_USAGE_METER: { getBillingPolicy: vi.fn().mockResolvedValue(shadowPolicy) },
 } as unknown as Env;
 
 const v1 = {
@@ -82,40 +70,26 @@ const v2 = {
 function resolve(
   args: {
     env?: Env;
-    repositoryType?: 'github' | 'gitlab' | 'bitbucket' | 'git';
     capability?: 'review' | 'remediation';
     environmentAllocation?: string;
-    environment?: typeof v1 | typeof v2;
-    readiness?: { vercelUnavailableReason?: string };
+    ctx?: { waitUntil(promise: Promise<unknown>): void };
+    capabilities?: SandboxSelectionCapabilities | Promise<SandboxSelectionCapabilities>;
   } = {}
 ) {
   return resolveSavedSandboxAllocation({
     db,
     env: args.env ?? env,
     owner,
-    repositoryType: args.repositoryType ?? 'git',
     ...(args.capability ? { capability: args.capability } : {}),
     ...(args.environmentAllocation ? { environmentAllocation: args.environmentAllocation } : {}),
-    environment: args.environment ?? null,
-    ...(args.readiness ? { readiness: args.readiness } : {}),
+    ...(args.ctx ? { ctx: args.ctx } : {}),
+    ...(args.capabilities ? { capabilities: args.capabilities } : {}),
   });
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   getSandboxAllocationCandidatesMock.mockResolvedValue({});
-  fetchByocVercelEnrollmentMock.mockReset();
-  fetchByocVercelEnrollmentForUserMock.mockReset();
-  fetchByocVercelEnrollmentMock.mockResolvedValue({
-    organizationId: owner.orgId,
-    credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4aa',
-    setupStatus: 'ready',
-  });
-  fetchByocVercelEnrollmentForUserMock.mockResolvedValue({
-    userId: owner.userId,
-    credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4ab',
-    setupStatus: 'ready',
-  });
 });
 
 describe('resolveSavedSandboxAllocation', () => {
@@ -132,11 +106,33 @@ describe('resolveSavedSandboxAllocation', () => {
 
   it('falls back to the repository override when the environment allocation is unavailable', async () => {
     getSandboxAllocationCandidatesMock.mockResolvedValue({
-      repositoryAllocation: 'cloudflare-single',
+      repositoryAllocation: 'cloudflare-containers-standard-4',
+      contextAllocation: 'cloudflare-containers-standard-3',
     });
 
     await expect(
       resolve({ env: withoutVercelEnv, environmentAllocation: 'vercel-large' })
+    ).resolves.toBe('cloudflare-containers-standard-4');
+  });
+
+  it('resolves nothing when the environment allocation and every owner default are unavailable', async () => {
+    getSandboxAllocationCandidatesMock.mockResolvedValue({
+      repositoryAllocation: 'cloudflare-single',
+      contextAllocation: 'vercel-small',
+    });
+
+    await expect(
+      resolve({ env: withoutVercelEnv, environmentAllocation: 'vercel-large' })
+    ).resolves.toBeUndefined();
+  });
+
+  it('resolves nothing for an available environment allocation when selection is disabled', async () => {
+    getSandboxAllocationCandidatesMock.mockResolvedValue({
+      contextAllocation: 'cloudflare-containers-standard-4',
+    });
+
+    await expect(
+      resolve({ env: disabledEnv, environmentAllocation: 'cloudflare-containers-standard-4' })
     ).resolves.toBeUndefined();
   });
 
@@ -182,16 +178,16 @@ describe('resolveSavedSandboxAllocation', () => {
     getSandboxAllocationCandidatesMock.mockResolvedValue({
       contextAllocation: 'cloudflare-containers-standard-4',
     });
-    const getBillingMode = vi.fn().mockResolvedValue('paid');
+    const getBillingPolicy = vi.fn().mockResolvedValue(chargedPolicy);
 
     await expect(
       resolve({
         env: {
-          CONTAINER_USAGE_METER: { getBillingMode },
+          CONTAINER_USAGE_METER: { getBillingPolicy },
         } as unknown as Env,
       })
     ).resolves.toBe('cloudflare-containers-standard-4');
-    expect(getBillingMode).toHaveBeenCalledWith({
+    expect(getBillingPolicy).toHaveBeenCalledWith({
       service: 'cloud-agent-next-sandbox-containers-standard4',
       subject: { type: 'org', id: owner.orgId },
     });
@@ -202,139 +198,22 @@ describe('resolveSavedSandboxAllocation', () => {
       repositoryAllocation: 'cloudflare-containers-standard-3',
       contextAllocation: 'cloudflare-containers-standard-4',
     });
-    const getBillingMode = vi.fn(async ({ service }: { service: string }) =>
-      service === 'cloud-agent-next-sandbox-containers-standard4' ? 'paid' : 'shadow'
+    const getBillingPolicy = vi.fn(async ({ service }: { service: string }) =>
+      service === 'cloud-agent-next-sandbox-containers-standard4' ? chargedPolicy : shadowPolicy
     );
 
     await expect(
-      resolve({ env: { CONTAINER_USAGE_METER: { getBillingMode } } as unknown as Env })
+      resolve({ env: { CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env })
     ).resolves.toBe('cloudflare-containers-standard-4');
   });
 
-  it.each(['github', 'gitlab', 'bitbucket'] as const)(
-    'keeps a ready BYOC Vercel choice for managed %s repositories',
-    async repositoryType => {
-      getSandboxAllocationCandidatesMock.mockResolvedValue({
-        repositoryAllocation: 'vercel-large',
-        contextAllocation: 'cloudflare-single',
-      });
-
-      await expect(
-        resolve({ repositoryType, env: { ...env, BYOC_VERCEL_IDS: owner.orgId } as Env })
-      ).resolves.toBe('vercel-large');
-    }
-  );
-
-  it.each(['git'] as const)('keeps a ready BYOC Vercel choice for %s', async repositoryType => {
-    getSandboxAllocationCandidatesMock.mockResolvedValue({
-      repositoryAllocation: 'vercel-large',
-      contextAllocation: 'cloudflare-single',
-    });
-
-    await expect(
-      resolve({ repositoryType, env: { ...env, BYOC_VERCEL_IDS: owner.orgId } as Env })
-    ).resolves.toBe('vercel-large');
-  });
-
-  it.each(['review', 'remediation'] as const)(
-    'skips a saved Vercel choice for a %s origin',
-    async capability => {
-      getSandboxAllocationCandidatesMock.mockResolvedValue({
-        repositoryAllocation: 'vercel-small',
-        contextAllocation: 'cloudflare-containers-standard-4',
-      });
-
-      await expect(resolve({ env: env, capability })).resolves.toBe(
-        'cloudflare-containers-standard-4'
-      );
-    }
-  );
-
-  it('keeps a saved Vercel choice for a BYOC-enrolled owner with ready credentials', async () => {
-    getSandboxAllocationCandidatesMock.mockResolvedValue({ contextAllocation: 'vercel-small' });
-
-    await expect(resolve({ env: { ...env, BYOC_VERCEL_IDS: owner.orgId } as Env })).resolves.toBe(
-      'vercel-small'
-    );
-    expect(fetchByocVercelEnrollmentMock).toHaveBeenCalledWith(
-      { ...env, BYOC_VERCEL_IDS: owner.orgId },
-      owner.orgId
-    );
-  });
-
-  it('resolves a saved Vercel choice from BYOC enrollment without the selection allowlist', async () => {
-    getSandboxAllocationCandidatesMock.mockResolvedValue({ contextAllocation: 'vercel-small' });
-
-    await expect(
-      resolve({ env: { ...env, SANDBOX_SELECTION_IDS: '', BYOC_VERCEL_IDS: owner.orgId } as Env })
-    ).resolves.toBe('vercel-small');
-  });
-
-  it.each([
-    ['pending', { setupStatus: 'pending' }],
-    ['building', { setupStatus: 'building' }],
-    ['failed', { setupStatus: 'failed' }],
-  ] as const)('skips a saved Vercel choice when setup is %s', async (_status, enrollment) => {
-    const byocEnv = { ...env, BYOC_VERCEL_IDS: owner.orgId } as Env;
-    fetchByocVercelEnrollmentMock.mockResolvedValue({
-      organizationId: owner.orgId,
-      credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4ac',
-      ...enrollment,
-    });
+  it('skips a saved Vercel choice because Vercel compute is retired', async () => {
     getSandboxAllocationCandidatesMock.mockResolvedValue({
       repositoryAllocation: 'vercel-small',
-      contextAllocation: 'cloudflare-single',
+      contextAllocation: 'cloudflare-containers-standard-4',
     });
 
-    await expect(resolve({ env: byocEnv })).resolves.toBeUndefined();
-  });
-
-  it('skips a saved Vercel choice when credentials are missing', async () => {
-    const byocEnv = { ...env, BYOC_VERCEL_IDS: owner.orgId } as Env;
-    fetchByocVercelEnrollmentMock.mockRejectedValue(new Error('not found'));
-    getSandboxAllocationCandidatesMock.mockResolvedValue({
-      contextAllocation: 'vercel-small',
-    });
-
-    await expect(resolve({ env: byocEnv })).resolves.toBeUndefined();
-  });
-
-  it('skips a saved Vercel choice when credential lookup fails', async () => {
-    const byocEnv = { ...env, BYOC_VERCEL_IDS: owner.orgId } as Env;
-    fetchByocVercelEnrollmentMock.mockRejectedValue(new Error('credential service unavailable'));
-    getSandboxAllocationCandidatesMock.mockResolvedValue({
-      repositoryAllocation: 'vercel-small',
-      contextAllocation: 'cloudflare-shared',
-    });
-
-    await expect(resolve({ env: byocEnv })).resolves.toBeUndefined();
-  });
-
-  it('keeps an enrolled saved Cloudflare allocation without reading BYOC credentials', async () => {
-    const byocEnv = { ...env, BYOC_VERCEL_IDS: owner.orgId } as Env;
-    fetchByocVercelEnrollmentMock.mockRejectedValue(
-      new Error('Vercel credentials must not be consulted for Cloudflare')
-    );
-    getSandboxAllocationCandidatesMock.mockResolvedValue({
-      repositoryAllocation: 'cloudflare-containers-standard-4',
-      contextAllocation: 'vercel-small',
-    });
-
-    await expect(resolve({ env: byocEnv })).resolves.toBe('cloudflare-containers-standard-4');
-    expect(fetchByocVercelEnrollmentMock).not.toHaveBeenCalled();
-  });
-
-  it('reuses resolved readiness without reading credentials again', async () => {
-    const byocEnv = { ...env, BYOC_VERCEL_IDS: owner.orgId } as Env;
-    getSandboxAllocationCandidatesMock.mockResolvedValue({ contextAllocation: 'vercel-small' });
-
-    await expect(
-      resolve({
-        env: byocEnv,
-        readiness: { vercelUnavailableReason: 'Vercel compute setup is not ready' },
-      })
-    ).resolves.toBeUndefined();
-    expect(fetchByocVercelEnrollmentMock).not.toHaveBeenCalled();
+    await expect(resolve()).resolves.toBe('cloudflare-containers-standard-4');
   });
 
   it('returns nothing when no saved setting resolves', async () => {
@@ -353,12 +232,12 @@ describe('resolveSavedSandboxAllocation', () => {
     'does not check billing when no selectable saved setting exists: %j',
     async candidates => {
       getSandboxAllocationCandidatesMock.mockResolvedValue(candidates);
-      const getBillingMode = vi.fn().mockRejectedValue(new Error('unavailable'));
+      const getBillingPolicy = vi.fn().mockRejectedValue(new Error('unavailable'));
 
       await expect(
-        resolve({ env: { CONTAINER_USAGE_METER: { getBillingMode } } as unknown as Env })
+        resolve({ env: { CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env })
       ).resolves.toBeUndefined();
-      expect(getBillingMode).not.toHaveBeenCalled();
+      expect(getBillingPolicy).not.toHaveBeenCalled();
     }
   );
 
@@ -368,27 +247,47 @@ describe('resolveSavedSandboxAllocation', () => {
     });
 
     await expect(resolve({ env: disabledEnv })).resolves.toBeUndefined();
-    expect(disabledEnv.CONTAINER_USAGE_METER.getBillingMode).toHaveBeenCalledTimes(2);
+    expect(disabledEnv.CONTAINER_USAGE_METER.getBillingPolicy).toHaveBeenCalledTimes(2);
   });
 
   it('reports a billing failure instead of dropping a selectable saved size', async () => {
     getSandboxAllocationCandidatesMock.mockResolvedValue({
       contextAllocation: 'cloudflare-containers-standard-4',
     });
-    const getBillingMode = vi.fn().mockRejectedValue(new Error('unavailable'));
+    const getBillingPolicy = vi.fn().mockRejectedValue(new Error('unavailable'));
 
     await expect(
-      resolve({ env: { CONTAINER_USAGE_METER: { getBillingMode } } as unknown as Env })
+      resolve({ env: { CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env })
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
-    expect(getBillingMode).toHaveBeenCalledTimes(4);
+    expect(getBillingPolicy).toHaveBeenCalledTimes(4);
   });
 
-  it('reads only the context setting for a Bitbucket repository', async () => {
+  it('reuses in-flight capabilities without repeating the billing lookup', async () => {
+    getSandboxAllocationCandidatesMock.mockResolvedValue({
+      contextAllocation: 'cloudflare-containers-standard-4',
+    });
+    const getBillingPolicy = vi.fn().mockRejectedValue(new Error('should not be called'));
+    const capabilities = sandboxSelectionCapabilitiesSchema.parse({
+      enabled: true,
+      defaultDestination: getSandboxAllocationRequest('cloudflare-containers-standard-3'),
+      options: [{ allocation: getSandboxAllocationRequest('cloudflare-containers-standard-4') }],
+    });
+
+    await expect(
+      resolve({
+        env: { CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env,
+        capabilities: Promise.resolve(capabilities),
+      })
+    ).resolves.toBe('cloudflare-containers-standard-4');
+    expect(getBillingPolicy).not.toHaveBeenCalled();
+  });
+
+  it('reads only the context setting when no repository override applies', async () => {
     getSandboxAllocationCandidatesMock.mockResolvedValue({
       contextAllocation: 'cloudflare-single',
     });
 
-    await expect(resolve({ repositoryType: 'bitbucket' })).resolves.toBeUndefined();
+    await expect(resolve()).resolves.toBeUndefined();
     expect(getSandboxAllocationCandidatesMock).toHaveBeenCalledWith(
       db,
       { type: 'organization', id: 'org-id' },
@@ -396,88 +295,48 @@ describe('resolveSavedSandboxAllocation', () => {
     );
   });
 
-  describe('for an environment with several repositories', () => {
-    it('skips retired saved allocation keys before checking repository support', async () => {
+  describe('retired allocations', () => {
+    it('skips retired saved allocation keys', async () => {
       getSandboxAllocationCandidatesMock.mockResolvedValue({
         repositoryAllocation: 'retired-allocation',
         contextAllocation: 'cloudflare-containers-standard-3',
       });
-      await expect(resolve({ environment: v2 })).resolves.toBe('cloudflare-containers-standard-3');
+      await expect(resolve()).resolves.toBe('cloudflare-containers-standard-3');
       getSandboxAllocationCandidatesMock.mockResolvedValue({
         contextAllocation: 'retired-allocation',
       });
-      await expect(resolve({ environment: v2 })).resolves.toBeUndefined();
+      await expect(resolve()).resolves.toBeUndefined();
     });
 
     it.each(['cloudflare-single', 'cloudflare-shared', 'isolated-standard'] as const)(
-      'skips retired saved %s and resolves the next native candidate',
+      'skips saved %s and resolves the next native candidate',
       async repositoryAllocation => {
         getSandboxAllocationCandidatesMock.mockResolvedValue({
           repositoryAllocation,
           contextAllocation: 'cloudflare-containers-standard-4',
         });
 
-        await expect(resolve({ env: env, environment: v2 })).resolves.toBe(
-          'cloudflare-containers-standard-4'
-        );
+        await expect(resolve()).resolves.toBe('cloudflare-containers-standard-4');
       }
     );
 
-    it('skips a Vercel owner default and resolves the next native candidate', async () => {
-      getSandboxAllocationCandidatesMock.mockResolvedValue({
-        repositoryAllocation: 'vercel-small',
-        contextAllocation: 'cloudflare-containers-standard-3',
-      });
-
-      await expect(resolve({ environment: v2 })).resolves.toBe('cloudflare-containers-standard-3');
-    });
-
-    it('resolves nothing when every owner default is shared or Vercel', async () => {
-      getSandboxAllocationCandidatesMock.mockResolvedValue({
-        repositoryAllocation: 'vercel-small',
-        contextAllocation: 'cloudflare-shared',
-      });
-
-      await expect(resolve({ env: env, environment: v2 })).resolves.toBeUndefined();
-    });
-
-    it('does not skip the environment allocation, so the start fails with the reason', async () => {
+    it('skips a retired environment allocation', async () => {
       getSandboxAllocationCandidatesMock.mockResolvedValue({
         contextAllocation: 'cloudflare-containers-standard-3',
       });
 
-      const allocation = await resolve({
-        env: { ...env, BYOC_VERCEL_IDS: owner.orgId } as Env,
-        environment: v2,
-        environmentAllocation: 'vercel-small',
-      });
-
-      expect(allocation).toBe('vercel-small');
-      expect(() => assertEnvironmentSupportsSandbox({ environment: v2, allocation })).toThrowError(
-        expect.objectContaining({
-          code: 'BAD_REQUEST',
-          message: expect.stringContaining('Vercel sandbox'),
-        })
+      await expect(resolve({ environmentAllocation: 'cloudflare-shared' })).resolves.toBe(
+        'cloudflare-containers-standard-3'
       );
     });
 
-    it.each([v1, v2])('skips a retired environment allocation for %j', async environment => {
-      getSandboxAllocationCandidatesMock.mockResolvedValue({
-        contextAllocation: 'cloudflare-containers-standard-3',
-      });
-
-      await expect(
-        resolve({ environment, environmentAllocation: 'cloudflare-shared' })
-      ).resolves.toBe('cloudflare-containers-standard-3');
-    });
-
-    it('skips retired owner defaults for a V1 environment', async () => {
+    it('resolves nothing when every owner default is retired', async () => {
       getSandboxAllocationCandidatesMock.mockResolvedValue({
         repositoryAllocation: 'cloudflare-shared',
         contextAllocation: 'cloudflare-single',
       });
 
-      await expect(resolve({ env: env, environment: v1 })).resolves.toBeUndefined();
+      await expect(resolve()).resolves.toBeUndefined();
     });
   });
 });
@@ -524,6 +383,25 @@ describe('withSavedSandboxAllocation', () => {
     );
 
     expect(requestedSandboxAllocation(resolved)).toBe('cloudflare-containers-standard-4');
+  });
+
+  it('falls back to an available owner default for a multi-repository environment', async () => {
+    getSandboxAllocationCandidatesMock.mockResolvedValue({
+      repositoryAllocation: 'cloudflare-containers-standard-4',
+    });
+
+    const resolved = await withSavedSandboxAllocation(
+      request({ environment: v2, environmentSandboxAllocation: 'vercel-large' }),
+      { ...args, env: withoutVercelEnv }
+    );
+
+    expect(requestedSandboxAllocation(resolved)).toBe('cloudflare-containers-standard-4');
+    expect(() =>
+      assertEnvironmentSupportsSandbox({
+        environment: v2,
+        allocation: requestedSandboxAllocation(resolved),
+      })
+    ).not.toThrow();
   });
 
   it("keeps the client's choice and never reads settings", async () => {
@@ -601,18 +479,16 @@ describe('assertEnvironmentSupportsSandbox', () => {
     expect(() => assertEnvironmentSupportsSandbox({ environment: v2, allocation })).not.toThrow();
   });
 
-  it.each([
-    ['the shared sandbox', 'cloudflare-shared', 'shared sandbox'],
-    ['a small Vercel sandbox', 'vercel-small', 'Vercel sandbox'],
-    ['a large Vercel sandbox', 'vercel-large', 'Vercel sandbox'],
-  ] as const)(
-    'fails a V2 environment on %s with a specific reason',
-    (_name, allocation, reason) => {
-      expect(() => assertEnvironmentSupportsSandbox({ environment: v2, allocation })).toThrowError(
-        expect.objectContaining({ code: 'BAD_REQUEST', message: expect.stringContaining(reason) })
-      );
-    }
-  );
+  it('fails a V2 environment on the shared sandbox with a specific reason', () => {
+    expect(() =>
+      assertEnvironmentSupportsSandbox({ environment: v2, allocation: 'cloudflare-shared' })
+    ).toThrowError(
+      expect.objectContaining({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('shared sandbox'),
+      })
+    );
+  });
 
   it.each([
     undefined,
@@ -623,5 +499,37 @@ describe('assertEnvironmentSupportsSandbox', () => {
     for (const environment of [v1, undefined]) {
       expect(() => assertEnvironmentSupportsSandbox({ environment, allocation })).not.toThrow();
     }
+  });
+});
+
+describe('withTrustedCodeReviewAllocationFallback', () => {
+  const reviewArgs = {
+    env,
+    userId: owner.userId,
+    billingOrigin: 'code-review',
+    internalServiceWorkload: CODE_REVIEW_WORKLOAD,
+  };
+  const reviewRequest = () =>
+    ({
+      agent: { mode: 'code', model: 'kilo/test' },
+      repository: { type: 'github', repo: 'acme/repo' },
+      options: { createdOnPlatform: 'code-review', kilocodeOrganizationId: owner.orgId },
+      runtime: { sandboxAllocation: 'vercel-small' },
+    }) as SessionCreateRequest;
+
+  it('drops a review Vercel allocation because Vercel compute is retired', async () => {
+    const input = await withTrustedCodeReviewAllocationFallback(reviewRequest(), reviewArgs);
+
+    expect(input.runtime?.sandboxAllocation).toBeUndefined();
+    expect(input.savedSandboxAllocation).toBeNull();
+  });
+
+  it('leaves a caller that is not the trusted review worker to the refusal', async () => {
+    const input = await withTrustedCodeReviewAllocationFallback(reviewRequest(), {
+      ...reviewArgs,
+      internalServiceWorkload: undefined,
+    });
+
+    expect(input.runtime?.sandboxAllocation).toBe('vercel-small');
   });
 });

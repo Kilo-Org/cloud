@@ -1,5 +1,7 @@
 import * as SecureStore from '@/lib/auth/secure-store';
-import { readStoredValueRetryingNull } from '@/lib/auth/secure-store-read';
+import { hasStoredMobileGrant } from '@/lib/auth/uts-session';
+import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import { isProtectedDataAvailable } from '@/lib/protected-data';
 
 // The adoption hands an update token straight to the delivery, and it runs from
 // the root layout's import. The route group that would otherwise install the
@@ -10,12 +12,6 @@ import {
   getGlanceableSnapshotForSignedInScope,
   restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
-import {
-  ACTIVE_USER_ID_KEY,
-  AUTH_TOKEN_KEY,
-  ORGANIZATION_STORAGE_KEY,
-  REFRESH_TOKEN_KEY,
-} from '@/lib/storage-keys';
 
 import { adoptNativeActivity, sweepStrayActivities } from './ios-sink';
 import { restoreFollowedSessionCards, type SessionRestoreScope } from './session-follow-restore';
@@ -26,8 +22,7 @@ import { restoreFollowedSessionCards, type SessionRestoreScope } from './session
  * same: one is a state the app may act on, the other proves nothing.
  *
  * The read goes through the guarded module, which owns the protected-data guard
- * and files one report per failure. Catching here keeps that the only report:
- * `readSignedInScope` would file a second one for the same rejection.
+ * and files one report per failure. Catching here keeps that the only report.
  */
 async function readKey(key: string): Promise<string | null | undefined> {
   try {
@@ -40,48 +35,14 @@ async function readKey(key: string): Promise<string | null | undefined> {
 }
 
 /**
- * A credential read: `undefined` when the keychain could not answer. A `null` is
- * retried on the credential cadence, because a credential key can answer `null`
- * before the device finishes unlocking.
- */
-async function readCredential(key: string): Promise<string | null | undefined> {
-  try {
-    return await readStoredValueRetryingNull(key);
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Whether the keychain holds a credential, so the device is signed in.
- * `undefined` when the credential store could not be read. The restore reports a
- * sign-out only for a keychain with no account hint and no credential; both keys
- * read together, so the retry budget is spent once.
- */
-async function hasStoredCredential(): Promise<boolean | undefined> {
-  const [authToken, refreshToken] = await Promise.all([
-    readCredential(AUTH_TOKEN_KEY),
-    readCredential(REFRESH_TOKEN_KEY),
-  ]);
-  if (authToken === undefined || refreshToken === undefined) {
-    return undefined;
-  }
-  return authToken !== null || refreshToken !== null;
-}
-
-/**
  * The stored account and scope, as the launch and foreground restore reads it.
- * The two hints are the pair `lib/glanceable/scope.ts` reads for the snapshot
- * fence, and either one failing to answer is the unreadable state, so no card is
- * treated as out of scope on a read that proved nothing.
+ * The identity hint is written only after an authoritative `user.getMe`, and it
+ * is the only account a UTS grant can be named by: the grant carries no profile.
  *
- * A keychain that answered with no account and no credential is a sign-out,
- * which ends every card. A device that keeps a credential but cannot name its
- * account, and one whose keychain could not answer at all, leave the cards as
- * they are.
- *
- * Only a step that can act on the answer reads it: the restore when a card is
- * live to place, and the adoption when a snapshot can own a card.
+ * Its absence alone does not prove a sign-out, because a signed-in device writes
+ * it after that first confirmed read. A device holding a stored grant that it
+ * cannot name, and one whose keychain could not answer at all, leave the cards
+ * as they are; only a keychain with neither a hint nor a grant ends them.
  */
 async function readStoredContext(): Promise<SessionRestoreScope> {
   const userId = await readKey(ACTIVE_USER_ID_KEY);
@@ -89,11 +50,9 @@ async function readStoredContext(): Promise<SessionRestoreScope> {
     return { kind: 'unreadable' };
   }
   if (userId === null) {
-    // Only a device with no credential either is signed out: an absent hint
-    // alone says nothing, and a signed-in scope that cannot be named is not one
-    // this restore may end a card for.
-    const signedIn = await hasStoredCredential();
-    return signedIn === false ? { kind: 'signedOut' } : { kind: 'unreadable' };
+    return (await hasStoredMobileGrant()) === false
+      ? { kind: 'signedOut' }
+      : { kind: 'unreadable' };
   }
   const organizationId = await readKey(ORGANIZATION_STORAGE_KEY);
   if (organizationId === undefined) {
@@ -101,6 +60,19 @@ async function readStoredContext(): Promise<SessionRestoreScope> {
     // of scope until the next read answers.
     return { kind: 'unreadable' };
   }
+  // Only a live grant can name the signed-in account: a `revoking` or removed grant means the
+  // card belongs to a session this device no longer holds, so it is never adopted.
+  const grant = await hasStoredMobileGrant();
+  if (grant === false) {
+    return { kind: 'signedOut' };
+  }
+  if (grant === undefined && isProtectedDataAvailable()) {
+    return { kind: 'unreadable' };
+  }
+  // A locked device cannot read the WHEN_UNLOCKED grant record, so the grant
+  // read answers nothing while the lock-readable identity hints above did.
+  // A push-started card is adopted under those hints; registration itself
+  // still waits for a credential the unlock can supply.
   return { kind: 'account', ctx: { userId, organizationId } };
 }
 

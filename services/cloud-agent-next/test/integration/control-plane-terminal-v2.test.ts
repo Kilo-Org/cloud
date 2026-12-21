@@ -11,25 +11,13 @@ import type { SandboxSessionV2 } from '../../src/control-plane/session/session-d
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
-import {
-  CONTROL_PLANE_PROTOCOL_VERSION,
-  type ControlPlanePromptPayload,
-  type ControlPlaneWrapperFrame,
-} from '../../src/shared/control-plane-protocol.js';
-import type {
-  ProviderAdapter,
-  ProviderCreateIntent,
-  StopResult,
-} from '../../src/sandbox-control/provider.js';
-import {
-  FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
-  createFakeCredentialBroker,
-  FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-  installFakeSandboxEnv,
-} from './helpers/fake-credentials.js';
-import { FakeWrapper } from './helpers/fake-wrapper.js';
-import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
+import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
+import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
+import { createFakeProvider, type FakeProvider } from './helpers/fake-provider.js';
+import type { FakeWrapper } from './helpers/fake-wrapper.js';
+import { awaitFrame, connectAndHello, installSandbox } from './helpers/sandbox-fixture.js';
 import { waitFor } from './wait-for.js';
+import { alarmAt, defaultTimers, seedAllocation } from './helpers/sandbox-control.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -42,8 +30,6 @@ const WRAPPER_ID = 'wr_terminal';
 // Half the integration wait budget, so a dropped readiness frame is retried
 // while a genuinely stuck route still fails within the normal timeout.
 const ROUTE_READY_RETRY_MS = 5_000;
-
-type FakeProvider = { adapter: ProviderAdapter; launchEnvs: Record<string, string>[] };
 
 function newSessionId(): string {
   return `workspace_${crypto.randomUUID()}`;
@@ -88,88 +74,6 @@ function promptPayload(id: string): ControlPlanePromptPayload {
   };
 }
 
-function createFakeProvider(): FakeProvider {
-  const provider: FakeProvider = { adapter: null as unknown as ProviderAdapter, launchEnvs: [] };
-  provider.adapter = {
-    async ensureBillingAdmission() {},
-    async create(intent: ProviderCreateIntent) {
-      return { providerRef: `mem_${intent.intentId}` };
-    },
-    async launch(_ref, { env: launchEnv }) {
-      provider.launchEnvs.push({ ...launchEnv });
-      return { startSource: 'image' as const };
-    },
-    async observe(ref) {
-      return { status: 'active', ...(ref === null ? {} : { providerRef: ref }) };
-    },
-    async stop() {
-      return 'terminal' as StopResult;
-    },
-    async ensureLeaseAtLeast() {},
-    async logs() {
-      return '';
-    },
-  };
-  return provider;
-}
-
-async function injectProvider(
-  sandboxId: string,
-  provider: FakeProvider
-): Promise<DurableObjectStub<SandboxControlV2>> {
-  const stub = sandboxes.getByName(sandboxId);
-  const broker = createFakeCredentialBroker();
-  await runInDurableObject(stub, async instance => {
-    await instance.getAllocationState();
-    installFakeSandboxEnv(instance, broker, {
-      SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-      WORKER_URL: 'https://control.test',
-      KILOCODE_BACKEND_BASE_URL: 'https://control.test',
-      KILO_OPENROUTER_BASE: 'https://control.test',
-      KILO_SESSION_INGEST_URL: 'https://control.test',
-    });
-    installFakeRuntimeProxyPeer(instance);
-    Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
-    });
-  });
-  return stub;
-}
-
-function launchIdentity(provider: FakeProvider): { credential: string; allocationId: string } {
-  const launchEnv = provider.launchEnvs[0];
-  if (!launchEnv) throw new Error('provider.launch was not called');
-  const credential = launchEnv.SANDBOX_CONTROL_CREDENTIAL;
-  const allocationId = launchEnv.CONTROL_PLANE_ALLOCATION_ID;
-  if (!credential || !allocationId) throw new Error('launch environment is missing identity');
-  return { credential, allocationId };
-}
-
-async function connectAndHello(
-  provider: FakeProvider,
-  sandboxId: string,
-  wrapperId: string
-): Promise<FakeWrapper> {
-  const { credential, allocationId } = launchIdentity(provider);
-  const wrapper = await FakeWrapper.connect({ sandboxId, credential });
-  const reply = await wrapper.hello({ wrapperId, allocationId });
-  expect(reply).toEqual({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
-  return wrapper;
-}
-
-async function awaitFrame<T extends ControlPlaneWrapperFrame['type']>(
-  wrapper: FakeWrapper,
-  type: T
-): Promise<Extract<ControlPlaneWrapperFrame, { type: T }>> {
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    const frame = await wrapper.next();
-    if (frame === null) throw new Error('wrapper socket closed');
-    if (frame.type === type) return frame as Extract<ControlPlaneWrapperFrame, { type: T }>;
-  }
-  throw new Error(`did not receive a ${type} frame`);
-}
-
 function sessionInput(sessionId: string) {
   return { sessionId, kiloSessionId: kiloSessionId(), directory: `/workspace/${sessionId}` };
 }
@@ -194,7 +98,7 @@ async function startTerminalSandbox(): Promise<{
 }> {
   const sandboxId = await generateSandboxId(newSessionId());
   const provider = createFakeProvider();
-  const stub = await injectProvider(sandboxId, provider);
+  const stub = await installSandbox(sandboxId, provider);
   await stub.ensureAllocation({ provider: 'cloudflare-containers', allocationName: sandboxId });
   await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
   const wrapper = await connectAndHello(provider, sandboxId, WRAPPER_ID);
@@ -274,7 +178,7 @@ describe('control-plane terminals on the Sandbox DO (B10)', () => {
   it('returns a retryable not_ready when no wrapper is connected', async () => {
     const sandboxId = await generateSandboxId(newSessionId());
     const provider = createFakeProvider();
-    const stub = await injectProvider(sandboxId, provider);
+    const stub = await installSandbox(sandboxId, provider);
     await stub.ensureAllocation({ provider: 'cloudflare-containers', allocationName: sandboxId });
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
 
@@ -296,13 +200,14 @@ describe('control-plane terminals on the Sandbox DO (B10)', () => {
     });
     await awaitFrame(wrapper, 'terminal.create');
 
-    // Simulate the server-side disconnect path (heartbeat expiry): the DO closes
-    // the wrapper socket itself, so no `webSocketClose` callback runs.
-    await runInDurableObject(stub, async instance => {
-      await (
-        instance as unknown as { runCloseSocket: (state: unknown) => Promise<void> }
-      ).runCloseSocket(await instance.getAllocationState());
+    // The server-side disconnect path: on heartbeat expiry the alarm closes the
+    // wrapper socket itself, so no `webSocketClose` callback runs.
+    await runInDurableObject(stub, async (instance, state) => {
+      const allocation = await instance.getAllocationState();
+      const { heartbeatMs } = defaultTimers();
+      seedAllocation(state, { ...allocation, lastFrameAt: Date.now() - heartbeatMs - 1 });
     });
+    await alarmAt(stub);
 
     await expect(pending).resolves.toMatchObject({
       ok: false,
@@ -311,7 +216,7 @@ describe('control-plane terminals on the Sandbox DO (B10)', () => {
   });
 
   it('settles pending requests during allocation policy closure', async () => {
-    const { stub, wrapper } = await startTerminalSandbox();
+    const { stub, wrapper, provider } = await startTerminalSandbox();
     const pending = stub.terminal({
       operation: 'create',
       session: sessionInput('workspace_policy'),
@@ -319,10 +224,8 @@ describe('control-plane terminals on the Sandbox DO (B10)', () => {
     });
     await awaitFrame(wrapper, 'terminal.create');
     await runInDurableObject(stub, (instance, state) => {
-      Object.assign(instance, {
-        readWrapperBillingBlock: async () => true,
-        webSocketClose: async () => undefined,
-      });
+      provider.adapter.isBillingBlocked = async () => true;
+      Object.assign(instance, { webSocketClose: async () => undefined });
       for (const socket of state.getWebSockets()) {
         socket.serializeAttachment({ ...socket.deserializeAttachment(), billingCheckedAt: 0 });
       }
@@ -369,7 +272,7 @@ async function startTerminalSession(): Promise<{
   const sessionId = newSessionId();
   const sandboxId = await generateSandboxId(sessionId);
   const provider = createFakeProvider();
-  await injectProvider(sandboxId, provider);
+  await installSandbox(sandboxId, provider);
   const sessionStub = sessions.getByName(sessionDoName(USER_ID, sessionId));
   await sessionStub.createSessionWithInitialAdmission({
     metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
@@ -449,11 +352,58 @@ describe('control-plane terminals on the Session DO (B10)', () => {
     wrapper.close();
   });
 
+  it('records a created terminal and its completion together', async () => {
+    const { sessionStub, wrapper } = await startTerminalSession();
+    const operationId = crypto.randomUUID();
+    const create = sessionStub.terminalCreate({ operationId });
+    const createFrame = await awaitFrame(wrapper, 'terminal.create');
+    await runInDurableObject(sessionStub, (_instance, state) => {
+      const storage: DurableObjectStorage = state.storage;
+      const put = storage.put.bind(storage);
+      let failed = false;
+      Object.assign(storage, {
+        put: (key: string, value: unknown) => {
+          if (!failed && key.startsWith('control_terminal:')) {
+            failed = true;
+            return Promise.reject(new Error('storage unavailable'));
+          }
+          return put(key, value);
+        },
+      });
+    });
+    wrapper.send({
+      type: 'terminal.result',
+      requestId: createFrame.requestId,
+      ok: true,
+      result: { pty: pty('pty_failed', createFrame.session.directory) },
+    });
+
+    const closeFrame = await awaitFrame(wrapper, 'terminal.close');
+    expect(closeFrame.payload).toEqual({ ptyId: 'pty_failed' });
+    wrapper.send({
+      type: 'terminal.result',
+      requestId: closeFrame.requestId,
+      ok: true,
+      result: { success: true },
+    });
+    await expect(create).resolves.toEqual({
+      success: false,
+      error: 'storage unavailable',
+      errorCode: 'TERMINAL_REQUEST_FAILED',
+      retryable: false,
+    });
+    const keys = await runInDurableObject(sessionStub, (_instance, state) =>
+      state.storage.list({ prefix: 'control_terminal' })
+    );
+    expect([...keys.keys()]).toEqual([]);
+    wrapper.close();
+  });
+
   it('refuses a terminal before the route is ready', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const provider = createFakeProvider();
-    await injectProvider(sandboxId, provider);
+    await installSandbox(sandboxId, provider);
     const sessionStub = sessions.getByName(sessionDoName(USER_ID, sessionId));
     await sessionStub.createSessionWithInitialAdmission({
       metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
@@ -482,7 +432,12 @@ describe('control-plane terminal bridge routing on the Session DO (B10)', () => 
         headers: { Upgrade: 'websocket' },
       })
     );
-    expect(unknownPty.status).toBe(404);
+    expect(unknownPty.status).toBe(101);
+    const missingSocket = unknownPty.webSocket;
+    if (!missingSocket) throw new Error('Missing terminal browser socket');
+    const missingClosed = closedWith(missingSocket);
+    missingSocket.accept();
+    await expect(missingClosed).resolves.toEqual({ code: 1000, reason: 'PTY session ended' });
 
     const wrapperNoAuth = await sessionStub.fetch(
       new Request('https://control.test/terminal/wrapper?ptyId=pty_1', {

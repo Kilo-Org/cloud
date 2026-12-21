@@ -3,7 +3,11 @@ import path from 'node:path';
 import { getPlatformProxy } from 'wrangler';
 import { AwsClient } from 'aws4fetch';
 import { z } from 'zod';
-import type { ArtifactObjectStore } from '../src/sandbox-control/runtime-artifact-keys.js';
+import {
+  assertRuntimeArtifactKey,
+  isRuntimeArtifactPayloadKey,
+  type ArtifactObjectStore,
+} from '../src/sandbox-control/runtime-artifact-keys.js';
 import {
   RUNTIME_HARD_MAX_TRANSFER_BYTES,
   RUNTIME_DESCRIPTOR_MAX_BYTES,
@@ -14,6 +18,8 @@ export function remoteArtifactStore(options: {
   bucket: string;
   accessKeyId: string;
   secretAccessKey: string;
+  /** Set for R2 temporary credentials (scripts/ci/r2-temp-credentials.sh); absent for a key pair. */
+  sessionToken?: string;
   request?: typeof fetch;
 }): ArtifactObjectStore {
   z.string()
@@ -25,6 +31,7 @@ export function remoteArtifactStore(options: {
   const signer = new AwsClient({
     accessKeyId: options.accessKeyId,
     secretAccessKey: options.secretAccessKey,
+    ...(options.sessionToken ? { sessionToken: options.sessionToken } : {}),
     service: 's3',
     region: 'auto',
   });
@@ -41,10 +48,8 @@ export function remoteArtifactStore(options: {
     bytes?: Uint8Array,
     contentType?: string
   ): Promise<T> => {
-    if (!/^runtime-artifacts\/v1\/[a-z0-9/._-]+$/.test(key) || key.includes('..')) {
-      throw new Error('invalid runtime artifact key');
-    }
-    const timeoutMs = isPayloadKey(key) ? 5 * 60_000 : 60_000;
+    assertRuntimeArtifactKey(key);
+    const timeoutMs = isRuntimeArtifactPayloadKey(key) ? 5 * 60_000 : 60_000;
     for (let attempt = 1; ; attempt += 1) {
       try {
         const signed = await signer.sign(
@@ -121,7 +126,7 @@ export function remoteArtifactStore(options: {
         const reader = response.body.getReader();
         const chunks: Uint8Array[] = [];
         let size = 0;
-        const cap = isPayloadKey(key)
+        const cap = isRuntimeArtifactPayloadKey(key)
           ? RUNTIME_HARD_MAX_TRANSFER_BYTES
           : RUNTIME_DESCRIPTOR_MAX_BYTES;
         try {
@@ -152,9 +157,6 @@ export function remoteArtifactStore(options: {
 
 const STORE_ATTEMPTS = 3;
 
-/** Payload objects and cached source tarballs are large; descriptors and handoffs are small. */
-const isPayloadKey = (key: string) => key.includes('/objects/') || key.includes('/sources/');
-
 /** Network failures, resets and timeouts, including those raised while reading a body. */
 const isTransportError = (error: unknown) =>
   error instanceof TypeError ||
@@ -175,6 +177,7 @@ export async function localR2ArtifactStore(packageRoot: string) {
   }
   const store: ArtifactObjectStore = {
     async putIfAbsent(key, bytes, contentType) {
+      if ((await bucket.head(key)) !== null) return false;
       return (
         (await bucket.put(key, new Uint8Array(bytes), {
           onlyIf: { etagDoesNotMatch: '*' },

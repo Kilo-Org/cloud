@@ -1,5 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import type * as SessionEvents from './session-events';
+import type * as ClosedTurnsModule from './ingest/closed-turns';
+import type * as SessionAccessModule from './services/session-access';
+import { autoTurnClose, manualTurnClose } from './test-fixtures/session-close';
 
 // Mock cloudflare:workers before any imports that might pull in DO code
 vi.mock('cloudflare:workers', () => ({
@@ -21,6 +24,27 @@ vi.mock('cloudflare:workers', () => ({
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(),
+}));
+
+vi.mock('./ingest/closed-turns', async importOriginal => ({
+  ...(await importOriginal<typeof ClosedTurnsModule>()),
+  recordClosedTurns: vi.fn(async () => 0),
+}));
+
+const sessionAccess = vi.hoisted(() => ({ resolve: vi.fn() }));
+vi.mock('./services/session-access', async importOriginal => {
+  const actual = await importOriginal<typeof SessionAccessModule>();
+  sessionAccess.resolve.mockImplementation(actual.resolveAccessibleKiloSession);
+  return { ...actual, resolveAccessibleKiloSession: sessionAccess.resolve };
+});
+
+const completion = vi.hoisted(() => ({
+  mark: vi.fn(async () => {}),
+  wasProcessed: vi.fn(async () => false),
+}));
+vi.mock('./ingest/staged-upload-completion', () => ({
+  markStagedUploadProcessed: completion.mark,
+  wasStagedUploadProcessed: completion.wasProcessed,
 }));
 
 vi.mock('./dos/SessionIngestDO', () => ({
@@ -52,21 +76,30 @@ vi.mock('./util/ingest-limits', () => ({
 }));
 
 import { getWorkerDb } from '@kilocode/db/client';
+import { recordClosedTurns, closedTurnFromItem, ClosedTurnWriteError } from './ingest/closed-turns';
+import { SessionItemSchema } from './types/session-sync';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { notifyUserSessionEvent } from './session-events';
 import { QUEUE_RETRY_DELAY_SECONDS, createItemExtractor, queue } from './queue-consumer';
 import { computeSessionMetadataUpdates } from './ingest/metadata';
+import { encodeIngestQueueMessage } from './ingest/queue-message';
 import { INGEST_CHUNK_MAX_BYTES } from './util/ingest-limits';
 
 const encoder = new TextEncoder();
 
-function mockIngestWithR2(ingest: ReturnType<typeof vi.fn>) {
+function mockIngestWithR2(
+  ingest: ReturnType<typeof vi.fn>,
+  publishPersonalDiff?: ReturnType<typeof vi.fn>
+) {
   vi.mocked(getSessionIngestDO).mockImplementation(
     env =>
       ({
         ingest,
+        publishPersonalDiff,
+        abandonPendingPersonalDiff: async () => {},
+        releaseReplayableDiffObjects: async () => {},
         stageR2Object: async (
           params: { key: string },
           body: ReadableStream<Uint8Array> | Uint8Array
@@ -82,6 +115,346 @@ function feedAll(extractor: ReturnType<typeof createItemExtractor>, json: string
   extractor.tokenizer.write(encoder.encode(json));
   extractor.tokenizer.end();
 }
+
+describe('closed turns in the queue', () => {
+  it.each([false, true])(
+    'preserves producer attribution and retries failed writes: %s',
+    async fail => {
+      const closedTurn = closedTurnFromItem(SessionItemSchema.parse(autoTurnClose), 456);
+      const ingest = vi.fn(async (_items: unknown[]) => ({
+        accepted: true,
+        changes: [],
+        attentionSignals: [],
+      }));
+      mockIngestWithR2(ingest);
+      const query = {
+        from: vi.fn(() => query),
+        where: vi.fn(() => query),
+        limit: vi.fn(async () => [{ session_id: 'ses_turn' }]),
+      };
+      vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => query) } as never);
+      vi.mocked(recordClosedTurns).mockClear();
+      if (fail)
+        vi.mocked(recordClosedTurns).mockRejectedValueOnce(new ClosedTurnWriteError('57P01'));
+      const body = JSON.stringify({ data: [autoTurnClose] });
+      const deleteObject = vi.fn(async () => {});
+      const env = {
+        HYPERDRIVE: { connectionString: 'postgres://unused' },
+        SESSION_INGEST_R2: {
+          get: vi.fn(async () => new Response(body)),
+          put: vi.fn(async () => {}),
+          delete: deleteObject,
+        },
+      } as never;
+      const ack = vi.fn();
+      const retry = vi.fn();
+      await queue(
+        {
+          messages: [
+            {
+              body: {
+                r2Key: 'staging/turn',
+                kiloUserId: 'usr_turn',
+                sessionId: 'ses_turn',
+                ingestVersion: 1,
+                ingestedAt: 456,
+              },
+              ack,
+              retry,
+            },
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as unknown as ExecutionContext
+      );
+      expect(ingest.mock.calls[0]?.[0]).toEqual([autoTurnClose]);
+      expect(recordClosedTurns).toHaveBeenCalledWith(
+        'postgres://unused',
+        'usr_turn',
+        'ses_turn',
+        [closedTurn],
+        undefined
+      );
+      if (fail) {
+        expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
+        expect(ack).not.toHaveBeenCalled();
+        expect(deleteObject).not.toHaveBeenCalledWith('staging/turn');
+      } else {
+        expect(ack).toHaveBeenCalledOnce();
+        expect(retry).not.toHaveBeenCalled();
+        expect(deleteObject).toHaveBeenCalledWith('staging/turn');
+      }
+    }
+  );
+});
+
+describe('closed turns from a malformed staged payload', () => {
+  const auto = closedTurnFromItem(SessionItemSchema.parse(autoTurnClose), 456);
+  const manual = closedTurnFromItem(SessionItemSchema.parse(manualTurnClose), 456);
+  // The second close shares the first one's item row, so the first chunk commits to the DO
+  // before the parser reaches the broken tail. The second close is never sent.
+  const malformedBody = `{"data":[${JSON.stringify(autoTurnClose)},${JSON.stringify(manualTurnClose)},broken`;
+
+  async function runMalformed(options: {
+    body?: string;
+    expectedOrganizationId?: string | null;
+    writeError?: Error;
+    inserted?: number;
+    refuseAfter?: { chunks: number; reason: 'deleted' | 'scope_changed' };
+  }) {
+    const ingest = vi.fn(async (_items: unknown[]) =>
+      options.refuseAfter && ingest.mock.calls.length > options.refuseAfter.chunks
+        ? { accepted: false, reason: options.refuseAfter.reason, changes: [] }
+        : { accepted: true, changes: [], attentionSignals: [] }
+    );
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      ingest,
+      ingestScoped: ingest,
+      abandonPendingPersonalDiff: async () => {},
+      releaseReplayableDiffObjects: async () => {},
+      stageR2Object: async () => true,
+    } as never);
+    const query = {
+      from: vi.fn(() => query),
+      where: vi.fn(() => query),
+      limit: vi.fn(async () => [{ session_id: 'ses_turn' }]),
+    };
+    vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => query) } as never);
+    if (options.expectedOrganizationId !== undefined) {
+      sessionAccess.resolve.mockResolvedValueOnce({ kiloSessionId: 'ses_turn' } as never);
+    }
+    vi.mocked(recordClosedTurns).mockReset();
+    vi.mocked(recordClosedTurns).mockImplementation(async () => {
+      if (options.writeError) throw options.writeError;
+      return options.inserted ?? 1;
+    });
+    const deleteObject = vi.fn(async () => {});
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: {
+        get: vi.fn(async () => new Response(options.body ?? malformedBody)),
+        put: vi.fn(async () => {}),
+        delete: deleteObject,
+      },
+    } as never;
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await queue(
+      {
+        messages: [
+          {
+            body: encodeIngestQueueMessage({
+              r2Key: 'staging/turn',
+              kiloUserId: 'usr_turn',
+              sessionId: 'ses_turn',
+              ingestVersion: 1,
+              ingestedAt: 456,
+              ...(options.expectedOrganizationId !== undefined && {
+                expectedOrganizationId: options.expectedOrganizationId,
+              }),
+            }),
+            ack,
+            retry,
+            attempts: 1,
+          },
+        ],
+      } as never,
+      env,
+      { waitUntil: vi.fn() } as unknown as ExecutionContext
+    );
+    const logged = errors.mock.calls;
+    errors.mockRestore();
+    return { ingest, ack, retry, deleteObject, logged };
+  }
+
+  it('writes the closes of committed chunks before acking the malformed payload', async () => {
+    const { ingest, ack, retry, deleteObject, logged } = await runMalformed({});
+    expect(logged).toContainEqual([
+      'Staged ingest object is not parseable JSON',
+      expect.objectContaining({ r2Key: 'staging/turn' }),
+    ]);
+    expect(logged).not.toContainEqual([
+      'Queue message processing failed, will retry',
+      expect.anything(),
+    ]);
+
+    expect(ingest).toHaveBeenCalledTimes(1);
+    expect(ingest.mock.calls[0]?.[0]).toEqual([autoTurnClose]);
+    expect(recordClosedTurns).toHaveBeenCalledOnce();
+    expect(recordClosedTurns).toHaveBeenCalledWith(
+      'postgres://unused',
+      'usr_turn',
+      'ses_turn',
+      [auto],
+      undefined
+    );
+    expect(recordClosedTurns).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.arrayContaining([manual]),
+      expect.anything()
+    );
+    expect(ack).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+    expect(deleteObject).toHaveBeenCalledWith('staging/turn');
+  });
+
+  it.each([null, '55555555-5555-4555-8555-555555555555'])(
+    'passes the scoped organization fence %s to the write',
+    async expectedOrganizationId => {
+      const { ack } = await runMalformed({ expectedOrganizationId });
+
+      expect(recordClosedTurns).toHaveBeenCalledWith(
+        'postgres://unused',
+        'usr_turn',
+        'ses_turn',
+        [auto],
+        expectedOrganizationId
+      );
+      expect(ack).toHaveBeenCalledOnce();
+    }
+  );
+
+  it('acks when the fence rejects the write, as for a complete payload', async () => {
+    const { ack, retry } = await runMalformed({ expectedOrganizationId: null, inserted: 0 });
+
+    expect(recordClosedTurns).toHaveBeenCalledOnce();
+    expect(ack).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('keeps the staged payload for a retry when the closed-turn write fails', async () => {
+    const { ack, retry, deleteObject } = await runMalformed({
+      writeError: new ClosedTurnWriteError('57P01'),
+    });
+
+    expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
+    expect(ack).not.toHaveBeenCalled();
+    expect(deleteObject).not.toHaveBeenCalledWith('staging/turn');
+  });
+
+  it('reports the same committed closes again when the retry replays the payload', async () => {
+    await runMalformed({ writeError: new ClosedTurnWriteError('57P01') });
+    const firstWrite = vi.mocked(recordClosedTurns).mock.calls[0]?.[3];
+    const { ack } = await runMalformed({});
+
+    expect(vi.mocked(recordClosedTurns).mock.calls[0]?.[3]).toEqual(firstWrite);
+    expect(ack).toHaveBeenCalledOnce();
+  });
+
+  it('does not write closes when nothing reached the DO', async () => {
+    const { ingest, ack } = await runMalformed({ body: '{"data":[broken' });
+
+    expect(ingest).not.toHaveBeenCalled();
+    expect(recordClosedTurns).toHaveBeenCalledWith(
+      'postgres://unused',
+      'usr_turn',
+      'ses_turn',
+      [],
+      undefined
+    );
+    expect(ack).toHaveBeenCalledOnce();
+  });
+
+  describe('a later chunk refused by the DO', () => {
+    const organizationId = '55555555-5555-4555-8555-555555555555';
+    const body = JSON.stringify({ data: [autoTurnClose, manualTurnClose] });
+
+    it.each([null, organizationId])(
+      'writes the committed chunks closes once when the scope changed: %s',
+      async expectedOrganizationId => {
+        const { ingest, ack, retry, deleteObject } = await runMalformed({
+          body,
+          expectedOrganizationId,
+          refuseAfter: { chunks: 1, reason: 'scope_changed' },
+        });
+
+        expect(ingest).toHaveBeenCalledTimes(2);
+        expect(recordClosedTurns).toHaveBeenCalledOnce();
+        expect(recordClosedTurns).toHaveBeenCalledWith(
+          'postgres://unused',
+          'usr_turn',
+          'ses_turn',
+          [auto],
+          expectedOrganizationId
+        );
+        expect(ack).toHaveBeenCalledOnce();
+        expect(retry).not.toHaveBeenCalled();
+        expect(deleteObject).toHaveBeenCalledWith('staging/turn');
+      }
+    );
+
+    it('keeps the staged payload for a retry when that write fails', async () => {
+      const { ack, retry, deleteObject } = await runMalformed({
+        body,
+        expectedOrganizationId: organizationId,
+        refuseAfter: { chunks: 1, reason: 'scope_changed' },
+        writeError: new ClosedTurnWriteError('57P01'),
+      });
+
+      expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
+      expect(ack).not.toHaveBeenCalled();
+      expect(deleteObject).not.toHaveBeenCalledWith('staging/turn');
+    });
+
+    it('acks when the write finds the scope revoked', async () => {
+      const { ack, retry, deleteObject } = await runMalformed({
+        body,
+        expectedOrganizationId: organizationId,
+        refuseAfter: { chunks: 1, reason: 'scope_changed' },
+        inserted: 0,
+      });
+
+      expect(recordClosedTurns).toHaveBeenCalledOnce();
+      expect(ack).toHaveBeenCalledOnce();
+      expect(retry).not.toHaveBeenCalled();
+      expect(deleteObject).toHaveBeenCalledWith('staging/turn');
+    });
+
+    it('reports the same committed closes again when the retry replays the payload', async () => {
+      const refused = {
+        body,
+        expectedOrganizationId: organizationId,
+        refuseAfter: { chunks: 1, reason: 'scope_changed' as const },
+      };
+      await runMalformed({ ...refused, writeError: new ClosedTurnWriteError('57P01') });
+      const firstWrite = vi.mocked(recordClosedTurns).mock.calls[0]?.[3];
+      const { ack } = await runMalformed(refused);
+
+      expect(firstWrite).toEqual([auto]);
+      expect(vi.mocked(recordClosedTurns).mock.calls[0]?.[3]).toEqual(firstWrite);
+      expect(ack).toHaveBeenCalledOnce();
+    });
+
+    it.each([undefined, organizationId])(
+      'writes no closes for a deleted session: %s',
+      async expectedOrganizationId => {
+        const { ingest, ack } = await runMalformed({
+          body,
+          ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
+          refuseAfter: { chunks: 1, reason: 'deleted' },
+        });
+
+        expect(ingest).toHaveBeenCalledTimes(2);
+        expect(recordClosedTurns).not.toHaveBeenCalled();
+        expect(ack).toHaveBeenCalledOnce();
+      }
+    );
+  });
+
+  it('collects the first close per turn as the chunks commit', async () => {
+    const replayed = { ...autoTurnClose, data: { ...autoTurnClose.data, reason: 'interrupted' } };
+    const { ingest } = await runMalformed({
+      body: JSON.stringify({ data: [autoTurnClose, replayed] }),
+    });
+
+    expect(ingest).toHaveBeenCalledTimes(2);
+    expect(recordClosedTurns).toHaveBeenCalledOnce();
+    expect(vi.mocked(recordClosedTurns).mock.calls[0]?.[3]).toEqual([auto]);
+  });
+});
 
 describe('createItemExtractor', () => {
   it('parses items from valid { data: [...] } payload', () => {
@@ -224,69 +597,287 @@ describe('queue', () => {
     expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
   });
 
-  it('passes a slim oversized message and its R2 reference into ingest', async () => {
-    const ingest = vi.fn(async () => ({ changes: [] }));
-    mockIngestWithR2(ingest);
-    const limit = vi.fn(async () => [{ session_id: 'ses_compacted' }]);
+  it('settles an abandoned pending diff proof only on the last delivery', async () => {
+    const limit = vi.fn(async () => [{ session_id: 'ses_settle' }]);
     const where = vi.fn(() => ({ limit }));
     const from = vi.fn(() => ({ where }));
     vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
-    const data = {
-      id: 'msg_compacted',
-      sessionID: 'ses_compacted',
-      time: { created: 123 },
-      content: 'x'.repeat(150),
-    };
-    const body = JSON.stringify({ data: [{ type: 'message', data }] });
-    const put = vi.fn(async (_key: string, _body: ReadableStream<Uint8Array>) => undefined);
-    const deleteObject = vi.fn(async () => undefined);
+    const ingest = vi.fn(async () => {
+      throw new Error('SessionIngestDO unavailable');
+    });
+    const abandonPendingPersonalDiff = vi.fn(async () => {});
+    vi.mocked(getSessionIngestDO).mockReturnValue({ ingest, abandonPendingPersonalDiff } as never);
     const env = {
       HYPERDRIVE: { connectionString: 'postgres://unused' },
       SESSION_INGEST_R2: {
-        get: vi.fn(async () => new Response(body)),
-        put,
-        delete: deleteObject,
+        get: vi.fn(
+          async () => new Response('{"data":[{"type":"session_status","data":{"status":"idle"}}]}')
+        ),
+      },
+    } as never;
+    const deliver = (attempts: number) =>
+      queue(
+        {
+          messages: [
+            {
+              body: {
+                r2Key: 'ingest/settle',
+                kiloUserId: 'usr_settle',
+                sessionId: 'ses_settle',
+                ingestVersion: 1,
+                ingestedAt: 1,
+              },
+              attempts,
+              ack: vi.fn(),
+              retry: vi.fn(),
+            },
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as unknown as ExecutionContext
+      );
+
+    await deliver(2);
+    expect(abandonPendingPersonalDiff).not.toHaveBeenCalled();
+    await deliver(11);
+    expect(abandonPendingPersonalDiff).toHaveBeenCalledExactlyOnceWith('ingest/settle');
+  });
+
+  it('retries derived object cleanup after the source was deleted', async () => {
+    const row = { session_id: 'ses_cleanup' };
+    vi.mocked(getWorkerDb).mockReturnValue({
+      select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }),
+    } as never);
+    const stageR2Object = vi.fn(async () => true);
+    const releaseReplayableDiffObjects = vi.fn(async () => {});
+    releaseReplayableDiffObjects.mockRejectedValueOnce(new Error('delete failed'));
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      stageR2Object,
+      releaseReplayableDiffObjects,
+      abandonPendingPersonalDiff: async () => {},
+      ingest: async () => ({ changes: [] }),
+    } as never);
+    let source = true;
+    let terminal = false;
+    completion.mark.mockImplementationOnce(async () => {
+      terminal = true;
+    });
+    completion.wasProcessed.mockImplementationOnce(async () => terminal);
+    const wire = JSON.stringify({
+      data: [{ type: 'session_diff', data: [{ file: 'a.ts', patch: 'x'.repeat(150) }] }],
+    });
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: {
+        get: async () => (source ? new Response(wire) : null),
+        delete: async () => {
+          expect(terminal).toBe(true);
+          source = false;
+        },
       },
     } as never;
     const ack = vi.fn();
     const retry = vi.fn();
-    const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
-
-    await queue(
-      {
-        messages: [
-          {
-            body: {
-              r2Key: 'staging/items',
-              kiloUserId: 'usr_compacted',
-              sessionId: 'ses_compacted',
-              ingestVersion: 1,
-              ingestedAt: 456,
+    const deliver = (attempts: number) =>
+      queue(
+        {
+          messages: [
+            {
+              body: {
+                r2Key: 'staging/cleanup',
+                kiloUserId: 'usr_cleanup',
+                sessionId: row.session_id,
+                ingestVersion: 1,
+                ingestedAt: 1,
+              },
+              attempts,
+              ack,
+              retry,
             },
-            ack,
-            retry,
-          },
-        ],
-      } as never,
-      env,
-      ctx
-    );
-
-    const expectedR2Key = 'items/usr_compacted/ses_compacted/message/msg_compacted/456';
-    expect(put).toHaveBeenCalledWith(expectedR2Key, expect.any(Uint8Array));
-    expect(await new Response(put.mock.calls[0][1]).text()).toBe(JSON.stringify(data));
-    expect(ingest).toHaveBeenCalledWith(
-      [{ type: 'message', data: { id: 'msg_compacted' } }],
-      'usr_compacted',
-      'ses_compacted',
-      1,
-      456,
-      { 'message/msg_compacted': expectedR2Key }
-    );
-    expect(deleteObject).toHaveBeenCalledWith('staging/items');
-    expect(ack).toHaveBeenCalledTimes(1);
-    expect(retry).not.toHaveBeenCalled();
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as never
+      );
+    await deliver(1);
+    expect(source).toBe(false);
+    expect(retry).toHaveBeenCalledOnce();
+    expect(ack).not.toHaveBeenCalled();
+    await deliver(2);
+    expect(ack).toHaveBeenCalledOnce();
+    expect(stageR2Object).toHaveBeenCalledOnce();
+    expect(releaseReplayableDiffObjects.mock.calls).toEqual([
+      ['staging/cleanup'],
+      ['staging/cleanup'],
+    ]);
   });
+
+  it.each(['personal', 'offloaded', 'late-org', 'truncated', 'extractor-skip'] as const)(
+    'proves only a complete personal envelope (%s)',
+    async variant => {
+      const receipt = { receipt: 'stored-write', version: 'stored-version' };
+      const ingest = vi.fn(async (...args: unknown[]) => ({
+        changes: [],
+        ...(args[6] !== undefined && { personalDiff: receipt }),
+      }));
+      const publishPersonalDiff = vi.fn(async () => {});
+      mockIngestWithR2(ingest, publishPersonalDiff);
+      const limit = vi.fn(async () => [{ session_id: 'ses_queued_diff' }]);
+      const where = vi.fn(() => ({ limit }));
+      const from = vi.fn(() => ({ where }));
+      vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
+      const diff = {
+        type: 'session_diff',
+        orgId: null,
+        data: variant === 'offloaded' ? [{ file: 'edit.ts', patch: 'x'.repeat(150) }] : [],
+      };
+      const data = [
+        { type: 'kilo_meta', data: { platform: 'cli' } },
+        diff,
+        ...(variant === 'late-org'
+          ? [
+              {
+                type: 'kilo_meta',
+                data: { platform: 'cli', orgId: '46b3b63c-a1e4-451d-992b-46835320ce55' },
+              },
+            ]
+          : []),
+        ...(variant === 'extractor-skip' ? [3] : []),
+      ];
+      const wire = JSON.stringify({ data });
+      const env = {
+        HYPERDRIVE: { connectionString: 'postgres://unused' },
+        SESSION_INGEST_R2: {
+          get: async () => new Response(variant === 'truncated' ? wire.slice(0, -1) : wire),
+          put: vi.fn(async () => undefined),
+          delete: vi.fn(async () => undefined),
+        },
+      } as never;
+      const ack = vi.fn();
+      await queue(
+        {
+          messages: [
+            {
+              body: {
+                r2Key: 'staging/diff',
+                kiloUserId: 'usr_queued_diff',
+                sessionId: 'ses_queued_diff',
+                ingestVersion: 1,
+                ingestedAt: 1,
+              },
+              ack,
+              retry: vi.fn(),
+            },
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as unknown as ExecutionContext
+      );
+      expect(ack).toHaveBeenCalledOnce();
+      if (variant !== 'late-org' && variant !== 'extractor-skip') {
+        expect(ingest.mock.calls[0]?.[6]).toEqual({ uploadKey: 'staging/diff' });
+      }
+      const items = ingest.mock.calls.flatMap(([batch]) => (Array.isArray(batch) ? batch : []));
+      expect(items).toContainEqual(variant === 'offloaded' ? { ...diff, data: [] } : diff);
+      if (variant === 'personal' || variant === 'offloaded') {
+        expect(publishPersonalDiff).toHaveBeenCalledExactlyOnceWith(
+          receipt.receipt,
+          receipt.version
+        );
+      } else if (variant === 'truncated' || variant === 'extractor-skip') {
+        expect(publishPersonalDiff).toHaveBeenCalledExactlyOnceWith(receipt.receipt, null);
+      } else {
+        expect(publishPersonalDiff).not.toHaveBeenCalled();
+      }
+    }
+  );
+
+  it.each([
+    {
+      type: 'message',
+      data: { id: 'msg_compacted', sessionID: 'ses_compacted', content: 'x'.repeat(150) },
+      identity: 'message/msg_compacted',
+      projection: { id: 'msg_compacted' },
+    },
+    {
+      type: 'part',
+      data: {
+        id: 'part_compacted',
+        messageID: 'msg_compacted',
+        type: 'tool',
+        output: 'x'.repeat(150),
+      },
+      identity: 'part/msg_compacted/part_compacted',
+      projection: { id: 'part_compacted', messageID: 'msg_compacted', type: 'other' },
+    },
+    {
+      type: 'part',
+      data: { id: 'part_compacted', messageID: 'msg_compacted', output: 'x'.repeat(150) },
+      identity: 'part/msg_compacted/part_compacted',
+      projection: { id: 'part_compacted', messageID: 'msg_compacted' },
+    },
+  ])(
+    'passes the bounded oversized $type projection and R2 reference into ingest',
+    async fixture => {
+      const ingest = vi.fn(async () => ({ changes: [] }));
+      mockIngestWithR2(ingest);
+      const limit = vi.fn(async () => [{ session_id: 'ses_compacted' }]);
+      const where = vi.fn(() => ({ limit }));
+      const from = vi.fn(() => ({ where }));
+      vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
+      const { type, data, identity, projection } = fixture;
+      const body = JSON.stringify({ data: [{ type, data }] });
+      const put = vi.fn(async (_key: string, _body: ReadableStream<Uint8Array>) => undefined);
+      const deleteObject = vi.fn(async () => undefined);
+      const env = {
+        HYPERDRIVE: { connectionString: 'postgres://unused' },
+        SESSION_INGEST_R2: {
+          get: vi.fn(async () => new Response(body)),
+          put,
+          delete: deleteObject,
+        },
+      } as never;
+      const ack = vi.fn();
+      const retry = vi.fn();
+      const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+
+      await queue(
+        {
+          messages: [
+            {
+              body: {
+                r2Key: 'staging/items',
+                kiloUserId: 'usr_compacted',
+                sessionId: 'ses_compacted',
+                ingestVersion: 1,
+                ingestedAt: 456,
+              },
+              ack,
+              retry,
+            },
+          ],
+        } as never,
+        env,
+        ctx
+      );
+
+      const expectedR2Key = `items/usr_compacted/ses_compacted/${identity}/456`;
+      expect(put).toHaveBeenCalledWith(expectedR2Key, expect.any(Uint8Array));
+      expect(await new Response(put.mock.calls[0][1]).text()).toBe(JSON.stringify(data));
+      expect(ingest).toHaveBeenCalledWith(
+        [{ type, data: projection }],
+        'usr_compacted',
+        'ses_compacted',
+        1,
+        456,
+        { [identity]: expectedR2Key },
+        undefined
+      );
+      expect(deleteObject).toHaveBeenCalledWith('staging/items');
+      expect(ack).toHaveBeenCalledTimes(1);
+      expect(retry).not.toHaveBeenCalled();
+    }
+  );
 
   it('passes a slim oversized kilo_meta and its R2 reference into ingest', async () => {
     const ingest = vi.fn(async () => ({ changes: [] }));
@@ -349,7 +940,8 @@ describe('queue', () => {
       'ses_meta',
       1,
       456,
-      { kilo_meta: expectedR2Key }
+      { kilo_meta: expectedR2Key },
+      undefined
     );
     expect(deleteObject).toHaveBeenCalledWith('staging/meta');
     expect(ack).toHaveBeenCalledTimes(1);
@@ -413,7 +1005,8 @@ describe('queue', () => {
       'ses_status',
       1,
       456,
-      { session_status: expectedR2Key }
+      { session_status: expectedR2Key },
+      undefined
     );
     expect(deleteObject).toHaveBeenCalledWith('staging/status');
     expect(ack).toHaveBeenCalledTimes(1);
@@ -477,7 +1070,8 @@ describe('queue', () => {
       'ses_duplicate',
       1,
       1,
-      { 'message/msg_same': expectedR2Key }
+      { 'message/msg_same': expectedR2Key },
+      undefined
     );
     expect(ingest).toHaveBeenNthCalledWith(
       2,
@@ -486,6 +1080,7 @@ describe('queue', () => {
       'ses_duplicate',
       1,
       1,
+      undefined,
       undefined
     );
     expect(deleteObject).toHaveBeenCalledWith('staging/duplicate');
@@ -540,7 +1135,15 @@ describe('queue', () => {
     );
 
     expect(ingest).toHaveBeenCalledTimes(1);
-    expect(ingest).toHaveBeenCalledWith(items, 'usr_batch', 'ses_batch', 1, 789, undefined);
+    expect(ingest).toHaveBeenCalledWith(
+      items,
+      'usr_batch',
+      'ses_batch',
+      1,
+      789,
+      undefined,
+      undefined
+    );
     expect(deleteObject).toHaveBeenCalledWith('staging/batch');
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
@@ -767,6 +1370,7 @@ describe('queue', () => {
       'ses_split',
       1,
       1,
+      undefined,
       undefined
     );
     expect(ingest).toHaveBeenNthCalledWith(
@@ -776,6 +1380,7 @@ describe('queue', () => {
       'ses_split',
       1,
       1,
+      undefined,
       undefined
     );
     expect(transaction).toHaveBeenCalledTimes(1);
@@ -944,9 +1549,86 @@ describe('queue', () => {
     expect(retry).not.toHaveBeenCalled();
     expect(deleteObject).toHaveBeenCalledWith('staging/malformed');
     expect(error).toHaveBeenCalledWith(
-      'Staged ingest object is not parseable JSON; object removed and message acknowledged',
+      'Staged ingest object is not parseable JSON',
       expect.objectContaining({ r2Key: 'staging/malformed' })
     );
+    error.mockRestore();
+  });
+
+  it('stops reading a malformed multi-chunk payload after the first tokenizer error', async () => {
+    const ingest = vi.fn(async () => ({ changes: [] }));
+    mockIngestWithR2(ingest);
+
+    const limit = vi.fn(async () => [{ session_id: 'ses_malformed_chunks' }]);
+    const where = vi.fn(() => ({ limit }));
+    const from = vi.fn(() => ({ where }));
+    const select = vi.fn(() => ({ from }));
+    vi.mocked(getWorkerDb).mockReturnValue({ select } as never);
+
+    const chunks = [
+      encoder.encode(
+        '{"data":[{"type":"message","data":{"id":"msg_1"}},{"type":"message","data":{"id":"'
+      ),
+      encoder.encode('\u0000'),
+      ...Array.from({ length: 8 }, (_, i) => encoder.encode(`,"chunk_${i}"`)),
+    ];
+    let readIndex = 0;
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const chunk = chunks[readIndex++];
+        if (chunk === undefined) controller.close();
+        else controller.enqueue(chunk);
+      },
+      cancel,
+    });
+    const deleteObject = vi.fn(async () => undefined);
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: {
+        get: vi.fn(async () => ({ body })),
+        put: vi.fn(async () => undefined),
+        delete: deleteObject,
+      },
+    } as never;
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await queue(
+      {
+        messages: [
+          {
+            body: {
+              r2Key: 'staging/malformed-chunks',
+              kiloUserId: 'usr_malformed_chunks',
+              sessionId: 'ses_malformed_chunks',
+              ingestVersion: 1,
+              ingestedAt: 1,
+            },
+            attempts: 1,
+            ack,
+            retry,
+          },
+        ],
+      } as never,
+      env,
+      { waitUntil: vi.fn() } as unknown as ExecutionContext
+    );
+
+    const tokenizerErrors = error.mock.calls.filter(
+      ([message]) => message === 'Tokenizer error in queue consumer'
+    );
+    expect(tokenizerErrors).toHaveLength(1);
+    expect(error).toHaveBeenCalledWith(
+      'Staged ingest object is not parseable JSON',
+      expect.objectContaining({ r2Key: 'staging/malformed-chunks' })
+    );
+    expect(readIndex).toBeLessThan(chunks.length);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+    expect(deleteObject).toHaveBeenCalledWith('staging/malformed-chunks');
     error.mockRestore();
   });
 
@@ -1061,7 +1743,7 @@ describe('queue', () => {
             },
             // Past the consumer's configured retry cap: the delivery that
             // dead-letters the message.
-            attempts: 4,
+            attempts: 11,
             ack,
             retry,
           },
@@ -1205,7 +1887,15 @@ describe('queue session_pr_link', () => {
 
     await executePrLinkQueue(setup);
 
-    expect(setup.ingest).toHaveBeenCalledWith([item], 'usr_prlink', 'ses_prlink', 1, 1, undefined);
+    expect(setup.ingest).toHaveBeenCalledWith(
+      [item],
+      'usr_prlink',
+      'ses_prlink',
+      1,
+      1,
+      undefined,
+      undefined
+    );
     expect(setup.transaction).toHaveBeenCalledTimes(1);
     expect(setup.deleteObject).toHaveBeenCalledWith('staging/prlink');
     expect(setup.ack).toHaveBeenCalledTimes(1);
@@ -1228,7 +1918,15 @@ describe('queue session_pr_link', () => {
 
     await executePrLinkQueue(setup);
 
-    expect(setup.ingest).toHaveBeenCalledWith([item], 'usr_prlink', 'ses_prlink', 1, 1, undefined);
+    expect(setup.ingest).toHaveBeenCalledWith(
+      [item],
+      'usr_prlink',
+      'ses_prlink',
+      1,
+      1,
+      undefined,
+      undefined
+    );
     expect(setup.transaction).toHaveBeenCalledTimes(1);
     expect(setup.deleteObject).toHaveBeenCalledWith('staging/prlink');
     expect(setup.ack).toHaveBeenCalledTimes(1);
@@ -1253,9 +1951,10 @@ describe('queue organization changes', () => {
       status: null,
       status_updated_at: null,
     };
-    // loadSession → metadata lock → membership → read-back.
+    // loadSession → retirement fence → metadata lock → membership → read-back.
     const selectResults: unknown[][] = [
       [{ session_id: sessionId }],
+      [],
       [
         {
           status: null,
@@ -1280,18 +1979,21 @@ describe('queue organization changes', () => {
     const update = {
       set: vi.fn(() => update),
       where: vi.fn(() => update),
+      returning: vi.fn(async () => [persistedSession]),
       then: vi.fn((resolve: (value: undefined) => unknown) => resolve(undefined)),
     };
     const dbRef: Record<string, unknown> = {};
     const db = {
       select: vi.fn(() => select),
       update: vi.fn(() => update),
+      execute: vi.fn(async () => undefined),
       transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(dbRef)),
     } as unknown as ReturnType<typeof getWorkerDb>;
     Object.assign(dbRef, db);
     vi.mocked(getWorkerDb).mockReturnValue(db);
     vi.mocked(getSessionIngestDO).mockReturnValue({
       ingest: vi.fn(async () => ({ changes: [{ name: 'orgId', value: organizationId }] })),
+      abandonPendingPersonalDiff: async () => {},
     } as never);
     const remove = vi.fn(async () => undefined);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({ remove } as never);
@@ -1385,6 +2087,7 @@ describe('queue status notifications', () => {
     const update = {
       set: vi.fn(() => update),
       where: vi.fn(() => update),
+      returning: vi.fn(async () => [persistedSession]),
       then: vi.fn((resolve: (value: undefined) => unknown) => resolve(undefined)),
     };
     const dbRef: Record<string, unknown> = {};
@@ -1397,6 +2100,7 @@ describe('queue status notifications', () => {
     vi.mocked(getWorkerDb).mockReturnValue(db);
     vi.mocked(getSessionIngestDO).mockReturnValue({
       ingest: vi.fn(async () => ({ changes: [{ name: 'status', value: 'idle' }] })),
+      abandonPendingPersonalDiff: async () => {},
     } as never);
 
     const body = new ReadableStream<Uint8Array>({
@@ -1675,6 +2379,7 @@ describe('agent_notification attention signals', () => {
     vi.mocked(getSessionIngestDO).mockReturnValue({
       ingest,
       markAgentNotificationDispatched,
+      abandonPendingPersonalDiff: async () => {},
     } as never);
 
     const limit = vi.fn(async () => [{ session_id: 'ses_agent', ...params.sessionRow }]);
@@ -1785,6 +2490,7 @@ describe('agent_notification attention signals', () => {
       'ses_agent',
       1,
       1,
+      undefined,
       undefined
     );
     expect(sendAgentSessionNotification).toHaveBeenCalledTimes(1);

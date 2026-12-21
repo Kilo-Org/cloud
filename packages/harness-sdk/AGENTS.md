@@ -51,7 +51,7 @@ file before you change any file in this package.
     holds them cannot build a bad part without a cast, and a check here would
     need a public error tag of its own for a case nobody has hit. The one
     caller value that is checked is an image's media type, in
-    `wire/messages.ts`, because there the shape genuinely cannot carry what a
+    `wire/messages-body.ts`, because there the shape genuinely cannot carry what a
     string allows. Add the rest when a caller arrives who needs it.
 
     The TypeScript type is the schema. `createIs<T>()` returns a boolean and
@@ -66,11 +66,10 @@ file before you change any file in this package.
     enough to hold in your head. Past about 100 lines, ask whether it has
     picked up a second job; oxlint refuses one past 300.
 
-    Thirteen files are over 100 today and none of them is wrong. A gateway
-    shape is one job whether it takes 190 lines or 250, and splitting
-    `responses.ts` into a renderer and a reader would make a reader who asks
-    "how does this shape work" open two files instead of one. Length is the
-    prompt to ask the question, never the answer. Split when the second job
+    Each gateway shape is split into a stream reader (`*.ts`) and a
+    request-body renderer (`*-body.ts`) because those are two distinct named
+    jobs: reading the server's events and rendering the request body. Length is
+    the prompt to ask the question, never the answer. Split when the second job
     has a name — that is how `store/sqlite.ts` became four files and how
     `ask.ts` gave up `exchange.ts`.
 12. Be agnostic about the platform. Anything a runtime does differently is a
@@ -249,6 +248,25 @@ there is nothing here worth optimising, and a change that claims to speed up
 a request has to say what it is actually speeding up. The perf suite gates it
 at 250 us to catch a rewrite that makes it matter.
 
+### Resolving a session's tool names
+
+`resolveTools` indexes the registry once when a session names several tools, so
+each tool definition is read at most once instead of rescanning the registry
+for every name. A session naming one tool uses a short-circuiting scan instead:
+building the index costs more than the scan it replaces. Measured on the
+indexing step alone, 2026-12-18, Node v24.22.0, linux x64, median of 7 runs:
+
+| registry | requested names | linear scan (us) | one `Map` (us) |
+|---|---:|---:|---:|
+| 8 | 1, middle | 0.12 | 0.62 |
+| 32 | 1, middle | 0.19 | 2.48 |
+| 128 | 1, middle | 0.84 | 10.13 |
+| 32 | 16, last 16 | 4.24 | 2.87 |
+| 128 | 16, last 16 | 12.35 | 10.58 |
+
+The structural test in `src/core/tool.test.ts` pins the read counts
+deterministically; the table exists so a change to this path argues from data.
+
 ### What CI runs
 
 `pnpm check` is the local gate. `pnpm check:ci` is the same thing without the
@@ -280,7 +298,7 @@ and `tsx` all emit code where every `createIs` and `createAssert` call throws
 | Tests | `pnpm test` (vitest, transformed by `@ttsc/unplugin`) |
 | Timing | `pnpm test:perf` (`vitest.perf.config.ts`, one file at a time) |
 | End-to-end | `pnpm test:e2e` (`ttsx`, not `tsx`) |
-| One live run | `pnpm test:e2e:` + `image`, `cancel`, `reasoning`, `stop`, `compact`, `shapes`, `session`, `resume`, `clone`, `replay`, `models`, `queue`, `together`, `subagent`, `tool-matrix`, `conversation`, `time`, `todo` |
+| One live run | `pnpm test:e2e:<name>`, where `<name>` is a `test:e2e:*` script in `package.json` other than `all` and `probe`. Add the name to `e2e/all.ts`'s `runs` as well, or the sweep skips it |
 | Every live run | `pnpm test:e2e:all` (add names to pick a few, `full` for all eleven models) |
 | Raw frames | `pnpm test:e2e:probe <shape> <model>` (asserts nothing) |
 
@@ -323,11 +341,12 @@ repository root fixed it.
 
 The transform needs the toolchain the root project installs, so install
 `--filter '@kilocode/harness-sdk...' --filter kilocode-monorepo`. That closure
-runs every `ttsx` step of `check:ci` — `check:migrations`, `check:package` and
-`check:platform` included — and the whole chain passed on 2026-11-11. CI uses
-the same command, in `kilo-app-ci.yml`, `mobile-native-build.yml` and the
-`harness-sdk` job of `ci.yml`. A bare `--filter @kilocode/harness-sdk` has
-failed this way, so never install the package alone.
+runs every `ttsx` step of `check:ci` — `check:boundaries`, `check:migrations`,
+`check:package` and `check:platform` — and the whole chain passed on
+2026-11-11. CI uses the same command, in `kilo-app-ci.yml`,
+`mobile-native-build.yml` and the `harness-sdk` job of `ci.yml`. A bare
+`--filter @kilocode/harness-sdk` has failed this way, so never install the
+package alone.
 
 ## Rules
 
@@ -445,7 +464,7 @@ Every call carries `x-kilo-session`, which is the session's own id. The gateway
 hashes it into the upstream provider's cache key — a `prompt_cache_key` on the
 OpenAI shapes, a `session_id` on OpenRouter's — and seeds the routing that keeps
 one conversation on one provider with it. A call that sends none gets neither:
-`applyTrackingIds` in `apps/web/src/lib/ai-gateway/providerHash.ts` skips both
+`applyTrackingIds` in `packages/web-shared/src/lib/ai-gateway/providerHash.ts` skips both
 fields when the hash is empty. `x-kilocode-taskid` is the same field under the
 editor's name for it; the gateway documents `x-kilo-session` for everybody else.
 
@@ -917,13 +936,13 @@ same model varies by a factor of ten between runs — `xiaomi/mimo-v2.5` took
 1419 ms on one run, 20 s on the next, and 2023 ms on the one above.
 
 The ratios move too, and by more than the request does. `tencent/hy3` read
-0.79 of its input from the cache on one run and 0.99 on the next; `minimax/
-minimax-m3` went 0.80 to 0.9987, and `google/gemini-3.7-flash` 0.14 to 0.42, on
-the same prompts through the same code. What the ratio measures is whether the
-upstream provider still held the prefix, which is its decision and not this
-package's. Read one run as weather. The one number that is climate is the top
-of the table: a model whose provider caches at all lands above 0.99, and that
-has held on every run.
+0.79 of its input from the cache on one run and 0.99 on the next;
+`minimax/minimax-m3` went 0.80 to 0.9987, and `google/gemini-3.7-flash` 0.14 to
+0.42, on the same prompts through the same code. What the ratio measures is
+whether the upstream provider still held the prefix, which is its decision and
+not this package's. Read one run as weather. The one number that is climate is
+the top of the table: a model whose provider caches at all lands above 0.99,
+and that has held on every run.
 
 The prompts are identical between runs, so a ratio that fell is the provider
 having dropped a prefix it once held, not a change here. Do not chase one.
@@ -956,7 +975,7 @@ a caller's sessions idle and what its tokens cost, which is the caller's number
 and not one this package can guess. Read on 2026-09-04. Anything measured after
 an idle gap is measuring the expiry, not the breakpoints.
 
-Two lessons hold beyond any one run:
+Three lessons hold beyond any one run:
 
 - **The ratio is partly the provider's.** The package places the same
   breakpoints for every model, the spread above runs from 0.28 to 0.9997 on
@@ -991,10 +1010,21 @@ Measured at 64 tokens: low effort raised answers on two of four models and
 rescued none of the models that answered nothing. Raise `maxTokens` first;
 reach for `effort` to cut cost once answers arrive.
 
-The five levels are exactly Anthropic's `output_config.effort` set, checked
-against the SDK on 2026-09-04, and a subset of OpenAI's `ReasoningEffort`,
-which also has `none` and `minimal`. So every value this package accepts
-reaches every shape it can send. Do not add one that only one of them takes.
+The seven levels are `'none' | 'minimal' | 'low' | 'medium' | 'high' |
+'xhigh' | 'max'`, as defined in `src/core/model.ts`. Each shape encodes them
+differently:
+
+- `responses-body.ts` and the gateway's `completions-body.ts` pass
+  `reasoning: { effort }` for all seven levels.
+- `messages-body.ts` maps `'none'` to `thinking: { type: 'disabled' }` (and
+  omits `output_config`), maps `'minimal'` to `output_config.effort: 'low'`,
+  and passes the remaining five levels in `output_config.effort`.
+- Direct/remote Chat Completions (`remoteCompletionsBody` in
+  `completions-body.ts`) sends `reasoning_effort` and rejects `'max'` before
+  sending a request.
+
+Do not add a level that only one shape can carry without deciding how every
+shape encodes it.
 
 ## Decisions
 
@@ -1017,7 +1047,8 @@ cache. Three places may set it, and the nearest one wins:
 1. The question: `session.ask(text, { maxTokens })`.
 2. The session: `openSession({ maxTokens })`.
 3. The `ModelCatalog` plugin's `maxOutputTokens`, when neither names one.
-4. `4096`, when the catalog names none either.
+
+When the catalog names none either, the package uses `4096`.
 
 One session does one thing at a time, because two answers built on one prefix
 means the second one misses the cache. A second question asked while the first
@@ -1066,8 +1097,9 @@ a time would cost a request each and tell the model less every time.
 order is the whole of why `cancel` can be honest. Taking first and then finding
 the session busy would leave a message neither waiting nor asked: `queued` would
 not show it, and `cancel` would say it was too late while nothing had been sent.
-So `background.ts` runs the take and the round inside one `whileFree`, and
-`ask.ts` exposes `askHeld` for a caller that already holds the lock.
+So `background.ts` runs the take and the round inside one `whileFreeWaiting`,
+parking on the holder's release token, and `ask.ts` exposes `askHeld` for a
+caller that already holds the lock.
 
 `continued` carries `{ answering, event }` rather than a bare `ModelEvent`.
 Without the identifiers a caller with two messages in the line cannot tell which
@@ -1190,9 +1222,9 @@ result: the call it belongs to was already answered, and every shape refuses a
 second result for one call.
 
 A result that lands while a question is still streaming waits for it, because
-one session still does one thing at a time. The driver retries while the session
-is busy, for up to five minutes, and a session busy longer than that surfaces on
-`session.continued` rather than spinning forever.
+one session still does one thing at a time. The driver waits on the holder's
+release token, for up to five minutes, and a session busy longer than that
+surfaces on `session.continued` rather than waiting forever.
 
 ### Four parties decide how long the model waits
 
@@ -1371,8 +1403,10 @@ answered nothing at all — no tool call and no text — which is not a judgemen
 not something a description can fix, and it answered normally on every run
 since. `tried` now retries an empty answer on the other shape and keeps a second
 one, because twice is a finding. That is the second time this run measured the
-wrong thing, and both are recorded here so the third is caught in review. The subagent
-description was not, and what it cost is the point of keeping this run:
+wrong thing, and both are recorded here so the third is caught in review. The
+subagent description was not a wrong measurement of the model: it read as
+allowing two uses, and the table below is the delegation rate for each of the
+description's three versions:
 
 | Description | Delegated |
 |---|---:|
@@ -1528,9 +1562,9 @@ an older build, or by another program, still arrives as `unknown`.
 
 | Table | Holds |
 |---|---|
-| `sessions` | What `SessionOptions` freezes: system, model, effort, maxTokens, and `prompted`, the count of the last request |
+| `sessions` | What `SessionOptions` freezes: system, model, effort, maxTokens, `tools` (the offered tool names as an ordered JSON array), and `prompted`, the last request's input, cache read, cache write, and output tokens |
 | `turns` | The identifier, the session, and the role. No content of its own |
-| `parts` | One row per piece of a turn: text, reasoning, or an image |
+| `parts` | One row per piece of a turn: text, summary, reasoning, redacted, image, toolCall, or toolResult |
 
 `parts.session_id` repeats what `turn_id` could reach. It is there for the
 reader: loading a session is two indexed scans over two tables and no join at
@@ -1632,25 +1666,23 @@ instead of the provider would be a change to what the provider sealed.
 
 **The gateway sends the reasoning under different names again.** Measured
 2026-09-04: the responses shape relays Anthropic's thinking as
-`response.reasoning.delta`, not the documented `response.reasoning_summary_text
-.delta`, so both are read. Two providers relayed through the chat shape name it
-`reasoning` and `reasoning_content`, so both are read there.
+`response.reasoning.delta`, not the documented
+`response.reasoning_summary_text.delta`, so both are read. Two providers
+relayed through the chat shape name it `reasoning` and `reasoning_content`, so
+both are read there.
 
-A turn holds as many reasoning parts as the model produced, and an encrypted
-block closes the one open at the time. What still merges is two signed blocks
-with nothing between them: a signature does not close a block here, so both
-land in one part with the second signature. A model produces those between tool
-calls, which this package does not have. Split on the signature when it does.
+A turn holds as many reasoning parts as the model produced. The words and the
+signature arrive on separate events, so both land on the block still open, and
+a signature closes it: the next thinking event opens a new part. An encrypted
+block closes the one open at the time. A model produces two signed blocks in a
+row between tool calls, and merging them would hand the provider one block
+under the other's seal.
 
 Measured with `pnpm test:e2e:probe responses anthropic/claude-sonnet-4.5` on
 2026-09-04: one reasoning item and one message in a turn, 43
 `response.reasoning.delta` frames and a single `response.output_item.done`
-carrying the reasoning. So the merge loses nothing today, and the probe is how
-to check that again.
-
-A thinking block is closed by its seal, not by the next event. A model produces
-two signed blocks in a row between tool calls, and merging them would hand the
-provider one block under the other's seal.
+carrying the reasoning. So a turn holds one sealed block today, and the probe
+is how to check that again.
 
 The gateway then ends a block with a reasoning event carrying no words and no
 signature, after the signature has already arrived. That event opens no block:
@@ -1780,12 +1812,13 @@ memory and stay in the store — they are the record of what happened, and only
 the prompt starts after them, so a continued session lands in the same place.
 
 **The trigger is the provider's own count.** After each call the session records
-what that request put in front of the model, cached tokens included, and
-compacts before the next question when it passes `compactAt` (0.8) of the
-catalog's `contextWindow`. The count is stored with the session, so a resumed
-one is measured too. No tokeniser, and no estimate that can drift. A
-catalog that names no window never compacts: a guessed window would either cut a
-conversation that fit, or fail to save one that did not.
+what that request put in front of the model — input, cached tokens, and the
+answer's output tokens, because the completed answer occupies context before the
+next question — and compacts before the next question when it passes
+`compactAt` (0.8) of the catalog's `contextWindow`. The count is stored with the
+session, so a resumed one is measured too. No tokeniser, and no estimate that can
+drift. A catalog that names no window never compacts: a guessed window would
+either cut a conversation that fit, or fail to save one that did not.
 
 Compaction throws the model cache away, because every byte of the prefix
 changes. That is the price of the session continuing at all. `session.compact`
@@ -1820,9 +1853,8 @@ the entry even with the key.
 
 `openai` and `@anthropic-ai/sdk` are the contract the three wires are written
 against, and every import of either is a type. Nothing of either survives the
-build, so both are dev dependencies and a consumer installs neither: 21.5 MiB
-and 14.2 MiB unpacked at `openai` 7.36.0 and `@anthropic-ai/sdk` 0.137.0,
-against 4 runtime dependencies that are all used.
+build, so both are dev dependencies and a consumer installs neither: 22.9 MiB
+and 16.5 MiB unpacked at `openai` 7.55.0 and `@anthropic-ai/sdk` 1.8.0.
 
 That holds only while no published declaration names one. Exporting a type
 built out of one — `ContentBlock`, say, which two wires exported and neither
@@ -1942,7 +1974,8 @@ knows a model's own limit, so `ask.ts` reads
 
 `core/` holds the contracts and the pure domain. `plugins/` holds the
 implementations, including the ones this package owns. **A file in `core/` must
-never import from `plugins/`.** `pnpm check:boundaries` fails when one does.
+never import from `plugins/`.** `pnpm check:boundaries` fails when one does,
+and when `src/core` cannot be read, so a scan that did not run is not a pass.
 It exempts `*.test.ts`: a core test needs a plugin to run against.
 
 | Path | Purpose |
@@ -1964,7 +1997,7 @@ It exempts `*.test.ts`: a core test needs a plugin to run against.
 | `src/core/background.ts` | The driver: what the session says when nobody is streaming |
 | `src/core/usage.ts` | Token counts and the cache hit ratio |
 | `src/core/session.ts` | The session and its append-only turns |
-| `src/core/turn.ts` | One turn and its parts: text, reasoning, or an image |
+| `src/core/turn.ts` | One turn and its parts: text, summary, reasoning, redacted, image, toolCall, or toolResult |
 | `src/core/prompt.ts` | The `Prompt` shape and the `PromptAssembler` plugin point |
 | `src/core/model.ts` | The `ModelClient` plugin point; transport only |
 | `src/core/storage.ts` | The `SessionStore` plugin point |
@@ -1987,7 +2020,11 @@ It exempts `*.test.ts`: a core test needs a plugin to run against.
 | `src/plugins/entropy/seeded.ts` | A repeatable source, for a test or a replay |
 | `src/plugins/token/static.ts` | One token for the life of the process |
 | `src/plugins/tools/question.ts` | The question tool, and the asker a caller writes |
+| `src/plugins/tools/settings.ts` | The list and set tools over a caller's app-settings service |
 | `src/plugins/tools/subagent.ts` | The subagent tool: `openSession` from inside a tool |
+| `src/plugins/tools/time.ts` | The clock, and the one option a harness sets |
+| `src/plugins/tools/todo.ts` | The list of steps the model keeps for itself |
+| `src/plugins/tools/index.ts` | The `/plugins/tools` entry point. It names what it publishes rather than wildcarding the five modules above, and `index.test.ts` asserts the list |
 | `src/plugins/retry/backoff.ts` | Exponential backoff with jitter, and no-retry |
 | `src/plugins/store/sqlite.ts` | Every query, written once for every platform |
 | `src/plugins/store/driver.ts` | The one-function seam an adapter fills, the write line, and `transact` |
@@ -2013,7 +2050,7 @@ Inside `src/plugins/gateway/`:
 | `http.ts` | The Kilo post, headers and retry |
 | `api-kind.ts` | The three shapes and which one to pick |
 | `sse.ts` | A reader over `eventsource-parser` |
-| `wire/` | One file per shape, plus the shared `Wire` |
+| `wire/` | Two files per shape (stream reader `*.ts` and request-body renderer `*-body.ts`) plus shared helpers (`wire.ts`, `parts.ts`, `usage.ts`) |
 | `fake.ts` | The fake `fetch` the gateway tests share. Excluded from `dist/` |
 
 `layerKilo` is the wiring almost every caller writes: the assembler, the
@@ -2036,8 +2073,8 @@ There are eleven entry points: `@kilocode/harness-sdk`, `/core`,
 `/plugins/remote-mcp`, `/plugins/tools`, `/plugins/store/node`, `/plugins/store/expo`
 and `/testing`.
 The two stores have
-subpaths of their own because each names a platform: exporting them from the
-root would pull `node:sqlite` or `expo-sqlite` into every bundle. `/plugins/fetch`
+subpaths of their own because each names a platform: exporting the Node store
+from the root would pull `node:sqlite` into every bundle. `/plugins/fetch`
 and `/testing` have theirs because an entry point is what a consumer bundles and
 neither runs in production — a caller with a `fetch` of their own should not
 carry this one, and the conformance checks belong to a plugin author's test
@@ -2052,8 +2089,8 @@ The root is narrower than `/core` on purpose. It re-exports whole only the
 modules a caller uses whole, and names what it takes from the ones that hold
 the machinery a session runs on: `wiringFor`, `makeId`, `sinceSummary`,
 `onStore` and the rest are reached through `/core` instead. The tool contracts
-are at the root — a caller writes tools — while `resolveTools`, `toolNamed`,
-`definitionsOf` and `locksFor` are machinery and are not.
+are at the root — a caller writes tools — while `resolveTools`, `toolNamed`
+and `definitionsOf` are machinery and are not.
 
 `src/index.test.ts` asserts both halves, because a module left out of a barrel
 is invisible from outside the package and every test here imports by path. It
@@ -2088,8 +2125,11 @@ Add a row when you turn one off, and give the reason.
 | `typescript/require-await` | The same false positive as `require-await`, on the TypeScript side. |
 | `typescript/explicit-module-boundary-types` | Off for tests only. A test's helper reads better with an inferred return. |
 | `import/max-dependencies` | Off for tests only. A test wires every plugin it exercises. |
-| `import/no-namespace` | Off for `src/index.test.ts` only. Asking what a barrel exports needs the namespace; there is no other way to read it. |
+| `import/no-namespace` | Off for the two barrel tests only, `src/index.test.ts` and `src/plugins/tools/index.test.ts`. Asking what a barrel exports needs the namespace; there is no other way to read it. |
 | `typescript/no-unsafe-type-assertion` | Off for `src/plugins/remote-mcp/validator.ts` only. The permissive validator hands its `unknown` input back as the SDK's generic `T`, and an assertion is how it returns the value unchanged. |
+| `import/no-nodejs-modules` | Off for the files the override names: `src/plugins/store/node.ts`, every store test matched by the glob `src/plugins/store/*.test.ts`, `src/plugins/store/expo-fixture.ts`, the two remote-mcp fixtures, `src/plugins/conformance.test.ts`, `src/core/resume-fixture.ts` and `src/core/image.test.ts`. The store-test glob deliberately covers every store test, so a new one is exempt without an edit to this row. The store opens `node:sqlite` and the remote-mcp fixtures serve over `node:http`. The store is the package's own `/plugins/store/node` entry point, which a caller chooses to run on Node; the others are tests and fixtures. The root barrel reaches none of them. |
+| `unicorn/no-null` | Off for `src/plugins/remote-mcp/app.ts` and `src/plugins/store/sqlite.ts`. `AppBridge` names `null` as the value of its first argument when the caller registers the handlers by hand, and this file does exactly that, so the argument is the SDK's `null` and not one this package invents. `sqlite.ts` binds SQL `NULL` for each optional column a part does not carry, and its row mapper is the one place that shape belongs. |
+| `max-lines` | Off for `src/plugins/store/expo.test.ts` and `src/plugins/store/sqlite.test.ts` only. Each drives a whole store implementation through the shared conformance cases and store-specific behavior; the suite would be less readable split along arbitrary lines. |
 
 The block under `no-underscore-dangle` in `.oxlintrc.json` — `node/no-sync`,
 `one-var`, the `typescript/*`, `unicorn/*` and `vitest/*` rules that follow it —

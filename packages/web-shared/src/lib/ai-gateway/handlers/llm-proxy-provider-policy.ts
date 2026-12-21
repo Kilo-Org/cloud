@@ -1,69 +1,85 @@
 import type { NextResponse as NextResponseType } from 'next/server';
 import type { User } from '@kilocode/db';
+import { isOrganizationBot } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   getProvider,
+  type GetProviderResult,
   type ProviderRoute,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
+import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import type { FailoverRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-failover';
+import type { FailoverRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/route-failover';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import {
-  getManagedGatewayFromUrl,
   getOrganizationGatewaySettings,
-  isManagedGatewayDisabled,
-  NO_ORGANIZATION_GATEWAY_SETTINGS,
   type OrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
-import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
-import { paidUsageRejection } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
-import { getIgnoredProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import {
+  dataCollectionPolicyRejection,
+  gatewaySettingsRejection,
+  paidUsageRejection,
+} from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
+import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { remainingOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { getByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
+import { isGatewayBackend } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
+import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import {
-  findDirectByokProvider,
   getDirectByokModel,
-  getDirectByokPolicyProviderId,
+  type DirectByokPolicyTarget,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
-import { isInferenceProviderUserByok } from '@kilocode/web-shared/lib/ai-gateway/byok';
-import { isVercelUserByokProviderAllowed } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
-import { hasBestEffortGuessDataCollectionRequirement } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import {
+  isInferenceProviderUserByok,
+  type StoredByokKeys,
+} from '@kilocode/web-shared/lib/ai-gateway/byok';
+import {
+  isVercelUserByokProviderAllowed,
+  normalizeInferenceProviderId,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { CustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import {
   allowedInferenceProviders,
   apiKindNotSupportedResponse,
-  chatGptReconnectResponse,
-  claudeBillingReconnectResponse,
-  claudeBillingUnavailableResponse,
-  dataCollectionRequiredResponse,
-  directByokCatalogOnlyMessage,
-  directByokCatalogOnlyResponse,
   efficientPoolBlockedResponse,
-  getOrganizationProviderPrivacy,
   inferenceProvidersNotAllowedResponse,
-  managedGatewayDisabledResponse,
   unknownModelResponse,
   modelNotAllowedResponse,
   organizationAutoConfigurationResponse,
   unavailableModelResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
-import type { BalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
+} from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
-  isDataCollectionExplicitlyDisallowed,
-  type OpenRouterProviderConfig,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+  byokKiloCreditsFallbackRefusedResponse,
+  claudeBillingReconnectResponse,
+  claudeBillingUnavailableResponse,
+  credentialUnreadableResponse,
+  directByokCatalogOnlyMessage,
+  directByokCatalogOnlyResponse,
+  kiloCreditsFallbackHint,
+} from '@kilocode/web-shared/lib/ai-gateway/byok-error-responses';
+import type { BalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { isAnonymousContext, type AnonymousUserContext } from '@kilocode/web-shared/lib/anonymous';
-import { isUnavailableModel } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
+import {
+  isConfiguredUnavailableModel,
+  isUnavailableModel,
+} from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { resolveModelProviderAccess } from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
 import {
   allowsInferenceProviderUserByok,
-  getEffectiveModelDecision,
   isModelAllowedForProviderKey,
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
-import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import type { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import type { ValidatedGatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-request';
 import type { AdmittedModelResolution } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-model-resolution';
+import { ISOLATED_INFERENCE_MODEL } from './isolated-inference';
 
 /**
  * The OpenRouter provider slug each delegated route stands for in the organization provider
@@ -87,11 +103,24 @@ type ProviderPolicyInput = {
   organizationId: string | undefined;
   botId: string | undefined;
   countryCode: string | null;
+  /** The `x-kilocode-taskid` header. */
+  taskId: string | null;
   boundedSpending: boolean;
   providerMetadataCapture: AiProviderMetadataCapture | undefined;
   effectivePrivacy: ReturnType<typeof getEffectiveProviderPrivacy>;
   balanceAndSettingsPromise: Promise<BalanceAndOrgSettings>;
   organizationGroupPolicyPromise: Promise<EffectiveOrganizationModelPolicy | null>;
+  /** A benchmark measurement: Kilo's own route only, no stored key and no subscription route. */
+  managedRoutesOnly?: boolean;
+  isolated?: boolean;
+  /**
+   * Tags an authoritative pre-provider payer refusal with the Worker's reason so it can rotate
+   * to another payer. Only identity, membership and balance/allowance refusals qualify: they
+   * prove no provider call. A raw provider 402 never passes here.
+   */
+  markPayerRefusal?: (reason: 'payment_refused' | 'payer_unavailable') => NextResponseType<unknown>;
+  /** The caller's stored keys, read at most once per request (see `GetProviderInput`). */
+  loadStoredByokKeys?: () => Promise<StoredByokKeys>;
 };
 
 type ProviderPolicyResult =
@@ -102,40 +131,47 @@ type ProviderPolicyResult =
       /** `getProvider`'s later routes, each resolving to null when the policy refuses it. */
       failoverRoutes: readonly FailoverRoute[];
       isNonTrialEnterprise: boolean;
+      /**
+       * The organization's inference region. Only a route Kilo pays for through the Vercel AI
+       * Gateway is pinned to it (see `getRouteInferenceRegion`).
+       */
       dataRegion: OrganizationGatewaySettings['dataRegion'];
     }
   | { ok: false; response: NextResponseType<unknown> };
 
 async function resolveAccessCheck(input: ProviderPolicyInput) {
   const { settings } = await input.balanceAndSettingsPromise;
-  const groupPolicy = await input.organizationGroupPolicyPromise;
-  const providerConfig = getOrganizationProviderPrivacy(settings);
-  let effectiveProviderConfig = providerConfig;
-  let groupModelAllowed = true;
-  let groupModelAllowedForInferenceProviderUserByok = true;
-  let groupProvidersAllowed = true;
-  let allowedProviders: ReadonlySet<string> | undefined;
-  if (groupPolicy) {
-    const groupDecision = await getEffectiveModelDecision(groupPolicy, input.model);
-    groupModelAllowed = groupDecision.allowed;
-    // An `organization_provider` denial means no allowed provider serves the model.
-    allowedProviders = groupDecision.allowed ? groupDecision.eligibleProviderRoutes : new Set();
-    groupModelAllowedForInferenceProviderUserByok = allowsInferenceProviderUserByok(groupDecision);
-    if (groupDecision.eligibleProviderRoutes) {
-      const only = withoutVirtualProvider([...groupDecision.eligibleProviderRoutes]);
-      groupProvidersAllowed = only.length > 0;
-      effectiveProviderConfig = { ...providerConfig, only };
-    }
-  }
+  const { groupDecision, allowedProviders, effectiveProviderConfig, providerPreferencesExhausted } =
+    await resolveModelProviderAccess({
+      model: input.model,
+      groupPolicy: await input.organizationGroupPolicyPromise,
+      settings,
+      requestProvider: input.requestProvider,
+      effectivePrivacy: input.effectivePrivacy,
+    });
   return {
     allowedProviders,
-    effectiveProviderConfig: effectiveProviderConfig
-      ? { ...effectiveProviderConfig, ...input.effectivePrivacy }
-      : undefined,
-    groupModelAllowed,
-    groupModelAllowedForInferenceProviderUserByok,
-    groupProvidersAllowed,
+    effectiveProviderConfig,
+    groupModelAllowed: groupDecision?.allowed ?? true,
+    groupModelAllowedForInferenceProviderUserByok: groupDecision
+      ? allowsInferenceProviderUserByok(groupDecision)
+      : true,
+    // A public custom LLM answers its own provider_not_allowed response, which names the
+    // providers the model needs, so it keeps that answer instead of the generic refusal.
+    groupProvidersAllowed: !providerPreferencesExhausted || !!input.customLlm?.definition.public,
+    providerPreferencesExhausted,
   };
+}
+
+/** The providers that serve the model on Kilo's own accounts, for a refusal to name. */
+async function kiloServableProviders(
+  model: string,
+  kiloIgnoredProviders: readonly string[]
+): Promise<string[]> {
+  const ignored = new Set(kiloIgnoredProviders);
+  return withoutVirtualProvider([...(await getProviderSlugsForModel(model))])
+    .filter(provider => !ignored.has(provider))
+    .sort();
 }
 
 async function resolveIsNonTrialEnterprise(input: ProviderPolicyInput): Promise<boolean> {
@@ -170,59 +206,142 @@ export async function resolveProviderAndPolicy(
       !groupPolicy || (await isModelAllowedForProviderKey(groupPolicy, model, policyProviderId))
     );
   };
+  /**
+   * Whether the organization policy admits the model served by a catalog-mode direct BYOK key. The
+   * organization configured its own private providers, so its provider allow-lists do not restrict them.
+   */
+  const isDirectByokServingAllowed = async (target: DirectByokPolicyTarget) =>
+    target.kind === 'provider'
+      ? isModelAllowedForPolicyProvider(target.providerSlug)
+      : !isAnonymous &&
+        !!input.organizationId &&
+        (await getAccessCheck()).groupModelAllowedForInferenceProviderUserByok;
 
   const isNonTrialEnterprise = await resolveIsNonTrialEnterprise(input);
-  const organizationGatewaySettings = input.organizationId
-    ? getOrganizationGatewaySettings(
-        await getRuntimeOrganizationFeatures(),
-        input.organizationId,
-        (await input.balanceAndSettingsPromise).settings
-      )
-    : NO_ORGANIZATION_GATEWAY_SETTINGS;
-  const getProviderResult = await getProvider({
-    requestedModel: model,
-    request,
-    user,
-    organizationId: input.organizationId,
-    botId: input.botId,
-    boundedSpending: input.boundedSpending,
-    organizationDisabledVercelAiGateway: organizationGatewaySettings.disabledGateways.has('vercel'),
-    countryCode: input.countryCode,
-    getRoutingProviderConfig: async () =>
-      (isAnonymous ? undefined : (await getAccessCheck()).effectiveProviderConfig) ??
-      request.body.provider,
-    getAllowedProviders: async () =>
-      isAnonymous ? undefined : (await getAccessCheck()).allowedProviders,
-    isDirectByokProviderAllowed: isModelAllowedForPolicyProvider,
-    kiloIgnoredProviders: getIgnoredProviders(model, isNonTrialEnterprise),
-    onDecision: decision => input.providerMetadataCapture?.captureRoutingDecision(decision),
+  const kiloIgnoredProviders = await getByokOnlyProviders(model, isNonTrialEnterprise);
+  const organizationAccount = input.organizationId
+    ? await input.balanceAndSettingsPromise
+    : undefined;
+  const byokKiloCreditsFallback = isAnonymousContext(user)
+    ? false
+    : resolveByokKiloCreditsFallback(
+        input.organizationId
+          ? { kind: 'organization', settings: organizationAccount?.settings }
+          : { kind: 'user', user }
+      );
+  const organizationGatewaySettings = getOrganizationGatewaySettings({
+    id: input.organizationId,
+    plan: organizationAccount?.plan,
+    settings: organizationAccount?.settings,
   });
-  if (getProviderResult.kind === 'chatgpt-reconnect') {
-    // The person's enabled ChatGPT connection is terminally dead. Fail readably
-    // instead of silently serving the request through another billing path.
-    return reject(chatGptReconnectResponse(getProviderResult.message));
+  let getProviderResult: GetProviderResult;
+  try {
+    if (input.isolated) {
+      if (model !== ISOLATED_INFERENCE_MODEL || isAnonymous)
+        return reject(modelNotAllowedResponse());
+      getProviderResult = {
+        kind: 'provider',
+        routes: [
+          () =>
+            Promise.resolve({
+              provider: { ...OPENROUTER, refuseRedirects: true },
+              userByok: null,
+              isFree: false,
+              bypassAccessCheck: false,
+            }),
+        ],
+      };
+    } else
+      getProviderResult = await getProvider({
+        requestedModel: model,
+        request,
+        user,
+        organizationId: input.organizationId,
+        botId: input.botId,
+        boundedSpending: input.boundedSpending,
+        countryCode: input.countryCode,
+        taskId: input.taskId,
+        getRoutingProviderConfig: async () =>
+          (isAnonymous ? undefined : (await getAccessCheck()).effectiveProviderConfig) ??
+          request.body.provider,
+        getAllowedProviders: async () =>
+          isAnonymous ? undefined : (await getAccessCheck()).allowedProviders,
+        isDirectByokProviderAllowed: isDirectByokServingAllowed,
+        kiloIgnoredProviders,
+        openRouterDisabled: organizationGatewaySettings.openRouterDisabled,
+        managedRoutesOnly: input.managedRoutesOnly,
+        onDecision: decision => input.providerMetadataCapture?.captureRoutingDecision(decision),
+        loadStoredByokKeys: input.loadStoredByokKeys,
+        byokKiloCreditsFallback,
+        // An auto model always may fall back; see `GetProviderInput.autoModel`.
+        autoModel: modelResolution.kind === 'routed',
+      });
+  } catch (error) {
+    if (error instanceof GatewayRoutingConfigUnavailableError) {
+      return reject(temporarilyUnavailableResponse());
+    }
+    throw error;
+  }
+  if (getProviderResult.kind === 'chatgpt-connection-unreadable') {
+    return reject(
+      credentialUnreadableResponse('chatgpt', kiloCreditsFallbackHint(input.organizationId))
+    );
+  }
+  if (getProviderResult.kind === 'byok-key-unreadable') {
+    return reject(
+      credentialUnreadableResponse(
+        'byok',
+        // A provider's own model id has no other route, whatever the setting.
+        getProviderResult.providerModelId ? null : kiloCreditsFallbackHint(input.organizationId)
+      )
+    );
+  }
+  if (getProviderResult.kind === 'byok-kilo-credits-fallback-refused') {
+    // A configured BYOK route could not serve, and the owner does not allow Kilo credits instead.
+    return reject(
+      byokKiloCreditsFallbackRefusedResponse(getProviderResult.reasons, input.organizationId)
+    );
+  }
+  if (getProviderResult.kind === 'custom-llm-credential-unreadable') {
+    // Only a caller who may use the custom LLM gets here, so the response reveals nothing new.
+    return reject(credentialUnreadableResponse('custom-llm', null));
   }
   if (getProviderResult.kind === 'claude-billing-reconnect') {
-    // The organization's shared-services Claude link was connected by a person
-    // who is gone. Only an owner reconnecting it changes the outcome.
+    // The organization's Claude link was connected by a person who is gone.
+    // Only an owner reconnecting it changes the outcome.
     return reject(claudeBillingReconnectResponse(getProviderResult.message, input.organizationId));
   }
   if (getProviderResult.kind === 'claude-billing-unavailable') {
     // The owner's Claude billing connection cannot bill. Never serve it on
     // another payer's allowance without telling them.
     return reject(
-      claudeBillingUnavailableResponse(getProviderResult.message, getProviderResult.retryable)
+      claudeBillingUnavailableResponse(
+        getProviderResult.message,
+        getProviderResult.retryable === true,
+        input.organizationId
+      )
     );
   }
-  if (getProviderResult.kind === 'custom-llm-unavailable') {
-    // Same response as an unknown model id, so callers cannot probe for custom LLMs.
+  if (getProviderResult.kind === 'byok-private-provider-unavailable' && orgAutoRouteTarget) {
+    // The organization chose the target itself, so it may learn why its private provider cannot serve it.
+    return reject(
+      organizationAutoConfigurationResponse(
+        `Organization Auto route target '${orgAutoRouteTarget}' is unavailable because no enabled private provider of this organization serves it.`
+      )
+    );
+  }
+  if (
+    getProviderResult.kind === 'custom-llm-unavailable' ||
+    getProviderResult.kind === 'byok-private-provider-unavailable'
+  ) {
+    // Same response as an unknown model id, so callers cannot probe for custom LLMs or private providers.
     return reject(unknownModelResponse(model));
   }
   if (getProviderResult.kind === 'direct-byok-catalog-only') {
     // Falling through to the managed gateway would fail later with a misleading unknown-model error.
     const message = directByokCatalogOnlyMessage({
       model,
-      providerId: getProviderResult.providerId,
+      keyLabel: getProviderResult.keyLabel,
       catalogModelId: getProviderResult.catalogModelId,
     });
     return reject(
@@ -231,6 +350,15 @@ export async function resolveProviderAndPolicy(
             `Organization Auto route target '${orgAutoRouteTarget}' is unavailable: ${message}`
           )
         : directByokCatalogOnlyResponse(message)
+    );
+  }
+  if (getProviderResult.kind === 'direct-byok-unsupported-api-kind') {
+    return reject(
+      apiKindNotSupportedResponse(
+        request.kind,
+        getProviderResult.supportedApiKinds,
+        getProviderResult.keyLabel
+      )
     );
   }
   /** Why the policy refuses the route, or null when it may serve the request. */
@@ -245,18 +373,18 @@ export async function resolveProviderAndPolicy(
     ) {
       return modelNotAllowedResponse();
     }
-    if (isManagedGatewayDisabled(organizationGatewaySettings, providerType)) {
-      return managedGatewayDisabledResponse(providerType);
-    }
-    const providerBaseUrl = route.provider.apiUrlOverrides[request.kind] ?? route.provider.apiUrl;
-    const gatewayByDomain = getManagedGatewayFromUrl(providerBaseUrl);
-    if (gatewayByDomain && isManagedGatewayDisabled(organizationGatewaySettings, gatewayByDomain)) {
-      return managedGatewayDisabledResponse(gatewayByDomain);
-    }
+    const gatewayRejection = gatewaySettingsRejection(organizationGatewaySettings, {
+      provider: {
+        type: providerType,
+        apiUrl: route.provider.apiUrlOverrides[request.kind] ?? route.provider.apiUrl,
+      },
+      userByok: route.userByok,
+    });
+    if (gatewayRejection) return gatewayRejection;
     if (orgAutoRouteTarget) {
       try {
         const directByokTarget = await getDirectByokModel(orgAutoRouteTarget);
-        if (directByokTarget.provider && route.provider.type !== 'direct-byok') {
+        if (directByokTarget && route.provider.type !== 'direct-byok') {
           return organizationAutoConfigurationResponse(
             `Organization Auto route target '${orgAutoRouteTarget}' is unavailable because this organization does not have an enabled BYOK credential for ${directByokTarget.provider.id}.`
           );
@@ -272,12 +400,26 @@ export async function resolveProviderAndPolicy(
       return apiKindNotSupportedResponse(
         request.kind,
         route.provider.supportedChatApis,
-        route.provider.type === 'direct-byok' ? route.userByok?.[0]?.providerId : undefined
+        route.provider.directByokKeyLabel
       );
     }
 
-    if (modelResolution.kind === 'direct' && (await isUnavailableModel(model))) {
-      console.warn(`User requested unavailable model ${model}; rejecting.`);
+    const unavailableCheck =
+      modelResolution.kind === 'direct' ? isUnavailableModel : isConfiguredUnavailableModel;
+    const resolvedUnavailableTarget = input.isolated
+      ? model
+      : await resolveOpenRouterModelAlias(model);
+    const signedEntryModel =
+      modelResolution.kind === 'routed' ? modelResolution.signedEntryModel : undefined;
+    if (
+      (await unavailableCheck(model)) ||
+      (resolvedUnavailableTarget !== model &&
+        (await unavailableCheck(resolvedUnavailableTarget))) ||
+      (signedEntryModel !== undefined &&
+        signedEntryModel !== model &&
+        (await unavailableCheck(signedEntryModel)))
+    ) {
+      console.warn(`Request resolved to unavailable model ${model}; rejecting.`);
       return unavailableModelResponse();
     }
 
@@ -288,8 +430,14 @@ export async function resolveProviderAndPolicy(
         organizationId: input.organizationId,
         account: await input.balanceAndSettingsPromise,
         exempt: route.isFree || !!route.userByok || !!route.skipBalanceCheck,
+        organizationBot: isOrganizationBot(input.botId),
       });
-      if (creditsBlocked) return await creditsBlocked();
+      if (creditsBlocked) {
+        // A benchmark payer that cannot fund this call is a trusted pre-provider refusal: the
+        // Worker may detach it and try the next payer. Ordinary requests keep the generic 402.
+        if (input.markPayerRefusal) return input.markPayerRefusal('payment_refused');
+        return await creditsBlocked();
+      }
     }
 
     // Organization model and provider policies cover catalog ids. The exemption here is
@@ -307,11 +455,11 @@ export async function resolveProviderAndPolicy(
 
     if (route.provider.type === 'direct-byok') {
       // A catalog-mode direct BYOK key is the request's only route, so the policy is checked
-      // against the key's provider alone. Routing already skips keys it rejects.
-      const directByokProvider = findDirectByokProvider(route.userByok?.[0]?.providerId ?? '');
+      // against its target alone: the key's provider, or for the organization's own private provider, only
+      // the model policy. Routing already skips keys it rejects.
       if (
-        !directByokProvider ||
-        !(await isModelAllowedForPolicyProvider(getDirectByokPolicyProviderId(directByokProvider)))
+        !route.directByokPolicyTarget ||
+        !(await isDirectByokServingAllowed(route.directByokPolicyTarget))
       ) {
         return poolRouted ? efficientPoolBlockedResponse() : modelNotAllowedResponse();
       }
@@ -324,6 +472,29 @@ export async function resolveProviderAndPolicy(
       return poolRouted ? efficientPoolBlockedResponse() : modelNotAllowedResponse();
     }
     if (!groupProvidersAllowed) return modelNotAllowedResponse();
+    if (route.userByok === null && isGatewayBackend(providerType)) {
+      // Kilo's ignored providers would leave the upstream no provider to route to, so refuse here
+      // and name the providers that could serve the model instead.
+      const { effectiveProviderConfig } = await getAccessCheck();
+      const routingProvider = effectiveProviderConfig ?? request.body.provider;
+      // Without an organization allow-list, the request's own `ignore` is not folded into `only`.
+      // An endpoint such as `deepinfra/turbo` leaves the provider's other endpoints eligible.
+      const requestIgnored = (routingProvider?.ignore ?? [])
+        .filter(provider => !provider.includes('/'))
+        .map(provider => normalizeInferenceProviderId(provider))
+        .filter(provider => !kiloIgnoredProviders.includes(provider));
+      const requestRemaining = remainingOnlyProviders(routingProvider?.only, requestIgnored);
+      if (
+        requestRemaining?.length &&
+        remainingOnlyProviders(requestRemaining, kiloIgnoredProviders)?.length === 0
+      ) {
+        return poolRouted
+          ? efficientPoolBlockedResponse()
+          : inferenceProvidersNotAllowedResponse(
+              await kiloServableProviders(model, kiloIgnoredProviders)
+            );
+      }
+    }
     if (
       route.provider.type === 'vercel' &&
       route.userByok?.some(
@@ -336,7 +507,15 @@ export async function resolveProviderAndPolicy(
   };
 
   const [resolveFirstRoute, ...resolveFailoverRoutes] = getProviderResult.routes;
-  const route = await resolveFirstRoute();
+  let route;
+  try {
+    route = await resolveFirstRoute();
+  } catch (error) {
+    if (error instanceof GatewayRoutingConfigUnavailableError) {
+      return reject(temporarilyUnavailableResponse());
+    }
+    throw error;
+  }
   const rejection = await routeRejection(route);
   if (rejection) return reject(rejection);
 
@@ -349,23 +528,29 @@ export async function resolveProviderAndPolicy(
     }
   }
 
-  if (
-    (await hasBestEffortGuessDataCollectionRequirement(model)) &&
-    isDataCollectionExplicitlyDisallowed(request.body.provider)
-  ) {
-    return reject(dataCollectionRequiredResponse());
+  // Privacy restrictions follow the model receiving the prompt, even for a paid alias.
+  // Direct BYOK routes drop the provider object before the request leaves, so Kilo neither
+  // verifies nor enforces `zdr` or prompt retention at an organization's private provider, even
+  // when it serves a catalog id.
+  if (!input.isolated) {
+    const dataCollectionModel = await resolveOpenRouterModelAlias(model);
+    const dataCollectionRejected = await dataCollectionPolicyRejection(
+      dataCollectionModel,
+      request.body.provider
+    );
+    if (dataCollectionRejected) return reject(dataCollectionRejected);
   }
 
   if (input.customLlm?.definition.public) {
-    // Organization policy replaces the request's provider object, so intersect
-    // the caller's own only/ignore lists, the organization's, and the declared
-    // providers, and forward only that intersection.
+    // Organization policy composes the forwarded provider object, so intersect the caller's own
+    // only/ignore lists, the organization's, and the declared providers, and forward only that
+    // intersection.
     const declaredProviders = input.customLlm.definition.public.inference_providers;
-    const eligibleProviders = allowedInferenceProviders(
-      declaredProviders,
-      input.requestProvider,
-      request.body.provider
-    );
+    const providerPreferencesExhausted =
+      !isAnonymous && (await getAccessCheck()).providerPreferencesExhausted;
+    const eligibleProviders = providerPreferencesExhausted
+      ? []
+      : allowedInferenceProviders(declaredProviders, input.requestProvider, request.body.provider);
     if (eligibleProviders.length === 0) {
       return reject(inferenceProvidersNotAllowedResponse(declaredProviders));
     }
@@ -376,17 +561,24 @@ export async function resolveProviderAndPolicy(
 
   const failoverRoutes = resolveFailoverRoutes.map(
     resolveRoute => async (): Promise<ProviderRoute | null> => {
-      let failoverRoute: ProviderRoute;
+      let failoverRoute: ProviderRoute | null;
       try {
         failoverRoute = await resolveRoute();
       } catch (error) {
-        console.error('[byok-failover] Skipping a BYOK key that could not be resolved', {
+        if (error instanceof GatewayRoutingConfigUnavailableError) throw error;
+        console.error('[route-failover] Skipping a failover route that could not be resolved', {
           errorType: error instanceof Error ? error.name : 'unknown',
         });
         return null;
       }
+      if (!failoverRoute) {
+        console.error(
+          '[route-failover] Skipping a failover route whose key could not be decrypted'
+        );
+        return null;
+      }
       if (await routeRejection(failoverRoute)) {
-        console.warn('[byok-failover] Skipping a BYOK key the policy refuses', {
+        console.warn('[route-failover] Skipping a failover route the policy refuses', {
           providerIds: failoverRoute.userByok?.map(byok => byok.providerId) ?? [],
         });
         return null;

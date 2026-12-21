@@ -74,6 +74,10 @@ const INBOX_CURSOR_TTL_SECONDS = 60 * 60;
  * load can never crawl an unbounded collection.
  */
 const MAX_TASK_COLLECTION_PAGES = 10;
+/** How long folded PR task evidence stays reusable across discussion pages. */
+export const TASK_EVIDENCE_CACHE_TTL_MS = 15_000;
+/** Upper bound on cached PR task-evidence entries so the cache cannot grow without limit. */
+export const MAX_CACHED_TASK_EVIDENCE_ENTRIES = 32;
 
 const BitbucketUserSchema = z.object({
   uuid: z.string().min(1),
@@ -100,15 +104,19 @@ const BitbucketCommitSideSchema = z.object({
     .optional(),
 });
 
-/** The PR detail JSON carries more fields than the mapped subset. */
-const BitbucketPullRequestDetailSchema = z.object({
+/** The pull-request fields shared by the read and write layers. */
+export const BitbucketPullRequestBaseSchema = z.object({
   id: z.number(),
-  title: z.string(),
   state: z.enum(['OPEN', 'MERGED', 'DECLINED', 'SUPERSEDED']),
+  source: BitbucketCommitSideSchema.nullable().optional(),
+});
+
+/** The PR detail JSON carries more fields than the mapped subset. */
+const BitbucketPullRequestDetailSchema = BitbucketPullRequestBaseSchema.extend({
+  title: z.string(),
   draft: z.boolean().nullable().optional(),
   summary: z.object({ raw: z.string().nullable().optional() }).nullable().optional(),
   author: BitbucketUserSchema.nullable().optional(),
-  source: BitbucketCommitSideSchema.nullable().optional(),
   destination: BitbucketCommitSideSchema.nullable().optional(),
   task_count: z.number().nullable().optional(),
   merge_state: z.string().nullable().optional(),
@@ -171,7 +179,7 @@ const BitbucketBuildStatusSchema = z.object({
     .optional(),
 });
 
-const BitbucketTaskSchema = z.object({
+export const BitbucketTaskSchema = z.object({
   id: z.number(),
   resolved_on: z.string().nullable().optional(),
   comment: z.object({ id: z.number() }).nullable().optional(),
@@ -584,17 +592,27 @@ export async function getPullRequest(
   const access = await authorizeRepository(owner, workspaceSlug, repoSlug);
   try {
     const identity = `bitbucket-pr:${access.repository.fullName}#${prId}`;
-    const detail = await fetchPullRequestDetail(access, prId);
     // Counts come from the diffstat; cap the pages so one detail load can
     // never fan out into an unbounded crawl on a huge pull request.
-    const files: z.infer<typeof BitbucketDiffstatEntrySchema>[] = [];
-    let cursor: string | undefined = undefined;
-    for (let page = 0; page < MAX_SUMMARY_DIFFSTAT_PAGES; page++) {
-      const result = await fetchDiffstatPage(access, prId, identity, cursor);
-      files.push(...result.values);
-      if (!result.nextCursor) break;
-      cursor = result.nextCursor;
-    }
+    const diffstatScan = async () => {
+      const files: z.infer<typeof BitbucketDiffstatEntrySchema>[] = [];
+      let cursor: string | undefined = undefined;
+      for (let page = 0; page < MAX_SUMMARY_DIFFSTAT_PAGES; page++) {
+        const result = await fetchDiffstatPage(access, prId, identity, cursor);
+        files.push(...result.values);
+        if (!result.nextCursor) break;
+        cursor = result.nextCursor;
+      }
+      return files;
+    };
+    const [detailResult, diffstatResult] = await Promise.allSettled([
+      fetchPullRequestDetail(access, prId),
+      diffstatScan(),
+    ]);
+    if (detailResult.status === 'rejected') throw detailResult.reason;
+    if (diffstatResult.status === 'rejected') throw diffstatResult.reason;
+    const detail = detailResult.value;
+    const files = diffstatResult.value;
     let additions = 0;
     let deletions = 0;
     for (const file of files) {
@@ -740,6 +758,69 @@ type BitbucketTaskEvidence = {
   taskCounts: ReadonlyMap<number, number>;
 };
 
+type TaskEvidenceCacheEntry = {
+  evidence: BitbucketTaskEvidence;
+  expiresAt: number;
+};
+
+type TaskEvidenceInFlight = {
+  promise: Promise<BitbucketTaskEvidence>;
+};
+
+const taskEvidenceCache = new Map<string, TaskEvidenceCacheEntry>();
+const taskEvidenceInFlight = new Map<string, TaskEvidenceInFlight>();
+let taskEvidenceGeneration = 0;
+
+function taskEvidenceCacheKey(access: BitbucketRepositoryAccess, prId: number): string {
+  const owner = access.owner;
+  const ownerIdentity =
+    owner.type === 'organization' ? `organization:${owner.organizationId}` : `user:${owner.userId}`;
+  return `${ownerIdentity}\u0000${access.workspace.uuid}\u0000${access.repository.uuid}\u0000${prId}`;
+}
+
+function readCachedTaskEvidence(key: string): BitbucketTaskEvidence | undefined {
+  const entry = taskEvidenceCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    taskEvidenceCache.delete(key);
+    return undefined;
+  }
+  return entry.evidence;
+}
+
+function storeCachedTaskEvidence(key: string, evidence: BitbucketTaskEvidence): void {
+  const now = Date.now();
+  for (const [cachedKey, entry] of taskEvidenceCache) {
+    if (entry.expiresAt <= now) taskEvidenceCache.delete(cachedKey);
+  }
+  taskEvidenceCache.delete(key);
+  while (taskEvidenceCache.size >= MAX_CACHED_TASK_EVIDENCE_ENTRIES) {
+    const oldestKey = taskEvidenceCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    taskEvidenceCache.delete(oldestKey);
+  }
+  taskEvidenceCache.set(key, { evidence, expiresAt: now + TASK_EVIDENCE_CACHE_TTL_MS });
+}
+
+/**
+ * Drop cached and in-flight task evidence for one PR. Bumping the generation
+ * makes a walk that started before the invalidation ineligible to populate
+ * the cache when it finishes, so a later read cannot observe stale evidence.
+ */
+export function invalidateTaskEvidenceCache(access: BitbucketRepositoryAccess, prId: number): void {
+  const key = taskEvidenceCacheKey(access, prId);
+  taskEvidenceCache.delete(key);
+  taskEvidenceInFlight.delete(key);
+  taskEvidenceGeneration += 1;
+}
+
+/** Reset the task-evidence cache between tests. */
+export function resetTaskEvidenceCacheForTest(): void {
+  taskEvidenceCache.clear();
+  taskEvidenceInFlight.clear();
+  taskEvidenceGeneration += 1;
+}
+
 /**
  * Map one thread onto the shared DTO. `threadId` is the id consumers key
  * rows and per-thread state on; `rootCommentId` is the root comment's id,
@@ -838,14 +919,10 @@ function buildThreadsFromComments(
  * the same way: partial evidence must never claim a resolution or a count
  * the unread pages could contradict.
  */
-async function fetchTaskEvidence(
+async function collectTaskEvidence(
   access: BitbucketRepositoryAccess,
   prId: number
-): Promise<{
-  commentIds: ReadonlySet<number>;
-  unresolvedCommentIds: ReadonlySet<number>;
-  taskCounts: ReadonlyMap<number, number>;
-}> {
+): Promise<BitbucketTaskEvidence> {
   const noTaskEvidence = () => ({
     commentIds: new Set<number>(),
     unresolvedCommentIds: new Set<number>(),
@@ -893,6 +970,41 @@ async function fetchTaskEvidence(
   return { commentIds, unresolvedCommentIds, taskCounts };
 }
 
+/**
+ * Return the PR's folded task evidence, reusing a fresh cached result or the
+ * in-flight walk for the same scoped PR. Transient failures propagate without
+ * being cached; invalidation removes the in-flight slot so a new walk starts
+ * and the old one cannot store its pre-invalidation evidence.
+ */
+async function fetchTaskEvidence(
+  access: BitbucketRepositoryAccess,
+  prId: number
+): Promise<BitbucketTaskEvidence> {
+  const key = taskEvidenceCacheKey(access, prId);
+  const cached = readCachedTaskEvidence(key);
+  if (cached) return cached;
+  const existing = taskEvidenceInFlight.get(key);
+  if (existing) return existing.promise;
+
+  const generation = taskEvidenceGeneration;
+  const inflight: TaskEvidenceInFlight = {
+    promise: collectTaskEvidence(access, prId)
+      .then(evidence => {
+        if (taskEvidenceGeneration === generation && taskEvidenceInFlight.get(key) === inflight) {
+          storeCachedTaskEvidence(key, evidence);
+        }
+        return evidence;
+      })
+      .finally(() => {
+        if (taskEvidenceInFlight.get(key) === inflight) {
+          taskEvidenceInFlight.delete(key);
+        }
+      }),
+  };
+  taskEvidenceInFlight.set(key, inflight);
+  return inflight.promise;
+}
+
 /** One page of discussions (threads and replies) with their diff anchors. */
 export async function listDiscussions(
   owner: BitbucketReviewOwner,
@@ -904,21 +1016,26 @@ export async function listDiscussions(
   const access = await authorizeRepository(owner, workspaceSlug, repoSlug);
   try {
     const identity = `bitbucket-comments:${access.repository.fullName}#${prId}`;
-    const page = await fetchPage(
-      access,
-      `/2.0/repositories/${repositorySegment(access.repository)}/pullrequests/${prId}/comments`,
-      identity,
-      cursor,
-      repositoryPathGuard(access)
-    );
+    const [pageResult, taskEvidenceResult] = await Promise.allSettled([
+      fetchPage(
+        access,
+        `/2.0/repositories/${repositorySegment(access.repository)}/pullrequests/${prId}/comments`,
+        identity,
+        cursor,
+        repositoryPathGuard(access)
+      ),
+      fetchTaskEvidence(access, prId),
+    ]);
+    if (pageResult.status === 'rejected') throw pageResult.reason;
+    if (taskEvidenceResult.status === 'rejected') throw taskEvidenceResult.reason;
+    const page = pageResult.value;
     const comments: z.infer<typeof BitbucketCommentSchema>[] = [];
     for (const value of page.values) {
       const parsed = BitbucketCommentSchema.safeParse(value);
       if (parsed.success) comments.push(parsed.data);
     }
-    const taskEvidence = await fetchTaskEvidence(access, prId);
     return {
-      threads: buildThreadsFromComments(comments, taskEvidence),
+      threads: buildThreadsFromComments(comments, taskEvidenceResult.value),
       nextCursor: page.nextCursor,
     };
   } catch (error) {
@@ -1061,7 +1178,7 @@ export async function listInbox(
       owner.type === 'organization'
         ? `bitbucket-inbox:${access.workspace.slug}:${owner.organizationId}:${owner.userId}:${repositoryFingerprint}`
         : `bitbucket-inbox:${access.workspace.slug}:user:${owner.userId}:${repositoryFingerprint}`;
-    const position = decodeInboxCursor(cursor, identity, cachedRepositories);
+    const position = await decodeInboxCursor(cursor, identity, cachedRepositories);
     const windowIndex = position?.window ?? 0;
     const repositories = inboxRepositoryWindow(cachedRepositories, windowIndex);
     const repositoryNames = new Set(
@@ -1168,7 +1285,7 @@ export async function listInbox(
       // A page whose rows all lack a timestamp leaves no ceiling yet; the
       // continuation then carries none and the next load reads on unfiltered,
       // so the rest of the window is still walked instead of ending here.
-      nextCursor = encodeInboxCursor(identity, windowIndex, ceiling, pages, repositories);
+      nextCursor = await encodeInboxCursor(identity, windowIndex, ceiling, pages, repositories);
     } else if (carriesNextWindow) {
       // This window is served in full: the walk moves to the next slice of the
       // cached repositories, so a workspace larger than one window is still
@@ -1177,7 +1294,7 @@ export async function listInbox(
       // than it would otherwise stay outside the collection for the whole walk.
       // A window that served nothing (every repository gone or empty) still
       // hands the walk on, so the windows behind it are read.
-      nextCursor = encodeInboxCursor(
+      nextCursor = await encodeInboxCursor(
         identity,
         nextWindow,
         null,
@@ -1336,20 +1453,20 @@ function inboxRepositoryWindow(
  * repository of that window: its page number and how many leading rows of that
  * page are served.
  */
-function encodeInboxCursor(
+async function encodeInboxCursor(
   identity: string,
   window: number,
   ceiling: string | null,
   pages: ReadonlyMap<string, InboxPageState>,
   repositories: BitbucketWorkspaceRepositoryAccess['repositories']
-): string {
+): Promise<string> {
   const pageState = Buffer.alloc(repositories.length * 2);
   for (const [index, repository] of repositories.entries()) {
     const state = pages.get(repository.fullName.toLowerCase());
     const page = Math.min(state?.page ?? 1, INBOX_PAGE_MAX);
     pageState.writeUInt16BE(((state?.served ?? 0) << INBOX_PAGE_BITS) | page, index * 2);
   }
-  return createSignedToken({
+  return await createSignedToken({
     kind: INBOX_CURSOR_KIND,
     identity,
     ceiling,
@@ -1358,13 +1475,13 @@ function encodeInboxCursor(
   });
 }
 
-function decodeInboxCursor(
+async function decodeInboxCursor(
   cursor: string | undefined,
   identity: string,
   cachedRepositories: BitbucketWorkspaceRepositoryAccess['repositories']
-): InboxCursorPosition | null {
+): Promise<InboxCursorPosition | null> {
   if (!cursor) return null;
-  const payload = verifySignedToken(cursor, {
+  const payload = await verifySignedToken(cursor, {
     ttlSeconds: INBOX_CURSOR_TTL_SECONDS,
     parse: value => {
       const parsed = inboxCursorPayloadSchema.safeParse(value);
@@ -1413,6 +1530,38 @@ function inboxRefFrom(
   };
 }
 
+/** The repository branch restrictions, or none when the token cannot read them. */
+async function fetchBranchRestrictions(
+  access: BitbucketRepositoryAccess
+): Promise<z.infer<typeof BitbucketBranchRestrictionSchema>[]> {
+  const restrictions: z.infer<typeof BitbucketBranchRestrictionSchema>[] = [];
+  try {
+    // Repository merge checks: a workspace access token without the
+    // administration scope may not read branch restrictions — absent
+    // restrictions mean no visible merge gate, not a missing repository.
+    const page = await fetchPage(
+      access,
+      `/2.0/repositories/${repositorySegment(access.repository)}/branch-restrictions`,
+      `bitbucket-restrictions:${access.repository.fullName}`,
+      undefined,
+      repositoryPathGuard(access),
+      { pagelen: 100 }
+    );
+    for (const value of page.values) {
+      const parsed = BitbucketBranchRestrictionSchema.safeParse(value);
+      if (parsed.success) restrictions.push(parsed.data);
+    }
+  } catch (error) {
+    if (
+      !(error instanceof BitbucketReviewError) ||
+      (error.kind !== 'forbidden' && error.kind !== 'not_found')
+    ) {
+      throw error;
+    }
+  }
+  return restrictions;
+}
+
 /**
  * The merge gate: the PR's own state (open, draft, unresolved tasks) plus the
  * repository's merge checks (branch restrictions, where the token can reach
@@ -1427,38 +1576,19 @@ export async function getMergeRestrictions(
 ): Promise<ProviderPrMergeState> {
   const access = await authorizeRepository(owner, workspaceSlug, repoSlug);
   try {
-    const detail = await fetchPullRequestDetail(access, prId);
+    const [detailResult, restrictionsResult] = await Promise.allSettled([
+      fetchPullRequestDetail(access, prId),
+      fetchBranchRestrictions(access),
+    ]);
+    if (detailResult.status === 'rejected') throw detailResult.reason;
+    if (restrictionsResult.status === 'rejected') throw restrictionsResult.reason;
+    const detail = detailResult.value;
+    const restrictions = restrictionsResult.value;
 
     const participants: z.infer<typeof BitbucketParticipantSchema>[] = [];
     for (const value of detail.participants ?? []) {
       const parsed = BitbucketParticipantSchema.safeParse(value);
       if (parsed.success) participants.push(parsed.data);
-    }
-
-    // Repository merge checks: a workspace access token without the
-    // administration scope may not read branch restrictions — absent
-    // restrictions mean no visible merge gate, not a missing repository.
-    const restrictions: z.infer<typeof BitbucketBranchRestrictionSchema>[] = [];
-    try {
-      const page = await fetchPage(
-        access,
-        `/2.0/repositories/${repositorySegment(access.repository)}/branch-restrictions`,
-        `bitbucket-restrictions:${access.repository.fullName}`,
-        undefined,
-        repositoryPathGuard(access),
-        { pagelen: 100 }
-      );
-      for (const value of page.values) {
-        const parsed = BitbucketBranchRestrictionSchema.safeParse(value);
-        if (parsed.success) restrictions.push(parsed.data);
-      }
-    } catch (error) {
-      if (
-        !(error instanceof BitbucketReviewError) ||
-        (error.kind !== 'forbidden' && error.kind !== 'not_found')
-      ) {
-        throw error;
-      }
     }
 
     const approvalsRequired = readRestrictionNumber(restrictions, 'require_approvals_to_merge');
@@ -1467,9 +1597,20 @@ export async function getMergeRestrictions(
     // state means the branches diverged — independent of the restriction list.
     // The pull-request detail usually carries no merge state at all, so the
     // documented file-conflicts endpoint answers whether the branches would
-    // clash on merge.
-    const conflicts =
-      isConflictMergeState(detail.merge_state) || (await fileConflictsExist(access, detail));
+    // clash on merge. Wave 2 overlaps it with the conditional build status
+    // read; the conflict verdict short-circuits the endpoint when merge_state
+    // already says conflict.
+    const mergeStateConflict = isConflictMergeState(detail.merge_state);
+    const [conflictsResult, buildStateResult] = await Promise.allSettled([
+      mergeStateConflict ? Promise.resolve(false) : fileConflictsExist(access, detail),
+      buildsMustPass && detail.state === 'OPEN'
+        ? latestBuildStateFor(access, detail.source?.commit?.hash ?? '')
+        : Promise.resolve(null),
+    ]);
+    if (conflictsResult.status === 'rejected') throw conflictsResult.reason;
+    if (buildStateResult.status === 'rejected') throw buildStateResult.reason;
+    const conflicts = mergeStateConflict || conflictsResult.value;
+    const buildState = buildStateResult.value;
 
     const blockedReasons: ProviderPrMergeBlockedReason[] = [];
     if (detail.state !== 'OPEN') {
@@ -1508,8 +1649,7 @@ export async function getMergeRestrictions(
         });
       }
     }
-    if (buildsMustPass && detail.state === 'OPEN') {
-      const buildState = await latestBuildStateFor(access, detail.source?.commit?.hash ?? '');
+    if (buildState !== null) {
       if (buildState === 'failed') {
         blockedReasons.push({
           code: 'failing_pipeline',

@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { Clock, UserCheck } from 'lucide-react';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { throwIfSessionCheckUnavailable } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { KiloCardLayout } from '@/components/KiloCardLayout';
 import { Button } from '@/components/ui/button';
 import {
@@ -36,10 +37,12 @@ export default async function CreditCampaignLandingPage({ params }: PageProps) {
   const campaign = await lookupCampaignBySlug(slug);
   if (!campaign) redirect('/');
 
-  const { user } = await getUserFromAuth({
+  const auth = await getUserFromAuth({
     adminOnly: false,
     DANGEROUS_allowBlockedUsers: true,
   });
+  throwIfSessionCheckUnavailable(auth);
+  const { user } = auth;
 
   if (user) {
     return (

@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -5,17 +6,21 @@ import * as z from 'zod';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
+  STORE_PURCHASE_OWNED_BY_ANOTHER_ACCOUNT_MESSAGE,
+  STORE_PURCHASE_PENDING_MESSAGE,
+  STORE_PURCHASE_REFUNDED_MESSAGE,
+  STORE_PURCHASE_VERIFICATION_FAILED_MESSAGE,
+} from '@kilocode/app-shared/commerce';
+import {
   assertAppStoreAccountTokenMatchesUser,
   assertGooglePlayAccountTokenMatchesUser,
 } from '@/lib/credits/store-account-token';
 import { completeStoreCreditPurchase } from '@/lib/credits/store-completion';
 import {
-  STORE_PURCHASE_PENDING_MESSAGE,
   StoreCreditPurchaseOwnedByAnotherAccountError,
   StorePurchasePendingError,
   StoreVerificationError,
 } from '@/lib/credits/store-purchase-errors';
-import { STORE_PURCHASE_REFUNDED_MESSAGE } from '@/lib/credits/store-refund';
 import {
   STORE_CREDIT_PRODUCTS,
   EXPIRING_GOOGLE_CREDIT_PRODUCTS,
@@ -63,9 +68,6 @@ const CompletePlayPurchaseInputSchema = z.object({
   productId: z.string().min(1),
   purchaseToken: z.string().min(1),
 });
-
-const STORE_PURCHASE_OWNED_BY_ANOTHER_ACCOUNT_MESSAGE =
-  'This purchase is already linked to another Kilo account.';
 
 /**
  * A store transaction that belongs to another account is terminal — retrying
@@ -135,7 +137,7 @@ function mapCreditCompletionError(
   if (error instanceof StoreVerificationError) {
     return new TRPCError({
       code: 'BAD_REQUEST',
-      message: 'We could not verify this store purchase. Please try again.',
+      message: STORE_PURCHASE_VERIFICATION_FAILED_MESSAGE,
     });
   }
 
@@ -154,6 +156,7 @@ function mapCreditCompletionError(
 
 export const creditsRouter = createTRPCRouter({
   getMobileStoreProducts: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(z.object({ supportsCreditExpiry: z.boolean().optional() }).optional())
     .output(GetMobileStoreProductsOutputSchema)
     .query(({ ctx, input }) => ({
@@ -170,6 +173,7 @@ export const creditsRouter = createTRPCRouter({
     })),
 
   completeAppStorePurchase: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .input(CompleteAppStorePurchaseInputSchema)
     .output(CompleteStoreCreditPurchaseOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -190,6 +194,7 @@ export const creditsRouter = createTRPCRouter({
     }),
 
   completePlayPurchase: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .input(CompletePlayPurchaseInputSchema)
     .output(CompleteStoreCreditPurchaseOutputSchema)
     .mutation(async ({ ctx, input }) => {

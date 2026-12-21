@@ -1,18 +1,14 @@
 /* eslint-disable max-lines -- Comprehensive test suite covering all feature states of the workflow runner; splitting would obscure coverage relationships. */
 import { describe, expect, it } from 'vitest';
-import { buildWorkflowPageCode, runWorkflow } from './agent-workflow-runner';
+import {
+  buildWorkflowPageCode,
+  runWorkflow,
+  scriptEnvelopeSchema,
+  workflowScriptResultSchema,
+} from './agent-workflow-runner';
 import { hashWorkflowScript } from './agent-workflows';
 import type { AgentWorkflow } from './agent-workflows';
-
-interface EvalTabOkResult {
-  ok: true;
-  value: unknown;
-}
-interface EvalTabErrResult {
-  ok: false;
-  error: string;
-}
-type EvalTabResult = EvalTabOkResult | EvalTabErrResult;
+import type { EvalTabResult } from './tab-debugger';
 
 const createDeps = (overrides?: {
   evalResponses?: EvalTabResult[];
@@ -798,6 +794,39 @@ describe('runWorkflow function', () => {
       result: 'done',
     });
   });
+
+  it('dry run keeps accumulated actions when the page limit is exceeded', async () => {
+    const navigateReturns = Array.from({ length: 21 }, (_unused, idx) => ({
+      ok: true as const,
+      value: {
+        dryRunActions: [{ action: 'click', selector: `.next-${String(idx)}` }],
+        ok: true as const,
+        value: {
+          navigate: `https://shop.example.com/page${String(idx + 1)}`,
+          state: { page: idx },
+        },
+      },
+    }));
+    const workflow = await buildApprovedWorkflow();
+    const deps = createDeps({
+      evalResponses: navigateReturns,
+      tabUrls: Array.from(
+        { length: 20 },
+        (_unused, idx) => `https://shop.example.com/page${String(idx)}`
+      ),
+    });
+
+    const result = await runWorkflow(deps, { dryRun: true, tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      dryRunActions: Array.from({ length: 20 }, (_unused, idx) => ({
+        action: 'click',
+        selector: `.next-${String(idx)}`,
+      })),
+      error:
+        'Workflow exceeded the page limit (20 pages). The script returned { navigate } on every page. Branch on state so the results page returns { done: true, result } — e.g. first page returns { navigate: url, state: { searched: true } }, and when state.searched is true the script reads the results and finishes.',
+      ok: false,
+    });
+  });
 });
 
 describe('workflow params and input', () => {
@@ -1080,5 +1109,42 @@ describe('run input bound', () => {
       ok: false,
     });
     expect(deps.navigateUrls).toStrictEqual([]);
+  });
+});
+
+describe('workflow script envelope contracts', () => {
+  it('parses an ok envelope without dryRunActions and defaults dryRunActions to []', () => {
+    expect(
+      scriptEnvelopeSchema.parse({ ok: true, value: { done: true, result: 42 } })
+    ).toStrictEqual({
+      dryRunActions: [],
+      ok: true,
+      value: { done: true, result: 42 },
+    });
+  });
+
+  it('parses a failed envelope with dryRunActions and dryRunUnverified', () => {
+    expect(
+      scriptEnvelopeSchema.parse({
+        dryRunActions: [{ action: 'click', selector: '#go' }],
+        dryRunUnverified: true,
+        error: 'not found',
+        ok: false,
+      })
+    ).toStrictEqual({
+      dryRunActions: [{ action: 'click', selector: '#go' }],
+      dryRunUnverified: true,
+      error: 'not found',
+      ok: false,
+    });
+  });
+
+  it('parses the { done: true, result } completion shape with or without result', () => {
+    expect(workflowScriptResultSchema.parse({ done: true, result: 'ok' })).toStrictEqual({
+      done: true,
+      result: 'ok',
+    });
+    expect(workflowScriptResultSchema.parse({ done: true })).toStrictEqual({ done: true });
+    expect(workflowScriptResultSchema.safeParse({ done: false, result: 'no' }).success).toBe(false);
   });
 });

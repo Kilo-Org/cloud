@@ -1,12 +1,13 @@
 import 'server-only';
 import crypto from 'node:crypto';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 
 const HMAC_ALGORITHM = 'sha256';
 const NONCE_BYTES = 16;
 
-function hmacSign(data: string): string {
-  return crypto.createHmac(HMAC_ALGORITHM, NEXTAUTH_SECRET).update(data).digest('base64url');
+async function hmacSign(data: string): Promise<string> {
+  const key = await readNextAuthSecret();
+  return crypto.createHmac(HMAC_ALGORITHM, key).update(data).digest('base64url');
 }
 
 /**
@@ -18,14 +19,14 @@ function hmacSign(data: string): string {
  *
  * Wire format: `base64url(JSON({ ...payload, iat, nonce })).HMAC-SHA256(...)`.
  */
-export function createSignedToken(payload: Record<string, unknown>): string {
+export async function createSignedToken(payload: Record<string, unknown>): Promise<string> {
   const body = {
     ...payload,
     iat: Math.floor(Date.now() / 1000),
     nonce: crypto.randomBytes(NONCE_BYTES).toString('base64url'),
   };
   const encodedPayload = Buffer.from(JSON.stringify(body)).toString('base64url');
-  return `${encodedPayload}.${hmacSign(encodedPayload)}`;
+  return `${encodedPayload}.${await hmacSign(encodedPayload)}`;
 }
 
 export type SignedTokenVerificationFailureReason =
@@ -53,18 +54,18 @@ type SignedTokenVerificationOptions<T> = {
  * Returns `null` when the token is missing, malformed, tampered with, stale,
  * or rejected by `parse`.
  */
-export function verifySignedToken<T>(
+export async function verifySignedToken<T>(
   token: string | null,
   options: SignedTokenVerificationOptions<T>
-): T | null {
-  const result = verifySignedTokenDetailed(token, options);
+): Promise<T | null> {
+  const result = await verifySignedTokenDetailed(token, options);
   return result.status === 'valid' ? result.value : null;
 }
 
-export function verifySignedTokenDetailed<T>(
+export async function verifySignedTokenDetailed<T>(
   token: string | null,
   options: SignedTokenVerificationOptions<T>
-): SignedTokenVerificationResult<T> {
+): Promise<SignedTokenVerificationResult<T>> {
   if (!token) return { status: 'invalid', reason: 'token_missing' };
 
   const dotIndex = token.indexOf('.');
@@ -72,7 +73,9 @@ export function verifySignedTokenDetailed<T>(
 
   const encodedPayload = token.slice(0, dotIndex);
   const providedSig = token.slice(dotIndex + 1);
-  const expectedSig = hmacSign(encodedPayload);
+  // An unreadable signing secret verifies nothing: fail closed as a bad signature.
+  const expectedSig = await hmacSign(encodedPayload).catch(() => null);
+  if (expectedSig === null) return { status: 'invalid', reason: 'signature_invalid' };
   const providedSigBytes = Buffer.from(providedSig);
   const expectedSigBytes = Buffer.from(expectedSig);
 

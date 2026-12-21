@@ -1,6 +1,6 @@
+import { RoutingUsageMetadataSchema } from '@kilocode/usage-contracts';
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: 'https://usage.example.test/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publisher-secret',
 }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
@@ -16,12 +16,15 @@ import {
   USAGE_ENQUEUE_RETRY_TIMEOUT_MS,
   USAGE_ENQUEUE_RETRY_BUDGET_MS,
   USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS,
+  USAGE_ENQUEUE_STS_FIRST_TOKEN_MS,
+  USAGE_ENQUEUE_STS_SINGLE_FIRST_TOKEN_MS,
+  USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS,
 } from './usage-publisher';
-import type {
-  EnkryptUsageWriteInput,
-  ExaUsageRecord,
-  LlmUsageQueueMessage,
-  UsageRecordRequest,
+import {
+  toUsageRecordWireBody,
+  type EnkryptUsageWriteInput,
+  type ExaUsageRecord,
+  type LlmUsageQueueMessage,
 } from '@kilocode/usage-contracts';
 import type * as UsagePublisherModule from './usage-publisher';
 
@@ -38,34 +41,23 @@ const payload: LlmUsageQueueMessage = {
     provider: 'openrouter',
     model: 'synthetic-model',
     requested_model: 'synthetic-model',
-    cache_discount: null,
     has_error: false,
-    abuse_classification: 0,
     organization_id: null,
     inference_provider: null,
     project_id: null,
   },
   metadata: {
+    ...RoutingUsageMetadataSchema.parse({}),
     id: '3f2504e0-4f89-11d3-9a0c-0305e82c3301',
-    message_id: 'msg-1',
     created_at: '2026-08-05T10:11:12.945Z',
     http_x_forwarded_for: null,
     http_x_vercel_ip_city: null,
     http_x_vercel_ip_country: null,
-    http_x_vercel_ip_latitude: null,
-    http_x_vercel_ip_longitude: null,
     http_x_vercel_ja4_digest: null,
-    user_prompt_prefix: '🙂',
-    system_prompt_prefix: null,
-    system_prompt_length: null,
     http_user_agent: null,
-    max_tokens: null,
-    has_middle_out_transform: null,
     status_code: 200,
-    upstream_id: null,
     finish_reason: 'stop',
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     is_byok: null,
     is_user_byok: false,
@@ -77,6 +69,7 @@ const payload: LlmUsageQueueMessage = {
     machine_id: null,
     feature: null,
     session_id: null,
+    client_request_id: null,
     mode: null,
     auto_model: null,
     reasoning_setting: 'medium',
@@ -84,8 +77,7 @@ const payload: LlmUsageQueueMessage = {
     market_cost: null,
     non_inference_cost: null,
     is_free: null,
-    abuse_delay: null,
-    abuse_downgraded_from: null,
+    system_prompt_kind: null,
   },
   prior_microdollar_usage: 0,
   posthog_distinct_id: null,
@@ -93,18 +85,19 @@ const payload: LlmUsageQueueMessage = {
 
 const config = jest.requireMock<{
   USAGE_INGEST_URL: string;
-  USAGE_INGEST_PUBLISH_SECRET: string;
 }>('@kilocode/web-shared/lib/config.server');
 const mockFetch = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>();
 const nativeFetch = globalThis.fetch;
-const originalRegion = process.env.VERCEL_REGION;
 let warn: jest.SpiedFunction<typeof console.warn>;
 let info: jest.SpiedFunction<typeof console.info>;
 
 beforeEach(() => {
-  delete process.env.VERCEL_REGION;
   config.USAGE_INGEST_URL = 'https://usage.example.test/usage';
-  config.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-publisher-secret';
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL_REGION: undefined,
+    USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publisher-secret',
+  });
   mockFetch.mockReset();
   jest.mocked(captureException).mockClear();
   jest.spyOn(globalThis, 'fetch').mockImplementation(mockFetch);
@@ -113,8 +106,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (originalRegion === undefined) delete process.env.VERCEL_REGION;
-  else process.env.VERCEL_REGION = originalRegion;
   jest.restoreAllMocks();
   jest.useRealTimers();
 });
@@ -124,7 +115,7 @@ function expectUnavailableWarning(
   duplicatePossible = false,
   configured: { url?: string; secret?: string } = {
     url: config.USAGE_INGEST_URL,
-    secret: config.USAGE_INGEST_PUBLISH_SECRET,
+    secret: process.env.USAGE_INGEST_PUBLISH_SECRET,
   }
 ) {
   expect(warn.mock.calls).toEqual([
@@ -144,6 +135,21 @@ function expectUnavailableWarning(
   if (configured.secret) expect(logged).not.toContain(configured.secret);
   expect(logged).not.toMatch(/Bearer|sensitive|prompt|metadata/);
 }
+
+const wirePayload = toUsageRecordWireBody(payload);
+
+describe('production timing policy', () => {
+  test('pins the production confirmation and retry windows', () => {
+    expect(USAGE_ENQUEUE_TIMEOUT_MS).toBe(2_000);
+    expect(USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS).toBe(20_000);
+    expect(USAGE_ENQUEUE_RETRY_TIMEOUT_MS).toBe(5_000);
+    expect(USAGE_ENQUEUE_RETRY_BUDGET_MS).toBe(40_000);
+    expect(USAGE_ENQUEUE_MAX_ATTEMPTS).toBe(4);
+    expect(USAGE_ENQUEUE_STS_FIRST_TOKEN_MS).toBe(2_000);
+    expect(USAGE_ENQUEUE_STS_SINGLE_FIRST_TOKEN_MS).toBe(1_000);
+    expect(USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS).toBe(1_000);
+  });
+});
 
 describe('enqueueUsage', () => {
   test.each([
@@ -178,8 +184,8 @@ describe('enqueueUsage', () => {
       ],
     ]);
     expect(mockFetch.mock.calls.map(([, init]) => init?.body)).toEqual([
-      JSON.stringify(payload),
-      JSON.stringify(payload),
+      JSON.stringify(wirePayload),
+      JSON.stringify(wirePayload),
     ]);
   });
   test('preserves the complete payload and ID with dedicated publisher authentication', async () => {
@@ -200,10 +206,19 @@ describe('enqueueUsage', () => {
         'content-type': 'application/json',
         Authorization: 'Bearer synthetic-publisher-secret',
       },
-      body: JSON.stringify(event),
+      body: JSON.stringify(toUsageRecordWireBody(event)),
       signal: expect.any(AbortSignal),
       cache: 'no-store',
       redirect: 'manual',
+    });
+    expect(JSON.parse(mockFetch.mock.calls[0][1]?.body as string).metadata).toMatchObject({
+      http_x_vercel_ip_latitude: null,
+      http_x_vercel_ip_longitude: null,
+      has_middle_out_transform: null,
+      upstream_id: null,
+      moderation_latency: null,
+      max_tokens: null,
+      system_prompt_length: null,
     });
     expect(timeout).toHaveBeenCalledWith(USAGE_ENQUEUE_TIMEOUT_MS);
     expect(read).not.toHaveBeenCalled();
@@ -213,7 +228,8 @@ describe('enqueueUsage', () => {
   test.each(['USAGE_INGEST_URL', 'USAGE_INGEST_PUBLISH_SECRET'] as const)(
     'reports publisher_not_configured without %s and makes no network call',
     async key => {
-      config[key] = '';
+      if (key === 'USAGE_INGEST_URL') config.USAGE_INGEST_URL = '';
+      else delete process.env.USAGE_INGEST_PUBLISH_SECRET;
       expect(await enqueueUsage(payload)).toEqual({
         kind: 'unavailable',
         reason: 'publisher_not_configured',
@@ -281,22 +297,39 @@ describe('enqueueUsage', () => {
     }
   );
 
-  test('bounds a real HTTP request that never responds to two seconds', async () => {
+  test('bounds a real HTTP request that never responds to its timeout', async () => {
     let requests = 0;
-    const server = createServer(() => {
-      requests++;
+    let hang = false;
+    const server = createServer((_request, response) => {
+      if (hang) {
+        requests++;
+        return;
+      }
+      response.writeHead(202);
+      response.end();
     });
     try {
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Missing fixture port');
-      config.USAGE_INGEST_URL = `http://127.0.0.1:${address.port}/usage`;
+      const url = `http://127.0.0.1:${address.port}/usage`;
+      // Complete one request first so the timed request reuses an established connection
+      // instead of racing connection setup under load.
+      const warmup = await nativeFetch(url, { method: 'POST', body: '{}' });
+      expect(warmup.status).toBe(202);
+      await warmup.text();
+      hang = true;
+      config.USAGE_INGEST_URL = url;
       mockFetch.mockImplementation(nativeFetch);
+      const timings = { timeoutMs: 500 };
       const start = performance.now();
-      expect(await enqueueUsage(payload)).toEqual({ kind: 'unavailable', reason: 'timeout' });
+      expect(await enqueueUsage(payload, { timings })).toEqual({
+        kind: 'unavailable',
+        reason: 'timeout',
+      });
       const elapsed = performance.now() - start;
-      expect(elapsed).toBeGreaterThanOrEqual(USAGE_ENQUEUE_TIMEOUT_MS - 100);
-      expect(elapsed).toBeLessThan(USAGE_ENQUEUE_TIMEOUT_MS + 1_000);
+      expect(elapsed).toBeGreaterThanOrEqual(timings.timeoutMs - 10);
+      expect(elapsed).toBeLessThan(timings.timeoutMs + 500);
       expect(requests).toBe(1);
       expect(mockFetch).toHaveBeenCalledTimes(1);
       expectUnavailableWarning('timeout', true);
@@ -323,7 +356,7 @@ describe('enqueueUsage', () => {
 });
 
 describe('enqueueUsage transient retries', () => {
-  test.each([408, 429, 500, 502, 503, 504, 'network'])(
+  test.each([408, 409, 429, 500, 502, 503, 504, 'network'])(
     'recovers from %s with the identical serialized event and fresh timeout',
     async failure => {
       jest.useFakeTimers();
@@ -339,7 +372,7 @@ describe('enqueueUsage transient retries', () => {
       expect(mockFetch).toHaveBeenCalledTimes(2);
       for (const [url, init] of mockFetch.mock.calls) {
         expect(url).toBe(config.USAGE_INGEST_URL);
-        expect(init?.body).toBe(JSON.stringify(payload));
+        expect(init?.body).toBe(JSON.stringify(wirePayload));
       }
       expect(mockFetch.mock.calls[0][1]?.signal).not.toBe(mockFetch.mock.calls[1][1]?.signal);
       expect(timeouts.mock.calls).toEqual([
@@ -379,8 +412,12 @@ describe('enqueueUsage transient retries', () => {
   test.each(['USAGE_INGEST_URL', 'USAGE_INGEST_PUBLISH_SECRET'] as const)(
     'does not attempt or retry missing %s',
     async key => {
-      const configured = { ...config };
-      config[key] = '';
+      const configured = {
+        url: config.USAGE_INGEST_URL,
+        secret: process.env.USAGE_INGEST_PUBLISH_SECRET,
+      };
+      if (key === 'USAGE_INGEST_URL') config.USAGE_INGEST_URL = '';
+      else delete process.env.USAGE_INGEST_PUBLISH_SECRET;
       expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
         kind: 'unavailable',
         reason: 'publisher_not_configured',
@@ -388,11 +425,8 @@ describe('enqueueUsage transient retries', () => {
       expect(mockFetch).not.toHaveBeenCalled();
       // Check the value that is still set; the emptied one would match any string.
       expectUnavailableWarning('publisher_not_configured', false, {
-        url: key === 'USAGE_INGEST_URL' ? undefined : configured.USAGE_INGEST_URL,
-        secret:
-          key === 'USAGE_INGEST_PUBLISH_SECRET'
-            ? undefined
-            : configured.USAGE_INGEST_PUBLISH_SECRET,
+        url: key === 'USAGE_INGEST_URL' ? undefined : configured.url,
+        secret: key === 'USAGE_INGEST_PUBLISH_SECRET' ? undefined : configured.secret,
       });
     }
   );
@@ -470,8 +504,8 @@ describe('enqueueUsage transient retries', () => {
         expect(received).toEqual([
           {
             method: 'POST',
-            authorization: `Bearer ${config.USAGE_INGEST_PUBLISH_SECRET}`,
-            body: JSON.stringify(payload),
+            authorization: `Bearer ${process.env.USAGE_INGEST_PUBLISH_SECRET}`,
+            body: JSON.stringify(wirePayload),
           },
         ]);
         expect(targetRequests).toBe(0);
@@ -496,7 +530,7 @@ describe('enqueueUsage transient retries', () => {
     jest.spyOn(Math, 'random').mockReturnValue(0.5);
     const delays = jest.spyOn(globalThis, 'setTimeout');
     const event = { ...payload, core: { ...payload.core } };
-    const originalBody = JSON.stringify(event);
+    const originalBody = JSON.stringify(toUsageRecordWireBody(event));
     mockFetch.mockImplementation(async () => {
       event.core.cost++;
       throw new Error('synthetic-publisher-secret sensitive prompt');
@@ -631,11 +665,18 @@ describe('enqueueUsage transient retries', () => {
         if (!address || typeof address === 'string') throw new Error('Missing fixture port');
         config.USAGE_INGEST_URL = `http://127.0.0.1:${address.port}/usage`;
         mockFetch.mockImplementation(nativeFetch);
-        expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
+        const timings = {
+          firstAttemptTimeoutMs: 300,
+          retryTimeoutMs: 300,
+          retryBudgetMs: 1_500,
+          retryBaseDelayMs: 2,
+          retryMaxDelayMs: 10,
+        };
+        expect(await enqueueUsage(payload, { retryTransientFailures: true, timings })).toEqual({
           kind: 'accepted',
         });
         expect(mockFetch).toHaveBeenCalledTimes(2);
-        expect(bodies).toEqual([JSON.stringify(payload), JSON.stringify(payload)]);
+        expect(bodies).toEqual([JSON.stringify(wirePayload), JSON.stringify(wirePayload)]);
         expect(warn).toHaveBeenCalledTimes(1);
         expect(warn).toHaveBeenCalledWith('usage enqueue retrying', {
           usageId: payload.core.id,
@@ -651,7 +692,7 @@ describe('enqueueUsage transient retries', () => {
         );
       }
     },
-    30_000
+    5_000
   );
 
   test('exhausts four real HTTP timeouts within the bounded attempt/backoff budget', async () => {
@@ -665,8 +706,15 @@ describe('enqueueUsage transient retries', () => {
       if (!address || typeof address === 'string') throw new Error('Missing fixture port');
       config.USAGE_INGEST_URL = `http://127.0.0.1:${address.port}/usage`;
       mockFetch.mockImplementation(nativeFetch);
+      const timings = {
+        firstAttemptTimeoutMs: 300,
+        retryTimeoutMs: 200,
+        retryBudgetMs: 1_200,
+        retryBaseDelayMs: 2,
+        retryMaxDelayMs: 10,
+      };
       const start = performance.now();
-      expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
+      expect(await enqueueUsage(payload, { retryTransientFailures: true, timings })).toEqual({
         kind: 'unavailable',
         reason: 'timeout',
       });
@@ -674,9 +722,9 @@ describe('enqueueUsage transient retries', () => {
       // The first timeout is longer and the last attempt is shortened by the budget, so the
       // four-attempt cap does not promise four full per-attempt windows.
       expect(elapsed).toBeGreaterThanOrEqual(
-        USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS + USAGE_ENQUEUE_RETRY_TIMEOUT_MS * 2
+        timings.firstAttemptTimeoutMs + timings.retryTimeoutMs * 2
       );
-      expect(elapsed).toBeLessThan(USAGE_ENQUEUE_RETRY_BUDGET_MS + 1_000);
+      expect(elapsed).toBeLessThan(timings.retryBudgetMs + 500);
       expect(requests).toBe(USAGE_ENQUEUE_MAX_ATTEMPTS);
       expect(mockFetch).toHaveBeenCalledTimes(USAGE_ENQUEUE_MAX_ATTEMPTS);
       expect(
@@ -695,7 +743,7 @@ describe('enqueueUsage transient retries', () => {
         server.close(error => (error ? reject(error) : resolve()))
       );
     }
-  }, 60_000);
+  }, 10_000);
 });
 
 describe('bounded CF confirmation policy', () => {
@@ -750,38 +798,59 @@ describe('bounded CF confirmation policy', () => {
     }
   }
 
-  test('accepts a 15-second first confirmation within the 20-second window with one fetch', async () => {
+  const confirmationTimings = {
+    firstAttemptTimeoutMs: 500,
+    retryTimeoutMs: 200,
+    retryBudgetMs: 1_500,
+    retryBaseDelayMs: 2,
+    retryMaxDelayMs: 10,
+  };
+
+  test('accepts a delayed first confirmation inside the first-attempt window with one fetch', async () => {
     expect(USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS).toBe(20_000);
     expect(USAGE_ENQUEUE_RETRY_BUDGET_MS).toBe(40_000);
-    await withDelayedServer(15_000, async ({ received, requestAborted }) => {
+    await withDelayedServer(40, async ({ received, requestAborted }) => {
       const start = performance.now();
-      expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
-        kind: 'accepted',
-      });
+      expect(
+        await enqueueUsage(payload, {
+          retryTransientFailures: true,
+          timings: confirmationTimings,
+        })
+      ).toEqual({ kind: 'accepted' });
       const elapsed = performance.now() - start;
-      expect(elapsed).toBeGreaterThanOrEqual(15_000);
-      expect(elapsed).toBeLessThan(USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS);
-      expect(received).toEqual([JSON.stringify(payload)]);
+      expect(elapsed).toBeGreaterThanOrEqual(40);
+      expect(elapsed).toBeLessThan(confirmationTimings.firstAttemptTimeoutMs);
+      expect(received).toEqual([JSON.stringify(wirePayload)]);
       expect(requestAborted).toEqual([false]);
       // The one send is asserted above; `mockFetch` also counts calls made by earlier tests.
       expect(warn).not.toHaveBeenCalled();
     });
-  }, 40_000);
+  }, 5_000);
 
-  test('a first confirmation after the 10 s policy still accepts on the one send', async () => {
-    await withDelayedServer(12_000, async ({ received, requestAborted }) => {
-      expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
-        kind: 'accepted',
-      });
+  test('a later first confirmation still accepts on the one send', async () => {
+    await withDelayedServer(50, async ({ received, requestAborted }) => {
+      expect(
+        await enqueueUsage(payload, {
+          retryTransientFailures: true,
+          timings: confirmationTimings,
+        })
+      ).toEqual({ kind: 'accepted' });
       expect(received).toHaveLength(1);
       expect(requestAborted).toEqual([false]);
       // The one send is asserted above; `mockFetch` also counts calls made by earlier tests.
       expect(warn).not.toHaveBeenCalled();
     });
-  }, 40_000);
+  }, 5_000);
 
-  test('a first send that is lost after its 20 s window recovers only on the retry', async () => {
+  test('a first send that is lost after its first-attempt window recovers only on the retry', async () => {
     jest.spyOn(Math, 'random').mockReturnValue(0);
+    const lostTimings = {
+      firstAttemptTimeoutMs: 300,
+      retryTimeoutMs: 200,
+      retryBudgetMs: 1_500,
+      retryBaseDelayMs: 2,
+      retryMaxDelayMs: 10,
+    };
     const bodies: { body: string; at: number }[] = [];
     const start = performance.now();
     const publisher = createServer((request, response) => {
@@ -791,7 +860,7 @@ describe('bounded CF confirmation policy', () => {
       });
       request.on('end', () => {
         bodies.push({ body, at: performance.now() - start });
-        // The first send is lost: the fixture never answers it, so only the 20 s window ends it.
+        // The first send is lost: the fixture never answers it, so only its window ends it.
         if (bodies.length > 1) {
           response.writeHead(202);
           response.end();
@@ -804,18 +873,21 @@ describe('bounded CF confirmation policy', () => {
       if (!address || typeof address === 'string') throw new Error('Missing fixture port');
       config.USAGE_INGEST_URL = `http://127.0.0.1:${address.port}/usage`;
       mockFetch.mockImplementation(nativeFetch);
-      expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
-        kind: 'accepted',
-      });
+      expect(
+        await enqueueUsage(payload, {
+          retryTransientFailures: true,
+          timings: lostTimings,
+        })
+      ).toEqual({ kind: 'accepted' });
       const elapsed = performance.now() - start;
-      // The old policy retried at 10 s. The lost send now waits for its full 20 s window, so the
-      // recovered second send starts no earlier than that.
+      // The lost send waits for its full first-attempt window, so the recovered second send
+      // starts no earlier than that.
       expect(bodies).toHaveLength(2);
-      expect(bodies[0].body).toBe(JSON.stringify(payload));
-      expect(bodies[1].body).toBe(JSON.stringify(payload));
-      expect(bodies[1].at).toBeGreaterThanOrEqual(USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS);
-      expect(elapsed).toBeGreaterThanOrEqual(USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS);
-      expect(elapsed).toBeLessThan(USAGE_ENQUEUE_RETRY_BUDGET_MS);
+      expect(bodies[0].body).toBe(JSON.stringify(wirePayload));
+      expect(bodies[1].body).toBe(JSON.stringify(wirePayload));
+      expect(bodies[1].at).toBeGreaterThanOrEqual(lostTimings.firstAttemptTimeoutMs);
+      expect(elapsed).toBeGreaterThanOrEqual(lostTimings.firstAttemptTimeoutMs);
+      expect(elapsed).toBeLessThan(lostTimings.retryBudgetMs);
       expect(mockFetch).toHaveBeenCalledTimes(2);
       expect(warn).toHaveBeenCalledTimes(1);
       expect(warn).toHaveBeenCalledWith('usage enqueue retrying', {
@@ -831,9 +903,9 @@ describe('bounded CF confirmation policy', () => {
         publisher.close(error => (error ? reject(error) : resolve()))
       );
     }
-  }, 40_000);
+  }, 5_000);
 
-  test('a first confirmation after eight seconds still accepts with one fetch', async () => {
+  test('a first confirmation inside the first-attempt window still accepts with one fetch', async () => {
     let requests = 0;
     const publisher = createServer((request, response) => {
       requests++;
@@ -843,7 +915,7 @@ describe('bounded CF confirmation policy', () => {
           if (response.destroyed) return;
           response.writeHead(202);
           response.end();
-        }, 8_000);
+        }, 40);
       });
     });
     try {
@@ -853,12 +925,15 @@ describe('bounded CF confirmation policy', () => {
       config.USAGE_INGEST_URL = `http://127.0.0.1:${address.port}/usage`;
       mockFetch.mockImplementation(nativeFetch);
       const start = performance.now();
-      expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
-        kind: 'accepted',
-      });
+      expect(
+        await enqueueUsage(payload, {
+          retryTransientFailures: true,
+          timings: confirmationTimings,
+        })
+      ).toEqual({ kind: 'accepted' });
       const elapsed = performance.now() - start;
-      expect(elapsed).toBeGreaterThanOrEqual(8_000);
-      expect(elapsed).toBeLessThan(USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS);
+      expect(elapsed).toBeGreaterThanOrEqual(40);
+      expect(elapsed).toBeLessThan(confirmationTimings.firstAttemptTimeoutMs);
       expect(requests).toBe(1);
       expect(mockFetch).toHaveBeenCalledTimes(1);
       expect(warn).not.toHaveBeenCalled();
@@ -868,7 +943,7 @@ describe('bounded CF confirmation policy', () => {
         publisher.close(error => (error ? reject(error) : resolve()))
       );
     }
-  }, 30_000);
+  }, 5_000);
 
   test('waits beyond the single-attempt window for the first confirmation', async () => {
     jest.useFakeTimers();
@@ -924,7 +999,7 @@ describe('bounded CF confirmation policy', () => {
     expect(await result).toEqual({ kind: 'accepted' });
     expect(mockFetch).toHaveBeenCalledTimes(4);
     expect(new Set(mockFetch.mock.calls.map(([, init]) => init?.body))).toEqual(
-      new Set([JSON.stringify(payload)])
+      new Set([JSON.stringify(wirePayload)])
     );
   });
 
@@ -1166,32 +1241,40 @@ describe('bounded CF confirmation policy', () => {
     expectUnavailableWarning('request_failed', true);
   });
 
-  test.each([false, true])(
-    'Vercel transport bypasses CF policy (retries=%s)',
-    async retryTransientFailures => {
-      const vercel = jest.fn(async (_payload: UsageRecordRequest) => ({
-        kind: 'accepted' as const,
-      }));
-      jest.doMock('@kilocode/usage-queue/vercel/config', () => ({
-        USAGE_VERCEL_QUEUE_ENABLED: true,
-      }));
-      jest.doMock('@kilocode/usage-queue/vercel/publisher', () => ({ enqueueVercelUsage: vercel }));
+  test.each([
+    { retryTransientFailures: false, firstTimeoutMs: USAGE_ENQUEUE_TIMEOUT_MS },
+    { retryTransientFailures: true, firstTimeoutMs: USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS },
+  ])(
+    'staging with the legacy USAGE_QUEUE_TRANSPORT=vercel publishes to Cloudflare (retries=$retryTransientFailures)',
+    async ({ retryTransientFailures, firstTimeoutMs }) => {
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        VERCEL_TARGET_ENV: 'staging',
+        VERCEL_ENV: 'preview',
+        USAGE_QUEUE_TRANSPORT: 'vercel',
+      });
+      mockFetch.mockResolvedValue(new Response(null, { status: 202 }));
       const timeout = jest.spyOn(AbortSignal, 'timeout');
       let selected = enqueueUsage;
-      try {
-        jest.isolateModules(() => {
-          selected =
-            jest.requireActual<typeof UsagePublisherModule>('./usage-publisher').enqueueUsage;
-        });
-        expect(await selected(payload, { retryTransientFailures })).toEqual({ kind: 'accepted' });
-        expect(vercel).toHaveBeenCalledTimes(1);
-        expect(vercel).toHaveBeenCalledWith(payload);
-        expect(mockFetch).not.toHaveBeenCalled();
-        expect(timeout).not.toHaveBeenCalled();
-      } finally {
-        jest.dontMock('@kilocode/usage-queue/vercel/config');
-        jest.dontMock('@kilocode/usage-queue/vercel/publisher');
-      }
+      jest.isolateModules(() => {
+        selected =
+          jest.requireActual<typeof UsagePublisherModule>('./usage-publisher').enqueueUsage;
+      });
+
+      expect(await selected(payload, { retryTransientFailures })).toEqual({ kind: 'accepted' });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://usage.example.test/usage',
+        expect.objectContaining({
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: 'Bearer synthetic-publisher-secret',
+          },
+          body: JSON.stringify(wirePayload),
+        })
+      );
+      expect(timeout.mock.calls).toEqual([[firstTimeoutMs]]);
     }
   );
 });
@@ -1406,7 +1489,7 @@ describe('publisher attempt diagnostics', () => {
       [USAGE_ENQUEUE_RETRY_TIMEOUT_MS],
     ]);
     expect(mockFetch.mock.calls.map(([, init]) => init?.body)).toEqual(
-      Array(USAGE_ENQUEUE_MAX_ATTEMPTS).fill(JSON.stringify(payload))
+      Array(USAGE_ENQUEUE_MAX_ATTEMPTS).fill(JSON.stringify(wirePayload))
     );
     expect(warn.mock.calls.map(([message, fields]) => [message, fields])).toEqual(
       ['timeout', 'http_503', 'request_failed'].map((reason, index) => [
@@ -1522,7 +1605,9 @@ describe('publisher attempt diagnostics', () => {
       organizationId: 'b9e1f2a3-4b5c-4d6e-8f7a-1b2c3d4e5f6a',
       kiloUserId: 'oauth/synthetic',
       sessionId: null,
-      apiKind: 'messages',
+      microdollarUsageId: 'c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f',
+      requestedModel: 'anthropic/claude-sonnet-4.5',
+      projectId: null,
       decision: 'blocked',
       creditsCost: 7,
       addedLatencyMs: 12,
@@ -1536,6 +1621,10 @@ describe('publisher attempt diagnostics', () => {
     expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
       'https://usage.example.test/enkrypt-usage',
       'https://usage.example.test/enkrypt-usage',
+    ]);
+    expect(mockFetch.mock.calls.map(([, init]) => init?.body)).toEqual([
+      JSON.stringify(usageWrite),
+      JSON.stringify(usageWrite),
     ]);
     expect(
       attemptRows().map(({ usage_id, usage_kind, attempt, http_status }) => ({
@@ -1564,7 +1653,9 @@ describe('publisher attempt diagnostics', () => {
         organizationId: 'b9e1f2a3-4b5c-4d6e-8f7a-1b2c3d4e5f6a',
         kiloUserId: 'oauth/synthetic',
         sessionId: null,
-        apiKind: 'messages',
+        microdollarUsageId: 'c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f',
+        requestedModel: 'anthropic/claude-sonnet-4.5',
+        projectId: null,
         decision: 'allowed',
         creditsCost: 1,
         addedLatencyMs: null,
@@ -1587,7 +1678,9 @@ describe('publisher attempt diagnostics', () => {
       organizationId: 'b9e1f2a3-4b5c-4d6e-8f7a-1b2c3d4e5f6a',
       kiloUserId: 'oauth/synthetic',
       sessionId: null,
-      apiKind: 'messages',
+      microdollarUsageId: 'c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f',
+      requestedModel: 'anthropic/claude-sonnet-4.5',
+      projectId: null,
       decision: 'allowed',
       creditsCost: 1,
       addedLatencyMs: null,

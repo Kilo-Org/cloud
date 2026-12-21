@@ -4,19 +4,28 @@ import type { ApiKind } from '../../core/catalog.js';
 import { fakeFetch, type Reply, sampleRequest, sse } from './fake.js';
 import { testGateway } from './test-gateway.js';
 import { ModelClient, type ModelEvent } from '../../core/model.js';
+import { limits } from './stream.js';
 
-const collect = async (kinds: readonly ApiKind[], chunks: readonly string[]) => {
+const collectOutcome = async (kinds: readonly ApiKind[], chunks: readonly string[]) => {
   const reply: Reply = { ok: true, status: 200, body: '', chunks };
   const { calls, fetch } = fakeFetch([reply]);
-  const events = await ModelClient.pipe(
+  const outcome = await ModelClient.pipe(
     Effect.map(client => client.stream(sampleRequest())),
     Stream.unwrap,
     Stream.runCollect,
-    Effect.map(chunk => [...chunk]),
+    Effect.result,
     Effect.provide(testGateway({ fetch, kinds })),
     Effect.runPromise
   );
-  return { calls, events };
+  return { calls, outcome };
+};
+
+const collect = async (kinds: readonly ApiKind[], chunks: readonly string[]) => {
+  const { calls, outcome } = await collectOutcome(kinds, chunks);
+  if (Result.isFailure(outcome)) {
+    throw outcome.failure;
+  }
+  return { calls, events: [...outcome.success] };
 };
 
 const textOf = (events: readonly ModelEvent[]): string =>
@@ -24,6 +33,18 @@ const textOf = (events: readonly ModelEvent[]): string =>
     .filter(event => event.kind === 'delta')
     .map(event => event.text)
     .join('');
+
+const collectResult = async (chunks: readonly string[]) => {
+  const { outcome } = await collectOutcome(['messages'], chunks);
+  return outcome;
+};
+
+const usage = (inputTokens: number, outputTokens: number, cacheReadTokens = 0) => ({
+  inputTokens,
+  outputTokens,
+  cacheReadTokens,
+  cacheWriteTokens: 0,
+});
 
 it('streams the text of an Anthropic reply and ends with the token counts', async () => {
   const { calls, events } = await collect(
@@ -40,11 +61,7 @@ it('streams the text of an Anthropic reply and ends with the token counts', asyn
   );
   expect(JSON.parse(calls[0]?.request.body ?? '')).toMatchObject({ stream: true });
   expect(textOf(events)).toBe('hello');
-  expect(events.at(-1)).toEqual({
-    kind: 'done',
-    usage: { inputTokens: 5, outputTokens: 4, cacheReadTokens: 95, cacheWriteTokens: 0 },
-    stop: 'end',
-  });
+  expect(events.at(-1)).toEqual({ kind: 'done', usage: usage(5, 4, 95), stop: 'end' });
 });
 
 it('joins a delta that arrives split over two chunks', async () => {
@@ -123,11 +140,7 @@ it('counts a responses reply that stopped at the wall', async () => {
     )
   );
 
-  expect(events.at(-1)).toEqual({
-    kind: 'done',
-    usage: { inputTokens: 1, outputTokens: 8, cacheReadTokens: 29, cacheWriteTokens: 0 },
-    stop: 'maxTokens',
-  });
+  expect(events.at(-1)).toEqual({ kind: 'done', usage: usage(1, 8, 29), stop: 'maxTokens' });
 });
 
 const doneUsage = (events: readonly ModelEvent[]) => {
@@ -146,13 +159,7 @@ it('reads the cost the gateway reports for a completions reply', async () => {
       { choices: [], usage: { prompt_tokens: 10, completion_tokens: 2, cost: 0.000_42 } }
     )
   );
-  expect(doneUsage(events)).toEqual({
-    inputTokens: 10,
-    outputTokens: 2,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    cost: 0.000_42,
-  });
+  expect(doneUsage(events)).toEqual({ ...usage(10, 2), cost: 0.000_42 });
 });
 
 it('keeps the token counts when the reported cost is not a number', async () => {
@@ -160,12 +167,7 @@ it('keeps the token counts when the reported cost is not a number', async () => 
     ['chat_completions'],
     sse({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 2, cost: '0.1' } })
   );
-  expect(doneUsage(events)).toEqual({
-    inputTokens: 10,
-    outputTokens: 2,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-  });
+  expect(doneUsage(events)).toEqual(usage(10, 2));
 });
 
 it('keeps the input counts when a later frame echoes zeros', async () => {
@@ -184,12 +186,7 @@ it('keeps the input counts when a later frame echoes zeros', async () => {
     )
   );
 
-  expect(doneUsage(events)).toEqual({
-    inputTokens: 3,
-    outputTokens: 42,
-    cacheReadTokens: 11_822,
-    cacheWriteTokens: 0,
-  });
+  expect(doneUsage(events)).toEqual(usage(3, 42, 11_822));
 });
 
 it('ignores a token count that JSON.parse turned into Infinity', async () => {
@@ -198,12 +195,7 @@ it('ignores a token count that JSON.parse turned into Infinity', async () => {
     ['data: {"usage":{"prompt_tokens":1e999,"completion_tokens":1}}\n\n']
   );
 
-  expect(doneUsage(events)).toEqual({
-    inputTokens: 0,
-    outputTokens: 0,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-  });
+  expect(doneUsage(events)).toEqual(usage(0, 0));
 });
 
 it('fails the stream when the provider reports an error part way through it', async () => {
@@ -211,46 +203,25 @@ it('fails the stream when the provider reports an error part way through it', as
      the event stream", such as an `overloaded_error` that would be a 529 on a
      call that was not streamed. Swallowing the frame stores a truncated answer
      as a whole one, and every later request is built on it. */
-  const reply: Reply = {
-    ok: true,
-    status: 200,
-    body: '',
-    chunks: sse(
+  const { outcome } = await collectOutcome(
+    ['messages'],
+    sse(
       { type: 'message_start', message: { usage: { input_tokens: 5 } } },
       { type: 'content_block_delta', delta: { text: 'half an ans' } },
       { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }
-    ),
-  };
-  const { fetch } = fakeFetch([reply]);
-  const result = await ModelClient.pipe(
-    Effect.map(client => client.stream(sampleRequest())),
-    Stream.unwrap,
-    Stream.runCollect,
-    Effect.result,
-    Effect.provide(testGateway({ fetch, kinds: ['messages'] })),
-    Effect.runPromise
+    )
   );
 
-  expect(result).toMatchObject({ failure: { reason: 'stream' } });
+  expect(outcome).toMatchObject({ failure: { reason: 'stream' } });
 });
 
 /** The responses shape puts its failure one level down, inside `response`. */
 const responsesEnding = async (ending: unknown) => {
-  const reply: Reply = {
-    ok: true,
-    status: 200,
-    body: '',
-    chunks: sse({ type: 'response.output_text.delta', delta: 'half an ans' }, ending),
-  };
-  const { fetch } = fakeFetch([reply]);
-  return ModelClient.pipe(
-    Effect.map(client => client.stream(sampleRequest())),
-    Stream.unwrap,
-    Stream.runCollect,
-    Effect.result,
-    Effect.provide(testGateway({ fetch, kinds: ['responses'] })),
-    Effect.runPromise
+  const { outcome } = await collectOutcome(
+    ['responses'],
+    sse({ type: 'response.output_text.delta', delta: 'half an ans' }, ending)
   );
+  return outcome;
 };
 
 it('fails the stream when the responses shape reports a failed response', async () => {
@@ -277,4 +248,37 @@ it('lets a completed response through, error and all', async () => {
   const result = await responsesEnding(completed);
 
   expect(Result.isSuccess(result)).toBe(true);
+});
+
+it('fails the stream when tool call arguments or name exceed the limit', async () => {
+  const fragment = { type: 'content_block_delta', delta: { partial_json: 'a'.repeat(1e6) } };
+  const block = { type: 'tool_use', id: 'c', name: 'run' };
+  const head = { type: 'content_block_start', content_block: block };
+  const args = await collectResult(sse(head, fragment, fragment, fragment, fragment, fragment));
+  const name = 'n'.repeat(limits.name + 1);
+  const long = await collectResult(sse({ ...head, content_block: { ...block, name } }));
+  expect(args).toMatchObject({ failure: { reason: 'stream' } });
+  expect(long).toMatchObject({ failure: { reason: 'stream' } });
+});
+
+it('fails the stream on an oversized SSE frame or line and aborts the request', async () => {
+  const line = `data: ${'x'.repeat(1024 * 1024)}\n`;
+  const cases = [[line, line, line, line], ['a'.repeat(4 * 1024 * 1024 + 1)]];
+  for (const item of await Promise.all(cases.map(c => collectOutcome(['messages'], c)))) {
+    expect(item.outcome).toMatchObject({ failure: { reason: 'stream' } });
+    expect(item.calls[0]?.request.signal?.aborted).toBe(true);
+  }
+});
+
+it('reads several frames in one chunk and ends with a single done event', async () => {
+  const chunk = sse(
+    { type: 'message_start', message: { usage: { input_tokens: 1 } } },
+    { type: 'content_block_delta', delta: { text: 'a' } },
+    { type: 'content_block_delta', delta: { text: 'b' } },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } }
+  ).join('');
+  const { events } = await collect(['messages'], [chunk]);
+  expect(textOf(events)).toBe('ab');
+  expect(events.at(-1)).toEqual({ kind: 'done', usage: usage(1, 2), stop: 'end' });
+  expect(events.filter(event => event.kind === 'done')).toHaveLength(1);
 });

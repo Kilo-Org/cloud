@@ -5,11 +5,16 @@ import { beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import type { modelsRouter as ModelsRouter } from './models-router';
 import type { createCallerFactory as CreateCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { TRPCError } from '@trpc/server';
 
 const mockGetEnhancedOpenRouterModels = jest.fn();
 const mockGetPreferredModels = jest.fn();
 const mockGetCustomPricingConfig = jest.fn();
 const mockRequestCountryCode = jest.fn();
+const mockGetPersonalModelList = jest.fn();
+const mockLoadAvailableModelsForOrganization = jest.fn();
+const mockResolveOrganizationAccess = jest.fn();
+const mockAddAutoRoutingModels = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   getEnhancedOpenRouterModels: (...args: unknown[]) => mockGetEnhancedOpenRouterModels(...args),
@@ -22,6 +27,22 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list', () => ({
   requestCountryCode: (...args: unknown[]) => mockRequestCountryCode(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/handlers/models', () => ({
+  getPersonalModelList: (...args: unknown[]) => mockGetPersonalModelList(...args),
+}));
+jest.mock(
+  '@kilocode/web-shared/routers/organizations/organization-available-models-procedure',
+  () => ({
+    loadAvailableModelsForOrganization: (...args: unknown[]) =>
+      mockLoadAvailableModelsForOrganization(...args),
+  })
+);
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  resolveOrganizationAccess: (...args: unknown[]) => mockResolveOrganizationAccess(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-models', () => ({
+  addAutoRoutingModels: (...args: unknown[]) => mockAddAutoRoutingModels(...args),
 }));
 
 let modelsRouter: typeof ModelsRouter;
@@ -37,9 +58,15 @@ beforeAll(async () => {
 beforeEach(() => {
   jest.clearAllMocks();
   mockGetPreferredModels.mockResolvedValue([]);
-  mockGetCustomPricingConfig.mockReturnValue({});
+  mockGetCustomPricingConfig.mockReturnValue({ free_models: [], expensive_models: [] });
   mockRequestCountryCode.mockReturnValue(null);
+  mockAddAutoRoutingModels.mockImplementation(async (data: unknown[]) => data);
+  mockResolveOrganizationAccess.mockResolvedValue({ kind: 'member', role: 'member' });
 });
+
+const ORGANIZATION_ID = 'a4f1c2d3-0000-4000-8000-9a1b2c3d4e01';
+const PERSONAL_LIST = { data: [{ id: 'kilo/personal' }] };
+const ORGANIZATION_LIST = { data: [{ id: 'kilo/organization' }] };
 
 function caller() {
   return createCallerFactory(modelsRouter)({
@@ -49,7 +76,7 @@ function caller() {
 }
 
 describe('modelsRouter.list', () => {
-  it('preserves the existing compact shape and adds variants and alias_target', async () => {
+  it('preserves the compact shape and adds variants, alias_target, and provider ids', async () => {
     mockGetEnhancedOpenRouterModels.mockResolvedValue({
       data: [
         {
@@ -58,6 +85,15 @@ describe('modelsRouter.list', () => {
           architecture: { input_modalities: ['text', 'image'] },
           opencode: { variants: { high: {}, low: {} } },
           alias_target: 'provider/target',
+          inference_provider_ids: ['provider', 'other-provider'],
+        },
+        {
+          id: 'provider/options-only',
+          name: 'Options only',
+          architecture: { input_modalities: ['text'] },
+          opencode: {
+            reasoning_options: [{ type: 'effort', values: ['low', 'high'] }],
+          },
         },
         {
           id: 'provider/plain',
@@ -66,9 +102,10 @@ describe('modelsRouter.list', () => {
           opencode: { variants: {} },
         },
         {
-          id: 'provider/no-settings',
+          id: 'provider/retiring',
           name: 'No settings',
           architecture: { input_modalities: ['text'] },
+          retires_on: '2026-08-01',
         },
       ],
     });
@@ -76,6 +113,7 @@ describe('modelsRouter.list', () => {
 
     const result = await caller().list();
 
+    // Existing full-list contract stays identical when called with no input.
     expect(result).toEqual([
       {
         id: 'provider/model',
@@ -83,7 +121,16 @@ describe('modelsRouter.list', () => {
         supportsVision: true,
         isPreferred: true,
         variants: ['high', 'low'],
+        inference_provider_ids: ['provider', 'other-provider'],
         alias_target: 'provider/target',
+      },
+      {
+        id: 'provider/options-only',
+        name: 'Options only',
+        supportsVision: false,
+        isPreferred: false,
+        variants: ['low', 'high'],
+        inference_provider_ids: [],
       },
       {
         id: 'provider/plain',
@@ -91,13 +138,16 @@ describe('modelsRouter.list', () => {
         supportsVision: false,
         isPreferred: false,
         variants: [],
+        inference_provider_ids: [],
       },
       {
-        id: 'provider/no-settings',
+        id: 'provider/retiring',
         name: 'No settings',
         supportsVision: false,
         isPreferred: false,
         variants: [],
+        inference_provider_ids: [],
+        retires_on: '2026-08-01',
       },
     ]);
   });
@@ -106,5 +156,158 @@ describe('modelsRouter.list', () => {
     mockGetEnhancedOpenRouterModels.mockResolvedValue({});
 
     await expect(caller().list()).resolves.toEqual([]);
+  });
+
+  it('filters by query and preferredOnly and paginates with offset and limit', async () => {
+    mockGetEnhancedOpenRouterModels.mockResolvedValue({
+      data: [
+        {
+          id: 'anthropic/claude-opus',
+          name: 'Anthropic: Claude Opus',
+          architecture: { input_modalities: ['text', 'image'] },
+        },
+        {
+          id: 'minimax/minimax-m3.1-flash',
+          name: 'MiniMax: MiniMax M3.1 Flash',
+          architecture: { input_modalities: ['text'] },
+        },
+        {
+          id: 'minimax/minimax-m4',
+          name: 'MiniMax: MiniMax M4',
+          architecture: { input_modalities: ['text', 'image'] },
+        },
+      ],
+    });
+    mockGetPreferredModels.mockResolvedValue(['anthropic/claude-opus']);
+
+    const preferred = await caller().list({ preferredOnly: true });
+    expect(preferred.map(m => m.id)).toEqual(['anthropic/claude-opus']);
+
+    const filtered = await caller().list({ query: '  MINIMAX  ' });
+    expect(filtered.map(m => m.id)).toEqual(['minimax/minimax-m3.1-flash', 'minimax/minimax-m4']);
+
+    const paged = await caller().list({ offset: 1, limit: 1 });
+    expect(paged.map(m => m.id)).toEqual(['minimax/minimax-m3.1-flash']);
+
+    const empty = await caller().list({ query: 'nonexistent-model' });
+    expect(empty).toEqual([]);
+  });
+});
+
+/**
+ * The app shell's session cookie only covers `/app-shell`, so its pages cannot
+ * read the REST model routes that authenticate with the web session. They read
+ * this procedure through `/app-shell/api/trpc` instead, which is why it has to
+ * answer both a personal and an organization caller, and why the organization
+ * branch owes the same membership gate as
+ * `organizations.settings.listAvailableModels`.
+ */
+describe('modelsRouter.selectorList', () => {
+  it('checks a provider-qualified saved model without rewriting the catalog', async () => {
+    const catalog = { data: [{ id: 'test/replacement' }] };
+    mockGetPersonalModelList.mockResolvedValue(catalog);
+    await expect(
+      caller().selectorList({ cloudAgentSelectedModel: 'kilo/test/replacement' })
+    ).resolves.toEqual({ ...catalog, cloudAgentModelAvailable: true });
+  });
+
+  it('reports a missing saved model against the owning organization catalog', async () => {
+    mockLoadAvailableModelsForOrganization.mockResolvedValue(ORGANIZATION_LIST);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(
+        caller().selectorList({
+          organizationId: ORGANIZATION_ID,
+          cloudAgentSelectedModel: 'kilo/personal',
+        })
+      ).resolves.toEqual({ ...ORGANIZATION_LIST, cloudAgentModelAvailable: false });
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'cloud_agent_composer_model_unavailable',
+          organizationPresent: true,
+        })
+      );
+      expect(mockGetPersonalModelList).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs a catalog lookup failure separately from an unavailable model', async () => {
+    mockGetPersonalModelList.mockRejectedValue(new Error('test catalog failure'));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(
+        caller().selectorList({ cloudAgentSelectedModel: 'kilo/personal' })
+      ).rejects.toThrow('test catalog failure');
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'cloud_agent_composer_catalog_failed',
+          organizationPresent: false,
+        })
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('answers a personal caller with their own catalog', async () => {
+    mockGetPersonalModelList.mockResolvedValue(PERSONAL_LIST);
+
+    const result = await caller().selectorList({});
+
+    expect(result).toEqual(PERSONAL_LIST);
+    expect(mockGetPersonalModelList).toHaveBeenCalledWith({
+      user: { id: 'models-router-test-user' },
+      countryCode: null,
+      fromDb: undefined,
+    });
+    expect(mockResolveOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  it('answers an organization member with the requested audience', async () => {
+    mockLoadAvailableModelsForOrganization.mockResolvedValue(ORGANIZATION_LIST);
+
+    const result = await caller().selectorList({
+      organizationId: ORGANIZATION_ID,
+      audience: 'shared_services',
+    });
+
+    expect(mockResolveOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ user: expect.objectContaining({ id: 'models-router-test-user' }) }),
+      ORGANIZATION_ID
+    );
+    expect(mockLoadAvailableModelsForOrganization).toHaveBeenCalledWith({
+      userId: 'models-router-test-user',
+      organizationId: ORGANIZATION_ID,
+      audience: 'shared_services',
+      headersList: expect.any(Headers),
+      fromDb: undefined,
+    });
+    expect(result).toEqual(ORGANIZATION_LIST);
+  });
+
+  it('defaults the audience to member', async () => {
+    mockLoadAvailableModelsForOrganization.mockResolvedValue(ORGANIZATION_LIST);
+
+    await caller().selectorList({ organizationId: ORGANIZATION_ID });
+
+    expect(mockLoadAvailableModelsForOrganization).toHaveBeenCalledWith(
+      expect.objectContaining({ audience: 'member' })
+    );
+  });
+
+  it('refuses an organization the caller does not belong to, before reading models', async () => {
+    mockResolveOrganizationAccess.mockRejectedValue(
+      new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this organization',
+      })
+    );
+
+    await expect(caller().selectorList({ organizationId: ORGANIZATION_ID })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(mockLoadAvailableModelsForOrganization).not.toHaveBeenCalled();
   });
 });

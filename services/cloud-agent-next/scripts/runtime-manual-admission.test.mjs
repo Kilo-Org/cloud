@@ -4,6 +4,14 @@ import {
   admitManualRuntimePublication,
   readManualAdmissionMetadata,
 } from './runtime-manual-admission.mjs';
+import * as manualAdmission from './runtime-manual-admission.mjs';
+import * as admissionPolicy from './runtime-admission-policy.mjs';
+
+test('re-exports the canonical admission policy for drift prevention', () => {
+  for (const [name, value] of Object.entries(admissionPolicy)) {
+    assert.equal(manualAdmission[name], value, name);
+  }
+});
 
 function fixture() {
   const repository = { id: 42, full_name: 'Kilo-Org/cloud' };
@@ -125,6 +133,30 @@ for (const [name, mutate] of [
       f.runs = [];
     },
   ],
+  [
+    'a missing run ID',
+    f => {
+      f.run.id = undefined;
+    },
+  ],
+  [
+    'a run repository ID mismatch',
+    f => {
+      f.run.repository = { id: 99 };
+    },
+  ],
+  [
+    'a different workflow ID',
+    f => {
+      f.run.workflow_id = 7;
+    },
+  ],
+  [
+    'a different workflow name',
+    f => {
+      f.workflow.name = 'Other';
+    },
+  ],
 ])
   test('rejects ' + name, () => {
     const f = fixture();
@@ -132,24 +164,71 @@ for (const [name, mutate] of [
     assert.throws(() => admit(f));
   });
 
-test('reads the CI workflow, repository, successful main CI runs and each run', async () => {
+test('reads only the CI workflow, repository and successful main CI run list', async () => {
+  const f = fixture();
   const urls = [];
-  const metadata = await readManualAdmissionMetadata('a'.repeat(40), 'token', async url => {
+  const metadata = await readManualAdmissionMetadata(f.sourceSha, 'token', async url => {
     urls.push(url);
     if (url.includes('/runs?head_sha=')) {
-      return new Response(JSON.stringify({ workflow_runs: [{ id: 9 }] }));
+      return new Response(JSON.stringify({ workflow_runs: [f.run] }));
     }
-    return new Response(JSON.stringify({ id: 9, url }));
+    if (url.endsWith('/actions/workflows/ci.yml')) {
+      return new Response(JSON.stringify(f.workflow));
+    }
+    return new Response(JSON.stringify(f.repository));
   });
   assert.deepEqual(urls, [
     'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/ci.yml',
     'https://api.github.com/repos/Kilo-Org/cloud',
     'https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/ci.yml/runs?head_sha=' +
-      'a'.repeat(40) +
+      f.sourceSha +
       '&event=push&status=success&per_page=10',
-    'https://api.github.com/repos/Kilo-Org/cloud/actions/runs/9',
   ]);
-  assert.equal(metadata.runs.length, 1);
+  assert.deepEqual(metadata.runs, [f.run]);
+  assert.equal(
+    admitManualRuntimePublication({
+      sourceSha: f.sourceSha,
+      ref: f.ref,
+      runs: metadata.runs,
+      workflow: metadata.workflow,
+      repository: metadata.repository,
+    }),
+    f.sourceSha
+  );
+});
+
+test('rejects non-OK manual admission metadata responses', async () => {
+  await assert.rejects(
+    readManualAdmissionMetadata(
+      'a'.repeat(40),
+      'token',
+      async () => new Response('{}', { status: 500 })
+    ),
+    /CI admission metadata could not be verified/
+  );
+});
+
+test('sends authenticated versioned GitHub API requests with a timeout', async () => {
+  const requests = [];
+  await readManualAdmissionMetadata('a'.repeat(40), 'token', async (url, init) => {
+    requests.push({ url, init });
+    return new Response(JSON.stringify({}));
+  });
+  assert.equal(requests.length, 3);
+  for (const { init } of requests) {
+    assert.equal(init.headers.Authorization, 'Bearer token');
+    assert.equal(init.headers.Accept, 'application/vnd.github+json');
+    assert.equal(init.headers['X-GitHub-Api-Version'], '2022-11-28');
+    assert.ok(init.signal instanceof AbortSignal);
+  }
+});
+
+test('treats a missing workflow_runs list as no candidates', async () => {
+  const metadata = await readManualAdmissionMetadata('a'.repeat(40), 'token', async url => {
+    if (url.includes('/runs?head_sha=')) return new Response(JSON.stringify({}));
+    return new Response(JSON.stringify({}));
+  });
+  assert.deepEqual(metadata.runs, []);
 });
 
 test('rejects a malformed manual SHA before any request', async () => {

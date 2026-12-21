@@ -1,6 +1,11 @@
 import { z } from 'zod';
-import { kilo2EventSchema, kilo2MessageSchema } from '@kilocode/session-ingest-contracts';
+import {
+  KILO2_ERROR_BODY_MAX_LENGTH,
+  kilo2EventSchema,
+  kilo2MessageSchema,
+} from '@kilocode/session-ingest-contracts';
 import type { NativeEvent } from './native-sync';
+import { messageIDFromEventID } from './message-id';
 import {
   nativeSnapshotSessionSchema,
   type NativeSnapshotMessage,
@@ -9,18 +14,50 @@ import {
 
 const recordSchema = z.record(z.string(), z.unknown());
 const optionalRecordSchema = recordSchema.optional().default({});
-const messageSchema = z.intersection(kilo2MessageSchema, recordSchema);
-const contentPartSchema = z.intersection(
-  kilo2MessageSchema.shape.content.unwrap().element,
-  recordSchema
+const modelSchema = kilo2MessageSchema.shape.model.unwrap().passthrough();
+const errorResponseSchema = z
+  .object({ body: z.string().max(KILO2_ERROR_BODY_MAX_LENGTH) })
+  .passthrough()
+  .optional()
+  .catch(() => undefined);
+const errorSchema = kilo2MessageSchema.shape.error
+  .unwrap()
+  .extend({ response: errorResponseSchema })
+  .passthrough();
+const tokensBaseSchema = kilo2MessageSchema.shape.tokens.unwrap();
+const tokenCacheSchema = tokensBaseSchema.shape.cache.passthrough();
+const tokensSchema = tokensBaseSchema.extend({ cache: tokenCacheSchema }).passthrough();
+const messageContentElement = kilo2MessageSchema.shape.content.unwrap().element;
+const toolStateBaseSchema = messageContentElement.shape.state.unwrap();
+const toolStateSchema = toolStateBaseSchema.extend({ error: errorSchema.optional() }).passthrough();
+const contentPartTimeSchema = messageContentElement.shape.time.unwrap().passthrough();
+const contentPartSchema = messageContentElement
+  .extend({ state: toolStateSchema.optional(), time: contentPartTimeSchema.optional() })
+  .passthrough();
+const contentSchema = z.array(contentPartSchema);
+const retryBaseSchema = kilo2MessageSchema.shape.retry.unwrap();
+const retrySchema = retryBaseSchema.extend({ error: errorSchema }).passthrough();
+const userFileBaseSchema = kilo2MessageSchema.shape.files.unwrap().element;
+const fileSourceSchema = z.union(
+  userFileBaseSchema.options[0].shape.source.options.map(option => option.passthrough())
 );
-const toolStateSchema = z.intersection(
-  kilo2MessageSchema.shape.content.unwrap().element.shape.state.unwrap(),
-  recordSchema
+const filesSchema = z.array(
+  z.union(
+    userFileBaseSchema.options.map(option =>
+      option.extend({ source: fileSourceSchema }).passthrough()
+    )
+  )
 );
-const modelSchema = z.intersection(kilo2MessageSchema.shape.model.unwrap(), recordSchema);
-const errorSchema = z.intersection(kilo2MessageSchema.shape.error.unwrap(), recordSchema);
-const tokensSchema = z.intersection(kilo2MessageSchema.shape.tokens.unwrap(), recordSchema);
+const messageSchema = kilo2MessageSchema
+  .extend({
+    content: contentSchema.optional(),
+    files: filesSchema.optional(),
+    model: modelSchema.optional(),
+    tokens: tokensSchema.optional(),
+    error: errorSchema.optional(),
+    retry: retrySchema.optional(),
+  })
+  .passthrough();
 const baseDataSchema = z.object({ sessionID: z.string().startsWith('ses_') }).passthrough();
 const assistantDataSchema = baseDataSchema.extend({
   assistantMessageID: kilo2MessageSchema.shape.id,
@@ -52,289 +89,354 @@ const toolContentSchema = kilo2MessageSchema.shape.content
   .unwrap()
   .element.shape.state.unwrap()
   .shape.content.unwrap();
-const nativeDataSchemas = new Map<string, z.ZodType<Record<string, unknown>>>([
-  [
-    'session.inbox.enqueued',
-    inboxDataSchema.extend({
-      item: z.object({ type: z.string(), payload: recordSchema.optional() }).passthrough(),
-    }),
-  ],
-  ['session.inbox.cancelled', inboxDataSchema],
-  ['session.inbox.delivered', inboxDataSchema],
-  [
-    'session.agent.selected',
-    baseDataSchema.extend({ agent: z.string(), previous: z.string().optional() }),
-  ],
-  [
-    'session.model.selected',
-    baseDataSchema.extend({ model: modelSchema, previous: modelSchema.optional() }),
-  ],
-  ['session.renamed', baseDataSchema.extend({ title: z.string() })],
-  [
-    'session.message.content.updated',
-    baseDataSchema.extend({
-      messageID: kilo2MessageSchema.shape.id,
-      content: kilo2MessageSchema.shape.content.unwrap(),
-    }),
-  ],
-  ['session.metadata.updated', baseDataSchema.extend({ metadata: recordSchema })],
-  [
-    'session.instructions.updated',
-    baseDataSchema.extend({ delta: recordSchema, text: z.string().optional() }),
-  ],
-  [
-    'session.skill.activated',
-    baseDataSchema.extend({ id: z.string(), name: z.string(), text: z.string() }),
-  ],
-  ['session.shell.started', baseDataSchema.extend({ shell: shellSchema })],
-  ['session.shell.ended', baseDataSchema.extend({ shell: shellSchema, output: recordSchema })],
-  ['session.execution.succeeded', baseDataSchema],
-  ['session.execution.failed', baseDataSchema.extend({ error: errorSchema })],
-  ['session.execution.interrupted', baseDataSchema.extend({ reason: z.string() })],
-  [
-    'session.synthetic',
-    baseDataSchema.extend({
-      text: z.string(),
-      description: z.string().optional(),
-      metadata: recordSchema.optional(),
-    }),
-  ],
-  [
-    'session.compaction.started',
-    baseDataSchema.extend({
-      inputID: kilo2MessageSchema.shape.id.optional(),
-      reason: z.enum(['auto', 'manual']),
-    }),
-  ],
-  [
-    'session.compaction.ended',
-    baseDataSchema.extend({
-      reason: z.enum(['auto', 'manual']),
-      text: z.string(),
-      model: modelSchema.optional(),
-      cost: z.number().optional(),
-      tokens: tokensSchema.optional(),
-      native: recordSchema.optional(),
-    }),
-  ],
-  [
-    'session.compaction.failed',
-    baseDataSchema.extend({
-      inputID: kilo2MessageSchema.shape.id.optional(),
-      reason: z.enum(['auto', 'manual']),
-      error: errorSchema,
-      cost: z.number().optional(),
-      tokens: tokensSchema.optional(),
-    }),
-  ],
-  [
-    'session.step.started',
-    assistantDataSchema.extend({
-      started: z.number().finite().nonnegative(),
-      agent: z.string(),
-      model: modelSchema,
-      snapshot: z.string().optional(),
-    }),
-  ],
-  ['session.step.streamed', assistantDataSchema],
-  [
-    'session.step.ended',
-    assistantDataSchema.extend({
-      ...terminalStepFields,
-      finish: z.string(),
-      cost: z.number(),
-      tokens: tokensSchema,
-    }),
-  ],
-  [
-    'session.step.failed',
-    assistantDataSchema.extend({
-      ...terminalStepFields,
-      finish: z.string().optional(),
-      error: errorSchema,
-      cost: z.number().optional(),
-      tokens: tokensSchema.optional(),
-    }),
-  ],
-  [
-    'session.retry.scheduled',
-    assistantDataSchema.extend({
-      attempt: z.number().int().positive(),
-      at: z.number().finite(),
-      error: errorSchema,
-    }),
-  ],
-  ['session.text.started', ordinalDataSchema],
-  ['session.reasoning.started', ordinalDataSchema.extend({ native: recordSchema.optional() })],
-  ['session.text.delta', ordinalDataSchema.extend({ delta: z.string() })],
-  ['session.reasoning.delta', ordinalDataSchema.extend({ delta: z.string() })],
-  [
-    'session.text.ended',
-    ordinalDataSchema.extend({ text: z.string(), native: recordSchema.optional() }),
-  ],
-  [
-    'session.reasoning.ended',
-    ordinalDataSchema.extend({ text: z.string(), native: recordSchema.optional() }),
-  ],
-  ['session.tool.input.started', toolDataSchema.extend({ name: z.string() })],
-  ['session.tool.input.delta', toolDataSchema.extend({ delta: z.string() })],
-  ['session.tool.input.ended', toolDataSchema.extend({ text: z.string() })],
-  [
-    'session.tool.called',
-    toolDataSchema.extend({
-      input: recordSchema,
-      executed: z.boolean(),
-      native: recordSchema.optional(),
-    }),
-  ],
-  ['session.tool.progress', toolDataSchema.extend({ metadata: recordSchema })],
-  [
-    'session.tool.success',
-    toolDataSchema.extend({ ...terminalToolFields, content: toolContentSchema }),
-  ],
-  [
-    'session.tool.failed',
-    toolDataSchema.extend({
-      ...terminalToolFields,
-      error: errorSchema,
-      content: toolContentSchema.optional(),
-    }),
-  ],
-]);
-for (const [type, schema] of nativeDataSchemas)
-  nativeDataSchemas.set(type, z.intersection(schema, recordSchema));
-const nativeBodySchema = z.object({
-  data: z.intersection(
-    kilo2EventSchema.extend({ metadata: recordSchema.optional() }),
-    recordSchema
-  ),
-});
-function readNativeEvent(frame: NativeEvent) {
+const nativeDataSchemas = {
+  'session.inbox.enqueued': inboxDataSchema.extend({
+    item: z.object({ type: z.string(), payload: recordSchema.optional() }).passthrough(),
+  }),
+  'session.inbox.cancelled': inboxDataSchema,
+  'session.inbox.delivered': inboxDataSchema,
+  'session.agent.selected': baseDataSchema.extend({
+    agent: z.string(),
+    previous: z.string().optional(),
+  }),
+  'session.model.selected': baseDataSchema.extend({
+    model: modelSchema,
+    previous: modelSchema.optional(),
+  }),
+  'session.renamed': baseDataSchema.extend({ title: z.string() }),
+  'session.message.content.updated': baseDataSchema.extend({
+    messageID: kilo2MessageSchema.shape.id,
+    content: contentSchema,
+  }),
+  'session.metadata.updated': baseDataSchema.extend({ metadata: recordSchema }),
+  'session.instructions.updated': baseDataSchema.extend({
+    delta: recordSchema,
+    text: z.string().optional(),
+  }),
+  'session.skill.activated': baseDataSchema.extend({
+    id: z.string(),
+    name: z.string(),
+    text: z.string(),
+  }),
+  'session.shell.started': baseDataSchema.extend({ shell: shellSchema }),
+  'session.shell.ended': baseDataSchema.extend({ shell: shellSchema, output: recordSchema }),
+  'session.execution.succeeded': baseDataSchema,
+  'session.execution.failed': baseDataSchema.extend({ error: errorSchema }),
+  'session.execution.interrupted': baseDataSchema.extend({ reason: z.string() }),
+  'session.synthetic': baseDataSchema.extend({
+    text: z.string(),
+    description: z.string().optional(),
+    metadata: recordSchema.optional(),
+  }),
+  'session.compaction.started': baseDataSchema.extend({
+    inputID: kilo2MessageSchema.shape.id.optional(),
+    reason: z.enum(['auto', 'manual']),
+  }),
+  'session.compaction.ended': baseDataSchema.extend({
+    reason: z.enum(['auto', 'manual']),
+    text: z.string(),
+    model: modelSchema.optional(),
+    cost: z.number().optional(),
+    tokens: tokensSchema.optional(),
+    native: recordSchema.optional(),
+  }),
+  'session.compaction.failed': baseDataSchema.extend({
+    inputID: kilo2MessageSchema.shape.id.optional(),
+    reason: z.enum(['auto', 'manual']),
+    error: errorSchema,
+    cost: z.number().optional(),
+    tokens: tokensSchema.optional(),
+  }),
+  'session.step.started': assistantDataSchema.extend({
+    started: z.number().finite().nonnegative(),
+    agent: z.string(),
+    model: modelSchema,
+    snapshot: z.string().optional(),
+  }),
+  'session.step.streamed': assistantDataSchema,
+  'session.step.ended': assistantDataSchema.extend({
+    ...terminalStepFields,
+    finish: z.string(),
+    cost: z.number(),
+    tokens: tokensSchema,
+  }),
+  'session.step.failed': assistantDataSchema.extend({
+    ...terminalStepFields,
+    finish: z.string().optional(),
+    error: errorSchema,
+    cost: z.number().optional(),
+    tokens: tokensSchema.optional(),
+  }),
+  'session.retry.scheduled': assistantDataSchema.extend({
+    attempt: z.number().int().positive(),
+    at: z.number().finite(),
+    error: errorSchema,
+  }),
+  'session.text.started': ordinalDataSchema,
+  'session.reasoning.started': ordinalDataSchema.extend({ native: recordSchema.optional() }),
+  'session.text.delta': ordinalDataSchema.extend({ delta: z.string() }),
+  'session.reasoning.delta': ordinalDataSchema.extend({ delta: z.string() }),
+  'session.text.ended': ordinalDataSchema.extend({
+    text: z.string(),
+    native: recordSchema.optional(),
+  }),
+  'session.reasoning.ended': ordinalDataSchema.extend({
+    text: z.string(),
+    native: recordSchema.optional(),
+  }),
+  'session.tool.input.started': toolDataSchema.extend({ name: z.string() }),
+  'session.tool.input.delta': toolDataSchema.extend({ delta: z.string() }),
+  'session.tool.input.ended': toolDataSchema.extend({ text: z.string() }),
+  'session.tool.called': toolDataSchema.extend({
+    input: recordSchema,
+    executed: z.boolean(),
+    native: recordSchema.optional(),
+  }),
+  'session.tool.progress': toolDataSchema.extend({ metadata: recordSchema }),
+  'session.tool.success': toolDataSchema.extend({
+    ...terminalToolFields,
+    content: toolContentSchema,
+  }),
+  'session.tool.failed': toolDataSchema.extend({
+    ...terminalToolFields,
+    error: errorSchema,
+    content: toolContentSchema.optional(),
+  }),
+} as const satisfies Record<string, z.ZodType>;
+const nativeEventSchema = kilo2EventSchema
+  .omit({ data: true })
+  .extend({
+    data: z.unknown(),
+    location: kilo2EventSchema.shape.location.unwrap().passthrough().optional(),
+    metadata: recordSchema.optional(),
+  })
+  .passthrough();
+const nativeBodySchema = z.object({ data: nativeEventSchema });
+type NativeEventType = keyof typeof nativeDataSchemas;
+type NativeEventData<T extends NativeEventType> = z.infer<(typeof nativeDataSchemas)[T]>;
+type NativeEventEnvelope = z.infer<typeof nativeEventSchema>;
+type NativeEventOf<T extends NativeEventType> = NativeEventEnvelope & {
+  type: T;
+  data: NativeEventData<T>;
+};
+type NativeEventPayload = {
+  [T in NativeEventType]: NativeEventOf<T>;
+}[NativeEventType];
+function isNativeEventType(type: string): type is NativeEventType {
+  return Object.hasOwn(nativeDataSchemas, type);
+}
+function readNativeEvent<T extends NativeEventType>(
+  frame: NativeEvent,
+  expected: T
+): NativeEventOf<T>;
+function readNativeEvent(frame: NativeEvent): NativeEventPayload;
+function readNativeEvent<T extends NativeEventType>(
+  frame: NativeEvent,
+  expected?: T
+): NativeEventPayload | NativeEventOf<T> {
   const event = nativeBodySchema.parse(frame.body).data;
   if (event.type !== frame.type) throw new Error('Native event type mismatch');
-  const schema = nativeDataSchemas.get(event.type);
-  if (!schema) throw new Error('Unsupported native conversation event');
-  return { ...event, data: schema.parse(event.data) };
+  if (!isNativeEventType(event.type)) throw new Error('Unsupported native conversation event');
+  if (expected !== undefined && event.type !== expected)
+    throw new Error('Unsupported native conversation event');
+  const schema: z.ZodType = nativeDataSchemas[event.type];
+  const data = schema.parse(event.data);
+  return { ...event, type: event.type, data } as NativeEventPayload;
 }
 
-/** Native public events use the runtime's message-updater semantics, not Cloud cursors. */
-export function applyNativeEvent(
+/** Validate top-level message fields without re-reading the accumulated content parts. */
+function validateMessageWithoutContent(
+  value: Record<string, unknown>,
+  content: NativeSnapshotMessage['message']['content']
+): NativeSnapshotMessage['message'] {
+  const topLevel = { ...value };
+  delete topLevel['content'];
+  const parsed = messageSchema.parse(topLevel);
+  return content === undefined ? parsed : { ...parsed, content };
+}
+function requireCreated(value: number | undefined): number {
+  return value ?? z.number().finite().parse(value);
+}
+function readEventField(value: object, key: string): unknown {
+  return key in value ? (value as Record<string, unknown>)[key] : undefined;
+}
+
+/** The entries one frame replaced, or `undefined` when it may have touched untracked ones. */
+export type NativeEventProjection = {
+  messages: NativeSnapshotMessage[];
+  /**
+   * Entries the frame replaced, in messages order; `[]` when the frame provably returns its
+   * input unchanged. `undefined` means the frame may have touched entries it does not report,
+   * so a caller that tracks per-entry work must re-examine the whole transcript.
+   */
+  changed: NativeSnapshotMessage[] | undefined;
+};
+
+export type NativeEventProjectionOptions = {
+  /**
+   * Mutate a caller-owned `messages` array in place after validation instead of copying it.
+   * Defaults to false, preserving immutable projection.
+   */
+  mutable?: boolean;
+};
+
+/**
+ * Project one native frame, reporting the entries a common frame touched so a caller pays for
+ * the delta instead of the transcript.
+ */
+export function projectNativeEvent(
   messages: NativeSnapshotMessage[],
   frame: NativeEvent,
-  session?: NativeSnapshotSession
-): NativeSnapshotMessage[] {
-  if (!nativeDataSchemas.has(frame.type)) return messages;
+  session?: NativeSnapshotSession,
+  options?: NativeEventProjectionOptions
+): NativeEventProjection {
+  if (!isNativeEventType(frame.type)) return { messages, changed: [] };
   const event = readNativeEvent(frame);
-  const data = event.data;
   const created =
-    frame.type.endsWith('.delta') || frame.type === 'session.tool.progress'
+    event.type.endsWith('.delta') || event.type === 'session.tool.progress'
       ? event.created
-      : z.number().finite().parse(event.created);
-  const messageID = data['assistantMessageID'] ?? data['messageID'];
-  const append = (value: unknown) => {
+      : requireCreated(event.created);
+  const append = (value: unknown): NativeEventProjection => {
     const message = messageSchema.parse(value);
-    if (messages.some(item => item.message.id === message.id)) return messages;
-    return [...messages, { message, seq: frame.seq }];
+    if (messages.some(item => item.message.id === message.id))
+      return { messages, changed: undefined };
+    return { messages: [...messages, { message, seq: frame.seq }], changed: undefined };
   };
-  if (frame.type === 'session.inbox.enqueued') {
-    const item = recordSchema.parse(data['item']);
-    if (item['type'] !== 'user' && item['type'] !== 'synthetic') return messages;
+  if (event.type === 'session.inbox.enqueued') {
+    const { data } = event;
+    const { item } = data;
+    if (item.type !== 'user' && item.type !== 'synthetic') return { messages, changed: [] };
     const message = messageSchema.parse({
-      ...recordSchema.parse(item['payload']),
-      id: data['inboxID'],
-      type: item['type'],
+      ...(item.payload ?? recordSchema.parse(item.payload)),
+      id: data.inboxID,
+      type: item.type,
       time: { created },
     });
     if (messages.some(entry => entry.message.id === message.id))
-      return messages.map(entry =>
-        entry.message.id === message.id ? { ...entry, message } : entry
-      );
-    return [...messages, { message, seq: frame.seq }];
+      return {
+        messages: messages.map(entry =>
+          entry.message.id === message.id ? { ...entry, message } : entry
+        ),
+        changed: undefined,
+      };
+    return { messages: [...messages, { message, seq: frame.seq }], changed: undefined };
   }
-  if (frame.type === 'session.inbox.cancelled')
-    return messages.filter(item => item.message.id !== data['inboxID']);
-  if (frame.type === 'session.inbox.delivered') {
-    const current = messages.find(item => item.message.id === data['inboxID']);
-    if (!current) return messages;
-    return [
-      ...messages.filter(item => item !== current),
-      {
-        ...current,
-        message: {
-          ...current.message,
-          time: { ...current.message.time, created: z.number().parse(created) },
+  if (event.type === 'session.inbox.cancelled') {
+    const { data } = event;
+    return {
+      messages: messages.filter(item => item.message.id !== data.inboxID),
+      changed: undefined,
+    };
+  }
+  if (event.type === 'session.inbox.delivered') {
+    const { data } = event;
+    const current = messages.find(item => item.message.id === data.inboxID);
+    if (!current) return { messages, changed: undefined };
+    return {
+      messages: [
+        ...messages.filter(item => item !== current),
+        {
+          ...current,
+          message: {
+            ...current.message,
+            time: { ...current.message.time, created: requireCreated(created) },
+          },
         },
-      },
-    ];
+      ],
+      changed: undefined,
+    };
   }
-  if (frame.type === 'session.agent.selected' || frame.type === 'session.model.selected') {
-    const agent = frame.type === 'session.agent.selected';
+  if (event.type === 'session.agent.selected') {
+    const { data } = event;
     return append({
-      id: messageIDFromEvent(event),
-      type: agent ? 'agent-switched' : 'model-switched',
-      metadata: event['metadata'],
+      id: messageIDFromEventID(event.id),
+      type: 'agent-switched',
+      metadata: event.metadata,
       time: { created },
-      ...(agent
-        ? { agent: data['agent'], previous: data['previous'] ?? session?.agent }
-        : { model: data['model'], previous: data['previous'] ?? session?.model }),
+      agent: data.agent,
+      previous: data.previous ?? session?.agent,
     });
   }
-  if (frame.type === 'session.instructions.updated' && data['text'] !== undefined)
+  if (event.type === 'session.model.selected') {
+    const { data } = event;
     return append({
-      id: messageIDFromEvent(event),
+      id: messageIDFromEventID(event.id),
+      type: 'model-switched',
+      metadata: event.metadata,
+      time: { created },
+      model: data.model,
+      previous: data.previous ?? session?.model,
+    });
+  }
+  if (event.type === 'session.instructions.updated' && event.data.text !== undefined) {
+    const { data } = event;
+    const instructionSources = Object.keys(data.delta);
+    return append({
+      id: messageIDFromEventID(event.id),
       type: 'system',
-      text: data['text'],
-      description: `Instructions updated: ${Object.keys(recordSchema.parse(data['delta'])).join(', ')}`,
+      text: data.text,
+      description: `Instructions updated: ${instructionSources.join(', ')}`,
       metadata: {
-        ...optionalRecordSchema.parse(event['metadata']),
+        ...(event.metadata ?? {}),
         notice: 'instructions',
-        instructionSources: Object.keys(recordSchema.parse(data['delta'])),
+        instructionSources,
       },
       time: { created },
     });
-  if (frame.type === 'session.skill.activated')
+  }
+  if (event.type === 'session.skill.activated') {
+    const { data } = event;
     return append({
-      id: messageIDFromEvent(event),
+      id: messageIDFromEventID(event.id),
       type: 'skill',
-      skill: data['id'],
-      name: data['name'],
-      text: data['text'],
-      metadata: event['metadata'],
+      skill: data.id,
+      name: data.name,
+      text: data.text,
+      metadata: event.metadata,
       time: { created },
     });
-  if (frame.type === 'session.shell.started') {
-    const shell = recordSchema.parse(data['shell']);
+  }
+  if (event.type === 'session.shell.started') {
+    const { shell } = event.data;
     return append({
-      id: messageIDFromEvent(event),
+      id: messageIDFromEventID(event.id),
       type: 'shell',
-      shellID: shell['id'],
-      command: shell['command'],
-      status: shell['status'],
+      shellID: shell.id,
+      command: shell.command,
+      status: shell.status,
       metadata:
-        recordSchema.parse(shell['metadata'])['background'] === true
-          ? { ...optionalRecordSchema.parse(event['metadata']), background: true }
-          : event['metadata'],
+        shell.metadata['background'] === true
+          ? { ...(event.metadata ?? {}), background: true }
+          : event.metadata,
       time: { created },
     });
   }
-  if (frame.type === 'session.shell.ended') {
-    const shell = recordSchema.parse(data['shell']);
-    return messages.map(item =>
-      item.message.type !== 'shell' || item.message['shellID'] !== shell['id']
-        ? item
-        : {
-            ...item,
-            message: messageSchema.parse({
-              ...item.message,
-              status: shell['status'],
-              exit: shell['exit'],
-              output: data['output'],
-              time: { ...item.message.time, completed: created },
-            }),
-          }
-    );
+  if (event.type === 'session.shell.ended') {
+    const { data } = event;
+    const { shell } = data;
+    return {
+      messages: messages.map(item =>
+        item.message.type !== 'shell' || item.message['shellID'] !== shell.id
+          ? item
+          : {
+              ...item,
+              message: messageSchema.parse({
+                ...item.message,
+                status: shell.status,
+                exit: shell.exit,
+                output: data.output,
+                time: { ...item.message.time, completed: created },
+              }),
+            }
+      ),
+      changed: undefined,
+    };
   }
-  if (frame.type.startsWith('session.execution.') && frame.type !== 'session.execution.started') {
+  if (
+    event.type === 'session.execution.succeeded' ||
+    event.type === 'session.execution.failed' ||
+    event.type === 'session.execution.interrupted'
+  ) {
     let currentAssistant = -1;
     for (let index = messages.length - 1; index >= 0; index--) {
       if (messages[index]?.message.type === 'assistant') {
@@ -347,43 +449,47 @@ export function applyNativeEvent(
         ? { ...item, message: { ...item.message, retry: undefined } }
         : item
     );
-    if (frame.type === 'session.execution.interrupted' && data['reason'] === 'shutdown')
-      return settled;
+    if (event.type === 'session.execution.interrupted' && event.data.reason === 'shutdown')
+      return { messages: settled, changed: undefined };
     const message = messageSchema.parse({
-      id: messageIDFromEvent(event),
+      id: messageIDFromEventID(event.id),
       type: 'idle',
       outcome:
-        frame.type === 'session.execution.succeeded'
+        event.type === 'session.execution.succeeded'
           ? 'succeeded'
-          : frame.type === 'session.execution.failed'
+          : event.type === 'session.execution.failed'
             ? 'failed'
             : 'interrupted',
-      ...(frame.type === 'session.execution.failed' ? { error: data['error'] } : {}),
-      metadata: event['metadata'],
+      ...(event.type === 'session.execution.failed' ? { error: event.data.error } : {}),
+      metadata: event.metadata,
       time: { created },
     });
-    return [...settled, { message, seq: frame.seq }];
+    return { messages: [...settled, { message, seq: frame.seq }], changed: undefined };
   }
-  if (frame.type === 'session.synthetic')
+  if (event.type === 'session.synthetic') {
+    const { data } = event;
     return append({
-      text: data['text'],
-      description: data['description'],
-      metadata: data['metadata'],
-      id: messageIDFromEvent(event),
+      text: data.text,
+      description: data.description,
+      metadata: data.metadata,
+      id: messageIDFromEventID(event.id),
       type: 'synthetic',
       time: { created },
     });
-  if (frame.type === 'session.compaction.started')
+  }
+  if (event.type === 'session.compaction.started') {
+    const { data } = event;
     return append({
-      id: data['inputID'] ?? messageIDFromEvent(event),
+      id: data.inputID ?? messageIDFromEventID(event.id),
       type: 'compaction',
       status: 'running',
-      reason: data['reason'],
-      metadata: event['metadata'],
+      reason: data.reason,
+      metadata: event.metadata,
       summary: '',
       time: { created },
     });
-  if (frame.type === 'session.compaction.ended' || frame.type === 'session.compaction.failed') {
+  }
+  if (event.type === 'session.compaction.ended' || event.type === 'session.compaction.failed') {
     let current: NativeSnapshotMessage | undefined;
     for (let index = messages.length - 1; index >= 0; index--) {
       if (messages[index]?.message.type === 'compaction') {
@@ -391,39 +497,49 @@ export function applyNativeEvent(
         break;
       }
     }
-    const failed = frame.type === 'session.compaction.failed';
+    const failed = event.type === 'session.compaction.failed';
+    const inputID = readEventField(event.data, 'inputID');
     const value = {
       ...(current?.message.status === 'running' ? current.message : {}),
       id:
         current?.message.status === 'running'
           ? current.message.id
-          : (data['inputID'] ?? messageIDFromEvent(event)),
+          : (inputID ?? messageIDFromEventID(event.id)),
       type: 'compaction',
       status: failed ? 'failed' : 'completed',
-      reason: data['reason'],
-      cost: data['cost'],
-      tokens: data['tokens'],
+      reason: event.data.reason,
+      cost: event.data.cost,
+      tokens: event.data.tokens,
       metadata: failed
-        ? (current?.message['metadata'] ?? event['metadata'])
-        : event['metadata']
+        ? (current?.message['metadata'] ?? event.metadata)
+        : event.metadata
           ? {
               ...optionalRecordSchema.parse(current?.message['metadata']),
-              ...recordSchema.parse(event['metadata']),
+              ...event.metadata,
             }
           : current?.message['metadata'],
-      ...(failed
-        ? { error: data['error'] }
-        : { model: data['model'], native: data['native'], summary: data['text'] }),
+      ...(event.type === 'session.compaction.failed'
+        ? { error: event.data.error }
+        : {
+            model: event.data.model,
+            native: event.data.native,
+            summary: event.data.text,
+          }),
       time: current?.message.status === 'running' ? current.message.time : { created },
     };
     if (current?.message.status !== 'running') return append(value);
-    return messages.map(item =>
-      item !== current ? item : { ...item, message: messageSchema.parse(value) }
-    );
+    return {
+      messages: messages.map(item =>
+        item !== current ? item : { ...item, message: messageSchema.parse(value) }
+      ),
+      changed: undefined,
+    };
   }
-  if (typeof messageID !== 'string') return messages;
+  const messageID =
+    readEventField(event.data, 'assistantMessageID') ?? readEventField(event.data, 'messageID');
+  if (typeof messageID !== 'string') return { messages, changed: [] };
   if (
-    frame.type === 'session.step.started' &&
+    event.type === 'session.step.started' &&
     !messages.some(item => item.message.id === messageID)
   ) {
     let priorAssistant = -1;
@@ -437,46 +553,56 @@ export function applyNativeEvent(
       index === priorAssistant
         ? {
             ...item,
-            message: messageSchema.parse({
-              ...item.message,
-              retry: undefined,
-              time: { ...item.message.time, completed: created },
-            }),
+            message: validateMessageWithoutContent(
+              {
+                ...item.message,
+                retry: undefined,
+                time: { ...item.message.time, completed: created },
+              },
+              item.message.content
+            ),
           }
         : item
     );
-    return [
-      ...prior,
-      {
-        seq: frame.seq,
-        message: messageSchema.parse({
-          id: messageID,
-          type: 'assistant',
-          agent: data['agent'],
-          model: data['model'],
-          metadata: event['metadata'],
-          time: { created: data['started'] },
-          content: [],
-          ...(data['snapshot'] ? { snapshot: { start: data['snapshot'] } } : {}),
-        }),
-      },
-    ];
+    const { data } = event;
+    return {
+      messages: [
+        ...prior,
+        {
+          seq: frame.seq,
+          message: messageSchema.parse({
+            id: messageID,
+            type: 'assistant',
+            agent: data.agent,
+            model: data.model,
+            metadata: event.metadata,
+            time: { created: data.started },
+            content: [],
+            ...(data.snapshot ? { snapshot: { start: data.snapshot } } : {}),
+          }),
+        },
+      ],
+      changed: undefined,
+    };
   }
-  return messages.map(item => {
+  const mutable = options?.mutable === true;
+  const update = (item: NativeSnapshotMessage): NativeSnapshotMessage => {
     if (item.message.id !== messageID || item.message.type !== 'assistant') return item;
     const message = item.message;
     if (
       message.time.completed !== undefined &&
-      (frame.type.endsWith('.delta') || frame.type === 'session.tool.progress')
+      (event.type.endsWith('.delta') || event.type === 'session.tool.progress')
     )
       return item;
     let contentToKeep = message.content;
+    let contentReplacement: NativeSnapshotMessage['message']['content'];
     let next: Record<string, unknown> = { ...message };
-    if (frame.type === 'session.step.started') {
+    if (event.type === 'session.step.started') {
+      const { data } = event;
       next = {
         ...next,
-        agent: data['agent'],
-        model: data['model'],
+        agent: data.agent,
+        model: data.model,
         retry: undefined,
         error: undefined,
         finish: undefined,
@@ -484,52 +610,64 @@ export function applyNativeEvent(
         native: undefined,
         time: {
           ...message.time,
-          created: data['started'],
+          created: data.started,
           streamed: undefined,
           completed: undefined,
         },
-        ...(data['snapshot']
+        ...(data.snapshot
           ? {
               snapshot: {
                 ...optionalRecordSchema.parse(message['snapshot']),
-                start: data['snapshot'],
+                start: data.snapshot,
               },
             }
           : {}),
       };
-    } else if (frame.type === 'session.step.streamed') {
+    } else if (event.type === 'session.step.streamed') {
       next['time'] = { ...message.time, streamed: created };
-    } else if (frame.type === 'session.step.ended' || frame.type === 'session.step.failed') {
+    } else if (event.type === 'session.step.ended' || event.type === 'session.step.failed') {
+      const { data } = event;
       next = {
         ...next,
         time: { ...message.time, completed: created },
-        finish: data['finish'] ?? 'error',
-        rawFinish: data['rawFinish'],
-        native: data['native'],
-        ...(frame.type === 'session.step.failed' ? { error: data['error'], retry: undefined } : {}),
-        ...(data['cost'] !== undefined && data['tokens'] !== undefined
-          ? { cost: data['cost'], tokens: data['tokens'] }
+        finish: data.finish ?? 'error',
+        rawFinish: data.rawFinish,
+        native: data.native,
+        ...(event.type === 'session.step.failed'
+          ? { error: event.data.error, retry: undefined }
           : {}),
-        ...(data['snapshot'] || data['files']
+        ...(data.cost !== undefined && data.tokens !== undefined
+          ? { cost: data.cost, tokens: data.tokens }
+          : {}),
+        ...(data.snapshot || data.files
           ? {
               snapshot: {
                 ...optionalRecordSchema.parse(message['snapshot']),
-                end: data['snapshot'],
-                files: data['files'],
+                end: data.snapshot,
+                files: data.files,
               },
             }
           : {}),
       };
-    } else if (frame.type === 'session.retry.scheduled') {
-      next['retry'] = { attempt: data['attempt'], at: data['at'], error: data['error'] };
-    } else if (frame.type === 'session.message.content.updated') {
-      next['content'] = data['content'];
-      contentToKeep = undefined;
+    } else if (event.type === 'session.retry.scheduled') {
+      const { data } = event;
+      next['retry'] = { attempt: data.attempt, at: data.at, error: data.error };
+    } else if (event.type === 'session.message.content.updated') {
+      const { data } = event;
+      next['content'] = data.content;
+      contentToKeep = data.content;
     } else {
       const content = [...(message.content ?? [])];
-      const kind = frame.type.startsWith('session.reasoning.') ? 'reasoning' : 'text';
-      if (/^session\.(text|reasoning)\.(started|delta|ended)$/.test(frame.type)) {
-        const ordinal = z.number().int().nonnegative().parse(data['ordinal']);
+      const kind = event.type.startsWith('session.reasoning.') ? 'reasoning' : 'text';
+      if (
+        event.type === 'session.text.started' ||
+        event.type === 'session.text.delta' ||
+        event.type === 'session.text.ended' ||
+        event.type === 'session.reasoning.started' ||
+        event.type === 'session.reasoning.delta' ||
+        event.type === 'session.reasoning.ended'
+      ) {
+        const ordinal = event.data.ordinal;
         let index: number | undefined;
         let seen = 0;
         for (let position = 0; position < content.length; position++) {
@@ -549,48 +687,69 @@ export function applyNativeEvent(
             ...(kind === 'reasoning'
               ? {
                   time: { created: typeof created === 'number' ? created : message.time.created },
-                  native: data['native'],
+                  native: readEventField(event.data, 'native'),
                 }
               : {}),
           });
         }
         const previous = content[index];
         if (!previous) return item;
-        content[index] = contentPartSchema.parse({
-          ...previous,
-          text: frame.type.endsWith('.delta')
-            ? `${previous.text ?? ''}${z.string().parse(data['delta'])}`
-            : frame.type.endsWith('.started')
-              ? ''
-              : z.string().parse(data['text']),
-          ...(frame.type.endsWith('.ended') && data['native'] !== undefined
-            ? { native: data['native'] }
-            : {}),
-          ...(kind === 'reasoning' && frame.type.endsWith('.ended')
-            ? {
-                time: {
-                  ...previous.time,
-                  created: previous.time?.created ?? created,
-                  completed: created,
-                },
-              }
-            : {}),
-        });
-      } else if (frame.type.startsWith('session.tool.')) {
+        if (event.type === 'session.text.delta' || event.type === 'session.reasoning.delta') {
+          // The stored part was validated when it entered the projection; a delta only appends
+          // to its text, so re-validating the accumulated part would cost what it grew to.
+          content[index] = {
+            ...previous,
+            text: `${previous.text ?? ''}${event.data.delta}`,
+          };
+        } else if (
+          event.type === 'session.text.started' ||
+          event.type === 'session.reasoning.started'
+        ) {
+          content[index] = contentPartSchema.parse({
+            ...previous,
+            text: '',
+          });
+        } else {
+          const ended = event.data;
+          content[index] = contentPartSchema.parse({
+            ...previous,
+            text: ended.text,
+            ...(ended.native !== undefined ? { native: ended.native } : {}),
+            ...(kind === 'reasoning'
+              ? {
+                  time: {
+                    ...previous.time,
+                    created: previous.time?.created ?? created,
+                    completed: created,
+                  },
+                }
+              : {}),
+          });
+        }
+      } else if (
+        event.type === 'session.tool.input.started' ||
+        event.type === 'session.tool.input.delta' ||
+        event.type === 'session.tool.input.ended' ||
+        event.type === 'session.tool.called' ||
+        event.type === 'session.tool.progress' ||
+        event.type === 'session.tool.success' ||
+        event.type === 'session.tool.failed'
+      ) {
         let index = -1;
         for (let position = content.length - 1; position >= 0; position--) {
-          if (content[position]?.type === 'tool' && content[position]?.id === data['id']) {
+          if (content[position]?.type === 'tool' && content[position]?.id === event.data.id) {
             index = position;
             break;
           }
         }
-        if (frame.type === 'session.tool.input.started') {
+        if (event.type === 'session.tool.input.started') {
+          const started = event.data;
           index = content.length;
           content.push({
             type: 'tool',
-            id: z.string().parse(data['id']),
-            name: z.string().parse(data['name']),
-            time: { created: z.number().parse(created) },
+            id: started.id,
+            name: started.name,
+            time: { created: requireCreated(created) },
             state: { status: 'streaming', input: '' },
           });
         }
@@ -599,70 +758,95 @@ export function applyNativeEvent(
         const part = { ...previous };
         content[index] = part;
         const state = previous.state;
-        if (frame.type === 'session.tool.input.delta' && state.status === 'streaming')
+        if (event.type === 'session.tool.input.delta' && state.status === 'streaming')
           part.state = {
             ...state,
-            input: `${z.string().parse(state.input)}${z.string().parse(data['delta'])}`,
+            input: `${z.string().parse(state.input)}${event.data.delta}`,
           };
-        else if (frame.type === 'session.tool.input.ended' && state.status === 'streaming')
-          part.state = { ...state, input: z.string().parse(data['text']) };
-        else if (frame.type === 'session.tool.called') {
-          part['executed'] = data['executed'];
-          part['native'] = data['native'];
+        else if (event.type === 'session.tool.input.ended' && state.status === 'streaming')
+          part.state = { ...state, input: event.data.text };
+        else if (event.type === 'session.tool.called') {
+          const toolData = event.data;
+          part['executed'] = toolData.executed;
+          part['native'] = toolData.native;
           part.time = {
             ...part.time,
-            created: part.time?.created ?? z.number().parse(created),
-            ran: z.number().parse(created),
+            created: part.time?.created ?? requireCreated(created),
+            ran: requireCreated(created),
           };
           part.state = {
             status: 'running',
-            input: z.record(z.string(), z.unknown()).parse(data['input']),
+            input: toolData.input,
             metadata: {},
           };
-        } else if (frame.type === 'session.tool.progress' && state.status === 'running')
-          part.state = { ...state, metadata: recordSchema.parse(data['metadata']) };
+        } else if (event.type === 'session.tool.progress' && state.status === 'running')
+          part.state = { ...state, metadata: event.data.metadata };
         else if (
-          (frame.type === 'session.tool.success' && state.status === 'running') ||
-          (frame.type === 'session.tool.failed' &&
+          (event.type === 'session.tool.success' && state.status === 'running') ||
+          (event.type === 'session.tool.failed' &&
             (state.status === 'streaming' || state.status === 'running'))
         ) {
-          part['executed'] = data['executed'] === true || part['executed'] === true;
-          if (data['native'] !== undefined)
+          part['executed'] = event.data.executed === true || part['executed'] === true;
+          if (event.data.native !== undefined)
             part['native'] = {
               ...optionalRecordSchema.parse(part['native']),
-              ...recordSchema.parse(data['native']),
+              ...event.data.native,
             };
           part.time = {
             ...part.time,
-            created: part.time?.created ?? z.number().parse(created),
-            completed: z.number().parse(created),
+            created: part.time?.created ?? requireCreated(created),
+            completed: requireCreated(created),
           };
           // Terminal events are self-contained: do not retain ephemeral progress metadata.
           part.state = toolStateSchema.parse({
-            status: frame.type === 'session.tool.success' ? 'completed' : 'error',
+            status: event.type === 'session.tool.success' ? 'completed' : 'error',
             input: typeof state.input === 'string' ? {} : state.input,
-            ...(data['metadata'] === undefined ? {} : { metadata: data['metadata'] }),
-            ...(data['content'] === undefined ? {} : { content: data['content'] }),
-            ...(frame.type === 'session.tool.failed' ? { error: data['error'] } : {}),
+            ...(event.data.metadata === undefined ? {} : { metadata: event.data.metadata }),
+            ...(event.data.content === undefined ? {} : { content: event.data.content }),
+            ...(event.type === 'session.tool.failed' ? { error: event.data.error } : {}),
           });
         }
       } else return item;
       next['content'] = content;
       contentToKeep = content;
+      contentReplacement = content;
     }
-    const validated = messageSchema.parse(next);
-    if (contentToKeep !== undefined) validated.content = contentToKeep;
+    const validated =
+      contentReplacement !== undefined
+        ? // Content-only frames mutate one part of an already validated message. Untouched
+          // parts and top-level fields were validated when they entered the projection.
+          { ...message, content: contentReplacement }
+        : validateMessageWithoutContent(next, contentToKeep);
     const updated: NativeSnapshotMessage = {
       ...item,
       message: validated,
     };
-    if (frame.type === 'session.message.content.updated') delete updated.partOrdinals;
+    if (event.type === 'session.message.content.updated') delete updated.partOrdinals;
     return updated;
-  });
+  };
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const item = messages[index];
+    if (!item || item.message.id !== messageID || item.message.type !== 'assistant') continue;
+    const updated = update(item);
+    if (updated === item) return { messages, changed: [] };
+    if (mutable) {
+      messages[index] = updated;
+      return { messages, changed: [updated] };
+    }
+    const replaced = messages.slice();
+    replaced[index] = updated;
+    return { messages: replaced, changed: [updated] };
+  }
+  return { messages, changed: [] };
 }
 
-function messageIDFromEvent(event: Record<string, unknown>): string {
-  return z.string().startsWith('evt_').parse(event['id']).replace(/^evt_/, 'msg_');
+/** Native public events use the runtime's message-updater semantics, not Cloud cursors. */
+export function applyNativeEvent(
+  messages: NativeSnapshotMessage[],
+  frame: NativeEvent,
+  session?: NativeSnapshotSession
+): NativeSnapshotMessage[] {
+  return projectNativeEvent(messages, frame, session).messages;
 }
 
 /** Session identity remains the portable snapshot identity, never a runtime root grant. */
@@ -670,34 +854,37 @@ export function applyNativeSessionEvent(
   session: NativeSnapshotSession | undefined,
   frame: NativeEvent
 ): NativeSnapshotSession | undefined {
-  if (
-    ![
-      'session.agent.selected',
-      'session.model.selected',
-      'session.renamed',
-      'session.metadata.updated',
-    ].includes(frame.type)
-  )
-    return session;
-  const event = readNativeEvent(frame);
-  const data = event.data;
-  if (!session) return session;
-  if (frame.type === 'session.agent.selected')
-    return nativeSnapshotSessionSchema.parse({
-      ...session,
-      agent: z.string().parse(data['agent']),
-    });
-  if (frame.type === 'session.model.selected')
-    return nativeSnapshotSessionSchema.parse({ ...session, model: data['model'] });
-  if (frame.type === 'session.renamed')
-    return nativeSnapshotSessionSchema.parse({
-      ...session,
-      title: z.string().parse(data['title']),
-    });
-  if (frame.type === 'session.metadata.updated')
-    return nativeSnapshotSessionSchema.parse({
-      ...session,
-      metadata: z.record(z.string(), z.json()).parse(data['metadata']),
-    });
-  return session;
+  switch (frame.type) {
+    case 'session.agent.selected': {
+      const { data } = readNativeEvent(frame, 'session.agent.selected');
+      if (!session) return session;
+      return nativeSnapshotSessionSchema.parse({
+        ...session,
+        agent: data.agent,
+      });
+    }
+    case 'session.model.selected': {
+      const { data } = readNativeEvent(frame, 'session.model.selected');
+      if (!session) return session;
+      return nativeSnapshotSessionSchema.parse({ ...session, model: data.model });
+    }
+    case 'session.renamed': {
+      const { data } = readNativeEvent(frame, 'session.renamed');
+      if (!session) return session;
+      return nativeSnapshotSessionSchema.parse({
+        ...session,
+        title: data.title,
+      });
+    }
+    case 'session.metadata.updated': {
+      const { data } = readNativeEvent(frame, 'session.metadata.updated');
+      if (!session) return session;
+      return nativeSnapshotSessionSchema.parse({
+        ...session,
+        metadata: z.record(z.string(), z.json()).parse(data['metadata']),
+      });
+    }
+    default:
+      return session;
+  }
 }

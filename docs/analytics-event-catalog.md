@@ -10,12 +10,21 @@ the recorded exclusions.
 
 - One source of truth for event names and payload shapes:
   `ANALYTICS_EVENT_SCHEMAS` in `packages/app-shared/src/analytics/event-map.ts`.
-  The inferred `AnalyticsEventMap` types drive the typed mobile capture helper
-  (`apps/mobile/src/lib/analytics/posthog.ts`) and durable-outbox validation
+  The inferred `AnalyticsEventMap` types drive the typed mobile and browser
+  extension capture helpers (`apps/mobile/src/lib/analytics/posthog.ts`,
+  `apps/extension/src/shared/analytics.ts`) and durable-outbox validation
   (`packages/db/src/operation-ledger.ts`, Wave 2).
-- Every object schema is `.strict()`; values are restricted to stable enum
-  strings, integer counts, `duration_ms` integers, and booleans. The single
-  exception is `app_startup`, a bounded record of numeric timing marks.
+- Every object schema (including each arm of a dual-client union) is
+  `.strict()`; values are restricted to stable enum strings, integer counts,
+  `duration_ms` integers, and booleans. The `app_startup` payloads are typed by
+  their strict catalog schema; its metric keys are still checked against the
+  deny-list at runtime capture.
+- Dual-client events (`message_sent`, `conversation_created`) accept one of two
+  strict payload arms — the existing mobile shape or the browser extension
+  shape — and reject mixed and unknown-key payloads. `message_sent` requires
+  one of `surface` or `mode`, so it rejects an empty payload;
+  `conversation_created` accepts `{}` on its extension arm because `mode` is
+  optional.
 - New event names are snake_case. Existing names are grandfathered verbatim in
   `LEGACY_EVENT_NAMES` (frozen, no additions) — the kebab-case KiloClaw
   onboarding names are locked to AppsFlyer dashboards.
@@ -55,7 +64,7 @@ Two enforcement layers:
 
 - Compile time: the strict object schemas cannot carry a prohibited key.
 - Runtime: the uncataloged `captureEvent` overload (mobile AppsFlyer mirror
-  only) and the `app_startup` record redact prohibited keys before capture.
+  only) and the `app_startup` payload redact prohibited keys before capture.
 
 ## Delivery model
 
@@ -94,18 +103,29 @@ helper, such as `apps/web/src/lib/kilo-pass/posthog-tracking.ts`.
 | Event | Owner | Business question | Source boundary | Privacy class | Delivery |
 |---|---|---|---|---|---|
 | `session_viewed` | Mobile app | Which sessions are opened, and how? | Client: session detail rendered with `via` known | Enums only (`surface`, `via`) | Best-effort (SDK) |
-| `message_sent` | Mobile app | How many messages are sent per surface? | Client: send succeeded | Enums only (`surface`) | Best-effort (SDK) |
+| `message_sent` | Mobile app + browser extension | How many messages are sent per surface or extension mode? | Client: send succeeded (mobile); agent run started (extension) | One-of enums (mobile `surface`; extension `mode`) | Best-effort (SDK) |
 | `session_created` | Mobile app | How often is a cloud session created? | Client: `prepareSession` returned — accepted-phase metadata, not a terminal outcome | Literal enum (`surface`) | Best-effort (SDK) |
 | `permission_responded` | Mobile app | How do users answer permission requests? | Client: response submitted | Enums only (`surface`, `response`) | Best-effort (SDK) |
 | `question_answered` | Mobile app | How often do users answer vs skip questions? | Client: answer/reject submitted | Enum + boolean (`surface`, `skipped`) | Best-effort (SDK) |
-| `conversation_created` | Mobile app | How often are KiloClaw conversations started? | Client: conversation created | Literal enum (`surface`) | Best-effort (SDK) |
+| `conversation_created` | Mobile app + browser extension | How often are KiloClaw and extension conversations started? | Client: conversation created (mobile); extension conversation or agent session created (extension) | One-of: mobile literal enum (`surface`); extension optional enum (`mode`) | Best-effort (SDK) |
 | `instance_action` | Mobile app | Which instance lifecycle actions do users take? | Client: action issued | Enums only (`surface`, `action`) | Best-effort (SDK) |
 | `feedback_submitted` | Mobile app | What is the feedback sentiment mix? | Client: feedback submitted | Enum only (`sentiment`) | Best-effort (SDK) |
 | `organization_member_invited` | Mobile app | How often are members invited, and to which role? | Client: invite succeeded | Enum only (`role`) | Best-effort (SDK) |
 | `kilo_pass_purchase_started` | Mobile app | How often do purchase flows start? | Client: purchase request issued | None (`{}`) | Best-effort (SDK) |
 | `kilo_pass_purchase_completed` | Web + mobile | Purchase completion precedent (see Exclusions) | Post-commit acceptance boundary, untouched | None (`{}`) | Best-effort (server, existing call sites) |
 | `kilo_pass_purchase_failed` | Mobile app | How often do purchase flows fail? | Client: purchase error | None (`{}`) | Best-effort (SDK) |
-| `app_startup` | Mobile app | How long does cold start take per gate? | Client: first launch drain | Record of numeric marks + `outcome` enum; keys runtime-checked against the deny-list | Best-effort (SDK) |
+| `app_startup` | Mobile app | How long does cold start take per gate? | Client: first launch drain | Typed by the strict catalog schema (`outcome` enum + numeric marks); keys runtime-checked against the deny-list | Best-effort (SDK) |
+
+### Browser extension events
+
+These accepted-phase events are emitted by the browser extension through the
+shared typed `captureEvent` helper. All are best-effort client SDK captures.
+
+| Event | Owner | Business question | Source boundary | Privacy class | Delivery |
+|---|---|---|---|---|---|
+| `extension_signed_in` | Browser extension | Which sign-in paths activate an analytics session? | Client: signed-in transition with an email after analytics init | Enum only (`source`) | Best-effort (SDK) |
+| `extension_signed_out` | Browser extension | Why do extension analytics sessions end? | Client: explicit sign-out or session-expiry reset before client reset | Enum only (`reason`) | Best-effort (SDK), sent instantly |
+| `extension_active` | Browser extension | How many signed-in users open the extension per day? | Client: signed-in panel activation, at most once per user per local day | None (`{}`) | Best-effort (SDK), sent instantly |
 
 ### KiloClaw onboarding events (legacy kebab-case, AppsFlyer-locked)
 
@@ -190,9 +210,9 @@ receipt.
   creation is future work.
 - `session_created` fires after `prepareSession` returns; it is accepted-phase
   metadata, never a terminal outcome, and is not moved or renamed.
-- `app_startup` payload stays a bounded record of numeric timing marks (the
-  single record-schema exception); its keys are checked against the deny-list
-  at runtime capture.
+- `app_startup` payloads are typed by the strict catalog schema (`outcome`
+  enum + numeric timing marks); its keys are checked against the deny-list at
+  runtime capture.
 - The uncataloged mobile `captureEvent` overload is sanctioned for the
   AppsFlyer mirror path only. `appsflyer.ts` `trackEvent` forwards the locked
   funnel names through consent, generation, and privacy checks.

@@ -1,19 +1,28 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { readEnvironmentReference, type EnvironmentReference } from '@kilocode/cloud-agent-profile';
+import {
+  loadEnvironmentBuildInput,
+  readEnvironmentReference,
+  type EnvironmentReference,
+} from '@kilocode/cloud-agent-profile';
 import { validateBalanceOnly } from '../../balance-validation.js';
 import { getPgDb } from '../../db/pg.js';
+import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { environmentActorAccess } from '../../environment-build/access.js';
+import { resolveEnvironmentBuildTarget } from '../../environment-build/target.js';
+import { environmentBuildTargetPolicy, managedComputeSkipsBalance } from '../../v1/admission.js';
 import {
   environmentBuildCancelResultSchema,
   environmentBuildLogsSchema,
   environmentBuildRequestResultSchema,
   environmentBuildStatusSchema,
-  type EnvironmentBuildRequestResult,
+  environmentNetworkSecretPinsSchema,
 } from '../../shared/environment-build-status.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import type { TRPCContext } from '../../types.js';
-import { protectedProcedure } from '../auth.js';
+import { collectEnvironmentSecretPins } from '../../v1/environment-secret-pins.js';
+import { personalEnvironmentBuildReadProcedure, protectedProcedure } from '../auth.js';
+import { canonicalOrganizationUuidSchema } from '../../shared/organization-id.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 
 /**
  * Environment build operations (plan "Build admission and execution"). Every
@@ -26,22 +35,32 @@ import { protectedProcedure } from '../auth.js';
 const environmentScopeSchema = z
   .object({
     environmentId: z.string().uuid(),
-    kilocodeOrganizationId: z.string().uuid().optional(),
+    kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
   })
   .strict();
 
 type Scope = z.infer<typeof environmentScopeSchema>;
 type Access = 'manage' | 'read';
 
+/** The actor a request acts for: a scoped personal read's identity, or the customer token's. */
 async function authorize(
   ctx: TRPCContext,
   scope: Scope,
   required: Access
 ): Promise<EnvironmentReference> {
+  assertHostedTenant(effectiveHostedTenant(ctx), scope.kilocodeOrganizationId);
   const db = getPgDb(ctx.env);
+  const actor = ctx.utsEnvironmentBuildReadUserId ?? ctx.userId;
+  // A scoped personal read names no tenant, and an organization scope is never its environment.
+  if (
+    ctx.utsEnvironmentBuildReadUserId !== undefined &&
+    scope.kilocodeOrganizationId !== undefined
+  ) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Personal environment access required' });
+  }
   const owner: EnvironmentReference['owner'] = scope.kilocodeOrganizationId
     ? { type: 'organization', id: scope.kilocodeOrganizationId }
-    : { type: 'user', id: ctx.userId };
+    : { type: 'user', id: actor };
   const reference = await readEnvironmentReference(db, scope.environmentId);
   if (
     reference === null ||
@@ -50,7 +69,7 @@ async function authorize(
   ) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
   }
-  const access = await environmentActorAccess(db, owner, ctx.userId);
+  const access = await environmentActorAccess(db, owner, actor);
   if (access === 'none') {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
   }
@@ -60,6 +79,7 @@ async function authorize(
       message: 'Managing environment builds requires an organization owner or admin',
     });
   }
+  await requireInteractiveSessionSso(ctx.env, scope.kilocodeOrganizationId);
   return reference;
 }
 
@@ -78,44 +98,66 @@ export const buildEnvironment = protectedProcedure
   .output(environmentBuildRequestResultSchema)
   .mutation(async ({ input, ctx }) => {
     const reference = await authorize(ctx, input, 'manage');
-    // A manual build fails fast with a specific, recoverable billing reason.
-    const balance = await validateBalanceOnly(ctx.authToken, input.kilocodeOrganizationId, ctx.env);
-    if (!balance.success && balance.status === 402) {
-      return { status: 'rejected' as const, reason: 'billing_blocked' as const };
+    const database = getPgDb(ctx.env);
+    const buildInput = await loadEnvironmentBuildInput(database, input.environmentId);
+    if (buildInput === null) return { status: 'rejected' as const, reason: 'not_found' as const };
+    const target = await resolveEnvironmentBuildTarget({
+      env: ctx.env,
+      ctx: ctx.executionCtx,
+      db: database,
+      reference: buildInput.reference,
+      repoFullName: buildInput.repoFullName,
+      commands: buildInput.commands,
+      sandboxAllocation: buildInput.sandboxAllocation,
+      egressMode: buildInput.egressMode,
+    });
+    if (!target.ok) {
+      return { status: 'rejected' as const, reason: 'unsupported_provider' as const };
     }
-    return withDORetry(
-      coordinator(ctx, input.environmentId),
-      async (stub): Promise<EnvironmentBuildRequestResult> =>
-        stub.requestBuild({
-          environmentId: input.environmentId,
-          owner: reference.owner,
-          expectedRevision: input.expectedRevision,
-          requestId: input.requestId,
-          trigger: 'manual',
-          actorUserId: ctx.userId,
-        }),
-      'environmentBuild.request'
+    const policy = await environmentBuildTargetPolicy(
+      ctx.env,
+      {
+        userId: ctx.userId,
+        orgId: input.kilocodeOrganizationId ?? null,
+      },
+      target.target
     );
+    if (policy === null || !managedComputeSkipsBalance(policy)) {
+      // A manual build fails fast with a specific, recoverable billing reason.
+      const balance = await validateBalanceOnly(
+        ctx.authToken,
+        input.kilocodeOrganizationId,
+        ctx.env,
+        ctx.executionCtx
+      );
+      if (!balance.success && balance.status === 402) {
+        return { status: 'rejected' as const, reason: 'billing_blocked' as const };
+      }
+    }
+    return coordinator(ctx, input.environmentId)().requestBuild({
+      environmentId: input.environmentId,
+      owner: reference.owner,
+      expectedRevision: input.expectedRevision,
+      requestId: input.requestId,
+      trigger: 'manual',
+      actorUserId: ctx.userId,
+      expectedTarget: target.target,
+    });
   });
 
-export const getEnvironmentBuildStatus = protectedProcedure
+export const getEnvironmentBuildStatus = personalEnvironmentBuildReadProcedure
   .input(environmentScopeSchema)
   .output(environmentBuildStatusSchema)
   .query(async ({ input, ctx }) => {
     const reference = await authorize(ctx, input, 'read');
-    return withDORetry(
-      coordinator(ctx, input.environmentId),
-      stub =>
-        stub.status({
-          environmentId: input.environmentId,
-          owner: reference.owner,
-          configurationRevision: reference.configurationRevision,
-        }),
-      'environmentBuild.status'
-    );
+    return coordinator(ctx, input.environmentId)().status({
+      environmentId: input.environmentId,
+      owner: reference.owner,
+      configurationRevision: reference.configurationRevision,
+    });
   });
 
-export const getEnvironmentBuildLogs = protectedProcedure
+export const getEnvironmentBuildLogs = personalEnvironmentBuildReadProcedure
   .input(
     environmentScopeSchema.extend({
       buildId: z.string().uuid(),
@@ -126,17 +168,12 @@ export const getEnvironmentBuildLogs = protectedProcedure
   .output(environmentBuildLogsSchema)
   .query(async ({ input, ctx }) => {
     await authorize(ctx, input, 'manage');
-    const logs = await withDORetry(
-      coordinator(ctx, input.environmentId),
-      stub =>
-        stub.logs({
-          environmentId: input.environmentId,
-          buildId: input.buildId,
-          cursor: input.cursor,
-          limit: input.limit,
-        }),
-      'environmentBuild.logs'
-    );
+    const logs = await coordinator(ctx, input.environmentId)().logs({
+      environmentId: input.environmentId,
+      buildId: input.buildId,
+      cursor: input.cursor,
+      limit: input.limit,
+    });
     if (logs === null) throw new TRPCError({ code: 'NOT_FOUND', message: 'Build not found' });
     return logs;
   });
@@ -146,10 +183,53 @@ export const cancelEnvironmentBuild = protectedProcedure
   .output(environmentBuildCancelResultSchema)
   .mutation(async ({ input, ctx }) => {
     await authorize(ctx, input, 'manage');
-    return withDORetry(
-      coordinator(ctx, input.environmentId),
-      stub => stub.cancel({ environmentId: input.environmentId, buildId: input.buildId }),
-      'environmentBuild.cancel'
+    return coordinator(ctx, input.environmentId)().cancel({
+      environmentId: input.environmentId,
+      buildId: input.buildId,
+    });
+  });
+
+/**
+ * The AWS SSM parameters a live workspace still pins for the caller's tenant. The environment
+ * router calls this from `settle`, after the environment row and its variables are gone, so
+ * the read authorizes the tenant instead of a row and never returns a value. When the row still
+ * exists it must belong to the caller, so the one-bit recent-read answer is not an oracle for
+ * another tenant's environment. A lookup the Worker cannot complete answers `safe: false`, and
+ * the caller keeps every candidate.
+ */
+export const getEnvironmentNetworkSecretPins = protectedProcedure
+  .input(environmentScopeSchema)
+  .output(environmentNetworkSecretPinsSchema)
+  .query(async ({ input, ctx }) => {
+    if (ctx.utsEnvironmentBuildReadUserId !== undefined) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Environment write access required' });
+    }
+    assertHostedTenant(effectiveHostedTenant(ctx), input.kilocodeOrganizationId);
+    const owner: EnvironmentReference['owner'] = input.kilocodeOrganizationId
+      ? { type: 'organization', id: input.kilocodeOrganizationId }
+      : { type: 'user', id: ctx.userId };
+    if (owner.type === 'organization') {
+      const access = await environmentActorAccess(getPgDb(ctx.env), owner, ctx.userId);
+      if (access !== 'manage') {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Managing environment builds requires an organization owner or admin',
+        });
+      }
+      await requireInteractiveSessionSso(ctx.env, input.kilocodeOrganizationId);
+    }
+    const reference = await readEnvironmentReference(getPgDb(ctx.env), input.environmentId);
+    if (
+      reference !== null &&
+      (reference.owner.type !== owner.type || reference.owner.id !== owner.id)
+    ) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
+    }
+    return await collectEnvironmentSecretPins(
+      ctx.env,
+      getPgDb(ctx.env),
+      owner,
+      input.environmentId
     );
   });
 
@@ -162,10 +242,8 @@ export const notifyEnvironmentDeleted = protectedProcedure
   .input(z.object({ environmentId: z.string().uuid() }).strict())
   .output(z.object({ ok: z.literal(true) }))
   .mutation(async ({ input, ctx }) => {
-    await withDORetry(
-      coordinator(ctx, input.environmentId),
-      stub => stub.environmentDeleted({ environmentId: input.environmentId }),
-      'environmentBuild.deleted'
-    );
+    await coordinator(ctx, input.environmentId)().environmentDeleted({
+      environmentId: input.environmentId,
+    });
     return { ok: true as const };
   });

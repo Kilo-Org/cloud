@@ -4,39 +4,25 @@ import {
   actionClassForAdminProcedure,
   markPrivilegedGuard,
 } from '@kilocode/web-shared/lib/admin/privileged-inventory';
-import { requirePrivilegedActor } from '@/lib/admin/require-privileged-actor';
+import {
+  requirePrivilegedActor,
+  type PrivilegedPermission,
+} from '@/lib/admin/require-privileged-actor';
 
-export const creditManagerProcedure = adminProcedure.use(
-  markPrivilegedGuard(async ({ ctx, path, type, next }) => {
-    const { actionClass, inventoryId } = actionClassForAdminProcedure(path, type);
-    await requirePrivilegedActor({ permission: 'credit_manager', actionClass, inventoryId }, ctx);
-    return next();
-  }, 'credit_manager')
-);
+type SpecializedPrivilegedPermission = Exclude<PrivilegedPermission, 'admin'>;
 
-export const superadminProcedure = adminProcedure.use(
-  markPrivilegedGuard(async ({ ctx, path, type, next }) => {
-    const { actionClass, inventoryId } = actionClassForAdminProcedure(path, type);
-    await requirePrivilegedActor({ permission: 'superadmin', actionClass, inventoryId }, ctx);
-    return next();
-  }, 'superadmin')
-);
+function specializedAdminProcedure(permission: SpecializedPrivilegedPermission) {
+  return adminProcedure.use(
+    markPrivilegedGuard(async ({ ctx, path, type, next }) => {
+      const { actionClass, inventoryId } = actionClassForAdminProcedure(path, type);
+      await requirePrivilegedActor({ permission, actionClass, inventoryId }, ctx);
+      return next();
+    }, permission)
+  );
+}
 
-export const sessionViewerProcedure = adminProcedure.use(
-  markPrivilegedGuard(async ({ ctx, path, type, next }) => {
-    const { actionClass, inventoryId } = actionClassForAdminProcedure(path, type);
-    await requirePrivilegedActor({ permission: 'session_viewer', actionClass, inventoryId }, ctx);
-    return next();
-  }, 'session_viewer')
-);
-
-export const apiRequestLogExporterProcedure = adminProcedure.use(
-  markPrivilegedGuard(async ({ ctx, path, type, next }) => {
-    const { actionClass, inventoryId } = actionClassForAdminProcedure(path, type);
-    await requirePrivilegedActor(
-      { permission: 'api_request_log_exporter', actionClass, inventoryId },
-      ctx
-    );
-    return next();
-  }, 'api_request_log_exporter')
-);
+export const creditManagerProcedure = specializedAdminProcedure('credit_manager');
+export const superadminProcedure = specializedAdminProcedure('superadmin');
+export const sessionViewerProcedure = specializedAdminProcedure('session_viewer');
+export const apiRequestLogExporterProcedure = specializedAdminProcedure('api_request_log_exporter');
+export const internalReadProxyProcedure = specializedAdminProcedure('internal_read_proxy_user');

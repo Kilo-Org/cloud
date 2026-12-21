@@ -7,6 +7,17 @@
 
 export const SOFT_DELETED_BLOCK_REASON_PREFIX = 'soft-deleted at ';
 export const DELETION_IN_PROGRESS_BLOCK_REASON_PREFIX = 'deletion-in-progress at ';
+export const RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX = 'retired-internal-bot at ';
+
+/**
+ * The ordered set of reasons that mean a user is gone or being deleted. Both the
+ * in-memory predicate below and the SQL predicate in `./user-soft-delete` read this
+ * list, so a new blocked-reason prefix is added here once and both paths follow.
+ */
+export const GONE_OR_DELETING_BLOCK_REASON_PREFIXES = [
+  SOFT_DELETED_BLOCK_REASON_PREFIX,
+  DELETION_IN_PROGRESS_BLOCK_REASON_PREFIX,
+] as const;
 
 export function createSoftDeletedBlockedReason(at = new Date()): string {
   return `${SOFT_DELETED_BLOCK_REASON_PREFIX}${at.toISOString()}`;
@@ -24,6 +35,17 @@ export function isDeletionInProgressBlockedReason(reason: string | null): boolea
   return reason?.startsWith(DELETION_IN_PROGRESS_BLOCK_REASON_PREFIX) ?? false;
 }
 
+export function createRetiredInternalBotBlockedReason(reason?: string, at = new Date()): string {
+  const trimmed = reason?.trim();
+  return trimmed
+    ? `${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX}${at.toISOString()}: ${trimmed}`
+    : `${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX}${at.toISOString()}`;
+}
+
+export function isRetiredInternalBotBlockedReason(reason: string | null): boolean {
+  return reason?.startsWith(RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX) ?? false;
+}
+
 export function isGoneOrDeletingBlockedReason(reason: string | null): boolean {
-  return isSoftDeletedBlockedReason(reason) || isDeletionInProgressBlockedReason(reason);
+  return GONE_OR_DELETING_BLOCK_REASON_PREFIXES.some(prefix => reason?.startsWith(prefix) ?? false);
 }

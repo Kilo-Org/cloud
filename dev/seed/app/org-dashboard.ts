@@ -23,6 +23,7 @@ import {
   kilocode_users,
   organizations,
   organization_memberships,
+  organization_sso_domains,
   organization_seats_purchases,
   kiloclaw_instances,
   kilo_pass_subscriptions,
@@ -149,9 +150,13 @@ async function createOrg(
     total_microdollars_acquired: Math.floor(Math.random() * 60_000_000) + 40_000_000,
     stripe_customer_id: stripeCustomerId,
     auto_top_up_enabled: opts.autoTopUp ?? false,
-    sso_domain: opts.ssoDomain ?? null,
     settings: opts.settings ?? {},
   });
+  if (opts.ssoDomain) {
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: id, domain: opts.ssoDomain });
+  }
   return id;
 }
 

@@ -1,5 +1,5 @@
-import { describe, expect, it } from '@jest/globals';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { describe, expect, it, jest } from '@jest/globals';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { security_findings } from '@kilocode/db/schema';
 import type { NewSecurityFinding } from '@kilocode/db/schema';
 import type { SecurityFindingAnalysis } from '@kilocode/db/schema-types';
@@ -178,6 +178,25 @@ describe('getDashboardStats', () => {
       title: 'Finding needing analysis',
       analysisStatus: null,
     });
+  });
+
+  it('reads dashboard aggregates and lists in a single database round trip', async () => {
+    const user = await insertTestUser();
+    await db.insert(security_findings).values(finding(user.id, 'dashboard-single-query', {}));
+
+    const executeSpy = jest.spyOn(readDb, 'execute');
+    try {
+      const result = await getDashboardStats({
+        owner: { userId: user.id },
+        slaEnabled: true,
+        slaConfig,
+      });
+
+      expect(result.analysis.total).toBe(1);
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      executeSpy.mockRestore();
+    }
   });
 
   it('returns the same aggregates for a repository filter as the owner-wide view restricted to that repository', async () => {

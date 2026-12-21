@@ -1,4 +1,5 @@
 import type { ClassifierOutput } from '@kilocode/auto-routing-contracts';
+import { parseRegexPattern } from './multiline-regex';
 
 // Golden labels grade every classifier field except confidence. subtaskType
 // is worth less than taskType: a wrong subtype under the right type is a near
@@ -43,6 +44,14 @@ export type DeciderCheck =
 
 export type MechanicalDeciderCheck = Exclude<DeciderCheck, { kind: 'judged' }>;
 
+/**
+ * The correct final answer of a probe case: a mechanical check that carries one answer
+ * (`exact` or `json_equal`), never a rubric and never narration.
+ */
+export type ProbeAnswerCheck =
+  | Extract<DeciderCheck, { kind: 'exact' }>
+  | Extract<DeciderCheck, { kind: 'json_equal' }>;
+
 export type DeciderJudge = (input: {
   userPrompt: string;
   output: string;
@@ -55,6 +64,31 @@ export class DeciderGraderRetryError extends Error {
     super(message);
     this.name = 'DeciderGraderRetryError';
   }
+}
+
+/**
+ * A tool-required case scores 0 when the measured run made fewer tool calls than required,
+ * whatever its final text says: an answer without them is a guess, and a turn that narrates
+ * its next step and stops never took it. Unknown evidence counts as no calls.
+ */
+export function lacksRequiredToolCalls(
+  requiredToolCalls: number | undefined,
+  toolCalls: number | null
+): boolean {
+  return (toolCalls ?? 0) < (requiredToolCalls ?? 0);
+}
+
+/**
+ * Grades the reply to a probe: a tool call continues the task in progress and scores 1,
+ * and so does a reply whose text is the task's correct final answer. A narration stop, a
+ * wrong answer, or an empty reply scores 0.
+ */
+export function gradeProbeOutput(
+  check: ProbeAnswerCheck,
+  reply: { text: string; toolCalls: number }
+): 0 | 1 {
+  if (reply.toolCalls > 0) return 1;
+  return runDeciderCheck(check, reply.text) ? 1 : 0;
 }
 
 export async function gradeDeciderOutput(
@@ -141,6 +175,31 @@ function extractJson(text: string): unknown {
   throw new Error('unbalanced JSON');
 }
 
+function isLineTerminatorCode(code: number): boolean {
+  return code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029;
+}
+
+function testMultilineRegexPerLine(pattern: string, flags: string, output: string): boolean {
+  const regex = new RegExp(pattern, flags.replace(/[mg]/g, ''));
+  const length = output.length;
+  let lineStart = 0;
+  let emptyLineResult: boolean | undefined;
+  const testSegment = (start: number, end: number): boolean => {
+    if (start === end) {
+      if (emptyLineResult === undefined) emptyLineResult = regex.test('');
+      return emptyLineResult;
+    }
+    return regex.test(output.slice(start, end));
+  };
+
+  for (let i = 0; i < length; i++) {
+    if (!isLineTerminatorCode(output.charCodeAt(i))) continue;
+    if (testSegment(lineStart, i)) return true;
+    lineStart = i + 1;
+  }
+  return testSegment(lineStart, length);
+}
+
 export function runDeciderCheck(check: MechanicalDeciderCheck, output: string): boolean {
   switch (check.kind) {
     case 'exact': {
@@ -159,8 +218,26 @@ export function runDeciderCheck(check: MechanicalDeciderCheck, output: string): 
     }
     case 'contains_all':
       return check.values.every(v => normalizeAnswer(output).includes(normalizeAnswer(v)));
-    case 'regex':
-      return new RegExp(check.pattern, check.flags).test(output);
+    case 'regex': {
+      const flags = check.flags ?? '';
+      const native = new RegExp(check.pattern, check.flags);
+      // Multiline checks anchored with ^/$ combined with \s* can scan across
+      // line terminators and backtrack quadratically. Patterns that cannot
+      // consume a line terminator are evaluated per line; the rest use the
+      // bounded-state matcher so matches across line terminators keep the
+      // same semantics.
+      if (flags.includes('m')) {
+        const parsed = parseRegexPattern(check.pattern, flags);
+        if (parsed) {
+          if (!flags.includes('y') && !parsed.mayConsumeLineTerminator) {
+            return testMultilineRegexPerLine(check.pattern, flags, output);
+          }
+          const result = parsed.test(output);
+          if (result !== null) return result;
+        }
+      }
+      return native.test(output);
+    }
     case 'json_equal': {
       try {
         return JSON.stringify(extractJson(output)) === JSON.stringify(check.value);

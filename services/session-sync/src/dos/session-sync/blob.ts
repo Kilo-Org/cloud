@@ -1,13 +1,76 @@
 import { and, asc, count, eq, inArray, lte, ne } from 'drizzle-orm';
 
+import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { blobs } from '../../db/sqlite-schema';
 import { LIMITS, type BlobAck, type BlobRef, type Principal } from '../../protocol';
-import { live, load, raise, update, visible, writable, type Db, type Meta } from './session';
+import {
+  assertHostedProducer,
+  live,
+  load,
+  logHostedRefusal,
+  raise,
+  update,
+  visible,
+  writable,
+  type Db,
+  type Meta,
+} from './session';
 
 /** Includes the last R2 write and clock skew between the Worker and object. */
 export const SWEEP_MARGIN_MS = 60_000;
 /** Limits each alarm to a bounded set of SQL rows and R2 keys. */
 export const CLEANUP_ITEMS = 64;
+/** Maximum age of an in-memory blob count snapshot before re-reading from SQLite. */
+export const BLOB_COUNT_CACHE_TTL_MS = 5 * 60_000;
+
+/**
+ * Bounded single-session in-memory cache (at most one scalar entry per DO instance) of
+ * `SELECT COUNT(*) FROM blobs`, with TTL expiration and explicit invalidation.
+ *
+ * A `SessionSyncDO` owns one exclusive SQLite database for one session, so caching the row count
+ * eliminates repeated O(N) table scans across upload reservations without altering the persisted
+ * schema. Callers must roll back or invalidate on aborted transactions so the cache never drifts.
+ */
+export class BlobCountCache {
+  private count: number | undefined;
+  private syncedAt = 0;
+
+  constructor(private readonly ttlMs = BLOB_COUNT_CACHE_TTL_MS) {}
+
+  /** Returns the cached count if present and within TTL, else `undefined`. */
+  read(now: number): number | undefined {
+    if (this.count === undefined) return undefined;
+    if (now < this.syncedAt || now - this.syncedAt >= this.ttlMs) {
+      this.invalidate();
+      return undefined;
+    }
+    return this.count;
+  }
+
+  /** Seeds the cache from a fresh SQLite `COUNT(*)` read. */
+  seed(count: number, now: number): void {
+    this.count = Math.max(0, count);
+    this.syncedAt = now;
+  }
+
+  /** Applies a committed `begin()` reservation insert. */
+  onInsert(): void {
+    if (this.count !== undefined) this.count += 1;
+  }
+
+  /** Applies committed `finish()` deletions or a rolled-back reservation insert. */
+  onDelete(removed: number): void {
+    if (this.count !== undefined && removed > 0) {
+      this.count = Math.max(0, this.count - removed);
+    }
+  }
+
+  /** Drops the cached count so the next reservation re-reads SQLite. */
+  invalidate(): void {
+    this.count = undefined;
+    this.syncedAt = 0;
+  }
+}
 
 export type Upload = { status: 'upload'; attempt: string; key: string; deadline: number };
 export type Begin = { status: 'ready' } | Upload;
@@ -24,31 +87,59 @@ export function key(meta: Meta, hash: string, attempt: string): string {
 }
 
 /**
- * Admits exactly one upload per hash. A second caller cannot refresh another
- * attempt's deadline, abort it, or PUT to its physical object key.
+ * Admits exactly one live upload per hash while a fenced attempt may still keep its own cleanup
+ * row. A second caller cannot refresh another attempt's deadline, abort it, or PUT to its physical
+ * object key.
  */
 export function begin(
   db: Db,
   principal: Principal,
   sessionID: string,
   ref: BlobRef,
-  now: number
+  now: number,
+  producer?: HostedProducer,
+  blobCount?: BlobCountCache
 ): Begin {
-  const meta = writable(db, principal, sessionID);
-  const row = db.select().from(blobs).where(eq(blobs.hash, ref.hash)).get();
-  if (row) {
-    if (row.bytes !== ref.bytes) {
+  const meta = writable(db, principal, sessionID, producer, 'beginBlob');
+  const rows = db.select().from(blobs).where(eq(blobs.hash, ref.hash)).all();
+  const live = rows.find(row => row.state === 'ready' || row.state === 'unreferenced');
+  if (live) {
+    if (live.bytes !== ref.bytes) {
       raise('blob_hash_mismatch', 'The size differs from the stored blob with this hash', {
-        bytes: row.bytes,
+        bytes: live.bytes,
       });
     }
-    if (row.state === 'ready') return { status: 'ready' };
-    if (row.state === 'unreferenced') {
-      db.update(blobs)
-        .set({ deadline: now + LIMITS.unreferencedMs })
-        .where(eq(blobs.hash, ref.hash))
-        .run();
-      return { status: 'ready' };
+    if (live.state === 'ready') return { status: 'ready' };
+    db.update(blobs)
+      .set({ deadline: now + LIMITS.unreferencedMs })
+      .where(and(eq(blobs.hash, ref.hash), eq(blobs.attempt, live.attempt)))
+      .run();
+    return { status: 'ready' };
+  }
+  const pending = rows.find(row => row.state === 'pending');
+  if (pending) {
+    if (pending.bytes !== ref.bytes) {
+      raise('blob_hash_mismatch', 'The size differs from the stored blob with this hash', {
+        bytes: pending.bytes,
+      });
+    }
+    raise(
+      'upload_in_progress',
+      'Another upload or cleanup owns this hash; retry after its deadline',
+      { retryAt: Math.max(now, pending.deadline) + SWEEP_MARGIN_MS }
+    );
+  }
+  // A cleaning row the current producer epoch owned still holds the hash until its cleanup ends.
+  // A row fenced by a replaced epoch owns only its own R2 key, so a replacement producer can
+  // upload the same content again under a new attempt key.
+  const cleaning = rows.find(
+    row => row.state === 'cleaning' && row.producer_epoch >= meta.producer_epoch
+  );
+  if (cleaning) {
+    if (cleaning.bytes !== ref.bytes) {
+      raise('blob_hash_mismatch', 'The size differs from the stored blob with this hash', {
+        bytes: cleaning.bytes,
+      });
     }
     raise(
       'upload_in_progress',
@@ -56,15 +147,25 @@ export function begin(
       {
         // Cleanup can claim the row only after its deadline plus the margin.
         retryAt:
-          row.state === 'cleaning' && row.deadline <= now
-            ? Math.max(now + 5000, row.deadline + SWEEP_MARGIN_MS)
-            : Math.max(now, row.deadline) + SWEEP_MARGIN_MS,
+          cleaning.deadline <= now
+            ? Math.max(now + 5000, cleaning.deadline + SWEEP_MARGIN_MS)
+            : Math.max(now, cleaning.deadline) + SWEEP_MARGIN_MS,
       }
     );
   }
   const total = meta.blob_bytes + ref.bytes;
-  const usage = db.select({ count: count() }).from(blobs).get();
-  if (total > LIMITS.sessionBlobBytes || (usage?.count ?? 0) >= LIMITS.sessionBlobs) {
+  if (total > LIMITS.sessionBlobBytes) {
+    raise('storage_budget_exceeded', 'The blob exceeds the session storage budget', {
+      blobBytes: LIMITS.sessionBlobBytes,
+      blobs: LIMITS.sessionBlobs,
+    });
+  }
+  let currentCount = blobCount?.read(now);
+  if (currentCount === undefined) {
+    currentCount = db.select({ count: count() }).from(blobs).get()?.count ?? 0;
+    blobCount?.seed(currentCount, now);
+  }
+  if (currentCount >= LIMITS.sessionBlobs) {
     raise('storage_budget_exceeded', 'The blob exceeds the session storage budget', {
       blobBytes: LIMITS.sessionBlobBytes,
       blobs: LIMITS.sessionBlobs,
@@ -76,6 +177,7 @@ export function begin(
     .values({
       hash: ref.hash,
       attempt,
+      producer_epoch: meta.producer_epoch,
       bytes: ref.bytes,
       state: 'pending',
       deadline,
@@ -83,6 +185,7 @@ export function begin(
     })
     .run();
   update(db, { blob_bytes: total, updated_at: now });
+  blobCount?.onInsert();
   return { status: 'upload', attempt, key: key(meta, ref.hash, attempt), deadline };
 }
 
@@ -96,9 +199,11 @@ export function abort(
   principal: Principal,
   sessionID: string,
   hash: string,
-  attempt: string
+  attempt: string,
+  producer?: HostedProducer
 ): void {
-  visible(db, principal, sessionID);
+  const meta = visible(db, principal, sessionID);
+  assertHostedProducer(meta, producer, 'abortBlob');
   db.update(blobs)
     .set({ state: 'cleaning' })
     .where(and(eq(blobs.hash, hash), eq(blobs.attempt, attempt), eq(blobs.state, 'pending')))
@@ -112,18 +217,40 @@ export function commit(
   sessionID: string,
   ref: BlobRef,
   attempt: string,
-  now: number
+  now: number,
+  producer?: HostedProducer
 ): BlobAck {
-  writable(db, principal, sessionID);
-  const row = db.select().from(blobs).where(eq(blobs.hash, ref.hash)).get();
-  if (!row || row.attempt !== attempt || row.state === 'cleaning') {
+  const meta = live(db, principal, sessionID);
+  const row = db
+    .select()
+    .from(blobs)
+    .where(and(eq(blobs.hash, ref.hash), eq(blobs.attempt, attempt)))
+    .get();
+  if (!row) {
+    raise('upload_timeout', 'The upload attempt no longer owns its reservation', {
+      hash: ref.hash,
+    });
+  }
+  // A verified attempt is acknowledged before the producer fence: replaying its commit after a
+  // lease transition must never fail the request and make the caller delete bytes the session
+  // still references.
+  if (row.state === 'ready' || row.state === 'unreferenced')
+    return { version: 1, hash: ref.hash, bytes: ref.bytes, created: false };
+  assertHostedProducer(meta, producer, 'commitBlob');
+  // A lease transition while this attempt was in R2 fences it, even when the transition already
+  // marked the attempt for cleanup: the epoch that reserved it is not the committed epoch.
+  if (row.producer_epoch !== meta.producer_epoch) {
+    logHostedRefusal('commitBlob', 'epoch_mismatch');
+    raise('producer_fenced', 'The upload started under an older producer lease', {
+      hash: ref.hash,
+    });
+  }
+  if (row.state === 'cleaning') {
     raise('upload_timeout', 'The upload attempt no longer owns its reservation', {
       hash: ref.hash,
     });
   }
   if (row.bytes !== ref.bytes) raise('blob_hash_mismatch', 'The upload size does not match');
-  if (row.state === 'ready' || row.state === 'unreferenced')
-    return { version: 1, hash: ref.hash, bytes: ref.bytes, created: false };
   if (row.deadline + SWEEP_MARGIN_MS <= now) {
     raise('upload_timeout', 'The upload reservation expired; upload the blob again', {
       hash: ref.hash,
@@ -133,7 +260,7 @@ export function commit(
     .set({ state: 'unreferenced', deadline: now + LIMITS.unreferencedMs })
     .where(and(eq(blobs.hash, ref.hash), eq(blobs.attempt, attempt)))
     .run();
-  update(db, { last_write_at: now });
+  update(db, { last_write_at: now, last_activity_at: now });
   return { version: 1, hash: ref.hash, bytes: ref.bytes, created: true };
 }
 
@@ -180,8 +307,9 @@ export function claim(db: Db, meta: Meta, now: number): Cleanup[] {
 }
 
 /** Releases only completed claims; no stale cleanup can remove a replacement attempt. */
-export function finish(db: Db, claimed: Cleanup[], now: number): void {
+export function finish(db: Db, claimed: Cleanup[], now: number, blobCount?: BlobCountCache): void {
   let released = 0;
+  let removed = 0;
   for (const item of claimed) {
     const rows = db
       .delete(blobs)
@@ -190,12 +318,14 @@ export function finish(db: Db, claimed: Cleanup[], now: number): void {
       )
       .returning({ bytes: blobs.bytes })
       .all();
+    removed += rows.length;
     for (const row of rows) released += row.bytes;
   }
   const meta = load(db);
   if (meta && meta.deleted_at === null && released > 0) {
     update(db, { blob_bytes: meta.blob_bytes - released, updated_at: now });
   }
+  if (removed > 0) blobCount?.onDelete(removed);
 }
 
 /** Earliest non-ready attempt's cleanup time, or null when every blob is ready. */

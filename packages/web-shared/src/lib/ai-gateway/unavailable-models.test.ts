@@ -4,7 +4,9 @@ import { ai_gateway_config } from '@kilocode/db/schema';
 import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import {
   familyHasUnavailableFreeModel,
+  getConfiguredUnavailableModelIdSet,
   getUnavailableModelIds,
+  isConfiguredUnavailableModel,
   isUnavailableModel,
   readUnavailableModelIds,
 } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
@@ -45,6 +47,17 @@ describe('unavailable models', () => {
     expect(await isUnavailableModel('qwen/qwen3.8-27b')).toBe(false);
     expect(await isUnavailableModel('example/region-restricted')).toBe(true);
     expect(await isUnavailableModel('openai/gpt-oss-20b:free')).toBe(false);
+  });
+
+  test("excludes Auto Small's internal free fallback from operator-configured unavailable models", async () => {
+    expect([...(await getConfiguredUnavailableModelIdSet())]).toEqual([
+      'apodex/apodex-1.1-mini:free',
+      'google/gemma-4-31b-it:free',
+      'qwen/qwen3.8-27b:free',
+      'example/region-restricted',
+    ]);
+    expect(await isConfiguredUnavailableModel(AUTO_SMALL_TARGET_MODELS.free)).toBe(false);
+    expect(await isConfiguredUnavailableModel('example/region-restricted')).toBe(true);
   });
 });
 

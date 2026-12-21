@@ -6,14 +6,14 @@ import {
   captureEvent,
   initAnalytics,
 } from '@/src/shared/analytics';
-import type { AnalyticsStorageArea } from '@/src/shared/analytics';
+import type { AnalyticsStorageArea, ExtensionSignInSource } from '@/src/shared/analytics';
 
 export interface ObservedAuthState {
   readonly email: string | undefined;
   readonly status: string | undefined;
 }
 
-export type SignInSource = 'device_auth' | 'stored_session';
+export type SignInSource = ExtensionSignInSource;
 
 /**
  * Returns `'identify'` when `next` is a newly observed signed-in session with a

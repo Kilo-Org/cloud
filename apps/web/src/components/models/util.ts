@@ -1,4 +1,8 @@
-import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
+import type {
+  NormalizedProvider,
+  OpenRouterModel,
+  OpenRouterPricing,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
 export type FilterState = {
   search: string;
@@ -20,40 +24,7 @@ export type FilterState = {
   sortBySelected: boolean;
 };
 
-export interface OpenRouterProvider {
-  name: string;
-  displayName: string;
-  slug: string;
-  baseUrl: string;
-  dataPolicy: {
-    training: boolean;
-    trainingOpenRouter?: boolean;
-    retainsPrompts: boolean;
-    canPublish: boolean;
-    termsOfServiceURL?: string;
-    privacyPolicyURL?: string;
-    requiresUserIDs?: boolean;
-    retentionDays?: number;
-  };
-  headquarters?: string;
-  datacenters?: string[];
-  hasChatCompletions: boolean;
-  hasCompletions: boolean;
-  isAbortable: boolean;
-  moderationRequired: boolean;
-  editors: string[];
-  owners: string[];
-  adapterName: string;
-  isMultipartSupported?: boolean;
-  statusPageUrl: string | null;
-  byokEnabled: boolean;
-  icon?: {
-    url: string;
-    className?: string;
-  };
-  ignoredProviderModels: string[];
-  models: OpenRouterModel[];
-}
+export type OpenRouterProvider = NormalizedProvider;
 
 export interface ProviderSelection {
   /**
@@ -152,7 +123,6 @@ export const COUNTRY_NAMES: Record<string, string> = {
   US: 'United States',
   CA: 'Canada',
   GB: 'United Kingdom',
-  UK: 'United Kingdom',
   FR: 'France',
   DE: 'Germany',
   JP: 'Japan',
@@ -174,6 +144,10 @@ export const COUNTRY_NAMES: Record<string, string> = {
   IE: 'Ireland',
   IL: 'Israel',
   SG: 'Singapore',
+  ID: 'Indonesia',
+  MY: 'Malaysia',
+  TH: 'Thailand',
+  SV: 'El Salvador',
   HK: 'Hong Kong',
   TW: 'Taiwan',
   BR: 'Brazil',
@@ -251,14 +225,38 @@ export function getCountryDisplayName(code: string): string {
   return COUNTRY_NAMES[code.toUpperCase()] || code;
 }
 
-export function formatPrice(price: string): string {
+function formatPrice(price: string, unit: string): string {
   const num = parseFloat(price);
   if (num === 0) return 'Free';
   // Routers such as `openrouter/auto` report `-1` because the price depends on the model they pick.
   if (num < 0) return 'Varies';
   const perMillion = num * 1_000_000;
-  if (perMillion >= 0.01) return `$${perMillion.toFixed(2)}/1M tokens`;
-  return `$${perMillion.toFixed(6)}/1M tokens`;
+  return `$${perMillion.toFixed(perMillion >= 0.01 ? 2 : 6)}${unit}`;
+}
+
+export function formatModelPrices(
+  pricing: OpenRouterPricing,
+  outputModalities: readonly string[],
+  tokenUnit: '/1M tokens' | '/1M' = '/1M tokens'
+) {
+  const { prompt, completion } = pricing;
+  if (outputModalities.includes('transcription')) {
+    const rate = pricing.display_pricing?.[0];
+    const input = Number(prompt);
+    if (rate?.kind === 'unit' && input > 0) {
+      const amount = input.toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 10,
+      });
+      return { promptPrice: `$${amount}${rate.unitLabel}`, completionPrice: '—' };
+    }
+    // Older snapshots have no unit. A positive price could be per hour, second or token.
+    if (!rate && input > 0) return { promptPrice: '—', completionPrice: '—' };
+  }
+  return {
+    promptPrice: formatPrice(prompt, tokenUnit),
+    completionPrice: formatPrice(completion, tokenUnit),
+  };
 }
 
 export function formatContextLength(length: number | null | undefined): string {

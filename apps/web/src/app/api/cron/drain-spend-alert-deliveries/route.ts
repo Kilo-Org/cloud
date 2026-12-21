@@ -1,17 +1,13 @@
 import { NextResponse } from 'next/server';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import {
   drainPendingSpendAlertDeliveries,
+  pruneTerminalSpendAlertDeliveries,
   spendAlertDeliveryDeps,
 } from '@/lib/spend-alerts/delivery';
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-
-if (!CRON_SECRET) {
-  throw new Error('CRON_SECRET is not configured in environment variables');
-}
 
 /**
  * Bounded per-run send fan-out. A crossing enqueues at most one row per channel
@@ -29,25 +25,39 @@ export const maxDuration = 300;
  */
 export async function GET(request: Request) {
   const authHeader = request.headers.get('authorization');
-  if (!isCronAuthorizationValid(authHeader, CRON_SECRET)) {
-    sentryLogger(
-      'cron',
-      'warning'
-    )(
-      'SECURITY: Invalid drain-spend-alert-deliveries CRON authorization attempt: ' +
-        (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
-    );
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) {
+    if (refusal.status === 401) {
+      sentryLogger(
+        'cron',
+        'warning'
+      )(
+        'SECURITY: Invalid drain-spend-alert-deliveries CRON authorization attempt: ' +
+          (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
+      );
+    }
+    return refusal;
   }
 
   const deliveries = await drainPendingSpendAlertDeliveries(db, spendAlertDeliveryDeps, {
     limit: SPEND_ALERT_DELIVERY_LIMIT,
   });
 
+  let pruned = { sentPruned: 0, failedPruned: 0 };
+  try {
+    pruned = await pruneTerminalSpendAlertDeliveries(db);
+  } catch (error) {
+    sentryLogger('cron', 'error')('Spend alert delivery prune failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
   const summary = {
     claimed: deliveries.claimed,
     delivered: deliveries.delivered,
     failed: deliveries.failed.length,
+    sentPruned: pruned.sentPruned,
+    failedPruned: pruned.failedPruned,
   };
 
   sentryLogger('cron', 'info')('Spend alert delivery drain completed', summary);

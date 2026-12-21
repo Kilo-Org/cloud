@@ -17,6 +17,7 @@ function storageFixture() {
   const list = vi.fn(async (options: DurableObjectListOptions) => {
     const rows = [...map.entries()]
       .filter(([key]) => key.startsWith(options.prefix ?? ''))
+      .filter(([key]) => options.startAfter === undefined || key > options.startAfter)
       .sort(([left], [right]) => left.localeCompare(right))
       .slice(0, options.limit);
     return new Map(structuredClone(rows));
@@ -83,6 +84,23 @@ function seedChunks(
 afterEach(() => vi.restoreAllMocks());
 
 describe('durable egress audit storage', () => {
+  it('stores and reloads multiple credential decisions as one request record', async () => {
+    const { store, storage, put } = storageFixture();
+    const input = request({
+      credentialDecisions: [
+        { credentialKey: 'FIRST', credentialDecision: 'substituted' },
+        { credentialKey: 'SECOND', credentialDecision: 'substituted' },
+      ],
+    });
+    await store.recordEgressRequest(input);
+    const restored = new EgressAuditStore(storage);
+    expect(await restored.getEgressAudit()).toEqual({
+      records: [{ ...input, id: 1 }],
+      nextCursor: null,
+    });
+    expect(await restored.recordEgressRequest(input)).toEqual({ ...input, id: 1 });
+    expect(put).toHaveBeenCalledOnce();
+  });
   it('persists sanitized records once with one row write per warm append and one bounded cold read', async () => {
     const { store, map, put, list, transaction } = storageFixture();
     const input = request();
@@ -401,16 +419,53 @@ describe('durable egress audit storage', () => {
         break;
     }
     await expect(store.recordEgressRequest(request())).rejects.toThrow();
-    await expect(store.getEgressAudit()).rejects.toThrow();
+    await expect(store.getEgressAudit({ cursor: 40, limit: 100 })).rejects.toThrow();
     expect(put).not.toHaveBeenCalled();
   });
 
-  it('rejects overflow instead of silently truncating a cold read', async () => {
+  it('rejects overflow instead of silently truncating a full-history write', async () => {
     const { store, map, list, put } = storageFixture();
     seedChunks(map, { count: 257 });
-    await expect(store.getEgressAudit()).rejects.toThrow('chunk limit exceeded');
+    await expect(store.recordEgressRequest(request())).rejects.toThrow('chunk limit exceeded');
     expect(list).toHaveBeenCalledExactlyOnceWith({ prefix: PREFIX, limit: 257 });
     expect(put).not.toHaveBeenCalled();
+  });
+
+  it('bounded cold range lookup does not populate cache and warm reads slice without storage', async () => {
+    const { store, map, list } = storageFixture();
+    const chunks = seedChunks(map);
+    const large = await store.getEgressAudit({ cursor: 8_060, limit: 100 });
+    expect(list).toHaveBeenCalledExactlyOnceWith({
+      prefix: PREFIX,
+      startAfter: chunkKey(124),
+      limit: Math.ceil(((8_060 % 64) + 100 + 1) / 64),
+    });
+    expect(list.mock.calls[0]?.[0]?.limit).toBeLessThanOrEqual(3);
+    expect(large.records.map(record => record.id)).toEqual(
+      Array.from({ length: 100 }, (_, index) => 8_061 + index)
+    );
+    expect(large.nextCursor).toBe(8_160);
+    const secondCold = await store.getEgressAudit({ cursor: 16_000, limit: 20 });
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenLastCalledWith({
+      prefix: PREFIX,
+      startAfter: chunkKey(249),
+      limit: 1,
+    });
+    expect(secondCold.records.map(record => record.id)).toEqual(
+      Array.from({ length: 20 }, (_, index) => 16_001 + index)
+    );
+    expect(secondCold.nextCursor).toBe(16_020);
+    const oldest = chunks[0].records[0];
+    expect(await store.recordEgressRequest(oldest)).toEqual(oldest);
+    const listCallsAfterWarm = list.mock.calls.length;
+    const warm = await store.getEgressAudit({ cursor: 8_060, limit: 100 });
+    expect(warm).toEqual(large);
+    expect(await store.getEgressAudit({ cursor: Number.MAX_SAFE_INTEGER })).toEqual({
+      records: [],
+      nextCursor: null,
+    });
+    expect(list).toHaveBeenCalledTimes(listCallsAfterWarm);
   });
 
   it('preserves the safe-integer high-water id and rejects exhaustion without losing deduplication', async () => {
@@ -426,6 +481,10 @@ describe('durable egress audit storage', () => {
     await expect(store.recordEgressRequest(request())).rejects.toThrow('id exhausted');
     expect(await store.getEgressAudit({ cursor: Number.MAX_SAFE_INTEGER - 1 })).toEqual({
       records: [last],
+      nextCursor: null,
+    });
+    expect(await store.getEgressAudit({ cursor: Number.MAX_SAFE_INTEGER })).toEqual({
+      records: [],
       nextCursor: null,
     });
     expect(put).not.toHaveBeenCalled();

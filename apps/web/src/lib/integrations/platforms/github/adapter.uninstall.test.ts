@@ -7,7 +7,7 @@ jest.mock('./app-selector', () => ({ getGitHubAppCredentials: jest.fn() }));
 import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 import { getGitHubAppCredentials } from './app-selector';
-import { verifyAndDeleteGitHubOrganizationInstallation } from './adapter';
+import { deleteGitHubInstallation, verifyAndDeleteGitHubOrganizationInstallation } from './adapter';
 
 const mockGetInstallation = jest.fn();
 const mockDeleteInstallation = jest.fn();
@@ -27,7 +27,7 @@ describe('verifyAndDeleteGitHubOrganizationInstallation', () => {
           },
         }) as never
     );
-    jest.mocked(getGitHubAppCredentials).mockReturnValue({
+    jest.mocked(getGitHubAppCredentials).mockResolvedValue({
       appId: '42',
       privateKey: 'private-key',
     } as never);
@@ -40,6 +40,21 @@ describe('verifyAndDeleteGitHubOrganizationInstallation', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  test('deletes an installation with a silent Octokit client', async () => {
+    await deleteGitHubInstallation('123');
+
+    expect(mockDeleteInstallation).toHaveBeenCalledWith({ installation_id: 123 });
+    expect(Octokit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth: 'app-token',
+        log: expect.objectContaining({
+          debug: expect.any(Function),
+          error: expect.any(Function),
+        }),
+      })
+    );
   });
 
   test('gets the exact app installation before deleting it with silent logging', async () => {
@@ -81,7 +96,7 @@ describe('verifyAndDeleteGitHubOrganizationInstallation', () => {
   });
 
   test('rejects unavailable credentials and non-204 delete responses', async () => {
-    jest.mocked(getGitHubAppCredentials).mockReturnValue({ appId: '', privateKey: '' } as never);
+    jest.mocked(getGitHubAppCredentials).mockResolvedValue({ appId: '', privateKey: '' } as never);
     await expect(
       verifyAndDeleteGitHubOrganizationInstallation({
         installationId: '123',
@@ -90,7 +105,7 @@ describe('verifyAndDeleteGitHubOrganizationInstallation', () => {
       })
     ).rejects.toThrow('credentials unavailable');
     mockDeleteInstallation.mockResolvedValue({ status: 202 });
-    jest.mocked(getGitHubAppCredentials).mockReturnValue({
+    jest.mocked(getGitHubAppCredentials).mockResolvedValue({
       appId: '42',
       privateKey: 'private-key',
     } as never);

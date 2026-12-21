@@ -1,0 +1,22 @@
+/**
+ * Canonical UTS verification wire constants and parsers shared by `@kilocode/uts-contracts` and
+ * `@kilocode/verify`. Both packages depend on `@kilocode/sts-contracts`, so defining these in the
+ * `service-names` leaf keeps producer and receiver contracts from drifting apart while
+ * `uts-contracts` can consume them without pulling the whole sts-contracts barrel into its program.
+ */
+
+export {
+  FEED_HEAD_TYPE,
+  FEED_INLINE_LIST_MAX_BYTES,
+  FEED_MAX_FUTURE_MS,
+  FEED_SHARD_COUNT,
+  parseIncompleteSignersHeader,
+  signerOfTokenKid,
+  UTS_FEED_KID_PREFIX,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
+  UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_OLDEST_READ_AT_HEADER,
+  UTS_SIGNER_COUNT,
+  UTS_TOKEN_KID_PATTERN,
+  UTS_TOKEN_KID_PREFIX,
+} from './service-names';

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { CONTROL_GIT_CREDENTIAL_RECORD_PATH } from '../../../src/shared/runtime-environment.js';
 import type { ExecResult } from '../utils.js';
 
 /** Managed Git providers the platform can address a repository URL for. */
@@ -12,14 +13,6 @@ type RepositoryCredential = {
   token: string | undefined;
   platform: GitCredentialPlatform | undefined;
 };
-
-/**
- * Where the image's read-only credential helper reads a per-session record:
- * `scripts/kilo-git-credential` resolves `$SESSION_HOME`, else `$HOME`, and matches
- * one `protocol`/`host` pair. The record lives in the runtime home, never in a
- * worktree, so no clone, checkout, diff capture or repository snapshot can carry it.
- */
-const CREDENTIAL_RECORD_PATH = '.local/share/kilo/cloud-agent/git-credentials';
 
 /**
  * The URL a worktree may hold. Git stores `remote.origin.url` verbatim, so the
@@ -64,8 +57,14 @@ export function gitCredentialUsername(platform: GitCredentialPlatform | undefine
   }
 }
 
+/**
+ * Where the image's read-only credential helper reads a per-session record:
+ * `scripts/kilo-git-credential` resolves `$SESSION_HOME`, else `$HOME`, and matches
+ * one `protocol`/`host` pair. The record lives in the runtime home, never in a
+ * worktree, so no clone, checkout, diff capture or repository snapshot can carry it.
+ */
 export function gitCredentialRecordPath(home: string): string {
-  return path.join(home, CREDENTIAL_RECORD_PATH);
+  return path.join(home, CONTROL_GIT_CREDENTIAL_RECORD_PATH);
 }
 
 /**
@@ -95,8 +94,10 @@ function repositoryCredentialRecord(credential: RepositoryCredential & { token: 
  * One repository of a V2 build: the same fields as a host record. The record is
  * qualified by the path of `url`, which is the path Git sends back when
  * `credential.useHttpPath` is true, with its case as the clone URL has it.
- * Only the environment builder writes these, because it holds a real token for
- * each repository; a session writes one record for each host.
+ * The environment builder and a multi-root session reconciliation write these,
+ * because each holds a real token for every repository of the route; the
+ * reconciliation keeps its path-qualified set in a private `SESSION_HOME` so
+ * the shared directory home's pathless host records stay installed.
  */
 export type GitCredentialSetEntry = {
   url: string;

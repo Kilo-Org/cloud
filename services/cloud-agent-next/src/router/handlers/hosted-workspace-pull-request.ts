@@ -4,10 +4,16 @@ import type {
 } from '@kilocode/session-ingest-contracts';
 import { github_branch_pull_requests } from '@kilocode/db/schema';
 import { normalizeGitUrl } from '@kilocode/worker-utils/normalize-git-url';
+import { resolveGitHubEgressRouteForOrganization } from '@kilocode/worker-utils/github-egress-route';
 import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getPgDb } from '../../db/pg.js';
 import { resolveCloudAgentGitHubAuthForRepo } from '../../services/git-token-service-client.js';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
+import {
+  createGitHubEgressFetchForOrganization,
+  GITHUB_EGRESS_CALLER,
+} from '../../scm-broker/github-egress.js';
 import {
   getHostedWorkspacePullRequestFileInput,
   getHostedWorkspacePullRequestFileOutput,
@@ -112,6 +118,8 @@ type PullRequestTarget = {
   repoFullName: string;
   number: number;
   token: string;
+  /** The direct transport, or the shared egress for an enabled workspace organization. */
+  githubFetch: GitHubEgressFetch;
 };
 
 type LinkedPullRequest = {
@@ -149,12 +157,13 @@ function parseGitHubRepository(
 }
 
 async function githubRequest(
+  githubFetch: GitHubEgressFetch,
   token: string,
   path: string
 ): Promise<{ data: unknown; link: string | null }> {
   let response: Response;
   try {
-    response = await fetch(`${GITHUB_API}${path}`, {
+    response = await githubFetch(`${GITHUB_API}${path}`, {
       signal: AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS),
       headers: {
         Accept: 'application/vnd.github+json',
@@ -192,6 +201,7 @@ async function readFilePage(
   page: number
 ): Promise<{ files: PullRequestFile[]; hasNext: boolean }> {
   const { data, link } = await githubRequest(
+    target.githubFetch,
     target.token,
     `/repos/${target.owner}/${target.repo}/pulls/${target.number}/files?per_page=${FILES_PAGE_SIZE}&page=${page}`
   );
@@ -282,6 +292,7 @@ async function fetchVerifiedPullRequest(
   let data: unknown;
   try {
     ({ data } = await githubRequest(
+      target.githubFetch,
       target.token,
       `/repos/${target.owner}/${target.repo}/pulls/${target.number}`
     ));
@@ -365,12 +376,57 @@ async function findCachedWorkspacePullRequest(
   return isWorkspacePullRequestRow(row) ? row : null;
 }
 
+const HOSTED_PULL_REQUEST_EGRESS_REFUSED_EVENT = 'hosted_workspace_pull_request_egress_refused';
+
+type HostedPullRequestEgressRefusalCode =
+  | 'egress_route_lookup_failed'
+  | 'egress_installation_owner_mismatch'
+  | 'egress_installation_lookup_failed';
+
+/** A bounded cause for a failed route lookup; closed codes identify installation failures. */
+function routeLookupFailureReason(error: unknown): string {
+  let current: unknown = error;
+  for (
+    let depth = 0;
+    depth < 5 && current instanceof Error && current.cause instanceof Error;
+    depth++
+  ) {
+    current = current.cause;
+  }
+  if (!(current instanceof Error)) return 'unknown_error';
+  if ('query' in current || 'params' in current) return 'query_failed';
+  const code = 'code' in current && typeof current.code === 'string' ? current.code : null;
+
+  const message = current.message.trim();
+  if (message !== '') return (code === null ? message : `${code}: ${message}`).slice(0, 300);
+  if (code !== null) return code.slice(0, 300);
+  return current.name.slice(0, 300);
+}
+
+/**
+ * One countable refusal for an enabled workspace read. A lower layer that already logged the same
+ * failure (an RPC error or an invalid egress configuration) is not logged again.
+ */
+function logHostedPullRequestEgressRefusal(
+  code: HostedPullRequestEgressRefusalCode,
+  reason?: string
+): void {
+  console.log(
+    JSON.stringify({
+      event: HOSTED_PULL_REQUEST_EGRESS_REFUSED_EVENT,
+      code,
+      caller: GITHUB_EGRESS_CALLER,
+      ...(reason === undefined ? {} : { reason }),
+    })
+  );
+}
+
 async function resolveInstallationCredential(
-  ctx: Pick<TRPCContext, 'env'>,
+  ctx: Pick<TRPCContext, 'env' | 'executionCtx'>,
   workspace: CloudAgentWorkspaceSummary,
   repoFullName: string
 ): Promise<
-  | { kind: 'installation'; token: string }
+  | { kind: 'installation'; token: string; githubFetch: GitHubEgressFetch }
   | { kind: 'credential_required' }
   | { kind: 'unavailable'; reason: HostedWorkspacePullRequestReason }
 > {
@@ -379,19 +435,71 @@ async function resolveInstallationCredential(
     userId: workspace.userId,
     ...(workspace.organizationId === null ? {} : { orgId: workspace.organizationId }),
   };
-  const installation = await resolveCloudAgentGitHubAuthForRepo(ctx.env, {
-    ...params,
-    allowUserAuthorization: false,
-  });
-  if (installation.success) {
-    return installation.value.source === 'installation'
-      ? { kind: 'installation', token: installation.value.githubToken }
-      : { kind: 'unavailable', reason: 'installation_unavailable' };
+  let organizationRoute;
+  try {
+    organizationRoute = await resolveGitHubEgressRouteForOrganization({
+      organizationId: workspace.organizationId,
+      legacyOrganizationIds: ctx.env.GITHUB_EGRESS_ORG_IDS,
+      db: getPgDb(ctx.env),
+    });
+  } catch (error) {
+    logHostedPullRequestEgressRefusal(
+      'egress_route_lookup_failed',
+      routeLookupFailureReason(error)
+    );
+    return { kind: 'unavailable', reason: 'github_unavailable' };
   }
-  const userCapable = await resolveCloudAgentGitHubAuthForRepo(ctx.env, {
-    ...params,
-    allowUserAuthorization: true,
-  });
+  const installation = await resolveCloudAgentGitHubAuthForRepo(
+    ctx.env,
+    { ...params, allowUserAuthorization: false },
+    ctx.executionCtx
+  );
+  if (installation.success) {
+    if (
+      installation.value.source !== 'installation' ||
+      (workspace.organizationId !== null &&
+        installation.value.ownedByOrganizationId !== workspace.organizationId)
+    ) {
+      logHostedPullRequestEgressRefusal('egress_installation_owner_mismatch');
+      return { kind: 'unavailable', reason: 'installation_unavailable' };
+    }
+    if (organizationRoute === 'shared' && workspace.organizationId !== null) {
+      try {
+        return {
+          kind: 'installation',
+          token: installation.value.githubToken,
+          githubFetch: createGitHubEgressFetchForOrganization(ctx.env, workspace.organizationId, {
+            ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
+          }),
+        };
+      } catch {
+        // The egress client logs the configuration failure; the read fails instead of using the direct path.
+        return { kind: 'unavailable', reason: 'github_unavailable' };
+      }
+    }
+    return {
+      kind: 'installation',
+      token: installation.value.githubToken,
+      githubFetch: fetch,
+    };
+  }
+  // An enabled organization stops at the installation failure: a user-capable lookup cannot prove
+  // an organization-owned installation, so its credential would not be usable.
+  if (organizationRoute === 'shared') {
+    // The RPC failure path already logs its own diagnostic in the token-service client.
+    if (installation.error.reason !== 'rpc_error') {
+      logHostedPullRequestEgressRefusal(
+        'egress_installation_lookup_failed',
+        installation.error.reason
+      );
+    }
+    return { kind: 'unavailable', reason: 'installation_unavailable' };
+  }
+  const userCapable = await resolveCloudAgentGitHubAuthForRepo(
+    ctx.env,
+    { ...params, allowUserAuthorization: true },
+    ctx.executionCtx
+  );
   if (userCapable.success && userCapable.value.source === 'user') {
     return { kind: 'credential_required' };
   }
@@ -399,7 +507,7 @@ async function resolveInstallationCredential(
 }
 
 async function resolveLinkedPullRequest(
-  ctx: Pick<TRPCContext, 'env'>,
+  ctx: Pick<TRPCContext, 'env' | 'executionCtx'>,
   workspace: CloudAgentWorkspaceSummary
 ): Promise<PullRequestResolution> {
   if (workspace.repositoryProvider !== 'github') return { kind: 'not_github' };
@@ -419,6 +527,7 @@ async function resolveLinkedPullRequest(
     ...repository,
     number: cached.pr_number,
     token: credential.token,
+    githubFetch: credential.githubFetch,
   };
   const verified = await fetchVerifiedPullRequest(target, workspace.gitBranch);
   if (verified.kind !== 'verified') return verified;

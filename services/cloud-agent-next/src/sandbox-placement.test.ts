@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  isEgressEligibleSandbox,
+  isIsolatedSandboxPlacement,
   resolveSandboxIdClass,
   selectControlPlaneSandbox,
   type SandboxKind,
@@ -142,31 +144,28 @@ describe('selectControlPlaneSandbox', () => {
     expect(decision.sandboxKind).toBe('isolated');
   });
 
-  it('keeps a code-review kind when the resolved default allocation is native', async () => {
-    const decision = await selectControlPlaneSandbox({
-      env: {},
-      sessionId: SESSION_ID,
-      userId: 'user-1',
-      codeReview: true,
-      sandboxAllocation: 'cloudflare-containers-standard-3',
-    });
-
-    expect(decision.provider).toBe('cloudflare-containers');
-    expect(decision.sandboxKind).toBe('code-review');
-  });
-
-  it('rejects an explicit allocation combined with code-review routing', async () => {
-    await expect(
-      selectControlPlaneSandbox({
+  it.each([
+    ['aws-ec2-16g', 'aws-ec2', 'isolated-small'],
+    ['vercel-large', 'vercel', 'isolated-small'],
+  ] as const)(
+    'places a code review on its chosen %s allocation as a normal placed sandbox',
+    async (allocation, provider, idClass) => {
+      const decision = await selectControlPlaneSandbox({
         env: {},
         sessionId: SESSION_ID,
         userId: 'user-1',
         codeReview: true,
-        sandboxAllocation: 'cloudflare-containers-standard-3',
-        requestedAllocation: 'cloudflare-single',
-      })
-    ).rejects.toThrow('specialized');
-  });
+        sandboxAllocation: allocation,
+        requestedAllocation: allocation,
+      });
+
+      expect(decision.provider).toBe(provider);
+      expect(decision.sandboxKind).toBe('isolated');
+      expect(
+        resolveSandboxIdClass({ sandboxId: decision.sandboxId, sandboxKind: decision.sandboxKind })
+      ).toBe(idClass);
+    }
+  );
 });
 
 describe('placed key fail-closed routing', () => {
@@ -183,5 +182,71 @@ describe('placed key fail-closed routing', () => {
     expect(resolveSandboxIdClass({ sandboxId: LEGACY_KEY.isolated })).toBe('isolated-small');
     expect(resolveSandboxIdClass({ sandboxId: LEGACY_KEY['code-review'] })).toBe('code-review');
     expect(resolveSandboxIdClass({ sandboxId: LEGACY_KEY.shared })).toBe('shared');
+  });
+});
+
+describe('sandbox egress eligibility', () => {
+  const egress = { egressMode: 'allowlist', egressAudit: true } as const;
+
+  it.each(KINDS)('treats only the isolated kind as isolated: %s', kind => {
+    expect(isIsolatedSandboxPlacement({ sandboxId: PLACED_ID, sandboxKind: kind })).toBe(
+      kind === 'isolated'
+    );
+  });
+
+  it('keeps the legacy ses- fallback when no kind is stored', () => {
+    expect(isIsolatedSandboxPlacement({ sandboxId: LEGACY_KEY.isolated })).toBe(true);
+    expect(isIsolatedSandboxPlacement({ sandboxId: LEGACY_KEY.shared })).toBe(false);
+    expect(isIsolatedSandboxPlacement({ sandboxId: PLACED_ID })).toBe(false);
+  });
+
+  it.each([
+    {
+      provider: 'cloudflare-containers' as const,
+      sandboxId: LEGACY_KEY.isolated,
+      sandboxKind: undefined,
+    },
+    {
+      provider: 'cloudflare-containers' as const,
+      sandboxId: PLACED_ID,
+      sandboxKind: 'isolated' as const,
+    },
+  ])('allows an egress request on an isolated placement: %j', placement => {
+    expect(isEgressEligibleSandbox({ ...placement, ...egress })).toBe(true);
+  });
+
+  it.each([
+    { provider: 'cloudflare' as const, sandboxId: LEGACY_KEY.isolated },
+    { provider: 'cloudflare-containers' as const, sandboxId: LEGACY_KEY.shared },
+    {
+      provider: 'cloudflare-containers' as const,
+      sandboxId: PLACED_ID,
+      sandboxKind: 'isolated-standard' as const,
+    },
+    {
+      provider: 'cloudflare-containers' as const,
+      sandboxId: LEGACY_KEY.isolated,
+      sandboxRoute: { kind: 'shared' },
+    },
+  ])('rejects an egress request on an ineligible placement: %j', placement => {
+    expect(isEgressEligibleSandbox({ ...placement, ...egress })).toBe(false);
+  });
+
+  it('accepts a key-agnostic selection without a kind but rejects non-isolated kinds', () => {
+    expect(
+      isEgressEligibleSandbox({
+        provider: 'cloudflare-containers',
+        ...egress,
+        keyAgnostic: true,
+      })
+    ).toBe(true);
+    expect(
+      isEgressEligibleSandbox({
+        provider: 'cloudflare-containers',
+        ...egress,
+        sandboxKind: 'shared',
+        keyAgnostic: true,
+      })
+    ).toBe(false);
   });
 });

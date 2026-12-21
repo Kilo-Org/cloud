@@ -4,11 +4,6 @@ import { code_indexing_manifest, organizations, kilocode_users } from '@kilocode
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getTableName, sql } from 'drizzle-orm';
 import * as z from 'zod';
-import {
-  QDRANT_HOST,
-  QDRANT_API_KEY,
-  QDRANT_CLUSTER_RAM_GB,
-} from '@kilocode/web-shared/lib/config.server';
 import { chunkCountToSizeKbSql } from '@/lib/code-indexing/util';
 import {
   CODE_INDEXING_GONE_MESSAGE,
@@ -96,35 +91,6 @@ const UserIndexOperationalInfoSchema = z.object({
   page: z.number(),
   pageSize: z.number(),
   totalPages: z.number(),
-});
-
-const ClusterStatusSchema = z.object({
-  totalPostgresRows: z.number(),
-
-  distribution: z.string(),
-  distributionVersion: z.string(),
-  isDocker: z.boolean(),
-  cpuCores: z.number(),
-  totalRamBytes: z.number(),
-  totalDiskBytes: z.number(),
-  cpuFlags: z.string(),
-
-  memoryActiveBytes: z.number(),
-  memoryAllocatedBytes: z.number(),
-  memoryMetadataBytes: z.number(),
-  memoryResidentBytes: z.number(),
-  memoryRetainedBytes: z.number(),
-
-  mainCollectionPoints: z.number(),
-  mainCollectionOptimizersStatus: z.string(),
-
-  clusterRole: z.string(),
-  clusterPeers: z.number(),
-  clusterPendingOperations: z.number(),
-  consensusStatus: z.string(),
-
-  qdrantVersion: z.string(),
-  uptime: z.string(),
 });
 
 export const codeIndexingAdminRouter = createTRPCRouter({
@@ -294,99 +260,4 @@ export const codeIndexingAdminRouter = createTRPCRouter({
         totalPages: Math.ceil(total / pageSize),
       });
     }),
-
-  getClusterStatus: codeIndexingAdminProcedure.output(ClusterStatusSchema).query(async () => {
-    const telemetryUrl = `https://${QDRANT_HOST}/telemetry?details_level=1`;
-    const telemetryResponse = await fetch(telemetryUrl, {
-      method: 'GET',
-      headers: {
-        'api-key': QDRANT_API_KEY || '',
-      },
-    });
-
-    if (!telemetryResponse.ok) {
-      throw new Error(`Failed to fetch telemetry: ${telemetryResponse.statusText}`);
-    }
-
-    const telemetryData = await telemetryResponse.json();
-
-    const memory = telemetryData.result?.memory || {};
-    const memoryActiveBytes = memory.active_bytes || 0;
-    const memoryAllocatedBytes = memory.allocated_bytes || 0;
-    const memoryMetadataBytes = memory.metadata_bytes || 0;
-    const memoryResidentBytes = memory.resident_bytes || 0;
-    const memoryRetainedBytes = memory.retained_bytes || 0;
-
-    const system = telemetryData.result?.app?.system || {};
-    const distribution = system.distribution || 'unknown';
-    const distributionVersion = system.distribution_version || 'unknown';
-    const isDocker = system.is_docker || false;
-    const cpuCores = system.cores || 0;
-    // The API's ram_size is unreliable, so we use our known cluster tier sizes
-    const totalRamBytes = QDRANT_CLUSTER_RAM_GB * 1024 * 1024 * 1024;
-    const totalDiskBytes = system.disk_size || 0;
-    const cpuFlags = system.cpu_flags || 'unknown';
-
-    const app = telemetryData.result?.app || {};
-    const qdrantVersion = app.version || 'unknown';
-    const startupTime = app.startup || '';
-
-    const uptime = startupTime
-      ? `${Math.floor((Date.now() - new Date(startupTime).getTime()) / (1000 * 60 * 60 * 24))} days`
-      : 'unknown';
-
-    const cluster = telemetryData.result?.cluster?.status || {};
-    const clusterRole = cluster.role || 'unknown';
-    const clusterPeers = cluster.number_of_peers || 0;
-    const clusterPendingOperations = cluster.pending_operations || 0;
-    const consensusStatus = cluster.consensus_thread_status?.consensus_thread_status || 'unknown';
-
-    // Note: The telemetry response doesn't include collection names in the collections array
-    // We need to get this info from the cluster info or use the total vectors count
-    const collectionsData = telemetryData.result?.collections || {};
-    const collections = collectionsData.collections || [];
-
-    // Sum up all vectors across collections as a fallback
-    // In the actual response, collections don't have id/name fields
-    let mainCollectionPoints = 0;
-    let mainCollectionOptimizersStatus = 'unknown';
-
-    if (collections.length > 0) {
-      const firstCollection = collections[0];
-      mainCollectionPoints = firstCollection?.vectors || 0;
-      mainCollectionOptimizersStatus = firstCollection?.optimizers_status || 'unknown';
-    }
-
-    const manifestTableName = getTableName(code_indexing_manifest);
-    const { rows } = await db.execute(sql`
-      SELECT SUM(chunk_count)::int as total_rows
-      FROM ${sql.identifier(manifestTableName)}
-    `);
-
-    const totalPostgresRows = Number(rows[0]?.total_rows || 0);
-
-    return ClusterStatusSchema.parse({
-      totalPostgresRows,
-      distribution,
-      distributionVersion,
-      isDocker,
-      cpuCores,
-      totalRamBytes,
-      totalDiskBytes,
-      cpuFlags,
-      memoryActiveBytes,
-      memoryAllocatedBytes,
-      memoryMetadataBytes,
-      memoryResidentBytes,
-      memoryRetainedBytes,
-      mainCollectionPoints,
-      mainCollectionOptimizersStatus,
-      clusterRole,
-      clusterPeers,
-      clusterPendingOperations,
-      consensusStatus,
-      qdrantVersion,
-      uptime,
-    });
-  }),
 });

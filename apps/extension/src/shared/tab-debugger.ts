@@ -1,14 +1,19 @@
 /* eslint-disable max-lines */
 import { z } from 'zod';
+import { toBrowserOrigin } from './browser-agent-checks';
+import { browserCallerSchema } from './browser-caller';
+import type { BrowserCaller } from './browser-caller';
+import { createSerialAsyncChain } from './serial-async-chain';
 
 export const DEBUGGER_PROTOCOL_VERSION = '1.3';
 export const LIST_INSPECTABLE_TABS_MESSAGE = 'kilo.tabs.listInspectable';
 export const EVAL_TAB_MESSAGE = 'kilo.tabs.eval';
-export const PAGE_SNAPSHOT_MESSAGE = 'kilo.tabs.snapshot';
-export const VIEWPORT_SCREENSHOT_MESSAGE = 'kilo.tabs.viewportScreenshot';
 export const WEB_MCP_DISCOVER_MESSAGE = 'kilo.tabs.webMcpDiscover';
 export const WEB_MCP_EXECUTE_MESSAGE = 'kilo.tabs.webMcpExecute';
 export const BROWSER_TOOL_MESSAGE = 'kilo.tabs.browserTool';
+export const CLAIM_TAB_MESSAGE = 'kilo.tabs.claim';
+export const RELEASE_BROWSER_CALLER_MESSAGE = 'kilo.tabs.releaseBrowserCaller';
+export const DISPOSE_BROWSER_CALLER_MESSAGE = 'kilo.tabs.disposeBrowserCaller';
 export const DEFAULT_EVAL_TIMEOUT_MS = 5000;
 /**
  * The debugger can only attach to ordinary pages. `chrome://`, extension and
@@ -17,15 +22,6 @@ export const DEFAULT_EVAL_TIMEOUT_MS = 5000;
  * browser-internal attach error.
  */
 export const TAB_NOT_INSPECTABLE_ERROR = 'The selected tab is not inspectable.';
-/**
- * Characters of visible page text one snapshot returns. A/B-measured: a 24k
- * window reads a long article in three calls instead of nine. Fewer
- * round-trips means a weak model gets fewer chances to stop early, and the
- * shorter conversation costs FEWER total bytes than the narrow window it
- * replaced. The injected function cannot close over this constant, so it is
- * passed in as an argument.
- */
-export const MAX_SNAPSHOT_TEXT_LENGTH = 24_000;
 
 export interface ChromeDebuggerTargetInfo {
   readonly attached?: boolean;
@@ -37,11 +33,19 @@ export interface ChromeDebuggerTargetInfo {
 
 export interface ChromeDebuggerTarget {
   readonly tabId: number;
+  /**
+   * A flattened child session of this tab — an out-of-process iframe, which
+   * `Target.setAutoAttach` attaches under the tab's one debugger. Absent for
+   * the tab's own session.
+   */
+  readonly sessionId?: string;
 }
 
 /** CDP events report which target they came from; a session filters on `tabId`. */
 export interface ChromeDebuggerEventSource {
   readonly tabId?: number;
+  /** Set when the event came from a flattened child session rather than the tab itself. */
+  readonly sessionId?: string;
 }
 
 export type ChromeDebuggerEventListener = (
@@ -83,10 +87,23 @@ export interface ChromeDebuggerApi {
 
 export interface BrowserTabInfo {
   readonly active?: boolean;
+  /** `chrome.tabGroups` id the tab is in; `-1` (or absent) when ungrouped. */
+  readonly groupId?: number;
   readonly id?: number;
+  /** `loading` while a document loads, `complete` once it has. */
+  readonly status?: string;
   readonly title?: string;
   readonly url?: string;
   readonly windowId?: number;
+}
+
+export interface BrowserTabCreatedApi {
+  readonly addListener: (
+    listener: (tab: { readonly id?: number; readonly openerTabId?: number }) => void
+  ) => void;
+  readonly removeListener?: (
+    listener: (tab: { readonly id?: number; readonly openerTabId?: number }) => void
+  ) => void;
 }
 
 export interface BrowserTabRemovedApi {
@@ -95,19 +112,48 @@ export interface BrowserTabRemovedApi {
 }
 
 export interface BrowserTabsApi {
+  /** Firefox's `tabs.captureTab`: renders one tab's viewport without making it the active tab. */
+  readonly captureTab?: (
+    tabId: number,
+    options?: { readonly format: 'png'; readonly scale?: number }
+  ) => Promise<string> | string;
   readonly captureVisibleTab?: (
     windowId?: number,
     options?: { readonly format: 'png' }
   ) => Promise<string> | string;
   readonly get?: (tabId: number) => Promise<BrowserTabInfo> | BrowserTabInfo;
   /** `chrome.tabs.onRemoved` — a browser-tool session disposes when its tab closes. */
+  /** `chrome.tabs.onCreated` — a tab opened from a session's tab joins that session. */
+  readonly onCreated?: BrowserTabCreatedApi;
   readonly onRemoved?: BrowserTabRemovedApi;
+  /**
+   * `chrome.tabs.onUpdated` — the browser's own progress signal; a tab is
+   * inspectable only after its document commits.
+   */
+  readonly onUpdated?: {
+    readonly addListener: (
+      listener: (
+        tabId: number,
+        changeInfo: {
+          readonly pendingUrl?: string;
+          readonly status?: string;
+          readonly url?: string;
+        },
+        tab?: { readonly url?: string }
+      ) => void
+    ) => void;
+    readonly removeListener: (
+      listener: (tabId: number, changeInfo: never, tab?: never) => void
+    ) => void;
+  };
   readonly query: (
     queryInfo: Record<string, unknown>
   ) => Promise<BrowserTabInfo[]> | BrowserTabInfo[];
+  /** `chrome.tabs.remove` — a call that opened a tab and cannot use it closes it again. */
+  readonly remove?: ((tabId: number) => Promise<void> | void) | undefined;
   readonly update?: (
     tabId: number,
-    updateProperties: { readonly active: boolean }
+    updateProperties: { readonly active?: boolean; readonly url?: string }
   ) => Promise<BrowserTabInfo> | BrowserTabInfo;
 }
 
@@ -124,61 +170,20 @@ export interface BrowserScriptingApi {
   readonly executeScript: <Result>(details: {
     readonly args: string[];
     readonly func: (...args: string[]) => Result;
-    readonly target: { readonly tabId: number; readonly documentIds?: string[] };
-    readonly world: 'MAIN';
+    readonly target: {
+      readonly allFrames?: boolean;
+      readonly documentIds?: string[];
+      readonly frameIds?: number[];
+      readonly tabId: number;
+    };
+    /** `ISOLATED` is the extension's content-script world, where page script cannot reach the DOM it reads. */
+    readonly world: 'ISOLATED' | 'MAIN';
   }) => Promise<BrowserScriptingInjectionResult[]> | BrowserScriptingInjectionResult[];
 }
 
 export interface InspectableTab {
   readonly id: number;
   readonly title: string;
-  readonly url: string;
-}
-
-export interface PageSnapshotNode {
-  /** Absolute action URL of the enclosing form, for form fields. */
-  readonly formAction?: string;
-  /** Lowercase method of the enclosing form ("get" or "post"), for form fields. */
-  readonly formMethod?: string;
-  readonly href?: string;
-  readonly id: string;
-  readonly label?: string;
-  /** The name attribute, for form fields — a GET form submits as formAction?name=value. */
-  readonly name?: string;
-  readonly role: string;
-  readonly state?: Record<string, boolean>;
-  readonly tag: string;
-  readonly text?: string;
-}
-
-export interface PageSnapshotLimits {
-  readonly maxNodeCount: number;
-  readonly maxNodeTextLength: number;
-  readonly maxTextLength: number;
-}
-
-export interface PageTextMatch {
-  readonly excerpt: string;
-  /** Character offset of the match inside the full visible page text. */
-  readonly offset: number;
-}
-
-export interface PageSnapshot {
-  readonly limits: PageSnapshotLimits;
-  readonly nodes: PageSnapshotNode[];
-  readonly nodesTruncated: boolean;
-  readonly snapshotId: string;
-  readonly text: string;
-  /** Full-text search matches, present when the snapshot ran with a query. */
-  readonly textMatches?: PageTextMatch[];
-  /** Character offset of `text` inside the full visible page text. */
-  readonly textStart: number;
-  /** Length of the full visible page text this window was cut from. */
-  readonly textTotalChars: number;
-  readonly textTruncated: boolean;
-  readonly title: string;
-  /** Total full-text match count, present when the snapshot ran with a query. */
-  readonly totalTextMatches?: number;
   readonly url: string;
 }
 
@@ -200,6 +205,12 @@ export interface WebMcpToolDescriptor {
 
 export interface WebMcpDiscoveryResult {
   readonly documentId: string;
+  readonly tabOrigin?: string | undefined;
+  readonly tools: WebMcpToolDescriptor[];
+}
+
+interface WebMcpDiscoveryPayload {
+  readonly origin: string;
   readonly tools: WebMcpToolDescriptor[];
 }
 
@@ -224,26 +235,41 @@ export type EvalTabResult =
       readonly ok: false;
     };
 
+/**
+ * A panel asked for a tab an agent holds. The side panel shows the
+ * confirmation and sends the call again with `takeOver: true`; without that
+ * answer the agent keeps the tab and the panel does not take it.
+ */
+export interface BrowserTabTakeOverRequest {
+  readonly holderKind: 'agent';
+  readonly sessionTitle: string;
+  readonly tabId: number;
+}
+
 export type TabDebuggerRequest =
   | {
       readonly type: typeof LIST_INSPECTABLE_TABS_MESSAGE;
     }
   | {
+      readonly caller: BrowserCaller;
       readonly code: string;
       readonly tabId: number;
       readonly timeoutMs?: number;
       readonly type: typeof EVAL_TAB_MESSAGE;
     }
   | {
-      readonly query?: string;
+      readonly caller: BrowserCaller;
+      readonly from?: BrowserCaller;
       readonly tabId: number;
-      readonly textStart?: number;
-      readonly timeoutMs?: number;
-      readonly type: typeof PAGE_SNAPSHOT_MESSAGE;
+      readonly type: typeof CLAIM_TAB_MESSAGE;
     }
   | {
-      readonly tabId: number;
-      readonly type: typeof VIEWPORT_SCREENSHOT_MESSAGE;
+      readonly caller: BrowserCaller;
+      readonly type: typeof RELEASE_BROWSER_CALLER_MESSAGE;
+    }
+  | {
+      readonly caller: BrowserCaller;
+      readonly type: typeof DISPOSE_BROWSER_CALLER_MESSAGE;
     }
   | {
       readonly tabId: number;
@@ -258,11 +284,32 @@ export type TabDebuggerRequest =
       readonly type: typeof WEB_MCP_EXECUTE_MESSAGE;
     }
   | {
+      /**
+       * Present only for the CLI agent transport: the grant pairs the session
+       * already approved and the sensitive step token a retry carries.
+       */
+      readonly agent?: BrowserToolAgentContext | undefined;
       readonly arguments: Record<string, unknown>;
+      readonly caller: BrowserCaller;
+      /**
+       * The panel's mode, when it has one: safe mode exposes only the read-only
+       * tools, so a modal state must not name an answer the caller cannot call.
+       */
+      readonly safeMode?: boolean | undefined;
       readonly tabId: number;
+      readonly takeOver?: boolean;
       readonly tool: string;
       readonly type: typeof BROWSER_TOOL_MESSAGE;
     };
+
+/** The grant pairs and step tokens one CLI agent call carries. */
+export interface BrowserToolAgentContext {
+  readonly authorized: readonly {
+    readonly class: 'act' | 'navigate' | 'read';
+    readonly origin: string;
+  }[];
+  readonly sensitive?: readonly string[] | undefined;
+}
 
 export type TabDebuggerResponse =
   | {
@@ -278,16 +325,6 @@ export type TabDebuggerResponse =
   | {
       readonly result: EvalTabResult;
       readonly ok: true;
-      readonly type: typeof PAGE_SNAPSHOT_MESSAGE;
-    }
-  | {
-      readonly result: EvalTabResult;
-      readonly ok: true;
-      readonly type: typeof VIEWPORT_SCREENSHOT_MESSAGE;
-    }
-  | {
-      readonly result: EvalTabResult;
-      readonly ok: true;
       readonly type: typeof WEB_MCP_DISCOVER_MESSAGE;
     }
   | {
@@ -296,8 +333,49 @@ export type TabDebuggerResponse =
       readonly type: typeof WEB_MCP_EXECUTE_MESSAGE;
     }
   | {
+      readonly granted: boolean;
+      readonly ok: true;
+      readonly type: typeof CLAIM_TAB_MESSAGE;
+    }
+  | {
+      readonly released: number;
+      readonly ok: true;
+      readonly type: typeof RELEASE_BROWSER_CALLER_MESSAGE;
+    }
+  | {
+      /** `needs_permission`: the transport maps this to JSON-RPC -32010. */
+      readonly permission?:
+        | {
+            readonly items: readonly Record<string, unknown>[];
+            readonly stepToken?: string | undefined;
+          }
+        | undefined;
       readonly result: EvalTabResult;
       readonly ok: true;
+      readonly type: typeof BROWSER_TOOL_MESSAGE;
+      /** Origins whose frames this agent call could not read. */
+      readonly withheldFrames?: readonly string[] | undefined;
+    }
+  | {
+      /** `origin_changed`: the transport maps this to JSON-RPC -32012. */
+      readonly originChanged: { readonly from: string; readonly to: string };
+      readonly result: EvalTabResult;
+      readonly ok: true;
+      readonly type: typeof BROWSER_TOOL_MESSAGE;
+    }
+  | {
+      readonly released: number;
+      readonly ok: true;
+      readonly type: typeof DISPOSE_BROWSER_CALLER_MESSAGE;
+    }
+  | {
+      readonly result: EvalTabResult;
+      readonly ok: true;
+      readonly type: typeof BROWSER_TOOL_MESSAGE;
+    }
+  | {
+      readonly ok: true;
+      readonly takeOver: BrowserTabTakeOverRequest;
       readonly type: typeof BROWSER_TOOL_MESSAGE;
     }
   | {
@@ -321,20 +399,26 @@ const evalTabResultSchema = z.union([
     ok: z.literal(false),
   }),
 ]);
+const webMcpToolDescriptorSchema = z.object({
+  description: z.string(),
+  inputSchema: z.unknown(),
+  name: z.string(),
+  origin: z.string(),
+  title: z.string(),
+});
+const webMcpToolDescriptorsSchema = z.array(webMcpToolDescriptorSchema);
+export const webMcpDiscoveryResultSchema = z.object({
+  documentId: z.string(),
+  tabOrigin: z.string().optional(),
+  tools: webMcpToolDescriptorsSchema,
+});
+const webMcpDiscoveryPayloadSchema = z.object({
+  origin: z.string(),
+  tools: z.array(z.unknown()),
+});
 const tabDebuggerRequestSchema = z.union([
   z.object({
     type: z.literal(LIST_INSPECTABLE_TABS_MESSAGE),
-  }),
-  z.object({
-    query: z.string().optional(),
-    tabId: z.number(),
-    textStart: z.number().optional(),
-    timeoutMs: z.number().optional(),
-    type: z.literal(PAGE_SNAPSHOT_MESSAGE),
-  }),
-  z.object({
-    tabId: z.number(),
-    type: z.literal(VIEWPORT_SCREENSHOT_MESSAGE),
   }),
   z.object({
     tabId: z.number(),
@@ -349,14 +433,45 @@ const tabDebuggerRequestSchema = z.union([
     type: z.literal(WEB_MCP_EXECUTE_MESSAGE),
   }),
   z.object({
+    caller: browserCallerSchema,
     code: z.string(),
     tabId: z.number(),
     timeoutMs: z.number().optional(),
     type: z.literal(EVAL_TAB_MESSAGE),
   }),
   z.object({
-    arguments: z.record(z.string(), z.unknown()),
+    caller: browserCallerSchema,
+    from: browserCallerSchema.optional(),
     tabId: z.number(),
+    type: z.literal(CLAIM_TAB_MESSAGE),
+  }),
+  z.object({
+    caller: browserCallerSchema,
+    type: z.literal(RELEASE_BROWSER_CALLER_MESSAGE),
+  }),
+  z.object({
+    caller: browserCallerSchema,
+    type: z.literal(DISPOSE_BROWSER_CALLER_MESSAGE),
+  }),
+  z.object({
+    agent: z
+      .object({
+        authorized: z.array(
+          z.object({ class: z.enum(['act', 'navigate', 'read']), origin: z.string().min(1) })
+        ),
+        sensitive: z.array(z.string()).optional(),
+      })
+      .optional(),
+    arguments: z.record(z.string(), z.unknown()),
+    caller: browserCallerSchema,
+    /**
+     * The panel's mode when it has one: safe mode exposes only the read-only
+     * tools, so a modal state must not name an answer the caller cannot call.
+     * Absent for a CLI agent, whose tool set always has the handler.
+     */
+    safeMode: z.boolean().optional(),
+    tabId: z.number(),
+    takeOver: z.boolean().optional(),
     tool: z.string(),
     type: z.literal(BROWSER_TOOL_MESSAGE),
   }),
@@ -375,16 +490,6 @@ const tabDebuggerResponseSchema = z.union([
   z.object({
     ok: z.literal(true),
     result: evalTabResultSchema,
-    type: z.literal(PAGE_SNAPSHOT_MESSAGE),
-  }),
-  z.object({
-    ok: z.literal(true),
-    result: evalTabResultSchema,
-    type: z.literal(VIEWPORT_SCREENSHOT_MESSAGE),
-  }),
-  z.object({
-    ok: z.literal(true),
-    result: evalTabResultSchema,
     type: z.literal(WEB_MCP_DISCOVER_MESSAGE),
   }),
   z.object({
@@ -393,8 +498,45 @@ const tabDebuggerResponseSchema = z.union([
     type: z.literal(WEB_MCP_EXECUTE_MESSAGE),
   }),
   z.object({
+    granted: z.boolean(),
     ok: z.literal(true),
+    type: z.literal(CLAIM_TAB_MESSAGE),
+  }),
+  z.object({
+    ok: z.literal(true),
+    released: z.number(),
+    type: z.literal(RELEASE_BROWSER_CALLER_MESSAGE),
+  }),
+  z.object({
+    ok: z.literal(true),
+    originChanged: z.object({ from: z.string(), to: z.string() }),
     result: evalTabResultSchema,
+    type: z.literal(BROWSER_TOOL_MESSAGE),
+  }),
+  z.object({
+    ok: z.literal(true),
+    released: z.number(),
+    type: z.literal(DISPOSE_BROWSER_CALLER_MESSAGE),
+  }),
+  z.object({
+    ok: z.literal(true),
+    permission: z
+      .object({
+        items: z.array(z.record(z.string(), z.unknown())),
+        stepToken: z.string().optional(),
+      })
+      .optional(),
+    result: evalTabResultSchema,
+    type: z.literal(BROWSER_TOOL_MESSAGE),
+    withheldFrames: z.array(z.string()).optional(),
+  }),
+  z.object({
+    ok: z.literal(true),
+    takeOver: z.object({
+      holderKind: z.literal('agent'),
+      sessionTitle: z.string(),
+      tabId: z.number(),
+    }),
     type: z.literal(BROWSER_TOOL_MESSAGE),
   }),
   z.object({
@@ -409,6 +551,14 @@ const chromeEvalResultSchema = z.object({
 const chromeEvalResponseSchema = z.object({
   exceptionDetails: z.unknown().optional(),
   result: chromeEvalResultSchema.optional(),
+});
+const chromeFrameTreeSchema = z.object({
+  frameTree: z.object({
+    frame: z.object({ id: z.string().min(1) }),
+  }),
+});
+const chromeIsolatedWorldSchema = z.object({
+  executionContextId: z.number().int().positive(),
 });
 const maxEvalStringLength = 8000;
 
@@ -505,52 +655,120 @@ export const getInspectableTab = async ({
   }
 };
 
+const pngDataUrlPrefix = 'data:image/png;base64,';
+const pngHeaderBase64Length = 32;
+const pngHeaderScanLength = 64;
+const pngSignature = [137, 80, 78, 71, 13, 10, 26, 10] as const;
+const isAsciiWhitespace = (character: string): boolean =>
+  character === ' ' ||
+  character === '\t' ||
+  character === '\n' ||
+  character === '\r' ||
+  character === '\f';
+
 const getPngDimensions = (dataUrl: string): { height: number; width: number } | undefined => {
   try {
-    const bytes = Uint8Array.from(
-      atob(dataUrl.slice('data:image/png;base64,'.length)),
-      character => character.codePointAt(0) ?? 0
-    );
-    const view = new DataView(bytes.buffer);
+    const payloadStart = pngDataUrlPrefix.length;
+    const scanEnd = Math.min(dataUrl.length, payloadStart + pngHeaderScanLength);
+    let headerBase64 = '';
 
-    return { height: view.getUint32(20), width: view.getUint32(16) };
+    // The PNG header is the first 24 bytes: signature, chunk header, then IHDR width and height.
+    for (
+      let index = payloadStart;
+      index < scanEnd && headerBase64.length < pngHeaderBase64Length;
+      index += 1
+    ) {
+      const character = dataUrl[index] ?? '';
+
+      if (character !== '' && !isAsciiWhitespace(character)) {
+        headerBase64 += character;
+      }
+    }
+
+    if (headerBase64.length < pngHeaderBase64Length) {
+      return undefined;
+    }
+
+    const header = atob(headerBase64);
+
+    if (header.length < 24) {
+      return undefined;
+    }
+
+    for (let index = 0; index < pngSignature.length; index += 1) {
+      if (header.codePointAt(index) !== pngSignature[index]) {
+        return undefined;
+      }
+    }
+
+    const readUint32 = (offset: number): number => {
+      let value = 0;
+
+      for (let index = 0; index < 4; index += 1) {
+        value = value * 256 + (header.codePointAt(offset + index) ?? 0);
+      }
+
+      return value;
+    };
+
+    return { height: readUint32(20), width: readUint32(16) };
   } catch {
     return undefined;
   }
 };
 
 // One global capture lock since captureVisibleTab grabs whichever tab is active in a window, so the activate/capture/restore window must not interleave (screenshots are rare; key per-window only if throughput matters).
-const ignoreSettled = (): void => {};
-// eslint-disable-next-line promise/prefer-await-to-then
-let screenshotCaptureChain: Promise<unknown> = Promise.resolve();
-const runScreenshotCaptureExclusively = <Result>(task: () => Promise<Result>): Promise<Result> => {
-  // The promise chain is the mutex; keep it alive after either outcome.
-  // eslint-disable-next-line promise/prefer-await-to-then
-  const run = screenshotCaptureChain.then(task, task);
+const screenshotCaptureChain = createSerialAsyncChain();
 
-  // eslint-disable-next-line promise/prefer-await-to-then
-  screenshotCaptureChain = run.then(ignoreSettled, ignoreSettled);
+const viewportScreenshotOf = (dataUrl: string): EvalTabResult => {
+  if (!dataUrl.startsWith('data:image/png;base64,')) {
+    return { error: 'Viewport screenshot API returned an invalid image.', ok: false };
+  }
+  const dimensions = getPngDimensions(dataUrl);
 
-  return run;
+  return {
+    ok: true,
+    value: {
+      dataUrl,
+      devicePixelRatio: 1,
+      height: dimensions?.height ?? 0,
+      mediaType: 'image/png',
+      width: dimensions?.width ?? 0,
+    } satisfies ViewportScreenshot,
+  };
 };
 
-export const getViewportScreenshotWithTabsApi = ({
+export const getViewportScreenshotWithTabsApi = async ({
   tabId,
   tabsApi,
 }: {
   readonly tabId: number;
   readonly tabsApi: BrowserTabsApi;
 }): Promise<EvalTabResult> => {
+  const captureTab = tabsApi.captureTab?.bind(tabsApi);
+
+  // Firefox renders any tab on its own, so the user's foreground tab is never switched away (D9).
+  if (captureTab !== undefined) {
+    try {
+      return viewportScreenshotOf(await captureTab(tabId, { format: 'png', scale: 1 }));
+    } catch (error) {
+      return {
+        error: error instanceof Error ? error.message : 'The tab could not be captured.',
+        ok: false,
+      };
+    }
+  }
+
   const captureVisibleTab = tabsApi.captureVisibleTab?.bind(tabsApi);
   const getTab = tabsApi.get?.bind(tabsApi);
   const updateTab = tabsApi.update?.bind(tabsApi);
   const queryTabs = tabsApi.query.bind(tabsApi);
 
   if (captureVisibleTab === undefined || getTab === undefined || updateTab === undefined) {
-    return Promise.resolve({ error: 'Viewport screenshot API is unavailable.', ok: false });
+    return { error: 'Viewport screenshot API is unavailable.', ok: false };
   }
 
-  return runScreenshotCaptureExclusively(async () => {
+  return screenshotCaptureChain.enqueue(async () => {
     const { windowId } = await getTab(tabId);
     const activeTabQuery =
       windowId === undefined ? { active: true, currentWindow: true } : { active: true, windowId };
@@ -566,23 +784,7 @@ export const getViewportScreenshotWithTabsApi = ({
         return { error: 'The selected tab was not active at capture time.', ok: false };
       }
 
-      const dataUrl = await captureVisibleTab(windowId, { format: 'png' });
-
-      if (!dataUrl.startsWith('data:image/png;base64,')) {
-        return { error: 'Viewport screenshot API returned an invalid image.', ok: false };
-      }
-      const dimensions = getPngDimensions(dataUrl);
-
-      return {
-        ok: true,
-        value: {
-          dataUrl,
-          devicePixelRatio: 1,
-          height: dimensions?.height ?? 0,
-          mediaType: 'image/png',
-          width: dimensions?.width ?? 0,
-        } satisfies ViewportScreenshot,
-      };
+      return viewportScreenshotOf(await captureVisibleTab(windowId, { format: 'png' }));
     } finally {
       if (previousActiveTabId !== undefined && previousActiveTabId !== tabId) {
         try {
@@ -622,11 +824,23 @@ const extractInjectionErrorText = (error: unknown): string | undefined => {
   return undefined;
 };
 const evalStringValueSchema = z.string();
-const toSerializableEvalResult = (value: unknown): EvalTabResult => {
-  try {
-    JSON.stringify(value);
-  } catch {
+const toSerializableEvalResult = (
+  value: unknown,
+  { skipSerializabilityCheck = false }: { readonly skipSerializabilityCheck?: boolean } = {}
+): EvalTabResult => {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the eval result arrives as an untyped page value; bigint cannot cross the JSON boundary.
+  if (typeof value === 'bigint') {
     return { error: 'Eval result was not JSON-serializable.', ok: false };
+  }
+
+  // Primitives except bigint never throw from JSON.stringify; only objects can fail serialization.
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- same untyped eval result: primitives skip the object serializability check.
+  if (!skipSerializabilityCheck && typeof value === 'object' && value !== null) {
+    try {
+      JSON.stringify(value);
+    } catch {
+      return { error: 'Eval result was not JSON-serializable.', ok: false };
+    }
   }
 
   const stringValue = evalStringValueSchema.safeParse(value);
@@ -653,332 +867,8 @@ const runInjectedEval = (code: string): unknown =>
 
 /* eslint-disable unicorn/consistent-function-scoping */
 // eslint-disable-next-line max-params -- the injected function is serialized into the page, so every input must arrive as a positional string argument.
-const runInjectedPageSnapshot = (
-  timeoutMsText: string,
-  maxTextLengthText: string,
-  textStartText?: string,
-  queryText?: string
-): PageSnapshot => {
-  const maxTextLength = Number(maxTextLengthText);
-  const maxNodeCount = 80;
-  const maxNodeTextLength = 500;
-  const maxTextMatches = 20;
-  const excerptRadius = 120;
-  const textStartRaw = Number(textStartText ?? '0');
-  const textStart = Number.isFinite(textStartRaw) && textStartRaw > 0 ? textStartRaw : 0;
-  const timeoutMs = Number(timeoutMsText);
-  const deadline =
-    Number.isFinite(timeoutMs) && timeoutMs > 0
-      ? performance.now() + timeoutMs
-      : Number.POSITIVE_INFINITY;
-  const checkDeadline = (): void => {
-    if (performance.now() > deadline) {
-      throw new Error('Page snapshot timed out.');
-    }
-  };
-  const normalize = (value: string): string => value.replaceAll(/\s+/gu, ' ').trim();
-  const truncate = (value: string, maxLength: number): string =>
-    value.length > maxLength ? `${value.slice(0, maxLength)}...` : value;
-  const sanitizeUrl = (value: string): string => {
-    try {
-      const url = new URL(value);
-
-      url.search = '';
-      url.hash = '';
-
-      return url.toString();
-    } catch {
-      return '[invalid URL]';
-    }
-  };
-  const getLabelText = (element: Element): string => {
-    const ariaLabel = element.getAttribute('aria-label');
-
-    if (ariaLabel !== null && ariaLabel.trim() !== '') {
-      return ariaLabel;
-    }
-
-    if (
-      element instanceof HTMLInputElement ||
-      element instanceof HTMLTextAreaElement ||
-      element instanceof HTMLSelectElement
-    ) {
-      const labels =
-        element.labels === null ? [] : [...element.labels].map(label => label.textContent ?? '');
-      const placeholder =
-        element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
-          ? element.placeholder
-          : '';
-
-      return [...labels, placeholder].find(value => value.trim() !== '') ?? '';
-    }
-
-    return '';
-  };
-  const nonRenderedTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'TITLE']);
-  // One getComputedStyle per element instead of per text node per ancestor: hidden/non-content text (script JSON, inline styles, display:none modals, aria-hidden subtrees) is never surfaced as "visible page text".
-  const visibilityByElement = new Map<Element, boolean>();
-  const isVisibleElement = (element: Element): boolean => {
-    const cached = visibilityByElement.get(element);
-    if (cached !== undefined) {
-      return cached;
-    }
-    let visible = true;
-    if (nonRenderedTags.has(element.tagName) || element.getAttribute('aria-hidden') === 'true') {
-      visible = false;
-    } else {
-      const style = getComputedStyle(element);
-      if (style.display === 'none' || style.visibility === 'hidden') {
-        visible = false;
-      } else {
-        const parent = element.parentElement;
-        visible = parent === null || isVisibleElement(parent);
-      }
-    }
-    visibilityByElement.set(element, visible);
-    return visible;
-  };
-  const isRenderedTextNode = (textNode: Node): boolean =>
-    textNode.parentElement === null || isVisibleElement(textNode.parentElement);
-  const getPageText = () => {
-    // The full visible text is collected so a window can start at any offset and the search sees the whole page. A deadline mid-walk keeps what was collected instead of failing the snapshot.
-    const root = document.body ?? document.documentElement;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    const parts: string[] = [];
-    let node = walker.nextNode();
-    let cutShort = false;
-
-    while (node !== null) {
-      if (performance.now() > deadline) {
-        cutShort = true;
-        break;
-      }
-
-      const text = normalize(node.textContent ?? '');
-      if (text !== '' && isRenderedTextNode(node)) {
-        parts.push(text);
-      }
-
-      node = walker.nextNode();
-    }
-
-    const fullText = normalize(parts.join(' '));
-    const start = Math.min(textStart, fullText.length);
-
-    return {
-      cutShort,
-      fullText,
-      start,
-      text: fullText.slice(start, start + maxTextLength),
-      totalChars: fullText.length,
-    };
-  };
-  const findTextMatches = (fullText: string) => {
-    const needle = normalize(queryText ?? '');
-    const matches: { excerpt: string; offset: number }[] = [];
-    let totalMatches = 0;
-    if (needle === '') {
-      return { matches, totalMatches };
-    }
-    // Lowercasing changes the length of some characters (e.g. Turkish İ), shifting every later offset; a case-insensitive regex over the original text keeps offsets true to it.
-    const needlePattern = new RegExp(
-      needle.replaceAll(/[$()*+.?[\\\]^{|}]/gu, String.raw`\$&`),
-      'giu'
-    );
-    let match = needlePattern.exec(fullText);
-    while (match !== null) {
-      totalMatches += 1;
-      if (matches.length < maxTextMatches) {
-        const start = Math.max(0, match.index - excerptRadius);
-        const end = Math.min(fullText.length, match.index + needle.length + excerptRadius);
-        matches.push({ excerpt: fullText.slice(start, end), offset: match.index });
-      }
-      match = needlePattern.exec(fullText);
-    }
-    return { matches, totalMatches };
-  };
-  const getRole = (element: Element): string => {
-    const explicitRole = element.getAttribute('role');
-    const tag = element.tagName.toLowerCase();
-
-    if (explicitRole !== null && explicitRole.trim() !== '') {
-      return explicitRole;
-    }
-
-    if (/^h[1-6]$/u.test(tag)) {
-      return 'heading';
-    }
-
-    if (tag === 'a') {
-      return 'link';
-    }
-
-    if (tag === 'button') {
-      return 'button';
-    }
-
-    if (tag === 'input' || tag === 'select' || tag === 'textarea') {
-      return 'field';
-    }
-
-    return tag;
-  };
-  const selector = [
-    'a',
-    'button',
-    'input',
-    'select',
-    'textarea',
-    '[aria-label]',
-    '[role]',
-    'h1',
-    'h2',
-    'h3',
-    'h4',
-    'h5',
-    'h6',
-  ].join(',');
-  const isVisible = (element: Element): boolean => {
-    const style = getComputedStyle(element);
-
-    if (style.display === 'none' || style.visibility === 'hidden') {
-      return false;
-    }
-
-    const rect = element.getBoundingClientRect();
-
-    return rect.width > 0 && rect.height > 0;
-  };
-  // Mutable draft of PageSnapshotNode: fields are filled in incrementally below, unlike the readonly exported shape.
-  interface SnapshotNodeDraft {
-    formAction?: string;
-    formMethod?: string;
-    href?: string;
-    id: string;
-    label?: string;
-    name?: string;
-    role: string;
-    state?: Record<string, boolean>;
-    tag: string;
-    text?: string;
-  }
-  const getPriority = (node: PageSnapshotNode): number => {
-    if (node.role === 'button' || node.role === 'field') {
-      return 0;
-    }
-
-    if (node.role === 'link' || node.role === 'heading') {
-      return 1;
-    }
-
-    return 2;
-  };
-  const root = document.body ?? document.documentElement;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
-    acceptNode: node =>
-      node instanceof Element && node.matches(selector)
-        ? NodeFilter.FILTER_ACCEPT
-        : NodeFilter.FILTER_SKIP,
-  });
-  const candidates: PageSnapshotNode[] = [];
-  let elementNode = walker.nextNode();
-
-  while (elementNode !== null && candidates.length < maxNodeCount * 3) {
-    checkDeadline();
-
-    if (elementNode instanceof Element && isVisible(elementNode)) {
-      const element = elementNode;
-      const tag = element.tagName.toLowerCase();
-      const text = truncate(normalize(element.textContent ?? ''), maxNodeTextLength);
-      const label = truncate(normalize(getLabelText(element)), maxNodeTextLength);
-      const state: Record<string, boolean> = {};
-
-      if (
-        element instanceof HTMLButtonElement ||
-        element instanceof HTMLInputElement ||
-        element instanceof HTMLSelectElement ||
-        element instanceof HTMLTextAreaElement
-      ) {
-        state['disabled'] = element.disabled;
-      }
-
-      if (element instanceof HTMLInputElement && ['checkbox', 'radio'].includes(element.type)) {
-        state['checked'] = element.checked;
-      }
-
-      const node: SnapshotNodeDraft = {
-        id: `node-${candidates.length + 1}`,
-        role: getRole(element),
-        tag,
-      };
-
-      if (element instanceof HTMLAnchorElement && element.href !== '') {
-        node.href = sanitizeUrl(element.href);
-      }
-
-      // Form fields carry their name and form target so a GET search form can be turned into a URL (formAction?name=value) without submitting it. An unparsable form action is omitted rather than failing the snapshot.
-      if (
-        element instanceof HTMLInputElement ||
-        element instanceof HTMLSelectElement ||
-        element instanceof HTMLTextAreaElement
-      ) {
-        if (element.name !== '') {
-          node.name = element.name;
-        }
-        const { form } = element;
-        const rawAction = form === null ? null : (form.getAttribute('action') ?? '');
-        if (form !== null && rawAction !== null && URL.canParse(rawAction, location.href)) {
-          const action = new URL(rawAction, location.href);
-          action.hash = '';
-          node.formAction = action.toString();
-          node.formMethod = form.method === 'post' ? 'post' : 'get';
-        }
-      }
-
-      if (label !== '') {
-        node.label = label;
-      }
-
-      if (Object.keys(state).length > 0) {
-        node.state = state;
-      }
-
-      if (text !== '') {
-        node.text = text;
-      }
-
-      candidates.push(node);
-    }
-
-    elementNode = walker.nextNode();
-  }
-  const nodes = candidates
-    .toSorted((left, right) => getPriority(left) - getPriority(right))
-    .slice(0, maxNodeCount);
-  const pageText = getPageText();
-  const search = normalize(queryText ?? '') === '' ? undefined : findTextMatches(pageText.fullText);
-
-  return {
-    limits: { maxNodeCount, maxNodeTextLength, maxTextLength },
-    nodes,
-    nodesTruncated: candidates.length > maxNodeCount || elementNode !== null,
-    snapshotId: `snapshot-${Date.now().toString(36)}`,
-    text: pageText.text,
-    ...(search === undefined
-      ? {}
-      : { textMatches: search.matches, totalTextMatches: search.totalMatches }),
-    textStart: pageText.start,
-    textTotalChars: pageText.totalChars,
-    textTruncated: pageText.cutShort || pageText.start + pageText.text.length < pageText.totalChars,
-    title: document.title,
-    url: sanitizeUrl(location.href),
-  };
-};
-/* eslint-enable unicorn/consistent-function-scoping */
-
-/* eslint-disable unicorn/consistent-function-scoping */
-// eslint-disable-next-line max-params -- the injected function is serialized into the page, so every input must arrive as a positional string argument.
-const runInjectedWebMcpDiscover = async (): Promise<WebMcpToolDescriptor[]> => {
+const runInjectedWebMcpDiscover = async (): Promise<WebMcpDiscoveryPayload> => {
+  const { origin } = document.location;
   const { modelContext } = document as Document & {
     modelContext?: {
       getTools?: () => Promise<unknown[]>;
@@ -994,12 +884,12 @@ const runInjectedWebMcpDiscover = async (): Promise<WebMcpToolDescriptor[]> => {
   const asString = (value: unknown): string => (isString(value) ? value : '');
 
   if (modelContext === undefined || modelContext.getTools === undefined) {
-    return [];
+    return { origin, tools: [] };
   }
 
   const tools = await modelContext.getTools();
   if (!isArray(tools)) {
-    return [];
+    return { origin, tools: [] };
   }
 
   const descriptors: WebMcpToolDescriptor[] = [];
@@ -1014,7 +904,7 @@ const runInjectedWebMcpDiscover = async (): Promise<WebMcpToolDescriptor[]> => {
     });
   }
 
-  return descriptors;
+  return { origin, tools: descriptors };
 };
 
 const runInjectedWebMcpExecute = async (
@@ -1026,7 +916,7 @@ const runInjectedWebMcpExecute = async (
     modelContext?: {
       getTools?: () => Promise<unknown[]>;
       // oxlint-disable-next-line anti-slop/no-unknown-returns -- injected function; the third-party tool result shape is arbitrary and cannot be parsed without importing a schema.
-      executeTool?: (tool: unknown, argumentsText: string) => Promise<unknown>;
+      executeTool?: (tool: unknown, args: unknown) => Promise<unknown>;
     };
   };
   const isArray = (value: unknown): value is unknown[] => Array.isArray(value);
@@ -1111,7 +1001,21 @@ const runInjectedWebMcpExecute = async (
       throw new Error(`WebMCP tool "${toolNameText}" changed; refresh the page tools.`);
     }
 
-    return { ok: true, value: await modelContext.executeTool(tool, argumentsText) };
+    // `executeTool` takes the tool arguments as an object. Chromium 145
+    // Accepted a JSON string there; Chromium 158 rejects it with `parameter 2
+    // Is not of type 'object'`. Parse inline because only the function source
+    // Reaches the MAIN world, so a module-scope helper would be undefined.
+    // JSON.parse can yield a non-object (null, array, number): wrap such a
+    // Result as { value: parsed } so the browser receives an object. A
+    // Non-JSON string body passes through verbatim.
+    let args: unknown = argumentsText;
+    try {
+      const parsed: unknown = JSON.parse(argumentsText);
+      args = isPlainObject(parsed) ? parsed : { value: parsed };
+    } catch {
+      // Non-JSON arguments text stays verbatim.
+    }
+    return { ok: true, value: await modelContext.executeTool(tool, args) };
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : 'The page failed to run the WebMCP tool.',
@@ -1144,26 +1048,81 @@ const withTimeout = async <Result>(
   }
 };
 
-export const evalInTab = async ({
+export interface TabEvalSend {
+  readonly send: (
+    method: string,
+    params?: Record<string, unknown>
+  ) => Promise<Record<string, unknown> | undefined>;
+}
+
+export type TabEvalWorld = 'ISOLATED' | 'MAIN';
+
+/**
+ * The top-level isolated world one tab uses for workflow evaluations. CDP
+ * isolated worlds live until their document navigates, so callers keep this
+ * per document and clear `executionContextId` on navigation or detach instead
+ * of creating a new world (and renderer context) on every evaluation.
+ */
+export interface TabIsolatedWorldCache {
+  executionContextId: number | undefined;
+}
+
+/**
+ * Runs model-authored code in the tab through the tab's one attachment. The
+ * browser-tool session owns attach/detach, so this never attaches or detaches:
+ * a workflow eval cannot break a live tool session's refs or listeners.
+ */
+export const evaluateTabCode = async ({
   code,
-  debuggerApi,
-  tabId,
+  isolatedWorld,
+  send,
   timeoutMs = DEFAULT_EVAL_TIMEOUT_MS,
-}: {
+  world = 'ISOLATED',
+}: TabEvalSend & {
   readonly code: string;
-  readonly debuggerApi: ChromeDebuggerApi;
-  readonly tabId: number;
+  readonly isolatedWorld?: TabIsolatedWorldCache;
   readonly timeoutMs?: number;
+  readonly world?: TabEvalWorld;
 }): Promise<EvalTabResult> => {
-  const target = { tabId };
-  let attached = false;
-
   try {
-    await debuggerApi.attach(target, DEBUGGER_PROTOCOL_VERSION);
-    attached = true;
+    let contextId: number | undefined = undefined;
 
-    const response = await debuggerApi.sendCommand(target, 'Runtime.evaluate', {
+    if (world === 'ISOLATED') {
+      if (isolatedWorld?.executionContextId === undefined) {
+        const frameTree = chromeFrameTreeSchema.safeParse(await send('Page.getFrameTree'));
+
+        if (!frameTree.success) {
+          return {
+            error: 'Debugger returned an invalid frame tree for page evaluation.',
+            ok: false,
+          };
+        }
+
+        const createdWorld = chromeIsolatedWorldSchema.safeParse(
+          await send('Page.createIsolatedWorld', {
+            frameId: frameTree.data.frameTree.frame.id,
+            grantUniveralAccess: false,
+            worldName: 'kilo-page-eval',
+          })
+        );
+
+        if (!createdWorld.success) {
+          return { error: 'Failed to create an isolated world for page evaluation.', ok: false };
+        }
+
+        contextId = createdWorld.data.executionContextId;
+
+        if (isolatedWorld !== undefined) {
+          isolatedWorld.executionContextId = contextId;
+        }
+      } else {
+        contextId = isolatedWorld.executionContextId;
+      }
+    }
+
+    const response = await send('Runtime.evaluate', {
       awaitPromise: true,
+      ...(contextId === undefined ? {} : { contextId }),
       expression: getEvalExpression(code),
       returnByValue: true,
       timeout: timeoutMs,
@@ -1186,7 +1145,7 @@ export const evalInTab = async ({
     }
 
     const normalizedResult = Object.hasOwn(result, 'value')
-      ? toSerializableEvalResult(result.value)
+      ? toSerializableEvalResult(result.value, { skipSerializabilityCheck: true })
       : ({ ok: true } satisfies EvalTabResult);
 
     return normalizedResult.ok && result.description !== undefined
@@ -1197,32 +1156,35 @@ export const evalInTab = async ({
       error: error instanceof Error ? error.message : 'Page evaluation failed.',
       ok: false,
     };
-  } finally {
-    if (attached) {
-      try {
-        await debuggerApi.detach(target);
-      } catch {
-        // Detach can fail if the tab closed or already detached; keep the result.
-      }
-    }
   }
 };
 
 export const evalInTabWithScripting = async ({
   code,
+  frameId,
   scriptingApi,
+  skipSerializabilityCheck = false,
   tabId,
   timeoutMs = DEFAULT_EVAL_TIMEOUT_MS,
+  world = 'ISOLATED',
 }: {
   readonly code: string;
+  /** One frame of the tab; absent runs in the top-level document. */
+  readonly frameId?: number;
   readonly scriptingApi: BrowserScriptingApi;
+  /**
+   * Skips the JSON.stringify round-trip for already JSON-compatible
+   * extension-authored page script results. Defaults to checking.
+   */
+  readonly skipSerializabilityCheck?: boolean;
   readonly tabId: number;
   readonly timeoutMs?: number;
+  readonly world?: TabEvalWorld;
 }): Promise<EvalTabResult> => {
   try {
     /*
      * Soft timeout only. withTimeout rejects this promise, but a runaway model-authored snippet
-     * keeps running in the page's MAIN world after we report a timeout — scripting has no
+     * keeps running in the page's world after we report a timeout — scripting has no
      * cancellation primitive. The Chrome/CDP path passes a real timeout to Runtime.evaluate; this
      * one can't. Revisit if scripting ever gains enforced cancellation.
      */
@@ -1231,8 +1193,8 @@ export const evalInTabWithScripting = async ({
         scriptingApi.executeScript({
           args: [code],
           func: runInjectedEval,
-          target: { tabId },
-          world: 'MAIN',
+          target: frameId === undefined ? { tabId } : { frameIds: [frameId], tabId },
+          world,
         })
       ),
       timeoutMs
@@ -1248,7 +1210,7 @@ export const evalInTabWithScripting = async ({
       };
     }
 
-    return toSerializableEvalResult(response?.result);
+    return toSerializableEvalResult(response?.result, { skipSerializabilityCheck });
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : 'Page evaluation failed.',
@@ -1256,56 +1218,6 @@ export const evalInTabWithScripting = async ({
     };
   }
 };
-
-export const getPageSnapshotInTabWithScripting = async ({
-  query = '',
-  scriptingApi,
-  tabId,
-  textStart = 0,
-  timeoutMs = DEFAULT_EVAL_TIMEOUT_MS,
-}: {
-  readonly query?: string;
-  readonly scriptingApi: BrowserScriptingApi;
-  readonly tabId: number;
-  readonly textStart?: number;
-  readonly timeoutMs?: number;
-}): Promise<EvalTabResult> => {
-  try {
-    const [response] = await withTimeout(
-      Promise.resolve(
-        scriptingApi.executeScript({
-          args: [String(timeoutMs), String(MAX_SNAPSHOT_TEXT_LENGTH), String(textStart), query],
-          func: runInjectedPageSnapshot,
-          target: { tabId },
-          world: 'MAIN',
-        })
-      ),
-      timeoutMs
-    );
-
-    if (response?.error !== undefined) {
-      const detail = extractInjectionErrorText(response.error);
-
-      return {
-        error:
-          detail === undefined
-            ? 'Failed to read page snapshot.'
-            : `Failed to read page snapshot: ${detail}`,
-        ok: false,
-      };
-    }
-
-    return { ok: true, value: response?.result };
-  } catch (error) {
-    return {
-      error: error instanceof Error ? error.message : 'Failed to read page snapshot.',
-      ok: false,
-    };
-  }
-};
-
-const isWebMcpToolDescriptorArray = (value: unknown): value is WebMcpToolDescriptor[] =>
-  Array.isArray(value);
 
 /*
  * A missing or malformed envelope means the injected function never reported
@@ -1321,13 +1233,37 @@ const isWebMcpExecuteEnvelope = (value: unknown): value is WebMcpExecuteEnvelope
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- same boundary: the envelope's error text arrives as an untyped injected value.
     (value.ok === false && 'error' in value && typeof value.error === 'string'));
 
+const readTabOrigin = async (
+  tabsApi: BrowserTabsApi | undefined,
+  tabId: number
+): Promise<string | undefined> => {
+  const getTab = tabsApi?.get?.bind(tabsApi);
+
+  if (getTab === undefined) {
+    return undefined;
+  }
+
+  try {
+    const tab = await getTab(tabId);
+    return toBrowserOrigin(tab?.url);
+  } catch {
+    return undefined;
+  }
+};
+
+export type WebMcpDiscoveryTabResult =
+  | { readonly ok: true; readonly value: WebMcpDiscoveryResult }
+  | { readonly error: string; readonly ok: false };
+
 export const discoverWebMcpToolsInTab = async ({
   scriptingApi,
   tabId,
+  tabsApi,
 }: {
   readonly scriptingApi: BrowserScriptingApi;
   readonly tabId: number;
-}): Promise<EvalTabResult> => {
+  readonly tabsApi?: BrowserTabsApi | undefined;
+}): Promise<WebMcpDiscoveryTabResult> => {
   try {
     const [response] = await withTimeout(
       Promise.resolve(
@@ -1353,15 +1289,42 @@ export const discoverWebMcpToolsInTab = async ({
       };
     }
 
+    const rawResult = response?.result;
+    const payload = webMcpDiscoveryPayloadSchema.safeParse(rawResult);
+    const documentOrigin = payload.success ? toBrowserOrigin(payload.data.origin) : undefined;
+    const tabUrlOrigin = await readTabOrigin(tabsApi, tabId);
+    const tabOrigin =
+      documentOrigin === undefined || documentOrigin !== tabUrlOrigin ? undefined : documentOrigin;
     const documentId = response?.documentId ?? '';
-    const tools = isWebMcpToolDescriptorArray(response?.result) ? response.result : [];
+    const rawTools = payload.success ? payload.data.tools : rawResult;
+    const parsedTools = webMcpToolDescriptorsSchema.safeParse(rawTools);
+
+    if (Array.isArray(rawTools) && !parsedTools.success) {
+      return { error: 'WebMCP discovery returned an invalid result.', ok: false };
+    }
+
+    const tools = parsedTools.success ? parsedTools.data : [];
 
     // The browser must report the target document; without it the tools cannot be bound to a page.
     if (documentId === '') {
-      return { ok: true, value: { documentId: '', tools: [] } satisfies WebMcpDiscoveryResult };
+      return {
+        ok: true,
+        value: {
+          documentId: '',
+          ...(tabOrigin === undefined ? {} : { tabOrigin }),
+          tools: [],
+        } satisfies WebMcpDiscoveryResult,
+      };
     }
 
-    return { ok: true, value: { documentId, tools } satisfies WebMcpDiscoveryResult };
+    return {
+      ok: true,
+      value: {
+        documentId,
+        ...(tabOrigin === undefined ? {} : { tabOrigin }),
+        tools,
+      } satisfies WebMcpDiscoveryResult,
+    };
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : 'Failed to discover WebMCP tools.',
@@ -1433,3 +1396,37 @@ export const isTabDebuggerRequest = (value: unknown): value is TabDebuggerReques
 
 export const isTabDebuggerResponse = (value: unknown): value is TabDebuggerResponse =>
   tabDebuggerResponseSchema.safeParse(value).success;
+
+type TabDebuggerSuccessResponse = Extract<TabDebuggerResponse, { readonly ok: true }>;
+type TabDebuggerResponseOfType<Type extends TabDebuggerSuccessResponse['type']> = Extract<
+  TabDebuggerSuccessResponse,
+  { readonly type: Type }
+>;
+
+export type ParsedTabDebuggerResponse<Type extends TabDebuggerSuccessResponse['type']> =
+  | { readonly ok: true; readonly response: TabDebuggerResponseOfType<Type> }
+  | { readonly error: string; readonly ok: false };
+
+const isTabDebuggerResponseOfType = <Type extends TabDebuggerSuccessResponse['type']>(
+  response: TabDebuggerSuccessResponse,
+  expectedType: Type
+): response is TabDebuggerResponseOfType<Type> => response.type === expectedType;
+
+export const parseTabDebuggerResponse = <Type extends TabDebuggerSuccessResponse['type']>(
+  value: unknown,
+  expectedType: Type
+): ParsedTabDebuggerResponse<Type> => {
+  if (!isTabDebuggerResponse(value)) {
+    return { error: 'Extension background returned an invalid response.', ok: false };
+  }
+
+  if (!value.ok) {
+    return { error: value.error, ok: false };
+  }
+
+  if (!isTabDebuggerResponseOfType(value, expectedType)) {
+    return { error: 'Extension background returned the wrong response.', ok: false };
+  }
+
+  return { ok: true, response: value };
+};

@@ -31,17 +31,21 @@ const PLURAL_SUFFIX = /_(?:zero|one|two|few|many|other)$/;
  * the `notifications.category.*Unavailable` reasons, the Agents tab
  * header link (`agents.sessionList.pastSessions`), the scheduled-session labels
  * the count lines, the session list and the glanceable surfaces show
- * (`common.scheduled`, `sessionRow.scheduled`, `glanceable.scheduledWakes`),
- * the accepted-empty Agents history label (`agents.sessionList.viewHistory`),
+ * (`common.scheduled`, `agents.sessionRow.scheduledBadge`, `glanceable.scheduledWakes`),
  * the `prReview.discussion.*` / `prReview.announce.*` comment-CRUD keys (the
  * mobile comment edit/delete copy), the profile-editor validation copy (the
  * duplicate-key refusal and the MCP bound messages), the session-preview copy,
  * and the `/` suggestion list's skill-row keys
  * (`agentChat.slashCommands.skillBadge` and
  * `agentChat.slashCommands.useSkillCommand`, added by
- * `slash-command-suggestions.tsx`), and the `credits.*` keys of the Buy
- * credits screen have all landed in every catalog, so the missing-key
- * assertion is strict again.
+ * `slash-command-suggestions.tsx`), the `credits.*` keys of the Buy credits
+ * screen, and the new-session footer's reasons that hold Start
+ * (`agentChat.newSession.profileLoadingToStart`,
+ * `agentChat.newSession.attachmentUploadingToStart`,
+ * `agentChat.newSession.modelMissingToStart`,
+ * `agentChat.newSession.staleRepositoryToStart`, so a disabled Start is never
+ * silent) have all landed in every catalog, so the missing-key assertion is
+ * strict again and nothing is pending.
  */
 const PENDING_TRANSLATION_KEYS = new Set<string>();
 

@@ -1,5 +1,13 @@
-import * as z from 'zod';
-import { DEFAULT_SECURITY_NOTIFICATION_POLICY } from '@kilocode/worker-utils/security-notification-policy';
+export {
+  SecurityAgentConfigSchema,
+  getSlaForSeverity,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
+export type {
+  AnalysisMode,
+  AutoAnalysisMinSeverity,
+  AutoRemediationMinSeverity,
+  SecurityAgentConfig,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 export {
   DependabotAlertState,
   SecuritySeverity,
@@ -11,10 +19,11 @@ export type {
   SecurityFindingSandboxAnalysis,
   SecurityFindingAnalysis,
 } from '@kilocode/db/schema-types';
-import { DependabotAlertState, SecuritySeverity } from '@kilocode/db/schema-types';
+import { DependabotAlertState } from '@kilocode/db/schema-types';
 import type {
   DependabotAlertRaw,
   DependabotAlertState as DependabotAlertStateType,
+  SecuritySeverity,
 } from '@kilocode/db/schema-types';
 
 export const SecurityFindingSource = {
@@ -45,59 +54,7 @@ export const SecurityFindingAnalysisStatus = {
 export type SecurityFindingAnalysisStatus =
   (typeof SecurityFindingAnalysisStatus)[keyof typeof SecurityFindingAnalysisStatus];
 
-export type AnalysisMode = 'auto' | 'shallow' | 'deep';
 export type DependabotAlertsAvailability = 'enabled' | 'disabled' | 'unknown';
-
-export type AutoAnalysisMinSeverity = 'critical' | 'high' | 'medium' | 'all';
-export type AutoRemediationMinSeverity = 'critical' | 'high' | 'medium' | 'all';
-
-export const SecurityAgentConfigSchema = z
-  .object({
-    sla_critical_days: z.number().int().positive().default(15),
-    sla_high_days: z.number().int().positive().default(30),
-    sla_medium_days: z.number().int().positive().default(45),
-    sla_low_days: z.number().int().positive().default(90),
-    sla_enabled: z.boolean().catch(DEFAULT_SECURITY_NOTIFICATION_POLICY.sla_enabled),
-    auto_sync_enabled: z.boolean().default(true),
-    repository_selection_mode: z.enum(['all', 'selected']).default('all'),
-    selected_repository_ids: z.array(z.number()).optional(),
-    model_slug: z.string().optional(),
-    triage_model_slug: z.string().optional(),
-    analysis_model_slug: z.string().optional(),
-    analysis_mode: z.enum(['auto', 'shallow', 'deep']).default('auto'),
-    auto_dismiss_enabled: z.boolean().default(false),
-    auto_dismiss_confidence_threshold: z.enum(['high', 'medium', 'low']).default('high'),
-    auto_analysis_enabled: z.boolean().default(false),
-    auto_analysis_min_severity: z.enum(['critical', 'high', 'medium', 'all']).default('high'),
-    auto_analysis_include_existing: z.boolean().default(false),
-    auto_remediation_enabled: z.boolean().default(false),
-    auto_remediation_min_severity: z.enum(['critical', 'high', 'medium', 'all']).default('high'),
-    auto_remediation_include_existing: z.boolean().default(false),
-    auto_remediation_require_approval: z.boolean().default(false),
-    auto_remediation_enabled_at: z.string().nullable().default(null),
-    remediation_model_slug: z.string().optional(),
-    sla_notifications_enabled: z
-      .boolean()
-      .catch(DEFAULT_SECURITY_NOTIFICATION_POLICY.sla_notifications_enabled),
-    sla_notification_min_severity: z
-      .enum(['critical', 'high', 'medium', 'low'])
-      .catch(DEFAULT_SECURITY_NOTIFICATION_POLICY.sla_notification_min_severity),
-    sla_notification_warning_days: z
-      .number()
-      .int()
-      .min(1)
-      .max(365)
-      .catch(DEFAULT_SECURITY_NOTIFICATION_POLICY.sla_notification_warning_days),
-    new_finding_notifications_enabled: z
-      .boolean()
-      .catch(DEFAULT_SECURITY_NOTIFICATION_POLICY.new_finding_notifications_enabled),
-    new_finding_notification_min_severity: z
-      .enum(['critical', 'high', 'medium', 'low'])
-      .catch(DEFAULT_SECURITY_NOTIFICATION_POLICY.new_finding_notification_min_severity),
-  })
-  .passthrough();
-
-export type SecurityAgentConfig = z.infer<typeof SecurityAgentConfigSchema>;
 
 export function mapDependabotStateToStatus(state: DependabotAlertStateType): SecurityFindingStatus {
   switch (state) {
@@ -110,24 +67,6 @@ export function mapDependabotStateToStatus(state: DependabotAlertStateType): Sec
       return SecurityFindingStatus.IGNORED;
     default:
       return SecurityFindingStatus.OPEN;
-  }
-}
-
-export function getSlaForSeverity(
-  config: SecurityAgentConfig,
-  severity: (typeof SecuritySeverity)[keyof typeof SecuritySeverity]
-): number {
-  switch (severity) {
-    case SecuritySeverity.CRITICAL:
-      return config.sla_critical_days;
-    case SecuritySeverity.HIGH:
-      return config.sla_high_days;
-    case SecuritySeverity.MEDIUM:
-      return config.sla_medium_days;
-    case SecuritySeverity.LOW:
-      return config.sla_low_days;
-    default:
-      return config.sla_low_days;
   }
 }
 

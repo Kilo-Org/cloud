@@ -1,14 +1,29 @@
 import { z } from 'zod';
 
+import { KILO_SESSION_ID_PREFIX } from './kilo-session-id';
+import { MESSAGE_ID_PREFIX } from './message-id';
+import { tokenUsageSchema } from './token-usage';
+
 const timestamp = z.number().finite();
 const model = z.object({ id: z.string(), providerID: z.string(), variant: z.string().optional() });
-const tokens = z.object({
-  input: z.number(),
-  output: z.number(),
-  reasoning: z.number(),
-  cache: z.object({ read: z.number(), write: z.number() }),
+/**
+ * The agent reads at most this many characters of a provider error body for
+ * quota evidence. A larger body has no classification value, so the transport
+ * schema drops it instead of carrying it.
+ */
+export const KILO2_ERROR_BODY_MAX_LENGTH = 4096;
+const error = z.object({
+  type: z.string(),
+  message: z.string(),
+  status: z.number().optional(),
+  // The runtime keeps the provider or gateway HTTP body of a failed request
+  // here. A reader checks only a bounded quota marker in it; a body the schema
+  // cannot use is dropped so one bad field cannot fail the whole message.
+  response: z
+    .object({ body: z.string().max(KILO2_ERROR_BODY_MAX_LENGTH) })
+    .optional()
+    .catch(() => undefined),
 });
-const error = z.object({ type: z.string(), message: z.string(), status: z.number().optional() });
 /** Native tool results carry files by URI, including stored media references. */
 export const kilo2FileContentSchema = z
   .object({
@@ -66,7 +81,7 @@ const content = z
   .passthrough();
 export const kilo2MessageSchema = z
   .object({
-    id: z.string().startsWith('msg_'),
+    id: z.string().startsWith(MESSAGE_ID_PREFIX),
     type: z.string(),
     time: z.object({ created: timestamp, completed: timestamp.optional() }).passthrough(),
     text: z.string().optional(),
@@ -75,7 +90,7 @@ export const kilo2MessageSchema = z
     agent: z.string().optional(),
     model: model.optional(),
     cost: z.number().optional(),
-    tokens: tokens.optional(),
+    tokens: tokenUsageSchema.optional(),
     finish: z.string().optional(),
     status: z.string().optional(),
     summary: z.string().optional(),
@@ -84,8 +99,16 @@ export const kilo2MessageSchema = z
   })
   .passthrough();
 export type Kilo2Message = z.infer<typeof kilo2MessageSchema>;
+
+/**
+ * The sibling import resolves in both copies: `scripts/sync-kilo2-contracts.mjs`
+ * writes `token-usage`, `kilo-session-id` and `base62` beside this file, and
+ * `message-id` there is the service's mirror module, kept equal by
+ * `message-id-mirror.test.ts`, for the service whose Docker build context holds
+ * no workspace packages.
+ */
 export const kilo2SessionSchema = z.object({
-  id: z.string().startsWith('ses_'),
+  id: z.string().startsWith(KILO_SESSION_ID_PREFIX),
   parentID: z.string().optional(),
   location: z.object({ directory: z.string() }),
   title: z.string().optional(),

@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
 import { appendFileSync } from 'fs';
 import { setTimeout as delay } from 'node:timers/promises';
+import { CONTROL_WRAPPER_LOG_PATH } from '../../src/shared/runtime-distribution.js';
 import { currentOwnedProcessScope, type OwnedProcessScope } from './control/owned-processes.js';
 
 export type ExecResult = {
@@ -23,6 +24,7 @@ export type ProcessSpawn = (command: string, args: string[], options: SpawnOptio
 export type ProcessOptions = {
   spawn?: ProcessSpawn;
   cwd?: string;
+  stdin?: string | Buffer;
   stdinFd?: number;
   env?: NodeJS.ProcessEnv;
   inheritEnv?: boolean;
@@ -60,7 +62,7 @@ async function waitForOwnedTree(scope: OwnedProcessScope, deadlineAt: number): P
   if (process.platform !== 'linux' || !scope.observesOccupancy() || Date.now() >= deadlineAt)
     return;
   while (Date.now() < deadlineAt) {
-    if (await scope.verify(false, deadlineAt)) return;
+    if (await scope.verify(deadlineAt)) return;
     const remaining = deadlineAt - Date.now();
     if (remaining <= 0) return;
     await delay(Math.min(25, remaining));
@@ -68,6 +70,13 @@ async function waitForOwnedTree(scope: OwnedProcessScope, deadlineAt: number): P
 }
 
 export type TerminationReason = 'timeout' | 'inactivity_timeout' | 'hard_timeout' | 'abort';
+
+/** Closed class of how a supervised process ended: one termination reason, or an exit of its own. */
+export type ProcessTerminationClass = TerminationReason | 'completed' | 'nonzero_exit';
+
+export function processTerminationClass(result: ExecResult): ProcessTerminationClass {
+  return result.terminationReason ?? (result.exitCode === 0 ? 'completed' : 'nonzero_exit');
+}
 
 export function isTimeoutTermination(result: ExecResult): boolean {
   return (
@@ -96,13 +105,10 @@ function appendBoundedTail(
 }
 
 export function createSafeProcessDiagnostic(result: ExecResult): string {
-  const termination =
-    result.terminationReason ?? (result.exitCode === 0 ? 'completed' : 'nonzero exit');
+  const termination = processTerminationClass(result);
   return [
-    `termination ${termination}`,
-    result.terminationReason === undefined && result.exitCode !== 0
-      ? `exit code ${result.exitCode}`
-      : undefined,
+    `termination ${termination === 'nonzero_exit' ? 'nonzero exit' : termination}`,
+    termination === 'nonzero_exit' ? `exit code ${result.exitCode}` : undefined,
     result.stdoutTruncated === true || result.stderrTruncated === true
       ? TRUNCATION_MARKER
       : undefined,
@@ -156,8 +162,14 @@ export function runProcess(
       (opts?.spawn ?? spawn)(command, args, {
         ...options,
         detached: true,
-        stdio: [opts?.stdinFd ?? 'ignore', 'pipe', 'pipe'],
+        stdio: [opts?.stdin === undefined ? (opts?.stdinFd ?? 'ignore') : 'pipe', 'pipe', 'pipe'],
       });
+    if (opts?.stdin !== undefined && proc.stdin !== null) {
+      proc.stdin.on('error', () => {
+        // The child may exit before consuming all input.
+      });
+      proc.stdin.end(opts.stdin);
+    }
     const stdoutStream = proc.stdout;
     const stderrStream = proc.stderr;
     if (stdoutStream === null || stderrStream === null) {
@@ -383,6 +395,61 @@ export function git(args: string[], opts?: GitOptions): Promise<ExecResult> {
   return runProcess('git', args, opts);
 }
 
+/**
+ * Run `run` over every item with at most `concurrency` operations in flight,
+ * preserving input order in the results, and pass each operation a signal that
+ * aborts when the caller's signal aborts or any operation fails. A failure stops
+ * new work, aborts in-flight operations, waits for every worker to settle, and
+ * rejects with the first error.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  run: (item: T, index: number, signal: AbortSignal) => Promise<R>,
+  signal?: AbortSignal
+): Promise<R[]> {
+  if (items.length === 0) {
+    signal?.throwIfAborted();
+    return [];
+  }
+  const controller = new AbortController();
+  const abortFromParent = (): void => controller.abort(signal?.reason);
+  if (signal !== undefined) {
+    if (signal.aborted) controller.abort(signal.reason);
+    else signal.addEventListener('abort', abortFromParent, { once: true });
+  }
+  const limit = Math.max(1, Math.min(items.length, Math.floor(concurrency) || 1));
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  let firstError: unknown;
+  let failed = false;
+  const worker = async (): Promise<void> => {
+    while (!failed && !controller.signal.aborted) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      try {
+        results[index] = await run(items[index], index, controller.signal);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+          controller.abort(error);
+        }
+        return;
+      }
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: limit }, () => worker()));
+  } finally {
+    signal?.removeEventListener('abort', abortFromParent);
+  }
+  if (failed) throw firstError;
+  signal?.throwIfAborted();
+  return results;
+}
+
 export async function withTimeoutAndAbort<T>(
   promise: Promise<T>,
   opts: TimeoutAbortOptions
@@ -455,8 +522,12 @@ export async function hasGitUpstream(
   }
 }
 
+export function wrapperLogPath(env: Record<string, string | undefined> = process.env): string {
+  return env.WRAPPER_LOG_PATH || CONTROL_WRAPPER_LOG_PATH;
+}
+
 export function logToFile(message: string): void {
-  const logPath = process.env.WRAPPER_LOG_PATH || '/tmp/kilocode-wrapper.log';
+  const logPath = wrapperLogPath();
   try {
     appendFileSync(logPath, `${new Date().toISOString()} ${message}\n`);
   } catch {

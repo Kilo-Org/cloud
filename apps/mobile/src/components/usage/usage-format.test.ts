@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 
-import { humanizeDimension } from './usage-format';
+import { formatComputeAmount, formatComputeHourlyRate, humanizeDimension } from './usage-format';
 
 describe('humanizeDimension', () => {
   test('turns a slug into words', () => {
@@ -17,5 +17,20 @@ describe('humanizeDimension', () => {
     // "Inspect" to a Turkish reader.
     expect(humanizeDimension('inspect-usage', 'tr')).toBe('İnspect Usage');
     expect(humanizeDimension('inspect-usage', 'en')).toBe('Inspect Usage');
+  });
+});
+
+describe('formatComputeAmount', () => {
+  test('keeps six fraction digits so sub-cent charges stay visible', () => {
+    expect(formatComputeAmount(1_234_567, 'en')).toBe('$1.234567');
+    expect(formatComputeAmount(744_000, 'en')).toBe('$0.744000');
+    expect(formatComputeAmount(0, 'en')).toBe('$0.000000');
+  });
+});
+
+describe('formatComputeHourlyRate', () => {
+  test('reads the per-second rate as the hourly rate the session sheet shows', () => {
+    expect(formatComputeHourlyRate(0.2, 'en')).toBe('$7.20');
+    expect(formatComputeHourlyRate(0.4, 'en')).toBe('$14.40');
   });
 });

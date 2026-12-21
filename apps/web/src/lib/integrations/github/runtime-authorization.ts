@@ -11,8 +11,9 @@ import {
   platform_integrations,
 } from '@kilocode/db/schema';
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
+import { hasGitHubReviewRepositoryAssignmentForOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { and, eq, isNull, notExists, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, notExists, or } from 'drizzle-orm';
 
 export type GitHubRuntimeAuthorizationRejectionReason =
   | 'missing_association'
@@ -44,7 +45,16 @@ export class GitHubRuntimeAuthorizationError extends Error {
   }
 }
 
-type RuntimeAssociation = {
+/** Owner and association eligibility of a row that can act for an installation. */
+export type GitHubInstallationHolderRejectionReason = Exclude<
+  GitHubRuntimeAuthorizationRejectionReason,
+  | 'missing_association'
+  | 'ambiguous_association'
+  | 'installation_unavailable'
+  | 'sharing_not_allowed'
+>;
+
+export type GitHubInstallationHolderState = {
   integration: {
     owned_by_user_id: string | null;
     owned_by_organization_id: string | null;
@@ -52,6 +62,15 @@ type RuntimeAssociation = {
     suspended_at: string | null;
     auth_invalid_at: string | null;
     github_disconnected_at: string | null;
+  };
+  organizationDeletedAt: string | null;
+  userRecordId: string | null;
+  userBlockedAt: string | null;
+  userBlockedReason: string | null;
+};
+
+type RuntimeAssociation = GitHubInstallationHolderState & {
+  integration: GitHubInstallationHolderState['integration'] & {
     github_installation_id: string | null;
     github_connection_role: 'workflow' | 'agent_only' | null;
   };
@@ -79,25 +98,35 @@ type RuntimeAssociation = {
  * associations always store their role, so the flag cannot widen a personal
  * lookup.
  */
+export type GitHubRuntimePurpose = 'workflow' | 'agent' | 'management' | 'code_review';
+
 type RuntimeAuthorizationOptions = {
-  purpose?: 'workflow' | 'agent' | 'management';
+  purpose?: GitHubRuntimePurpose;
   resolvedOrganizationWorkflowConnection?: boolean;
+  /**
+   * Set only after the caller verified that the association's organization has
+   * a repository assignment on this installation. An agent-only association is
+   * delegated for code review work exactly by such an assignment.
+   */
+  delegatedCodeReview?: boolean;
 };
 
-export function getGitHubRuntimeAssociationRejectionReason(
-  association: RuntimeAssociation | null | undefined,
-  options?: RuntimeAuthorizationOptions
-): GitHubRuntimeAuthorizationRejectionReason | null {
-  if (!association) return 'missing_association';
+/**
+ * Why a row cannot act for its installation, judged by owner and lifecycle
+ * health alone.
+ *
+ * Role and sharing checks stay out because a roleless organization row is a
+ * legitimate holder: the organization workflow connection definition matches
+ * it. The canonical installation check also stays out because the connect path
+ * validates it separately. A null row has no holder to reject.
+ */
+export function getGitHubInstallationHolderRejectionReason(
+  association: GitHubInstallationHolderState | null | undefined
+): GitHubInstallationHolderRejectionReason | null {
+  if (!association) return null;
 
-  const {
-    integration,
-    installation,
-    organizationDeletedAt,
-    userRecordId,
-    userBlockedAt,
-    userBlockedReason,
-  } = association;
+  const { integration, organizationDeletedAt, userRecordId, userBlockedAt, userBlockedReason } =
+    association;
   const hasUserOwner = integration.owned_by_user_id !== null;
   const hasOrganizationOwner = integration.owned_by_organization_id !== null;
   if (hasUserOwner === hasOrganizationOwner) return 'malformed_owner';
@@ -115,17 +144,31 @@ export function getGitHubRuntimeAssociationRejectionReason(
   if (integration.auth_invalid_at !== null) return 'auth_invalid';
   if (integration.github_disconnected_at != null) return 'disconnected';
 
+  return null;
+}
+
+export function getGitHubRuntimeAssociationRejectionReason(
+  association: RuntimeAssociation | null | undefined,
+  options?: RuntimeAuthorizationOptions
+): GitHubRuntimeAuthorizationRejectionReason | null {
+  if (!association) return 'missing_association';
+
+  const holderRejection = getGitHubInstallationHolderRejectionReason(association);
+  if (holderRejection !== null) return holderRejection;
+
+  const { integration, installation } = association;
   const isWorkflowConnection =
     integration.github_connection_role === 'workflow' ||
     (integration.github_connection_role === null &&
       integration.owned_by_organization_id !== null &&
       options?.resolvedOrganizationWorkflowConnection === true);
+  const agentOnlyPurpose =
+    options?.purpose === 'agent' ||
+    options?.purpose === 'management' ||
+    (options?.purpose === 'code_review' && options?.delegatedCodeReview === true);
   if (
     !isWorkflowConnection &&
-    !(
-      integration.github_connection_role === 'agent_only' &&
-      (options?.purpose === 'agent' || options?.purpose === 'management')
-    )
+    !(integration.github_connection_role === 'agent_only' && agentOnlyPurpose)
   )
     return 'sharing_not_allowed';
   if (integration.github_installation_id !== null) {
@@ -150,24 +193,41 @@ export function isGitHubRuntimeAssociationAuthorized(
   return getGitHubRuntimeAssociationRejectionReason(association, options) === null;
 }
 
-export async function assertGitHubInstallationRuntimeAuthorized(
-  installationId: string,
-  appType: GitHubAppType,
-  expectedIntegrationId?: string,
-  purpose: 'workflow' | 'agent' | 'management' = 'workflow'
-): Promise<void> {
-  const exactAssociationId =
-    expectedIntegrationId && expectedIntegrationId.length > 0 ? expectedIntegrationId : undefined;
-  const allowAgentOnly = exactAssociationId !== undefined && purpose !== 'workflow';
-  const associations = await db
-    .select({
-      integration: platform_integrations,
-      installation: github_app_installations,
-      organizationDeletedAt: organizations.deleted_at,
-      userRecordId: kilocode_users.id,
-      userBlockedAt: kilocode_users.blocked_at,
-      userBlockedReason: kilocode_users.blocked_reason,
-    })
+const runtimeAssociationSelection = {
+  integration: {
+    id: platform_integrations.id,
+    owned_by_user_id: platform_integrations.owned_by_user_id,
+    owned_by_organization_id: platform_integrations.owned_by_organization_id,
+    integration_status: platform_integrations.integration_status,
+    suspended_at: platform_integrations.suspended_at,
+    auth_invalid_at: platform_integrations.auth_invalid_at,
+    github_disconnected_at: platform_integrations.github_disconnected_at,
+    github_installation_id: platform_integrations.github_installation_id,
+    github_connection_role: platform_integrations.github_connection_role,
+  },
+  installation: {
+    lifecycle_state: github_app_installations.lifecycle_state,
+    sharing_mode: github_app_installations.sharing_mode,
+    suspended_at: github_app_installations.suspended_at,
+    deleted_at: github_app_installations.deleted_at,
+    auth_invalid_at: github_app_installations.auth_invalid_at,
+  },
+  organizationDeletedAt: organizations.deleted_at,
+  userRecordId: kilocode_users.id,
+  userBlockedAt: kilocode_users.blocked_at,
+  userBlockedReason: kilocode_users.blocked_reason,
+};
+
+function queryRuntimeAssociations(params: {
+  installationId: string;
+  appType: GitHubAppType;
+  allowAgentOnly: boolean;
+  exactAssociationId?: string;
+  integrationIds?: readonly string[];
+}) {
+  const { installationId, appType, allowAgentOnly, exactAssociationId, integrationIds } = params;
+  return db
+    .select(runtimeAssociationSelection)
     .from(platform_integrations)
     .leftJoin(
       github_app_installations,
@@ -198,7 +258,9 @@ export async function assertGitHubInstallationRuntimeAuthorized(
         isNull(platform_integrations.auth_invalid_at),
         exactAssociationId !== undefined
           ? eq(platform_integrations.id, exactAssociationId)
-          : undefined,
+          : integrationIds !== undefined
+            ? inArray(platform_integrations.id, [...integrationIds])
+            : undefined,
         eq(platform_integrations.platform_installation_id, installationId),
         effectiveAppTypeCondition(appType),
         // Candidacy for THIS query: an unhealthy row must not count toward ambiguous-association
@@ -235,9 +297,63 @@ export async function assertGitHubInstallationRuntimeAuthorized(
           )
         )
       )
-    )
-    .limit(exactAssociationId !== undefined ? 1 : 2);
+    );
+}
 
+export async function filterAuthorizedGitHubInstallationIntegrationIds(
+  installationId: string,
+  appType: GitHubAppType,
+  integrationIds: readonly string[]
+): Promise<string[]> {
+  const ids = [...new Set(integrationIds)];
+  if (ids.length === 0) return [];
+  const associations = await queryRuntimeAssociations({
+    installationId,
+    appType,
+    allowAgentOnly: true,
+    integrationIds: ids,
+  });
+  const authorized = new Set<string>();
+  for (const association of associations) {
+    const reason = getGitHubRuntimeAssociationRejectionReason(association, {
+      purpose: 'agent',
+      resolvedOrganizationWorkflowConnection: false,
+      delegatedCodeReview: false,
+    });
+    if (reason === null) authorized.add(association.integration.id);
+  }
+  return ids.filter(id => authorized.has(id));
+}
+
+export async function assertGitHubInstallationRuntimeAuthorized(
+  installationId: string,
+  appType: GitHubAppType,
+  expectedIntegrationId?: string,
+  purpose: GitHubRuntimePurpose = 'workflow',
+  repositoryId?: number
+): Promise<void> {
+  const exactAssociationId =
+    expectedIntegrationId && expectedIntegrationId.length > 0 ? expectedIntegrationId : undefined;
+  const allowAgentOnly = exactAssociationId !== undefined && purpose !== 'workflow';
+  const associations = await queryRuntimeAssociations({
+    installationId,
+    appType,
+    allowAgentOnly,
+    exactAssociationId,
+  }).limit(exactAssociationId !== undefined ? 1 : 2);
+
+  const delegatedCodeReview =
+    purpose === 'code_review' &&
+    associations.length === 1 &&
+    associations[0].integration.github_connection_role === 'agent_only' &&
+    associations[0].integration.owned_by_organization_id !== null &&
+    associations[0].integration.github_installation_id !== null
+      ? await hasGitHubReviewRepositoryAssignmentForOrganization(
+          associations[0].integration.github_installation_id,
+          associations[0].integration.owned_by_organization_id,
+          repositoryId
+        )
+      : false;
   const reason =
     associations.length > 1
       ? 'ambiguous_association'
@@ -247,6 +363,7 @@ export async function assertGitHubInstallationRuntimeAuthorized(
           // without a role is the organization workflow connection it
           // resolved, not a shared association this caller may not use.
           resolvedOrganizationWorkflowConnection: !allowAgentOnly,
+          delegatedCodeReview,
         });
   if (reason) {
     throw new GitHubRuntimeAuthorizationError(reason, {

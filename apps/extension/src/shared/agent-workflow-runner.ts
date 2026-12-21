@@ -5,10 +5,12 @@ import {
   MAX_WORKFLOW_STATE_LENGTH,
   findMissingRequiredParams,
   formatMissingParamsError,
+  formatWorkflowScope,
   isWorkflowApproved,
   matchesWorkflowScope,
 } from './agent-workflows';
 import type { AgentWorkflow } from './agent-workflows';
+import type { EvalTabResult } from './tab-debugger';
 
 export type WorkflowRunResult =
   | {
@@ -29,16 +31,6 @@ interface WorkflowScriptState {
   // eslint-disable-next-line typescript-eslint/consistent-indexed-object-style -- A named interface (not a Record alias) is the sanctioned owner contract for anti-slop/no-known-value-widening.
   readonly [key: string]: unknown;
 }
-
-interface EvalTabOkResult {
-  ok: true;
-  value: unknown;
-}
-interface EvalTabErrResult {
-  ok: false;
-  error: string;
-}
-type EvalTabResult = EvalTabOkResult | EvalTabErrResult;
 
 interface WorkflowRunnerDeps {
   evalInTab(tabId: number, code: string): Promise<EvalTabResult>;
@@ -99,7 +91,7 @@ export const coerceWorkflowRunInput = (input: unknown) => {
 const stringSchema = z.string();
 const jsonRecordSchema = z.record(z.string(), z.unknown());
 
-const scriptEnvelopeSchema = z.object({
+export const scriptEnvelopeSchema = z.object({
   dryRunActions: z
     .array(z.object({ action: z.string(), selector: z.string() }))
     .optional()
@@ -108,6 +100,14 @@ const scriptEnvelopeSchema = z.object({
   error: z.string().optional(),
   ok: z.boolean(),
   value: z.unknown().optional(),
+});
+
+export type WorkflowScriptEnvelope = z.infer<typeof scriptEnvelopeSchema>;
+
+/** The `{ done: true, result }` shape a workflow script returns to finish. */
+export const workflowScriptResultSchema = z.object({
+  done: z.literal(true),
+  result: z.unknown().optional(),
 });
 
 /**
@@ -131,7 +131,108 @@ const isVisible = (el) => {
   const rect = el.getBoundingClientRect();
   return rect.width > 0 && rect.height > 0;
 };
-const normText = (value) => (value ?? '').replace(/\\s+/gu, ' ').trim().toLowerCase();
+const normText = (value) => (value ? value.replace(/\\s+/gu, ' ').trim().toLowerCase() : '');
+const isTextSpace = (code) =>
+  code === 32 || (code >= 9 && code <= 13) || code === 160 || code === 5760 ||
+  (code >= 8192 && code <= 8202) || code === 8232 || code === 8233 || code === 8239 ||
+  code === 8287 || code === 12288 || code === 65279;
+const normalizedIncludesLower = (low, wanted) => {
+  if (wanted === '') { return true; }
+  if (!wanted.includes(' ')) { return low.includes(wanted); }
+  const m = wanted.length;
+  const first = wanted.charCodeAt(0);
+  let start = low.indexOf(String.fromCharCode(first));
+  while (start !== -1) {
+    let i = start;
+    let j = 0;
+    let ok = true;
+    while (j < m) {
+      const wc = wanted.charCodeAt(j);
+      if (wc === 32) {
+        if (i >= low.length || !isTextSpace(low.charCodeAt(i))) { ok = false; break; }
+        while (i < low.length && isTextSpace(low.charCodeAt(i))) { i += 1; }
+        j += 1;
+      } else if (i >= low.length || low.charCodeAt(i) !== wc) {
+        ok = false; break;
+      } else {
+        i += 1; j += 1;
+      }
+    }
+    if (ok) { return true; }
+    start = low.indexOf(String.fromCharCode(first), start + 1);
+  }
+  return false;
+};
+const normalizedIncludes = (raw, wanted) => {
+  if (!raw) { return false; }
+  if (wanted === '') { return true; }
+  return normalizedIncludesLower(raw.toLowerCase(), wanted);
+};
+// Case-fold a single UTF-16 code unit to a stable uppercase code unit, or
+// return -1 when the mapping could expand or differ under CSS text-transform
+// (sharp s, ligatures, dotless i, astral pairs). The precheck bails out to the
+// real innerText check for those rather than assuming equivalence.
+const foldTextCode = (code) => {
+  if (code >= 65 && code <= 90) { return code; }
+  if (code >= 97 && code <= 122) { return code - 32; }
+  if (code < 128) { return code; }
+  if (code >= 0xd800 && code <= 0xdfff) { return -1; }
+  const ch = String.fromCharCode(code);
+  const up = ch.toUpperCase();
+  const low = ch.toLowerCase();
+  if (up.length !== 1 || low.length !== 1 || low.toUpperCase() !== up) { return -1; }
+  return up.charCodeAt(0);
+};
+// Zero-reflow conservative precheck: rendered innerText can drop hidden text,
+// add block whitespace, or change characters via CSS text-transform, but it
+// cannot reorder text nodes. A non-whitespace case-insensitive subsequence
+// check over every DOM text node (including script/style, which CSS can make
+// visible) only rules out matches that are impossible; ambiguous case mapping
+// characters pass through to innerText.
+const textPrecheck = (wanted) => {
+  const body = document.body;
+  if (!body) { return false; }
+  const target = [];
+  for (let i = 0; i < wanted.length; i += 1) {
+    const code = wanted.charCodeAt(i);
+    if (isTextSpace(code)) { continue; }
+    const folded = foldTextCode(code);
+    if (folded < 0) { return true; }
+    target.push(folded);
+  }
+  const targetLen = target.length;
+  if (targetLen === 0) { return true; }
+  let matched = 0;
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  while (node) {
+    const raw = node.nodeValue;
+    if (raw) {
+      for (let i = 0; i < raw.length; i += 1) {
+        const code = raw.charCodeAt(i);
+        if (isTextSpace(code)) { continue; }
+        const folded = foldTextCode(code);
+        if (folded < 0) {
+          // Target has no surrogate code units (the loop above bailed), and
+          // astral characters cannot case-fold to a BMP target, so skip them.
+          if (code >= 0xd800 && code <= 0xdfff) { continue; }
+          return true;
+        }
+        if (folded === target[matched]) {
+          matched += 1;
+          if (matched === targetLen) { return true; }
+        }
+      }
+    }
+    node = walker.nextNode();
+  }
+  return false;
+};
+const hasNormalizedText = (wanted) => {
+  if (wanted === '') { return true; }
+  if (!textPrecheck(wanted)) { return false; }
+  return normalizedIncludes(document.body?.innerText, wanted);
+};
 const unreachable = (message) => {
   if (dryRun && dryRunActions.length > 0) {
     const skipped = new Error(message + ' (not reachable in a dry run)');
@@ -140,25 +241,68 @@ const unreachable = (message) => {
   }
   return new Error(message);
 };
+const findTextLength = (raw, wanted) => {
+  if (!raw) { return -1; }
+  const have = normText(raw);
+  if (have === '') { return -1; }
+  if (have === wanted) { return -2; }
+  return have.includes(wanted) ? have.length : -1;
+};
 const findByText = (roots, target) => {
   const wanted = normText(target);
   if (wanted === '') { return null; }
   let partial = null;
+  let partialLen = Infinity;
   for (const el of roots) {
-    if (!isVisible(el)) continue;
-    const candidates = [
-      el.getAttribute('aria-label'),
-      el.textContent,
-      el instanceof HTMLInputElement ? el.value : '',
-      el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.placeholder : '',
-    ];
-    for (const candidate of candidates) {
-      const have = normText(candidate);
-      if (have === '') continue;
-      if (have === wanted) return el;
-      if (have.includes(wanted) && (partial === null || have.length < normText(partial.__kiloMatch).length)) {
-        el.__kiloMatch = candidate;
-        partial = el;
+    let visible;
+    let len = findTextLength(el.getAttribute('aria-label'), wanted);
+    if (len === -2) {
+      if (visible === undefined) { visible = isVisible(el); }
+      if (visible) { return el; }
+      continue;
+    }
+    if (len >= 0 && len < partialLen) {
+      if (visible === undefined) { visible = isVisible(el); }
+      if (!visible) { continue; }
+      partial = el; partialLen = len;
+    }
+    if (el.firstChild !== null) {
+      len = findTextLength(el.textContent, wanted);
+      if (len === -2) {
+        if (visible === undefined) { visible = isVisible(el); }
+        if (visible) { return el; }
+        continue;
+      }
+      if (len >= 0 && len < partialLen) {
+        if (visible === undefined) { visible = isVisible(el); }
+        if (!visible) { continue; }
+        partial = el; partialLen = len;
+      }
+    }
+    if (el instanceof HTMLInputElement) {
+      len = findTextLength(el.value, wanted);
+      if (len === -2) {
+        if (visible === undefined) { visible = isVisible(el); }
+        if (visible) { return el; }
+        continue;
+      }
+      if (len >= 0 && len < partialLen) {
+        if (visible === undefined) { visible = isVisible(el); }
+        if (!visible) { continue; }
+        partial = el; partialLen = len;
+      }
+    }
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      len = findTextLength(el.placeholder, wanted);
+      if (len === -2) {
+        if (visible === undefined) { visible = isVisible(el); }
+        if (visible) { return el; }
+        continue;
+      }
+      if (len >= 0 && len < partialLen) {
+        if (visible === undefined) { visible = isVisible(el); }
+        if (!visible) { continue; }
+        partial = el; partialLen = len;
       }
     }
   }
@@ -253,7 +397,7 @@ const page = {
   },
   attr(selector, name) { return page.__q(selector).getAttribute(name); },
   exists(selector) { return document.querySelector(selector) !== null; },
-  hasText(text) { return normText(document.body?.innerText).includes(normText(text)); },
+  hasText(text) { return hasNormalizedText(normText(text)); },
   sleep(ms) {
     const capped = typeof ms === 'number' && ms > 0 ? Math.min(ms, 5000) : 0;
     return sleepMs(capped);
@@ -279,13 +423,62 @@ const page = {
   async waitForText(text, timeoutMs) {
     if (!pageIsReal()) { dryRunActions.push({ action: 'waitForText', selector: text }); return; }
     const limit = waitLimit(timeoutMs);
-    const start = Date.now();
-    while (!page.hasText(text)) {
-      if (Date.now() - start >= limit) {
-        throw new Error('Timed out waiting for text: ' + text + ' (' + limit + 'ms). The text never appeared on the page.');
+    const wanted = normText(text);
+    if (hasNormalizedText(wanted)) { return; }
+    await new Promise((resolve, reject) => {
+      let done = false;
+      let checkTimer = null;
+      let fallbackTimer = null;
+      let timeoutTimer = null;
+      let observer = null;
+      const cleanup = () => {
+        if (observer !== null) { observer.disconnect(); observer = null; }
+        if (checkTimer !== null) { clearTimeout(checkTimer); checkTimer = null; }
+        if (fallbackTimer !== null) { clearTimeout(fallbackTimer); fallbackTimer = null; }
+        if (timeoutTimer !== null) { clearTimeout(timeoutTimer); timeoutTimer = null; }
+      };
+      const finish = (error) => {
+        if (done) { return; }
+        done = true;
+        cleanup();
+        if (error) { reject(error); } else { resolve(); }
+      };
+      const check = () => {
+        if (done) { return; }
+        if (hasNormalizedText(wanted)) { finish(); }
+      };
+      const scheduleCheck = () => {
+        if (done || checkTimer !== null) { return; }
+        checkTimer = setTimeout(() => { checkTimer = null; check(); }, 100);
+      };
+      const scheduleFallback = () => {
+        if (done) { return; }
+        fallbackTimer = setTimeout(() => {
+          fallbackTimer = null;
+          check();
+          scheduleFallback();
+        }, 500);
+      };
+      if (typeof MutationObserver !== 'undefined') {
+        observer = new MutationObserver(scheduleCheck);
+        observer.observe(document, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ['style', 'class', 'hidden', 'open', 'aria-hidden'],
+        });
       }
-      await sleepMs(100);
-    }
+      // CSS-only changes (checked transitions, animations, media queries,
+      // late stylesheets) and mutations on unfiltered attributes do not wake
+      // the observer, so keep a slower safety-net check alongside it.
+      scheduleFallback();
+      timeoutTimer = setTimeout(() => {
+        timeoutTimer = null;
+        if (hasNormalizedText(wanted)) { finish(); }
+        else { finish(new Error('Timed out waiting for text: ' + text + ' (' + limit + 'ms). The text never appeared on the page.')); }
+      }, limit);
+    });
   },
 };
 `;
@@ -372,26 +565,7 @@ interface RunWorkflowOptions {
   workflow: AgentWorkflow;
 }
 
-/**
- * Conditionally include dryRunActions in a result object.
- * Only adds the field when dryRun is true.
- */
-const resultWithActions = (
-  base: WorkflowRunResult,
-  dryRun: boolean,
-  actions: { action: string; selector: string }[]
-): WorkflowRunResult => {
-  if (dryRun) {
-    return { ...base, dryRunActions: actions };
-  }
-  return base;
-};
-
 const isRunStopped = (signal: AbortSignal | undefined): boolean => signal?.aborted === true;
-
-const formatWorkflowScopeText = (
-  workflow: Pick<AgentWorkflow, 'scopeOrigin' | 'pathPrefix'>
-): string => workflow.scopeOrigin + (workflow.pathPrefix ?? '');
 
 /**
  * Echo a short preview of an invalid script return value so the caller can
@@ -422,14 +596,14 @@ type NavigationValidationResult =
 const validateNavigationState = (
   workflow: Pick<AgentWorkflow, 'scopeOrigin' | 'pathPrefix'>,
   innerValue: Record<string, unknown>,
-  url: string
+  url: string,
+  navigateUrl: string
 ): NavigationValidationResult => {
-  // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- Caller ensures this is a string via typeof check.
-  const navigateUrl = innerValue['navigate'] as string;
   const nextState = innerValue['state'];
 
   // Reject null, undefined, primitives, and arrays as navigation state.
-  if (!jsonRecordSchema.safeParse(nextState).success) {
+  const parsedState = jsonRecordSchema.safeParse(nextState);
+  if (!parsedState.success) {
     return {
       errorResult: {
         error:
@@ -441,8 +615,7 @@ const validateNavigationState = (
     };
   }
 
-  // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- Preceding checks guarantee it is a non-null, non-array object.
-  const stateObject = nextState as Record<string, unknown>;
+  const stateObject = parsedState.data;
 
   // Serialize state and check length.
   let serializedState = '';
@@ -474,7 +647,7 @@ const validateNavigationState = (
   if (!matchesWorkflowScope(workflow, navigateUrl)) {
     return {
       errorResult: {
-        error: `Navigation target ${navigateUrl} is outside the workflow scope ${formatWorkflowScopeText(workflow)}. Navigate only within the scope, or save the workflow with a wider scope.`,
+        error: `Navigation target ${navigateUrl} is outside the workflow scope ${formatWorkflowScope(workflow)}. Navigate only within the scope, or save the workflow with a wider scope.`,
         ok: false,
         pageUrl: url,
       },
@@ -504,298 +677,239 @@ export const runWorkflow = async (
   options: RunWorkflowOptions
 ): Promise<WorkflowRunResult> => {
   const { workflow, tabId, input, dryRun = false, signal } = options;
+  const dryRunActions: { action: string; selector: string }[] = [];
 
-  // 1. Approval gate — also applies to dry runs.
-  if (!(await isWorkflowApproved(workflow))) {
-    return resultWithActions(
-      {
+  const result = await (async (): Promise<WorkflowRunResult> => {
+    // 1. Approval gate — also applies to dry runs.
+    if (!(await isWorkflowApproved(workflow))) {
+      return {
         error:
           'Workflow script is not approved. Save it again with save_workflow (same workflowId) so the user can approve this version on the card.',
         ok: false,
-      },
-      dryRun,
-      []
-    );
-  }
+      };
+    }
 
-  // 2a. Tolerant string coercion; the shape gate below catches what does not parse.
-  const coercedInput = coerceWorkflowRunInput(input);
-  // 2b. Input shape gate — before any navigation. Name the declared params: a weak model that sent a bare string loops on a generic message (measured), but corrects when told the exact object to send.
-  if (coercedInput !== undefined && !jsonRecordSchema.safeParse(coercedInput).success) {
-    const params = workflow.params ?? [];
-    const exampleParam = params.find(param => param.required === true) ?? params[0];
-    const example = exampleParam === undefined ? '{}' : `{"${exampleParam.name}": "<value>"}`;
-    const declared =
-      params.length > 0 ? params.map(param => param.name).join(', ') : 'none — omit input entirely';
-    return resultWithActions(
-      {
+    // 2a. Tolerant string coercion; the shape gate below catches what does not parse.
+    const coercedInput = coerceWorkflowRunInput(input);
+    // 2b. Input shape gate — before any navigation. Name the declared params: a weak model that sent a bare string loops on a generic message (measured), but corrects when told the exact object to send.
+    const parsedInput =
+      coercedInput === undefined ? undefined : jsonRecordSchema.safeParse(coercedInput);
+    if (parsedInput !== undefined && !parsedInput.success) {
+      const params = workflow.params ?? [];
+      const exampleParam = params.find(param => param.required === true) ?? params[0];
+      const example = exampleParam === undefined ? '{}' : `{"${exampleParam.name}": "<value>"}`;
+      const declared =
+        params.length > 0
+          ? params.map(param => param.name).join(', ')
+          : 'none — omit input entirely';
+      return {
         error: `run_workflow input must be a JSON object mapping declared param names to values, e.g. ${example}. Declared params: ${declared}.`,
         ok: false,
-      },
-      dryRun,
-      []
-    );
-  }
+      };
+    }
 
-  // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- Preceding check guarantees a plain object or undefined.
-  const normalizedInput = (coercedInput ?? {}) as Record<string, unknown>;
+    const normalizedInput =
+      parsedInput !== undefined && parsedInput.success ? parsedInput.data : {};
 
-  /* Input is embedded in the injected page code on every page, so it carries
-     the same bound as navigation state. */
-  let serializedInput = '';
-  try {
-    serializedInput = JSON.stringify(normalizedInput);
-  } catch {
-    return resultWithActions(
-      { error: 'run_workflow input is not JSON-serializable.', ok: false },
-      dryRun,
-      []
-    );
-  }
-  if (serializedInput.length > MAX_WORKFLOW_STATE_LENGTH) {
-    return resultWithActions(
-      {
+    /* Input is embedded in the injected page code on every page, so it carries
+       the same bound as navigation state. */
+    let serializedInput = '';
+    try {
+      serializedInput = JSON.stringify(normalizedInput);
+    } catch {
+      return { error: 'run_workflow input is not JSON-serializable.', ok: false };
+    }
+    if (serializedInput.length > MAX_WORKFLOW_STATE_LENGTH) {
+      return {
         error: `run_workflow input exceeds the size limit (${String(MAX_WORKFLOW_STATE_LENGTH)} characters). Pass only the values the workflow declares as params.`,
         ok: false,
-      },
-      dryRun,
-      []
-    );
-  }
-
-  // 2c. Declared-params gate — actionable message listing every missing value.
-  const missingParams = findMissingRequiredParams(workflow, normalizedInput);
-  if (missingParams.length > 0) {
-    return resultWithActions(
-      { error: formatMissingParamsError(missingParams), ok: false },
-      dryRun,
-      []
-    );
-  }
-
-  // 2. Optional startUrl navigation.
-  if (workflow.startUrl !== undefined && workflow.startUrl !== '') {
-    if (!matchesWorkflowScope(workflow, workflow.startUrl)) {
-      return resultWithActions(
-        {
-          error: `Workflow startUrl ${workflow.startUrl} is outside the workflow scope ${formatWorkflowScopeText(workflow)}. Update the workflow so startUrl matches the scope.`,
-          ok: false,
-        },
-        dryRun,
-        []
-      );
+      };
     }
-    try {
-      await deps.navigateTab(tabId, workflow.startUrl);
-    } catch (error) {
-      return resultWithActions(
-        {
+
+    // 2c. Declared-params gate — actionable message listing every missing value.
+    const missingParams = findMissingRequiredParams(workflow, normalizedInput);
+    if (missingParams.length > 0) {
+      return { error: formatMissingParamsError(missingParams), ok: false };
+    }
+
+    // 2. Optional startUrl navigation.
+    if (workflow.startUrl !== undefined && workflow.startUrl !== '') {
+      if (!matchesWorkflowScope(workflow, workflow.startUrl)) {
+        return {
+          error: `Workflow startUrl ${workflow.startUrl} is outside the workflow scope ${formatWorkflowScope(workflow)}. Update the workflow so startUrl matches the scope.`,
+          ok: false,
+        };
+      }
+      try {
+        await deps.navigateTab(tabId, workflow.startUrl);
+      } catch (error) {
+        return {
           error: `Navigation to the startUrl failed: ${error instanceof Error ? error.message : String(error)}`,
           ok: false,
-        },
-        dryRun,
-        []
-      );
-    }
-    if (isRunStopped(signal)) {
-      return resultWithActions({ error: 'Run stopped.', ok: false }, dryRun, []);
-    }
-  }
-
-  // 3. Initialize before the loop. `state.input` mirrors `input` on the first
-  // Page for scripts written against the old contract.
-  let state: WorkflowScriptState = { input: normalizedInput };
-  let pagesVisited = 0;
-  let navigationRecoveries = 0;
-  const dryRunActions: { action: string; selector: string }[] = [];
-
-  // 4. Loop, at most MAX_WORKFLOW_PAGES_PER_RUN iterations.
-  for (let pageIndex = 0; pageIndex < MAX_WORKFLOW_PAGES_PER_RUN; pageIndex++) {
-    // A. Abort check.
-    if (isRunStopped(signal)) {
-      return resultWithActions({ error: 'Run stopped.', ok: false }, dryRun, dryRunActions);
+        };
+      }
+      if (isRunStopped(signal)) {
+        return { error: 'Run stopped.', ok: false };
+      }
     }
 
-    // B. Scope check on current tab URL.
-    let url = '';
-    try {
-      // eslint-disable-next-line no-await-in-loop -- Sequential workflow execution by design.
-      url = await deps.getTabUrl(tabId);
-    } catch (error) {
-      return resultWithActions(
-        {
+    // 3. Initialize before the loop. `state.input` mirrors `input` on the first
+    // Page for scripts written against the old contract.
+    let state: WorkflowScriptState = { input: normalizedInput };
+    let pagesVisited = 0;
+    let navigationRecoveries = 0;
+
+    // 4. Loop, at most MAX_WORKFLOW_PAGES_PER_RUN iterations.
+    for (let pageIndex = 0; pageIndex < MAX_WORKFLOW_PAGES_PER_RUN; pageIndex++) {
+      // A. Abort check.
+      if (isRunStopped(signal)) {
+        return { error: 'Run stopped.', ok: false };
+      }
+
+      // B. Scope check on current tab URL.
+      let url = '';
+      try {
+        // eslint-disable-next-line no-await-in-loop -- Sequential workflow execution by design.
+        url = await deps.getTabUrl(tabId);
+      } catch (error) {
+        return {
           error: `Could not read the tab URL: ${error instanceof Error ? error.message : String(error)}`,
           ok: false,
-        },
-        dryRun,
-        dryRunActions
-      );
-    }
-    if (isRunStopped(signal)) {
-      return resultWithActions({ error: 'Run stopped.', ok: false }, dryRun, dryRunActions);
-    }
-    if (!matchesWorkflowScope(workflow, url)) {
-      return resultWithActions(
-        {
-          error: `Tab is at ${url}, but this workflow only runs on ${formatWorkflowScopeText(workflow)}. Navigate the tab there first, or save the workflow with a startUrl so runs navigate automatically.`,
+        };
+      }
+      if (isRunStopped(signal)) {
+        return { error: 'Run stopped.', ok: false };
+      }
+      if (!matchesWorkflowScope(workflow, url)) {
+        return {
+          error: `Tab is at ${url}, but this workflow only runs on ${formatWorkflowScope(workflow)}. Navigate the tab there first, or save the workflow with a startUrl so runs navigate automatically.`,
           ok: false,
           pageUrl: url,
-        },
-        dryRun,
-        dryRunActions
-      );
-    }
-
-    // C. Build the injected code.
-    const code = buildWorkflowPageCode(workflow.script, state, dryRun, normalizedInput);
-
-    // D. Eval in the tab.
-    // eslint-disable-next-line no-await-in-loop — Sequential workflow execution by design.
-    const evalResult = await deps.evalInTab(tabId, code);
-    if (isRunStopped(signal)) {
-      return resultWithActions({ error: 'Run stopped.', ok: false }, dryRun, dryRunActions);
-    }
-    if (!evalResult.ok) {
-      // A real click can navigate the page mid-eval; the destroyed execution context IS the navigation the script wanted. Re-run the script on the landed page with the same state, exactly like the { navigate } path. Fixed 1.5 s settle and a 3-recovery cap; add a load-complete dep if flaky pages surface.
-      if (!dryRun && isNavigationDestroyedEval(evalResult.error) && navigationRecoveries < 3) {
-        navigationRecoveries += 1;
-        // eslint-disable-next-line no-await-in-loop, promise/avoid-new -- Sequential workflow execution by design; a plain settle delay has no promise-returning primitive to defer to.
-        await new Promise<void>(resolve => {
-          setTimeout(resolve, 1500);
-        });
-        // eslint-disable-next-line no-continue -- Mirrors the { navigate } path: same state, next page iteration.
-        continue;
+        };
       }
-      return resultWithActions(
-        { error: evalResult.error, ok: false, pageUrl: url },
-        dryRun,
-        dryRunActions
-      );
-    }
 
-    // E. Increment pagesVisited and parse layer-2 envelope.
-    pagesVisited++;
+      // C. Build the injected code.
+      const code = buildWorkflowPageCode(workflow.script, state, dryRun, normalizedInput);
 
-    const envelope = scriptEnvelopeSchema.safeParse(evalResult.value);
-    if (!envelope.success) {
-      return resultWithActions(
-        { error: invalidValueError(evalResult.value, dryRun), ok: false, pageUrl: url },
-        dryRun,
-        dryRunActions
-      );
-    }
+      // D. Eval in the tab.
+      // eslint-disable-next-line no-await-in-loop — Sequential workflow execution by design.
+      const evalResult = await deps.evalInTab(tabId, code);
+      if (isRunStopped(signal)) {
+        return { error: 'Run stopped.', ok: false };
+      }
+      if (!evalResult.ok) {
+        // A real click can navigate the page mid-eval; the destroyed execution context IS the navigation the script wanted. Re-run the script on the landed page with the same state, exactly like the { navigate } path. Fixed 1.5 s settle and a 3-recovery cap; add a load-complete dep if flaky pages surface.
+        if (!dryRun && isNavigationDestroyedEval(evalResult.error) && navigationRecoveries < 3) {
+          navigationRecoveries += 1;
+          // eslint-disable-next-line no-await-in-loop, promise/avoid-new -- Sequential workflow execution by design; a plain settle delay has no promise-returning primitive to defer to.
+          await new Promise<void>(resolve => {
+            setTimeout(resolve, 1500);
+          });
+          // eslint-disable-next-line no-continue -- Mirrors the { navigate } path: same state, next page iteration.
+          continue;
+        }
+        return { error: evalResult.error, ok: false, pageUrl: url };
+      }
 
-    // Accumulate dryRunActions.
-    const pageActions = envelope.data.dryRunActions;
-    dryRunActions.push(...pageActions);
+      // E. Increment pagesVisited and parse layer-2 envelope.
+      pagesVisited++;
 
-    /* A dry run cannot reach content its own skipped clicks would have produced.
-       Selectors up to the first recorded action are verified, so this reports
-       success with the recorded actions instead of failing a correct script. */
-    if (dryRun && envelope.data.dryRunUnverified === true) {
-      return resultWithActions(
-        {
+      const envelope = scriptEnvelopeSchema.safeParse(evalResult.value);
+      if (!envelope.success) {
+        return { error: invalidValueError(evalResult.value, dryRun), ok: false, pageUrl: url };
+      }
+
+      // Accumulate dryRunActions.
+      const pageActions = envelope.data.dryRunActions;
+      dryRunActions.push(...pageActions);
+
+      /* A dry run cannot reach content its own skipped clicks would have produced.
+         Selectors up to the first recorded action are verified, so this reports
+         success with the recorded actions instead of failing a correct script. */
+      if (dryRun && envelope.data.dryRunUnverified === true) {
+        return {
           ok: true,
           pagesVisited,
           result: {
             dryRun: true,
             note: `Selectors before the first recorded action are verified. The script then stopped: ${envelope.data.error ?? 'a later selector was unreachable.'} That is expected in a dry run, because recorded clicks and fills never change the page. Ask the user to start a real run to verify the rest.`,
           },
-        },
-        dryRun,
-        dryRunActions
-      );
-    }
+        };
+      }
 
-    // Script threw an error.
-    if (!envelope.data.ok) {
-      return resultWithActions(
-        { error: envelope.data.error ?? 'Unknown script error.', ok: false, pageUrl: url },
-        dryRun,
-        dryRunActions
-      );
-    }
+      // Script threw an error.
+      if (!envelope.data.ok) {
+        return {
+          error: envelope.data.error ?? 'Unknown script error.',
+          ok: false,
+          pageUrl: url,
+        };
+      }
 
-    if (!jsonRecordSchema.safeParse(envelope.data.value).success) {
-      /* Same reasoning as above: a dry-run script that falls through without a
-         return value usually read post-action content that never rendered. */
-      if (dryRun && dryRunActions.length > 0) {
-        return resultWithActions(
-          {
+      const parsedValue = jsonRecordSchema.safeParse(envelope.data.value);
+      if (!parsedValue.success) {
+        /* Same reasoning as above: a dry-run script that falls through without a
+           return value usually read post-action content that never rendered. */
+        if (dryRun && dryRunActions.length > 0) {
+          return {
             ok: true,
             pagesVisited,
             result: {
               dryRun: true,
               note: 'Selectors before the first recorded action are verified. The script returned no value, which is expected in a dry run when it reads content that recorded clicks and fills would have produced. Ask the user to start a real run to verify the rest.',
             },
-          },
-          dryRun,
-          dryRunActions
+          };
+        }
+
+        return { error: invalidValueError(envelope.data.value, dryRun), ok: false, pageUrl: url };
+      }
+
+      const innerValue = parsedValue.data;
+
+      // Success: { done: true, result: <unknown> }
+      if (innerValue['done'] === true) {
+        return { ok: true, pagesVisited, result: innerValue['result'] };
+      }
+
+      // Navigation: { navigate: string, state: object }
+      const navigateValue = stringSchema.safeParse(innerValue['navigate']);
+      if (navigateValue.success && navigateValue.data.length > 0) {
+        const validationResult = validateNavigationState(
+          workflow,
+          innerValue,
+          url,
+          navigateValue.data
         );
-      }
 
-      return resultWithActions(
-        { error: invalidValueError(envelope.data.value, dryRun), ok: false, pageUrl: url },
-        dryRun,
-        dryRunActions
-      );
-    }
+        if (validationResult.kind === 'error') {
+          return validationResult.errorResult;
+        }
 
-    // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- Preceding jsonRecordSchema check guarantees a plain object.
-    const innerValue = envelope.data.value as Record<string, unknown>;
-
-    // Success: { done: true, result: <unknown> }
-    if (innerValue['done'] === true) {
-      return resultWithActions(
-        { ok: true, pagesVisited, result: innerValue['result'] },
-        dryRun,
-        dryRunActions
-      );
-    }
-
-    // Navigation: { navigate: string, state: object }
-    const navigateValue = stringSchema.safeParse(innerValue['navigate']);
-    if (navigateValue.success && navigateValue.data.length > 0) {
-      const validationResult = validateNavigationState(workflow, innerValue, url);
-
-      if (validationResult.kind === 'error') {
-        return resultWithActions(validationResult.errorResult, dryRun, dryRunActions);
-      }
-
-      state = validationResult.nextState;
-      try {
-        // eslint-disable-next-line no-await-in-loop -- Sequential workflow execution by design.
-        await deps.navigateTab(tabId, validationResult.navigateUrl);
-      } catch (error) {
-        return resultWithActions(
-          {
+        state = validationResult.nextState;
+        try {
+          // eslint-disable-next-line no-await-in-loop -- Sequential workflow execution by design.
+          await deps.navigateTab(tabId, validationResult.navigateUrl);
+        } catch (error) {
+          return {
             error: `Navigation to ${validationResult.navigateUrl} failed: ${error instanceof Error ? error.message : String(error)}`,
             ok: false,
             pageUrl: url,
-          },
-          dryRun,
-          dryRunActions
-        );
+          };
+        }
+        // eslint-disable-next-line no-continue -- Clearer than deep nesting for this state machine.
+        continue;
       }
-      // eslint-disable-next-line no-continue -- Clearer than deep nesting for this state machine.
-      continue;
+
+      // Anything else is invalid.
+      return { error: invalidValueError(innerValue, dryRun), ok: false, pageUrl: url };
     }
 
-    // Anything else is invalid.
-    return resultWithActions(
-      { error: invalidValueError(innerValue, dryRun), ok: false, pageUrl: url },
-      dryRun,
-      dryRunActions
-    );
-  }
-
-  // 5. Loop exhausted.
-  return resultWithActions(
-    {
+    // 5. Loop exhausted.
+    return {
       error: `Workflow exceeded the page limit (${String(MAX_WORKFLOW_PAGES_PER_RUN)} pages). The script returned { navigate } on every page. Branch on state so the results page returns { done: true, result } — e.g. first page returns { navigate: url, state: { searched: true } }, and when state.searched is true the script reads the results and finishes.`,
       ok: false,
-    },
-    dryRun,
-    dryRunActions
-  );
+    };
+  })();
+
+  return dryRun ? { ...result, dryRunActions } : result;
 };

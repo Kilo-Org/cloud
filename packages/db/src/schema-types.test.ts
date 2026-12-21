@@ -1,14 +1,63 @@
-import { describe, expect, it } from '@jest/globals';
+import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from '@kilocode/app-shared/code-review';
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import {
+  CUSTOM_ROUTER_MODEL_PREFIX,
+  ORG_CUSTOM_ROUTER_MODEL_PREFIX,
+} from '@kilocode/app-shared/organizations/model-access';
+import {
+  ENKRYPT_PII_GROUPS as APP_SHARED_ENKRYPT_PII_GROUPS,
+  ORGANIZATION_BROWSER_CONTROL_MODES as APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES,
+  ORGANIZATION_ROLES as APP_SHARED_ORGANIZATION_ROLES,
+} from '@kilocode/app-shared/organizations';
+import {
+  ENKRYPT_DETECTOR_IDS as USAGE_CONTRACT_ENKRYPT_DETECTOR_IDS,
+  ENKRYPT_GUARDRAIL_DECISIONS as USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS as USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DIRECTIONS,
+} from '@kilocode/usage-contracts';
+import { describe, expect, it, test } from '@jest/globals';
+import { z } from 'zod';
+import {
+  BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS,
+  ByokPrivateProviderConnectionSchema,
+  ByokPrivateProviderDefinitionSchema,
+  ByokPrivateProviderIdSchema,
   CodeReviewCouncilConfigSchema,
+  CustomLlmApiConfigSchema,
+  CustomLlmDefinitionSchema,
+  CustomLlmPublicIdSchema,
+  CODE_REVIEW_TERMINAL_REASONS,
+  ModelPricingSchema,
+  MAX_MODEL_PRICING_TIERS,
+  ENKRYPT_DETECTOR_IDS,
+  ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS,
+  ENKRYPT_PII_GROUPS,
+  EnkryptInputDetectorsSchema,
+  EnkryptPiiGroupSchema,
   EnkryptInputGuardrailSettingsSchema,
   ModelsSchema,
   VercelModelsSchema,
   OpenRouterPricing,
   OpenRouterProvider,
+  ReasoningDetailsTransformSchema,
+  ReasoningEffortSchema,
+  OrganizationAutoModelSettingsSchema,
+  OrganizationBrowserAllowedOriginSchema,
+  OrganizationBrowserControlSchema,
+  ORGANIZATION_BROWSER_CONTROL_MODES,
+  ORGANIZATION_ROLES,
   OrganizationSettingsSchema,
+  normalizeOrganizationBrowserOrigin,
 } from './schema-types';
 import type { GatewayModel } from './schema-types';
+
+describe('code review terminal reasons', () => {
+  it('includes every action-required reason exactly once', () => {
+    for (const reason of CODE_REVIEW_ACTION_REQUIRED_REASONS) {
+      expect(CODE_REVIEW_TERMINAL_REASONS.filter(value => value === reason)).toHaveLength(1);
+    }
+  });
+});
 
 describe('CodeReviewCouncilConfigSchema', () => {
   const specialist = (id: string) => ({
@@ -288,5 +337,1318 @@ describe('OpenRouterPricing', () => {
     });
 
     expect(pricing.discount).toBe(0.5);
+  });
+});
+
+describe('ByokPrivateProviderDefinitionSchema', () => {
+  const model = (overrides: Record<string, unknown> = {}) => ({
+    id: 'coder',
+    internal_id: 'coder-v2',
+    context_length: 1000,
+    max_completion_tokens: 10,
+    ...overrides,
+  });
+
+  const definition = (overrides: Record<string, unknown> = {}) => ({
+    type: 'standard',
+    credentials_type: 'api_key',
+    name: 'Acme',
+    base_url: 'https://llm.acme.example/v1',
+    api_kinds: ['chat_completions'],
+    disable_url_suffix: false,
+    reasoning_format: 'reasoning-details',
+    send_prompt_cache_key: false,
+    send_max_completion_tokens: false,
+    models: [model()],
+    ...overrides,
+  });
+
+  const withModel = (overrides: Record<string, unknown>) =>
+    definition({ models: [model(overrides)] });
+
+  const bedrockDefinition = (overrides: Record<string, unknown> = {}) => ({
+    type: 'bedrock',
+    credentials_type: 'aws_bedrock',
+    name: 'Acme',
+    region: 'us-east-1',
+    models: [model({ endpoint: 'mantle-chat' })],
+    ...overrides,
+  });
+
+  const vertexDefinition = (overrides: Record<string, unknown> = {}) => ({
+    type: 'vertex',
+    credentials_type: 'service_account',
+    name: 'Acme',
+    project: 'my-project',
+    location: 'us-central1',
+    models: [model({ endpoint: 'openapi-chat-and-generate-content' })],
+    ...overrides,
+  });
+
+  describe('types', () => {
+    it.each([
+      ['standard', definition()],
+      ['bedrock', bedrockDefinition()],
+      ['vertex', vertexDefinition()],
+    ])('accepts a %s definition', (type, value) => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(value);
+
+      expect(result.error).toBeUndefined();
+      expect(result.data?.type).toBe(type);
+    });
+
+    it('rejects an unknown type', () => {
+      expect(
+        ByokPrivateProviderDefinitionSchema.safeParse(definition({ type: 'openrouter' })).success
+      ).toBe(false);
+    });
+
+    it.each(['openai-compatible', 'anthropic-compatible', 'mistral', 'azure', 'custom'])(
+      'rejects a definition of the removed type %s',
+      type => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(definition({ type }));
+
+        expect(result.success).toBe(false);
+        expect(ByokPrivateProviderConnectionSchema.safeParse({ type }).success).toBe(false);
+      }
+    );
+
+    it.each([
+      [
+        'an old-shape definition without a type',
+        {
+          name: 'Acme',
+          base_url: 'https://llm.acme.example/v1',
+          api_kinds: ['chat_completions'],
+          client_provider: 'openrouter',
+          reasoning_format: 'reasoning-details',
+          models: [model()],
+        },
+      ],
+      ['a definition without credentials_type', definition({ credentials_type: undefined })],
+      [
+        'a definition without send_prompt_cache_key',
+        definition({ send_prompt_cache_key: undefined }),
+      ],
+      [
+        'a definition without send_max_completion_tokens',
+        definition({ send_max_completion_tokens: undefined }),
+      ],
+      [
+        'a definition with a non-boolean send_max_completion_tokens',
+        definition({ send_max_completion_tokens: 'true' }),
+      ],
+      ['a definition without disable_url_suffix', definition({ disable_url_suffix: undefined })],
+      ['a definition without api_kinds', definition({ api_kinds: undefined })],
+      ['a definition without reasoning_format', definition({ reasoning_format: undefined })],
+    ])('rejects %s', (_name, value) => {
+      expect(ByokPrivateProviderDefinitionSchema.safeParse(value).success).toBe(false);
+    });
+
+    it.each([
+      ['standard', definition, ['api_key', 'x-api-key', 'service_account'], ['aws_bedrock']],
+      ['bedrock', bedrockDefinition, ['aws_bedrock', 'api_key'], ['x-api-key', 'service_account']],
+      ['vertex', vertexDefinition, ['service_account'], ['api_key', 'x-api-key', 'aws_bedrock']],
+    ] as const)(
+      'checks the credentials type of a %s definition',
+      (_type, build, allowed, rejected) => {
+        for (const credentials_type of allowed) {
+          expect(
+            ByokPrivateProviderDefinitionSchema.safeParse(build({ credentials_type })).success
+          ).toBe(true);
+        }
+        for (const credentials_type of rejected) {
+          const result = ByokPrivateProviderDefinitionSchema.safeParse(build({ credentials_type }));
+          expect(result.error?.issues[0]?.path).toEqual(['credentials_type']);
+        }
+      }
+    );
+
+    it.each([
+      ['Anthropic Messages', ['messages']],
+      ['Chat Completions and Messages', ['messages', 'chat_completions']],
+      ['Gemini generateContent alone', ['generate_content']],
+      [
+        'Gemini generateContent first',
+        ['generate_content', 'responses', 'chat_completions', 'messages'],
+      ],
+    ])('preserves the API order for %s', (_name, api_kinds) => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(definition({ api_kinds }));
+
+      expect(result.error).toBeUndefined();
+      expect(result.data).toMatchObject({ api_kinds });
+    });
+
+    describe('Gemini generateContent', () => {
+      it('accepts a full request URL serving only generateContent', () => {
+        const base_url = 'https://llm.acme.example/v1beta/models/gemini:generateContent';
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          definition({
+            base_url,
+            api_kinds: ['generate_content'],
+            disable_url_suffix: true,
+          })
+        );
+
+        expect(result.error).toBeUndefined();
+        expect(result.data).toMatchObject({ base_url, api_kinds: ['generate_content'] });
+      });
+
+      it('rejects a base URL with a query', () => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          definition({
+            base_url: 'https://llm.acme.example/v1beta?key=abc',
+            api_kinds: ['chat_completions', 'generate_content'],
+          })
+        );
+
+        expect(result.error?.issues).toContainEqual(
+          expect.objectContaining({
+            path: ['base_url'],
+            message: 'Gemini generateContent needs a base URL without a query',
+          })
+        );
+      });
+
+      it('accepts a base URL with a query for the other APIs', () => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          definition({
+            base_url: 'https://llm.acme.example/v1?api-version=preview',
+          })
+        );
+
+        expect(result.error).toBeUndefined();
+      });
+
+      it('keeps the Bedrock and Vertex providers off generateContent as a stored API', () => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          bedrockDefinition({ api_kinds: ['generate_content'] })
+        );
+
+        expect(result.data).not.toHaveProperty('api_kinds');
+      });
+    });
+
+    it('rejects an empty list of supported APIs', () => {
+      expect(
+        ByokPrivateProviderDefinitionSchema.safeParse(definition({ api_kinds: [] })).success
+      ).toBe(false);
+    });
+
+    it('rejects duplicate supported APIs', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ api_kinds: ['chat_completions', 'chat_completions'] })
+      );
+
+      expect(result.error?.issues).toContainEqual(
+        expect.objectContaining({ path: ['api_kinds'], message: 'Duplicate supported API' })
+      );
+    });
+
+    it('does not keep settings a type does not have', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        bedrockDefinition({
+          api_kinds: ['chat_completions'],
+          reasoning_format: 'reasoning-content',
+          send_max_completion_tokens: true,
+          models: [
+            model({
+              endpoint: 'mantle-chat',
+              base_url: 'https://other.acme.example/v1',
+              request_format: 'standard',
+            }),
+          ],
+        })
+      );
+
+      expect(result.data).not.toHaveProperty('api_kinds');
+      expect(result.data).not.toHaveProperty('reasoning_format');
+      expect(result.data).not.toHaveProperty('send_max_completion_tokens');
+      expect(result.data?.models[0]).not.toHaveProperty('base_url');
+      expect(result.data?.models[0]).not.toHaveProperty('request_format');
+    });
+  });
+
+  describe('send_max_completion_tokens', () => {
+    it.each([true, false])('keeps %s', send_max_completion_tokens => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ send_max_completion_tokens })
+      );
+
+      expect(result.data).toMatchObject({ send_max_completion_tokens });
+    });
+  });
+
+  describe('standard model overrides', () => {
+    const overrides = {
+      api_kinds: ['generate_content', 'responses'],
+      reasoning_format: 'reasoning-content',
+      send_prompt_cache_key: false,
+      send_max_completion_tokens: false,
+    };
+
+    it('keeps valid overrides, including false, without changing the provider settings', () => {
+      const saved = ByokPrivateProviderDefinitionSchema.parse(
+        definition({
+          api_kinds: ['chat_completions', 'responses', 'generate_content'],
+          send_prompt_cache_key: true,
+          send_max_completion_tokens: true,
+          models: [model(overrides)],
+        })
+      );
+
+      expect(saved).toMatchObject({
+        api_kinds: ['chat_completions', 'responses', 'generate_content'],
+        reasoning_format: 'reasoning-details',
+        send_prompt_cache_key: true,
+        send_max_completion_tokens: true,
+        models: [model(overrides)],
+      });
+    });
+
+    it.each([
+      ['api_kinds', []],
+      ['api_kinds', ['responses']],
+      ['api_kinds', ['generate_content', 'generate_content']],
+      ['reasoning_format', 'other'],
+      ['send_prompt_cache_key', 'false'],
+      ['send_max_completion_tokens', 'false'],
+    ])('rejects %s = %s on the model', (field, value) => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({
+          api_kinds: ['chat_completions', 'generate_content'],
+          models: [model({ [field]: value })],
+        })
+      );
+
+      expect(result.error?.issues).toContainEqual(
+        expect.objectContaining({ path: ['models', 0, field] })
+      );
+    });
+
+    it('keeps connection settings provider-wide', () => {
+      const saved = ByokPrivateProviderDefinitionSchema.parse(
+        withModel({
+          base_url: 'https://other.acme.example/v1',
+          credentials_type: 'x-api-key',
+        })
+      );
+
+      expect(saved.models).toEqual([model()]);
+    });
+
+    it('does not keep these overrides on Bedrock or Vertex models', () => {
+      const bedrockModel = model({ endpoint: 'mantle-chat' });
+      const vertexModel = model({ endpoint: 'openapi-chat-and-generate-content' });
+
+      expect(
+        ByokPrivateProviderDefinitionSchema.parse(
+          bedrockDefinition({ models: [{ ...bedrockModel, ...overrides }] })
+        ).models
+      ).toEqual([bedrockModel]);
+      expect(
+        ByokPrivateProviderDefinitionSchema.parse(
+          vertexDefinition({ models: [{ ...vertexModel, ...overrides }] })
+        ).models
+      ).toEqual([vertexModel]);
+    });
+  });
+
+  describe('reasoning_format', () => {
+    it.each([
+      'reasoning-details',
+      'reasoning-content',
+      'reasoning',
+      'gemini-thought',
+      'mistral-thinking',
+    ])('accepts %s on a standard definition', reasoning_format => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ reasoning_format })
+      );
+
+      expect(result.data).toMatchObject({ reasoning_format });
+    });
+
+    it('rejects an unknown format', () => {
+      expect(
+        ByokPrivateProviderDefinitionSchema.safeParse(definition({ reasoning_format: 'other' }))
+          .success
+      ).toBe(false);
+    });
+
+    it('lists mistral-thinking as the only format that turns reasoning on', () => {
+      expect([...BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS]).toEqual(['mistral-thinking']);
+    });
+  });
+
+  describe('base_url', () => {
+    it.each(['https://llm.acme.example/v1', 'http://localhost:8080/v1'])(
+      'accepts the base URL %s',
+      base_url => {
+        expect(
+          ByokPrivateProviderDefinitionSchema.safeParse(definition({ base_url })).success
+        ).toBe(true);
+      }
+    );
+
+    it.each([
+      'https://acme.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01',
+      'https://llm.acme.example?region=eu',
+    ])('accepts a base URL with a query (%s)', base_url => {
+      expect(ByokPrivateProviderDefinitionSchema.safeParse(definition({ base_url })).success).toBe(
+        true
+      );
+    });
+
+    it('rejects a URL template in the base URL', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ base_url: 'https://llm.acme.example/models/{model}/v1' })
+      );
+
+      expect(result.error?.issues[0]).toMatchObject({
+        path: ['base_url'],
+        message: 'must not contain { or }',
+      });
+    });
+
+    it.each([
+      'https://user:pass@llm.acme.example/v1',
+      'https://user@llm.acme.example/v1',
+      'https://:pass@llm.acme.example/v1',
+    ])('rejects the base URL with credentials %s', base_url => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(definition({ base_url }));
+
+      expect(result.error?.issues[0]).toMatchObject({
+        path: ['base_url'],
+        message: 'must not contain a username or password',
+      });
+    });
+
+    it.each([
+      ['https://llm.acme.example/v1/', 'must not end with a slash'],
+      ['https://llm.acme.example/v1#x', 'must not have a fragment'],
+      ['https://llm.acme.example/v1?', 'must not end with ?'],
+    ])('rejects the base URL %s', (base_url, message) => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(definition({ base_url }));
+
+      expect(result.error?.issues[0]).toMatchObject({ path: ['base_url'], message });
+    });
+
+    it.each(['', '   ', 'not a url', 'https://', 'ftp://llm.acme.example/v1', '/v1'])(
+      'reports the malformed base URL %j as a field issue instead of throwing',
+      base_url => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(definition({ base_url }));
+
+        expect(result.success).toBe(false);
+        expect(result.error?.issues.length).toBeGreaterThan(0);
+        expect(result.error?.issues.every(issue => issue.path[0] === 'base_url')).toBe(true);
+      }
+    );
+
+    it.each([
+      ['bedrock', bedrockDefinition],
+      ['vertex', vertexDefinition],
+    ])('does not keep a base URL on a %s definition', (_type, build) => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        build({ base_url: 'https://user:pass@llm.acme.example/v1' })
+      );
+
+      expect(result.data).not.toHaveProperty('base_url');
+    });
+
+    it('accepts a per-model catalog mode but no per-model base URL', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        withModel({ base_url: 'https://other.acme.example/v2', serve_catalog_models: true })
+      );
+
+      expect(result.data?.models[0]).toMatchObject({ serve_catalog_models: true });
+      expect(result.data?.models[0]).not.toHaveProperty('base_url');
+    });
+  });
+
+  describe('bedrock', () => {
+    it.each(['us-east-1', 'eu-west-1', 'ap-southeast-2', 'us-gov-west-1', 'eu-central-1'])(
+      'accepts the region %s',
+      region => {
+        expect(
+          ByokPrivateProviderDefinitionSchema.safeParse(bedrockDefinition({ region })).success
+        ).toBe(true);
+      }
+    );
+
+    it.each([
+      'us-east-1.evil.com',
+      'us-east-1/x',
+      'a/b',
+      'us-east-1@evil.com',
+      'us-east-1:443',
+      'evil.com/us-east-1',
+      'US-EAST-1',
+      ' us east 1',
+      'us-east-',
+      'us-east-1\n.evil.com',
+      '',
+    ])('rejects the region %j', region => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(bedrockDefinition({ region }));
+
+      expect(result.error?.issues[0]).toMatchObject({ path: ['region'] });
+    });
+
+    it('requires an endpoint on every model', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        bedrockDefinition({ models: [model()] })
+      );
+
+      expect(result.error?.issues[0]).toMatchObject({ path: ['models', 0, 'endpoint'] });
+    });
+
+    it.each([
+      'mantle-chat',
+      'mantle-responses',
+      'runtime-messages',
+      'runtime-chat',
+      'runtime-responses',
+    ])('accepts the endpoint %s', endpoint => {
+      expect(
+        ByokPrivateProviderDefinitionSchema.safeParse(
+          bedrockDefinition({ models: [model({ endpoint })] })
+        ).success
+      ).toBe(true);
+    });
+
+    it.each([
+      'openapi-chat',
+      'raw-predict-messages',
+      'https://evil.example',
+      'mantle-openai',
+      'runtime-anthropic',
+      'runtime-openai',
+    ])('rejects the endpoint %s', endpoint => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        bedrockDefinition({ models: [model({ endpoint })] })
+      );
+
+      expect(result.error?.issues[0]).toMatchObject({ path: ['models', 0, 'endpoint'] });
+    });
+  });
+
+  describe('vertex', () => {
+    it.each(['my-project', 'my-project-123456', 'acme-prod-1'])(
+      'accepts the project %s',
+      project => {
+        expect(
+          ByokPrivateProviderDefinitionSchema.safeParse(vertexDefinition({ project })).success
+        ).toBe(true);
+      }
+    );
+
+    it.each([
+      'a/b',
+      'my-project/x',
+      'my-project.evil.com',
+      'my-project?x=1',
+      'My-Project',
+      'abc',
+      '1-project',
+      'my-project-',
+      '',
+    ])('rejects the project %j', project => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(vertexDefinition({ project }));
+
+      expect(result.error?.issues[0]).toMatchObject({ path: ['project'] });
+    });
+
+    it.each(['global', 'us-central1', 'europe-west4', 'northamerica-northeast1'])(
+      'accepts the location %s',
+      location => {
+        expect(
+          ByokPrivateProviderDefinitionSchema.safeParse(vertexDefinition({ location })).success
+        ).toBe(true);
+      }
+    );
+
+    it.each([
+      'us-central1.evil.com',
+      'a/b',
+      'us-central1/x',
+      'us-central1@evil.com',
+      'Global',
+      'us-central',
+      'us-central1-a',
+      'globalx',
+      '',
+    ])('rejects the location %j', location => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(vertexDefinition({ location }));
+
+      expect(result.error?.issues[0]).toMatchObject({ path: ['location'] });
+    });
+
+    it.each([{}, { family: 'gemini' }])('requires an endpoint on every model: %j', overrides => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        vertexDefinition({ models: [model(overrides)] })
+      );
+
+      expect(result.error?.issues[0]).toMatchObject({ path: ['models', 0, 'endpoint'] });
+    });
+
+    it.each([
+      'openapi-chat-and-generate-content',
+      'raw-predict-messages',
+      'raw-predict-chat',
+      'openapi-chat',
+      'openapi-responses',
+    ])('accepts the endpoint %s', endpoint => {
+      expect(
+        ByokPrivateProviderDefinitionSchema.safeParse(
+          vertexDefinition({ models: [model({ endpoint, internal_id: 'some-model' })] })
+        ).success
+      ).toBe(true);
+    });
+
+    it.each(['llama', 'mantle-chat', 'gemini', 'claude', 'mistral', 'other', 'other-responses'])(
+      'rejects the endpoint %s',
+      endpoint => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          vertexDefinition({ models: [model({ endpoint })] })
+        );
+
+        expect(result.error?.issues[0]).toMatchObject({ path: ['models', 0, 'endpoint'] });
+      }
+    );
+
+    it('serves several endpoints from one definition', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        vertexDefinition({
+          models: [
+            model({
+              id: 'claude',
+              internal_id: 'claude-sonnet-4-5@20250929',
+              endpoint: 'raw-predict-messages',
+            }),
+            model({
+              id: 'gemini',
+              internal_id: 'gemini-3.5-flash',
+              endpoint: 'openapi-chat-and-generate-content',
+            }),
+          ],
+        })
+      );
+
+      expect(result.error).toBeUndefined();
+    });
+
+    it.each([
+      'claude/../../other',
+      'claude?alt=x',
+      'claude#x',
+      '..',
+      '.hidden',
+      'Claude-Sonnet',
+      'claude sonnet',
+      'claude:rawPredict',
+      'claude%2f',
+    ])('rejects the Vertex AI Claude and Mistral upstream model id %j', internal_id => {
+      for (const endpoint of ['raw-predict-messages', 'raw-predict-chat']) {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          vertexDefinition({ models: [model({ endpoint, internal_id })] })
+        );
+
+        expect(result.error?.issues).toContainEqual(
+          expect.objectContaining({ path: ['models', 0, 'internal_id'] })
+        );
+      }
+    });
+
+    it.each([
+      ['raw-predict-messages', 'claude-sonnet-4-5@20250929'],
+      ['raw-predict-chat', 'mistral-medium-3'],
+    ])('accepts the Vertex AI %s upstream model id %s', (endpoint, internal_id) => {
+      expect(
+        ByokPrivateProviderDefinitionSchema.safeParse(
+          vertexDefinition({ models: [model({ endpoint, internal_id })] })
+        ).success
+      ).toBe(true);
+    });
+
+    it.each(['openapi-chat-and-generate-content', 'openapi-chat', 'openapi-responses'])(
+      'does not restrict the upstream model ids of the %s endpoint',
+      endpoint => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          vertexDefinition({ models: [model({ endpoint, internal_id: 'Acme/Coder V2?x' })] })
+        );
+
+        expect(result.success).toBe(true);
+      }
+    );
+
+    it('does not restrict the upstream model ids of other types', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        withModel({ internal_id: 'Acme/Coder V2?x' })
+      );
+
+      expect(result.success).toBe(true);
+    });
+  });
+
+  describe('disable_url_suffix', () => {
+    it('accepts a full request URL for a provider with one API', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ disable_url_suffix: true })
+      );
+
+      expect(result.data).toMatchObject({ type: 'standard', disable_url_suffix: true });
+    });
+
+    it('rejects a full request URL with several APIs', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({
+          disable_url_suffix: true,
+          api_kinds: ['chat_completions', 'responses'],
+        })
+      );
+
+      expect(result.error?.issues[0]).toMatchObject({ path: ['api_kinds'] });
+    });
+
+    it('accepts several APIs while the base URL is an API root', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ api_kinds: ['chat_completions', 'responses'] })
+      );
+
+      expect(result.success).toBe(true);
+    });
+
+    it('is not a setting of Bedrock or Vertex AI', () => {
+      for (const build of [bedrockDefinition, vertexDefinition]) {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          build({ disable_url_suffix: true })
+        );
+
+        expect(result.success).toBe(true);
+        expect(result.data).not.toHaveProperty('disable_url_suffix');
+      }
+    });
+  });
+
+  describe('models', () => {
+    it('rejects duplicate model ids', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ models: [model(), model({ internal_id: 'other' })] })
+      );
+
+      expect(result.error?.issues).toContainEqual(
+        expect.objectContaining({ path: ['models', 1, 'id'] })
+      );
+    });
+
+    it('requires at least one model', () => {
+      expect(
+        ByokPrivateProviderDefinitionSchema.safeParse(definition({ models: [] })).success
+      ).toBe(false);
+    });
+  });
+
+  describe('extra_headers', () => {
+    it('accepts custom metadata headers alongside known API headers, per provider and model', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse({
+        ...withModel({
+          extra_headers: { 'anthropic-beta': 'context-1m-2025-08-07', 'X-Region': 'west' },
+        }),
+        extra_headers: { 'OpenAI-Organization': 'org-123', 'Deployment-Group': 'blue' },
+      });
+
+      expect(result.success).toBe(true);
+    });
+
+    it.each([
+      'Authorization',
+      'authorization',
+      'api-key',
+      'x-api-key',
+      'X-Api-Key',
+      'Cookie',
+      'set-cookie',
+      'proxy-authorization',
+      'x-goog-api-key',
+      'x-auth-token',
+      'x-secret',
+      'cf-aig-authorization',
+      'Ocp-Apim-Subscription-Key',
+      'X-Functions-Key',
+      'Accept',
+      'HTTP-Referer',
+      'X-Title',
+      'X-Forwarded-Host',
+      'X-Amz-Date',
+      'Transfer-Encoding',
+      'Content-Length',
+      'Connection',
+      'Bad Header',
+      'New\r\nHeader',
+      'x'.repeat(101),
+      'host',
+      'content-type',
+    ])('rejects the header %s', name => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ extra_headers: { [name]: 'value' } })
+      );
+
+      expect(result.error?.issues[0]).toMatchObject({ path: ['extra_headers', name] });
+    });
+
+    it('rejects a disallowed header on a model', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        withModel({ extra_headers: { authorization: 'Bearer sk-1' } })
+      );
+
+      expect(result.error?.issues[0]).toMatchObject({
+        path: ['models', 0, 'extra_headers', 'authorization'],
+      });
+    });
+
+    it('bounds the number of custom headers per request', () => {
+      const extra_headers = Object.fromEntries(
+        Array.from({ length: 17 }, (_, i) => [`X-Group-${i}`, 'value'])
+      );
+      expect(
+        ByokPrivateProviderDefinitionSchema.safeParse(withModel({ extra_headers })).success
+      ).toBe(false);
+    });
+
+    it('rejects the same header in two cases', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ extra_headers: { 'openai-project': 'a', 'OpenAI-Project': 'b' } })
+      );
+
+      expect(result.success).toBe(false);
+    });
+
+    it.each(['a\r\nAuthorization: Bearer x', 'a\nb', '', ' padded', 'é', 'x'.repeat(1001)])(
+      'rejects the header value %j',
+      value => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          definition({ extra_headers: { 'openai-project': value } })
+        );
+
+        expect(result.success).toBe(false);
+      }
+    );
+
+    it.each([
+      ['bedrock', bedrockDefinition],
+      ['vertex', vertexDefinition],
+      ['standard', definition],
+    ])('takes request options on a %s definition', (_type, build) => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        build({ extra_headers: { authorization: 'Bearer sk-1' } })
+      );
+
+      expect(result.error?.issues[0]).toMatchObject({ path: ['extra_headers', 'authorization'] });
+    });
+  });
+
+  describe('extra_body and remove_from_body', () => {
+    it('accepts body fields and paths', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse({
+        ...withModel({ extra_body: { temperature: 0.2 }, remove_from_body: ['stream_options'] }),
+        extra_body: { provider: { order: ['acme'] }, metadata: { team: 'core' } },
+        remove_from_body: ['tools.*.function.strict', 'usage'],
+      });
+
+      expect(result.success).toBe(true);
+    });
+
+    it.each([
+      'model',
+      'stream',
+      'user',
+      'safety_identifier',
+      'session_id',
+      'prompt_cache_key',
+      'constructor',
+    ])('rejects the extra body field %s', field => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ extra_body: JSON.parse(`{"${field}": "x"}`) })
+      );
+
+      expect(result.error?.issues[0]).toMatchObject({ path: ['extra_body', field] });
+    });
+
+    it('drops a __proto__ extra body field', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ extra_body: JSON.parse('{"__proto__": {"polluted": true}, "a": 1}') })
+      );
+
+      expect(JSON.stringify(result.data?.extra_body)).toBe('{"a":1}');
+      expect(result.data?.extra_body).not.toHaveProperty('polluted');
+    });
+
+    it('rejects metadata.user_id in the extra body', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        withModel({ extra_body: { metadata: { user_id: 'x' } } })
+      );
+
+      expect(result.error?.issues[0]).toMatchObject({
+        path: ['models', 0, 'extra_body', 'metadata', 'user_id'],
+      });
+    });
+
+    it('bounds the size of one extra body and of all of them', () => {
+      const big = { note: 'x'.repeat(4100) };
+      expect(
+        ByokPrivateProviderDefinitionSchema.safeParse(definition({ extra_body: big })).success
+      ).toBe(false);
+
+      const models = Array.from({ length: 20 }, (_, index) =>
+        model({ id: `m${index}`, internal_id: `m${index}`, extra_body: { note: 'x'.repeat(4000) } })
+      );
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(definition({ models }));
+      expect(result.error?.issues[0]).toMatchObject({ path: ['extra_body'] });
+    });
+
+    it.each([['a..b'], ['tools.*'], ['__proto__.x'], ['x'.repeat(201)], ['model'], ['stream']])(
+      'rejects the remove_from_body path %s',
+      path => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          definition({ remove_from_body: [path] })
+        );
+
+        expect(result.success).toBe(false);
+      }
+    );
+
+    it('bounds the number of remove_from_body paths', () => {
+      const remove_from_body = Array.from({ length: 21 }, (_, index) => `f${index}`);
+      expect(
+        ByokPrivateProviderDefinitionSchema.safeParse(definition({ remove_from_body })).success
+      ).toBe(false);
+    });
+  });
+
+  it('accepts a reasoning effort map per provider and per model', () => {
+    const result = ByokPrivateProviderDefinitionSchema.safeParse({
+      ...withModel({ reasoning_effort_map: { minimal: 'low' } }),
+      reasoning_effort_map: { xhigh: 'high', max: 'high' },
+    });
+
+    expect(result.success).toBe(true);
+    expect(
+      ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ reasoning_effort_map: { xhigh: 'extreme' } })
+      ).success
+    ).toBe(false);
+  });
+
+  describe('reasoning_options', () => {
+    const options = [{ type: 'effort', values: ['low', 'medium', 'high'] }];
+
+    it('accepts reasoning options on a reasoning model', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        withModel({ flags: ['reasoning'], reasoning_options: options })
+      );
+
+      expect(result.data?.models[0].reasoning_options).toEqual(options);
+    });
+
+    it('rejects reasoning options without the Reasoning flag', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        withModel({ reasoning_options: options })
+      );
+
+      expect(result.error?.issues[0]).toMatchObject({
+        path: ['models', 0, 'reasoning_options'],
+      });
+    });
+  });
+});
+
+describe('OrganizationBrowserAllowedOriginSchema', () => {
+  it.each([
+    'https://example.com',
+    'https://example.com/',
+    'http://example.com',
+    'http://localhost:3000',
+    'https://app.example.com:8443',
+  ])('accepts the origin %s', origin => {
+    expect(OrganizationBrowserAllowedOriginSchema.safeParse(origin).success).toBe(true);
+  });
+
+  it.each([
+    'example.com',
+    'https://example.com/path',
+    'https://example.com?query=1',
+    'https://example.com#section',
+    'https://user:password@example.com',
+    'ftp://example.com',
+    'https://',
+    '',
+  ])('rejects %s', origin => {
+    expect(OrganizationBrowserAllowedOriginSchema.safeParse(origin).success).toBe(false);
+  });
+
+  it('normalizes a trailing slash to the bare origin', () => {
+    expect(normalizeOrganizationBrowserOrigin('https://Example.com:443/')).toBe(
+      'https://example.com'
+    );
+    expect(normalizeOrganizationBrowserOrigin('https://example.com/path')).toBeNull();
+  });
+});
+
+describe('OrganizationSettingsSchema browser control', () => {
+  it('keeps the browser control policy', () => {
+    const parsed = OrganizationSettingsSchema.parse({
+      browserControl: 'playwright_only',
+      browserAllowedOrigins: ['https://example.com', 'http://localhost:3000'],
+    });
+
+    expect(parsed.browserControl).toBe('playwright_only');
+    expect(parsed.browserAllowedOrigins).toEqual(['https://example.com', 'http://localhost:3000']);
+  });
+
+  it('rejects an unknown browser control mode', () => {
+    const parsed = OrganizationSettingsSchema.safeParse({ browserControl: 'ask' });
+    expect(parsed.success).toBe(false);
+  });
+
+  it('rejects an allowed origin with a path', () => {
+    const parsed = OrganizationSettingsSchema.safeParse({
+      browserAllowedOrigins: ['https://example.com/checkout'],
+    });
+    expect(parsed.success).toBe(false);
+  });
+});
+
+describe('ModelPricingSchema', () => {
+  const tier = { start_context_length: 0, input: 1, output: 4 };
+  const window = { days: [1], start: '01:00', end: '04:00' };
+
+  test('allows omitted rates and preserves explicit zeroes', () => {
+    const tiers = [tier, { ...tier, start_context_length: 100, cache_read: 0, reasoning: 0 }];
+    expect(ModelPricingSchema.parse(tiers)).toEqual(tiers);
+  });
+
+  test('bounds context tiers independently of their token thresholds', () => {
+    const tiers = Array.from({ length: MAX_MODEL_PRICING_TIERS }, (_, start_context_length) => ({
+      ...tier,
+      start_context_length,
+    }));
+    expect(ModelPricingSchema.safeParse(tiers).success).toBe(true);
+    expect(
+      ModelPricingSchema.safeParse([...tiers, { ...tier, start_context_length: 1_000_000 }]).success
+    ).toBe(false);
+  });
+
+  test.each([
+    { cache_write: -1 },
+    { input: null },
+    { output: undefined },
+    { time_adjustments: [window] },
+    { time_adjustments: [{ ...window, multiplier: 2, pricing: { input: 2, output: 8 } }] },
+    { time_adjustments: [{ ...window, start: '05:00', multiplier: 2 }] },
+  ])('rejects invalid pricing %j', override => {
+    expect(ModelPricingSchema.safeParse([{ ...tier, ...override }]).success).toBe(false);
+  });
+});
+
+describe('CustomLlmDefinitionSchema partner', () => {
+  const baseDefinition = {
+    internal_id: 'upstream-model',
+    display_name: 'Partner model',
+    context_length: 128_000,
+    max_completion_tokens: 4096,
+    base_url: 'https://partner.example.com/v1',
+  };
+  const pricing = [
+    {
+      start_context_length: 0,
+      input: 1,
+      output: 2,
+    },
+  ];
+  const partner = { inference_provider: 'acme-ai' };
+  const uuid = '00000000-0000-4000-8000-000000000123';
+
+  const legacyTier = {
+    start_context_length: 0,
+    pricing: {
+      prompt_per_million: 1,
+      completion_per_million: 2,
+      input_cache_read_per_million: 0,
+      input_cache_write_per_million: null,
+    },
+  };
+
+  it('normalizes stored partner rates without losing zeroes or imposing the new tier cap', () => {
+    const tiers = Array.from({ length: 17 }, (_, start_context_length) => ({
+      ...legacyTier,
+      start_context_length,
+    }));
+    const definition = CustomLlmDefinitionSchema.parse({
+      ...baseDefinition,
+      partner,
+      pricing: tiers,
+    });
+    expect(definition.pricing).toHaveLength(17);
+    expect(definition.pricing?.[16]).toStrictEqual({
+      start_context_length: 16,
+      input: 1,
+      output: 2,
+      cache_read: 0,
+    });
+    // The admin editor sends the parsed definition to the server for validation again.
+    expect(CustomLlmDefinitionSchema.safeParse(definition).data).toEqual(definition);
+    expect(ModelPricingSchema.safeParse(definition.pricing).success).toBe(false);
+    expect(
+      issuePaths({ pricing: definition.pricing?.map(tier => ({ ...tier, reasoning: 2 })) })
+    ).not.toBeNull();
+  });
+
+  it('keeps legacy custom rate ordering and numeric validation', () => {
+    expect(issuePaths({ pricing: [legacyTier, legacyTier] })).not.toBeNull();
+    expect(issuePaths({ pricing: [{ ...legacyTier, start_context_length: 1 }] })).not.toBeNull();
+    expect(
+      issuePaths({
+        pricing: [{ ...legacyTier, pricing: { ...legacyTier.pricing, prompt_per_million: -1 } }],
+      })
+    ).not.toBeNull();
+  });
+
+  function issuePaths(definition: Record<string, unknown>) {
+    const result = CustomLlmDefinitionSchema.safeParse({ ...baseDefinition, ...definition });
+    return result.success ? null : result.error.issues.map(issue => issue.path.join('.'));
+  }
+
+  it('refuses the google AI SDK provider, which no custom LLM route serves', () => {
+    expect(issuePaths({ opencode_settings: { ai_sdk_provider: 'google' } })).toEqual([
+      'opencode_settings.ai_sdk_provider',
+    ]);
+    expect(issuePaths({ opencode_settings: { ai_sdk_provider: 'anthropic' } })).toBeNull();
+  });
+
+  it('parses a partner definition with pricing', () => {
+    const result = CustomLlmDefinitionSchema.safeParse({ ...baseDefinition, partner, pricing });
+
+    expect(result.success).toBe(true);
+    expect(result.data?.partner).toEqual(partner);
+  });
+
+  it('parses a partner definition with a reasoning details transform', () => {
+    const result = CustomLlmDefinitionSchema.safeParse({
+      ...baseDefinition,
+      partner,
+      pricing,
+      may_train_on_prompts: false,
+      reasoning_details_transform: 'mistral-thinking',
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it('requires pricing', () => {
+    expect(issuePaths({ partner })).toEqual(['pricing']);
+  });
+
+  it.each([
+    ['public', { public: { inference_providers: ['acme-ai'], description: 'A public model' } }],
+    ['organization_ids', { organization_ids: [uuid] }],
+    ['organization_ids', { organization_ids: [] }],
+    ['group_ids', { group_ids: [uuid] }],
+    ['country_deny_list', { country_deny_list: ['CU'] }],
+    ['country_deny_list', { country_deny_list: [] }],
+  ])('rejects %s', (key, extra) => {
+    expect(issuePaths({ partner, pricing, ...extra })).toEqual([key]);
+  });
+
+  it('rejects an inference provider that is not a lowercase slug', () => {
+    expect(issuePaths({ partner: { inference_provider: 'Acme AI' }, pricing })).toEqual([
+      'partner.inference_provider',
+    ]);
+  });
+
+  it('keeps accepting a definition without a partner or pricing', () => {
+    expect(CustomLlmDefinitionSchema.safeParse(baseDefinition).success).toBe(true);
+  });
+});
+
+describe('CustomLlmDefinitionSchema generate_content', () => {
+  const baseDefinition = {
+    internal_id: 'gemini-2.5-flash',
+    display_name: 'Gemini',
+    context_length: 1_000_000,
+    max_completion_tokens: 65_536,
+    base_url: 'https://llm.example.com/v1beta',
+  };
+
+  function issuePaths(definition: Record<string, unknown>) {
+    const result = CustomLlmDefinitionSchema.safeParse({ ...baseDefinition, ...definition });
+    return result.success ? null : result.error.issues.map(issue => issue.path.join('.'));
+  }
+
+  it('accepts generate_content next to the API clients use', () => {
+    expect(issuePaths({ api_kinds: ['chat_completions', 'generate_content'] })).toBeNull();
+  });
+
+  it('requires the API clients use', () => {
+    expect(issuePaths({ api_kinds: ['generate_content'] })).toEqual(['api_kinds']);
+  });
+
+  it('requires internal_id, which names the model in the request path', () => {
+    expect(
+      issuePaths({ internal_id: undefined, api_kinds: ['chat_completions', 'generate_content'] })
+    ).toEqual(['internal_id']);
+  });
+
+  it('refuses disable_url_suffix', () => {
+    expect(
+      issuePaths({
+        disable_url_suffix: true,
+        api_kinds: ['chat_completions', 'generate_content'],
+      })
+    ).toEqual(['disable_url_suffix']);
+  });
+});
+
+describe('ReasoningDetailsTransformSchema', () => {
+  it('accepts mistral-thinking', () => {
+    expect(ReasoningDetailsTransformSchema.parse('mistral-thinking')).toBe('mistral-thinking');
+  });
+});
+
+describe('CustomLlmApiConfigSchema remove_from_body', () => {
+  const parse = (remove_from_body: string[]) =>
+    CustomLlmApiConfigSchema.safeParse({
+      base_url: 'https://llm.example.com/v1',
+      remove_from_body,
+    });
+
+  it.each([
+    ['usage'],
+    ['tools.*.function.strict'],
+    ['messages.*.content.*.cache_control'],
+    ['a.*.*.b'],
+  ])('accepts %s', path => {
+    expect(parse([path]).success).toBe(true);
+  });
+
+  it('accepts an empty list', () => {
+    expect(parse([]).success).toBe(true);
+  });
+
+  it.each([
+    [''],
+    ['.'],
+    ['a..b'],
+    ['.a'],
+    ['a.'],
+    ['*'],
+    ['a.*'],
+    ['__proto__'],
+    ['a.__proto__.b'],
+    ['constructor.prototype.x'],
+    ['messages.*.prototype'],
+  ])('rejects %j', path => {
+    const result = parse(['usage', path]);
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.map(issue => issue.path)).toEqual([['remove_from_body', 1]]);
+  });
+});
+
+describe('ByokPrivateProviderIdSchema', () => {
+  it('accepts a private provider id and rejects arbitrary strings', () => {
+    expect(ByokPrivateProviderIdSchema.safeParse('private-a1b2c3d4e5').success).toBe(true);
+    expect(ByokPrivateProviderIdSchema.safeParse('venice').success).toBe(false);
+    expect(ByokPrivateProviderIdSchema.safeParse('private-short').success).toBe(false);
+    expect(ByokPrivateProviderIdSchema.safeParse('private-UPPER12345').success).toBe(false);
+  });
+
+  it('emits an anchored JSON Schema pattern instead of an unconstrained empty schema', () => {
+    const schema = z
+      .object({ type: z.literal('string'), pattern: z.string() })
+      .parse(z.toJSONSchema(ByokPrivateProviderIdSchema, { io: 'input', unrepresentable: 'any' }));
+    expect(schema.pattern).toBe('^private-[a-z0-9]{10}$');
+    const pattern = new RegExp(schema.pattern);
+    expect(pattern.test('private-a1b2c3d4e5')).toBe(true);
+    expect(pattern.test('venice')).toBe(false);
+    expect(pattern.test('xprivate-a1b2c3d4e5')).toBe(false);
+    expect(pattern.test('private-a1b2c3d4e5x')).toBe(false);
+  });
+});
+
+describe('CustomLlmPublicIdSchema', () => {
+  it('rejects every reserved Kilo namespace prefix with a stable message', () => {
+    for (const prefix of ['kilo/', 'kilo-auto/', 'kilocode/']) {
+      expect(CustomLlmPublicIdSchema.safeParse(`${prefix}model`).success).toBe(false);
+    }
+    const result = CustomLlmPublicIdSchema.safeParse('kilo-auto/model');
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0]?.message).toBe(
+        'public_id must not start with kilo/, kilo-auto/, kilocode/'
+      );
+    }
+    expect(CustomLlmPublicIdSchema.safeParse('acme/model').success).toBe(true);
+  });
+});
+
+describe('OrganizationAutoModelSettingsSchema', () => {
+  const settings = (target: string) => ({
+    routes: { fast: target },
+    fallback_model: 'anthropic/claude-sonnet-4',
+  });
+
+  it('accepts organization custom routers and rejects personal custom routers', () => {
+    expect(
+      OrganizationAutoModelSettingsSchema.safeParse(
+        settings(`${ORG_CUSTOM_ROUTER_MODEL_PREFIX}my-router`)
+      ).success
+    ).toBe(true);
+    expect(
+      OrganizationAutoModelSettingsSchema.safeParse(
+        settings(`${CUSTOM_ROUTER_MODEL_PREFIX}my-router`)
+      ).success
+    ).toBe(false);
+  });
+});
+
+describe('ReasoningEffortSchema', () => {
+  it('accepts exactly the canonical app-shared reasoning efforts in order', () => {
+    expect(ReasoningEffortSchema.options).toEqual(REASONING_EFFORTS);
+    expect(ReasoningEffortSchema.safeParse('xhigh').success).toBe(true);
+    expect(ReasoningEffortSchema.safeParse('ultra').success).toBe(false);
+  });
+});
+
+describe('Enkrypt guardrail contracts', () => {
+  it('re-exports the canonical detector, decision, and direction constants by reference', () => {
+    expect(ENKRYPT_DETECTOR_IDS).toBe(USAGE_CONTRACT_ENKRYPT_DETECTOR_IDS);
+    expect(ENKRYPT_GUARDRAIL_DECISIONS).toBe(USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DECISIONS);
+    expect(ENKRYPT_GUARDRAIL_DIRECTIONS).toBe(USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DIRECTIONS);
+  });
+
+  it('keeps EnkryptInputDetectorsSchema keys aligned with the canonical detector ids', () => {
+    expect(Object.keys(EnkryptInputDetectorsSchema.shape)).toEqual([...ENKRYPT_DETECTOR_IDS]);
+  });
+
+  it('re-exports the canonical PII groups by reference', () => {
+    expect(ENKRYPT_PII_GROUPS).toBe(APP_SHARED_ENKRYPT_PII_GROUPS);
+    expect(EnkryptPiiGroupSchema.options).toEqual([...APP_SHARED_ENKRYPT_PII_GROUPS]);
+  });
+});
+
+describe('organization role contract', () => {
+  it('re-exports the canonical role list by reference', () => {
+    expect(ORGANIZATION_ROLES).toBe(APP_SHARED_ORGANIZATION_ROLES);
+  });
+});
+
+describe('organization browser control contract', () => {
+  it('re-exports the canonical mode tuple by reference and validates every mode', () => {
+    expect(ORGANIZATION_BROWSER_CONTROL_MODES).toBe(APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES);
+    expect(OrganizationBrowserControlSchema.options).toEqual([
+      ...APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES,
+    ]);
+    for (const mode of APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES) {
+      expect(OrganizationBrowserControlSchema.safeParse(mode).success).toBe(true);
+    }
   });
 });

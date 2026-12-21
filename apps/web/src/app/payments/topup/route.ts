@@ -47,7 +47,7 @@ function validateAmount(amountParam: string | null): AmountValidationResult {
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse<unknown>> {
-  const { user: currentUser } = await getUserFromAuth({ adminOnly: false });
+  const { user: currentUser, signedOrganizationId } = await getUserFromAuth({ adminOnly: false });
   const kiloUserId = currentUser?.id;
   if (!kiloUserId) return NextResponse.redirect(new URL('/users/sign_in', request.url));
 
@@ -78,8 +78,12 @@ export async function POST(request: NextRequest): Promise<NextResponse<unknown>>
   let accountCreatedAt: Date | string = currentUser.created_at;
   let accountUsedMicrodollars = currentUser.microdollars_used;
   if (organizationId) {
+    // Payments are on the support never-list: only a real (direct or inherited)
+    // billing role may start a checkout for an organization, so no Kilo admin
+    // bypass exists to audit.
     const orgContext = await getAuthorizedOrgContext(organizationId, ORGANIZATION_BILLING_ROLES, {
       requestMethod: request.method,
+      membershipOnly: true,
     });
     if (!orgContext.success) {
       return orgContext.nextResponse;
@@ -88,6 +92,12 @@ export async function POST(request: NextRequest): Promise<NextResponse<unknown>>
     accountUsedMicrodollars = orgContext.data.organization.microdollars_used;
     stripeCustomerId = await getOrCreateStripeCustomerIdForOrganization(organizationId);
   } else {
+    if (signedOrganizationId !== undefined) {
+      return NextResponse.json(
+        { error: 'org_mismatch' },
+        { status: 403, headers: { 'cache-control': 'no-store' } }
+      );
+    }
     stripeCustomerId = currentUser.stripe_customer_id;
   }
 

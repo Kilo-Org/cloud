@@ -12,20 +12,28 @@ vi.mock('../db', async importOriginal => {
     ...actual,
     getWorkerDb: vi.fn(() => ({})),
     getActivePersonalInstance: vi.fn(),
+    getInstanceById: vi.fn(),
     getInstanceByIdIncludingDestroyed: vi.fn(),
   };
 });
 
 import { platform, resolveInstanceDoKey } from './platform';
 import { sandboxIdFromUserId } from '../auth/sandbox-id';
-import { getActivePersonalInstance, getInstanceByIdIncludingDestroyed } from '../db';
+import {
+  getActivePersonalInstance,
+  getInstanceById,
+  getInstanceByIdIncludingDestroyed,
+} from '../db';
+import { GOOGLE_CREDENTIALS_TARGET_CHANGED } from '../schemas/instance-config';
+import { LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE } from '../kms-envelope';
 
-const currentUserId = '199e2b19-aa40-488d-9442-9a18a620ba68';
-const legacyDoKey = 'oauth/google:117453785559478190551';
+const currentUserId = '55555555-5555-4555-8555-555555555555';
+const legacyDoKey = 'oauth/google:100000000000000000005';
 const legacySandboxId = sandboxIdFromUserId(legacyDoKey);
 
-function makeEnv() {
+function makeEnv(withHyperdrive = true) {
   const idFromName = vi.fn((id: string) => id);
+  const updateGoogleCredentials = vi.fn().mockResolvedValue({ googleConnected: true });
   const getStatus = vi.fn().mockResolvedValue({
     userId: currentUserId,
     sandboxId: legacySandboxId,
@@ -36,10 +44,14 @@ function makeEnv() {
 
   return {
     env: {
-      HYPERDRIVE: { connectionString: 'postgresql://fake' },
+      ...(withHyperdrive ? { HYPERDRIVE: { connectionString: 'postgresql://fake' } } : {}),
       KILOCLAW_INSTANCE: {
         idFromName,
-        get: () => ({ getStatus, destroy: vi.fn().mockResolvedValue(undefined) }),
+        get: () => ({
+          getStatus,
+          updateGoogleCredentials,
+          destroy: vi.fn().mockResolvedValue(undefined),
+        }),
       },
       KILOCLAW_AE: { writeDataPoint: vi.fn() },
       KILOCLAW_REGISTRY: {
@@ -59,8 +71,123 @@ function makeEnv() {
     } as never,
     idFromName,
     getStatus,
+    updateGoogleCredentials,
   };
 }
+
+describe('Google credentials write routing', () => {
+  const instanceId = '11111111-1111-4111-8111-111111111111';
+  const googleCredentials = {
+    gogConfigTarball: {
+      encryptedData: 'sealed',
+      encryptedDEK: 'wrapped',
+      algorithm: 'rsa-aes-256-gcm',
+      version: 1,
+    },
+  };
+  const expectedSandboxId = 'sandbox-reported-by-legacy-do';
+  const body = JSON.stringify({ userId: currentUserId, googleCredentials, expectedSandboxId });
+  const request = {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body,
+  };
+  const route = `/google-credentials?instanceId=${instanceId}`;
+
+  it.each(['missing DB', 'query failure', 'inactive instance'] as const)(
+    'fails closed before any DO call on %s',
+    async failure => {
+      vi.mocked(getInstanceById).mockReset();
+      if (failure === 'query failure') {
+        vi.mocked(getInstanceById).mockRejectedValue(new Error('Unavailable'));
+      } else {
+        vi.mocked(getInstanceById).mockResolvedValue(null);
+      }
+      const { env, idFromName } = makeEnv(failure !== 'missing DB');
+      const response = await platform.request(route, request, env);
+      expect(response.status).toBe(failure === 'inactive instance' ? 404 : 503);
+      expect(idFromName).not.toHaveBeenCalled();
+    }
+  );
+
+  it('passes the live sandbox guard to the legacy DO and forwards a target conflict', async () => {
+    vi.mocked(getInstanceById).mockResolvedValue({
+      id: instanceId,
+      sandboxId: legacySandboxId,
+      userId: currentUserId,
+      orgId: null,
+      inboundEmailEnabled: false,
+      provider: 'fly',
+      instanceType: null,
+    });
+
+    const { env, idFromName, updateGoogleCredentials } = makeEnv();
+    updateGoogleCredentials.mockRejectedValue(new Error(GOOGLE_CREDENTIALS_TARGET_CHANGED));
+    const response = await platform.request(route, request, env);
+    expect(response.status).toBe(409);
+    expect(idFromName).toHaveBeenCalledWith(legacyDoKey);
+    expect(updateGoogleCredentials).toHaveBeenCalledWith(googleCredentials, expectedSandboxId);
+
+    updateGoogleCredentials.mockRejectedValue(
+      new Error(`Error: ${GOOGLE_CREDENTIALS_TARGET_CHANGED}`)
+    );
+    const rpcPrefixedResponse = await platform.request(route, request, env);
+    expect(rpcPrefixedResponse.status).toBe(409);
+  });
+
+  it('maps RPC-lost legacy RSA rejection to HTTP 400', async () => {
+    vi.mocked(getInstanceById).mockResolvedValue({
+      id: instanceId,
+      sandboxId: legacySandboxId,
+      userId: currentUserId,
+      orgId: null,
+      inboundEmailEnabled: false,
+      provider: 'fly',
+      instanceType: null,
+    });
+
+    const { env, updateGoogleCredentials } = makeEnv();
+    updateGoogleCredentials.mockRejectedValue(new Error(LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE));
+    const response = await platform.request(route, request, env);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual(
+      expect.objectContaining({ error: LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE })
+    );
+  });
+
+  it('rejects legacy RSA envelopes on /provision before admitting a fresh reservation when KMS_GCP is bound', async () => {
+    const beginFreshProvision = vi.fn();
+    const { env, idFromName } = makeEnv();
+    const kmsEnv = {
+      ...(env as Record<string, unknown>),
+      KMS_GCP: { fetch: vi.fn() },
+      KILOCLAW_REGISTRY: {
+        idFromName: vi.fn((id: string) => id),
+        get: () => ({ beginFreshProvision }),
+      },
+    } as never;
+
+    const response = await platform.request(
+      '/provision',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          userId: currentUserId,
+          encryptedSecrets: { API_KEY: googleCredentials.gogConfigTarball },
+        }),
+      },
+      kmsEnv
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual(
+      expect.objectContaining({ error: LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE })
+    );
+    expect(beginFreshProvision).not.toHaveBeenCalled();
+    expect(idFromName).not.toHaveBeenCalled();
+  });
+});
 
 describe('legacy platform DO routing', () => {
   beforeEach(() => {

@@ -170,6 +170,8 @@ type DashboardLists = {
   };
 };
 
+type DashboardData = DashboardAggregates & DashboardLists;
+
 type GetDashboardStatsParams = {
   owner: SecurityReviewOwner;
   repoFullName?: string;
@@ -227,15 +229,21 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
       ? sql`sla_due_at ASC NULLS LAST`
       : sql`first_detected_at ASC`;
 
-    // Dashboard aggregates run as two sequential set-based reads, each on a
-    // single pooled connection.
-    const aggregatesResult = await readDb.execute<{ data: DashboardAggregates }>(sql`
+    // Dashboard aggregates and lists run as one set-based read on a single
+    // pooled connection with a shared open-findings base CTE.
+    const statsResult = await readDb.execute<{ data: DashboardData }>(sql`
         WITH base AS (
           SELECT
+            ${security_findings.id} AS id,
             ${security_findings.severity} AS severity,
+            ${security_findings.title} AS title,
+            ${security_findings.repo_full_name} AS repo_full_name,
+            ${security_findings.package_name} AS package_name,
+            ${security_findings.status} AS status,
             ${security_findings.analysis_status} AS analysis_status,
             ${security_findings.analysis} AS analysis,
-            ${security_findings.sla_due_at} AS sla_due_at
+            ${security_findings.sla_due_at} AS sla_due_at,
+            ${security_findings.first_detected_at} AS first_detected_at
           FROM ${security_findings}
           WHERE ${security_findings.status} = 'open' AND ${whereClause}
         ),
@@ -275,77 +283,6 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
             AND ${security_findings.fixed_at} IS NOT NULL
             AND ${security_findings.first_detected_at} IS NOT NULL
             AND ${whereClause}
-        )
-        SELECT jsonb_build_object(
-          'sla', COALESCE(
-            (SELECT jsonb_agg(jsonb_build_object(
-               'severity', severity,
-               'total', sla_total,
-               'within_sla', within_sla,
-               'overdue', overdue,
-               'due_soon', due_soon,
-               'due_soon_exploitable', due_soon_exploitable,
-               'untracked', untracked
-             ))
-             FROM open_agg),
-            '[]'::jsonb),
-          'severity', COALESCE(
-            (SELECT jsonb_agg(jsonb_build_object('severity', severity, 'count', finding_count))
-             FROM open_agg),
-            '[]'::jsonb),
-          'status', COALESCE(
-            (SELECT jsonb_agg(jsonb_build_object('status', status, 'count', count))
-             FROM (SELECT status, COUNT(*) AS count FROM base_status GROUP BY status) status_agg),
-            '[]'::jsonb),
-          'analysis', (
-            SELECT jsonb_build_object(
-              'total', COALESCE(SUM(finding_count), 0),
-              'analyzed', COALESCE(SUM(analyzed), 0),
-              'exploitable', COALESCE(SUM(exploitable), 0),
-              'not_exploitable', COALESCE(SUM(not_exploitable), 0),
-              'triage_complete', COALESCE(SUM(triage_complete), 0),
-              'safe_to_dismiss', COALESCE(SUM(safe_to_dismiss), 0),
-              'needs_review', COALESCE(SUM(needs_review), 0),
-              'analyzing', COALESCE(SUM(analyzing), 0),
-              'not_analyzed', COALESCE(SUM(not_analyzed), 0),
-              'failed', COALESCE(SUM(failed), 0)
-            )
-            FROM open_agg
-          ),
-          'mttr', COALESCE(
-            (SELECT jsonb_agg(jsonb_build_object(
-               'severity', severity,
-               'avg_days', avg_days,
-               'median_days', median_days,
-               'count', count
-             ))
-             FROM (
-               SELECT
-                 severity,
-                 AVG(days) AS avg_days,
-                 PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY days) AS median_days,
-                 COUNT(*) AS count
-               FROM mttr_base
-               GROUP BY severity
-             ) mttr_agg),
-            '[]'::jsonb)
-        ) AS data
-      `);
-
-    const listsResult = await readDb.execute<{ data: DashboardLists }>(sql`
-        WITH base AS (
-          SELECT
-            ${security_findings.id} AS id,
-            ${security_findings.severity} AS severity,
-            ${security_findings.title} AS title,
-            ${security_findings.repo_full_name} AS repo_full_name,
-            ${security_findings.package_name} AS package_name,
-            ${security_findings.analysis_status} AS analysis_status,
-            ${security_findings.analysis} AS analysis,
-            ${security_findings.sla_due_at} AS sla_due_at,
-            ${security_findings.first_detected_at} AS first_detected_at
-          FROM ${security_findings}
-          WHERE ${security_findings.status} = 'open' AND ${whereClause}
         ),
         overdue AS (
           SELECT
@@ -401,17 +338,6 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
             id ASC
           LIMIT 1
         ),
-        repo_base AS (
-          SELECT
-            ${security_findings.repo_full_name} AS repo_full_name,
-            ${security_findings.severity} AS severity,
-            ${security_findings.status} AS status,
-            ${security_findings.analysis_status} AS analysis_status,
-            ${security_findings.analysis} AS analysis,
-            ${security_findings.sla_due_at} AS sla_due_at
-          FROM ${security_findings}
-          WHERE ${whereClause}
-        ),
         repo_health AS (
           SELECT
             repo_full_name,
@@ -439,11 +365,63 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
                 COUNT(*) FILTER (WHERE status = 'open' AND sla_due_at IS NOT NULL), 1
               )
             END AS sla_compliance_percent
-          FROM repo_base
+          FROM base
           GROUP BY repo_full_name
           HAVING COUNT(*) FILTER (WHERE status = 'open') > 0
         )
         SELECT jsonb_build_object(
+          'sla', COALESCE(
+            (SELECT jsonb_agg(jsonb_build_object(
+               'severity', severity,
+               'total', sla_total,
+               'within_sla', within_sla,
+               'overdue', overdue,
+               'due_soon', due_soon,
+               'due_soon_exploitable', due_soon_exploitable,
+               'untracked', untracked
+             ))
+             FROM open_agg),
+            '[]'::jsonb),
+          'severity', COALESCE(
+            (SELECT jsonb_agg(jsonb_build_object('severity', severity, 'count', finding_count))
+             FROM open_agg),
+            '[]'::jsonb),
+          'status', COALESCE(
+            (SELECT jsonb_agg(jsonb_build_object('status', status, 'count', count))
+             FROM (SELECT status, COUNT(*) AS count FROM base_status GROUP BY status) status_agg),
+            '[]'::jsonb),
+          'analysis', (
+            SELECT jsonb_build_object(
+              'total', COALESCE(SUM(finding_count), 0),
+              'analyzed', COALESCE(SUM(analyzed), 0),
+              'exploitable', COALESCE(SUM(exploitable), 0),
+              'not_exploitable', COALESCE(SUM(not_exploitable), 0),
+              'triage_complete', COALESCE(SUM(triage_complete), 0),
+              'safe_to_dismiss', COALESCE(SUM(safe_to_dismiss), 0),
+              'needs_review', COALESCE(SUM(needs_review), 0),
+              'analyzing', COALESCE(SUM(analyzing), 0),
+              'not_analyzed', COALESCE(SUM(not_analyzed), 0),
+              'failed', COALESCE(SUM(failed), 0)
+            )
+            FROM open_agg
+          ),
+          'mttr', COALESCE(
+            (SELECT jsonb_agg(jsonb_build_object(
+               'severity', severity,
+               'avg_days', avg_days,
+               'median_days', median_days,
+               'count', count
+             ))
+             FROM (
+               SELECT
+                 severity,
+                 AVG(days) AS avg_days,
+                 PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY days) AS median_days,
+                 COUNT(*) AS count
+               FROM mttr_base
+               GROUP BY severity
+             ) mttr_agg),
+            '[]'::jsonb),
           'overdue', COALESCE(
             (SELECT jsonb_agg(to_jsonb(row_data))
              FROM (SELECT * FROM overdue ORDER BY sla_due_at ASC) row_data),
@@ -465,9 +443,8 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
         ) AS data
       `);
 
-    const aggregates = aggregatesResult.rows[0]?.data;
-    const lists = listsResult.rows[0]?.data;
-    if (!aggregates || !lists) {
+    const stats = statsResult.rows[0]?.data;
+    if (!stats) {
       throw new Error('Dashboard stats queries returned no data row');
     }
 
@@ -479,7 +456,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
     let dueSoonExploitableCount = 0;
     let untrackedCount = 0;
 
-    for (const row of aggregates.sla) {
+    for (const row of stats.sla) {
       const sev = row.severity;
       if (isSeverity(sev)) {
         slaBySeverity[sev] = {
@@ -497,21 +474,21 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
     }
 
     const severityCounts = emptySeverityRecord(() => 0);
-    for (const row of aggregates.severity) {
+    for (const row of stats.severity) {
       if (isSeverity(row.severity)) {
         severityCounts[row.severity] = row.count;
       }
     }
 
     const statusCounts = { open: 0, fixed: 0, ignored: 0 };
-    for (const row of aggregates.status) {
+    for (const row of stats.status) {
       const s = row.status;
       if (s === 'open' || s === 'fixed' || s === 'ignored') {
         statusCounts[s] = row.count;
       }
     }
 
-    const analysisRow = aggregates.analysis;
+    const analysisRow = stats.analysis;
     const analysis = analysisRow
       ? {
           total: analysisRow.total,
@@ -554,7 +531,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
       medium: { avgDays: null, medianDays: null, count: 0, slaDays: slaDaysMap.medium },
       low: { avgDays: null, medianDays: null, count: 0, slaDays: slaDaysMap.low },
     };
-    for (const row of aggregates.mttr) {
+    for (const row of stats.mttr) {
       if (isSeverity(row.severity)) {
         mttrBySeverity[row.severity] = {
           avgDays: row.avg_days !== null ? Math.round(row.avg_days * 10) / 10 : null,
@@ -565,7 +542,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
       }
     }
 
-    const overdue = lists.overdue.map(row => ({
+    const overdue = stats.overdue.map(row => ({
       id: row.id,
       severity: row.severity,
       title: row.title,
@@ -575,7 +552,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
       daysOverdue: Math.max(0, Math.floor(row.days_overdue)),
     }));
 
-    const priorityRow = lists.priority[0];
+    const priorityRow = stats.priority[0];
     const priorityFinding = priorityRow
       ? {
           id: priorityRow.id,
@@ -593,7 +570,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
         }
       : null;
 
-    const repoHealth = lists.repo_health.rows.map(row => ({
+    const repoHealth = stats.repo_health.rows.map(row => ({
       repoFullName: row.repo_full_name,
       open: row.open,
       critical: row.critical,
@@ -606,7 +583,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
       slaCompliancePercent: row.sla_compliance_percent == null ? 100 : row.sla_compliance_percent,
       slaComplianceMeasured: row.sla_compliance_percent != null,
     }));
-    const repositoryCount = lists.repo_health.repository_count;
+    const repositoryCount = stats.repo_health.repository_count;
 
     return {
       sla: {

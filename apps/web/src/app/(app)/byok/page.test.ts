@@ -1,63 +1,107 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- Jest mocks must be registered before loading the page. */
-// The personal BYOK page renders the ChatGPT connection card only when the
-// PostHog flag allows it. The card's own behaviour is covered in
-// `OpenAiChatGptCard.test.ts`; this locks the flag gate.
-import { jest } from '@jest/globals';
+// The web Jest config matches `*.test.ts`, so the page is rendered through
+// `createElement` and the module mocks below must be registered before it loads.
+import { describe, expect, jest } from '@jest/globals';
 import React, { createElement } from 'react';
-import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { parseHTML } from 'linkedom';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-let mockFlagEnabled: boolean | undefined = false;
-
-jest.mock('posthog-js/react', () => ({
-  useFeatureFlagEnabled: () => mockFlagEnabled,
-}));
-
 jest.mock('@/components/PageLayout', () => ({
-  PageLayout: ({ children }: { children: ReactElement }) => children,
+  PageLayout: ({ title, children }: { title: React.ReactNode; children: React.ReactNode }) =>
+    createElement('div', { 'data-page-title': title }, children),
 }));
 
 jest.mock('@/components/organizations/byok/BYOKKeysManager', () => ({
-  BYOKKeysManager: () => createElement('div', null, 'BYOKKeysManager'),
+  BYOKKeysManager: () => createElement('div', { 'data-testid': 'byok-keys-manager' }),
 }));
 
 jest.mock('@/components/organizations/byok/OpenAiChatGptCard', () => ({
-  OpenAiChatGptCard: () => createElement('div', null, 'card'),
-  OpenAiChatGptCardView: () => createElement('div', null, 'card-skeleton'),
+  OpenAiChatGptCard: () => createElement('div', { 'data-testid': 'openai-chatgpt-card' }),
 }));
 
 jest.mock('@/components/organizations/byok/ClaudeBillingCard', () => ({
-  ClaudeBillingCard: () => null,
+  ClaudeBillingCard: () => createElement('div', { 'data-testid': 'claude-billing-card' }),
 }));
 
-const { default: PersonalBYOKPage } = require('./page') as {
-  default: () => ReactElement;
+jest.mock('@/components/organizations/byok/ByokKiloCreditsFallbackCard', () => ({
+  ByokKiloCreditsFallbackCard: () =>
+    createElement('div', { 'data-testid': 'kilocredits-fallback-card' }),
+}));
+
+jest.mock('@/components/organizations/byok/ByokPropagationNote', () => ({
+  ByokPropagationNote: () =>
+    createElement('p', { 'data-testid': 'propagation-note' }, 'Propagation note'),
+}));
+
+const { PersonalBYOKPageClient } = require('./PersonalBYOKPageClient') as {
+  PersonalBYOKPageClient: () => React.ReactElement;
 };
 
-describe('PersonalBYOKPage ChatGPT flag gate', () => {
-  it('hides the ChatGPT card when the flag is off', () => {
-    mockFlagEnabled = false;
-    const html = renderToStaticMarkup(createElement(PersonalBYOKPage));
+function renderPage() {
+  const html = renderToStaticMarkup(createElement(PersonalBYOKPageClient));
+  const { document } = parseHTML(`<!doctype html><html><body>${html}</body></html>`);
+  return { html, document };
+}
 
-    expect(html).not.toContain('card');
-    expect(html).toContain('BYOKKeysManager');
+describe('PersonalBYOKPageClient', () => {
+  it('keeps the page title on PageLayout and constrains the content to a max-w-4xl column', () => {
+    const { document } = renderPage();
+    expect(document.querySelector('[data-page-title="Bring Your Own Key"]')).not.toBeNull();
+    expect(document.querySelector('h1')?.textContent).toBe('Bring Your Own Key');
+
+    const container = document.querySelector('.max-w-4xl');
+    expect(container).not.toBeNull();
+    expect(container?.querySelector('[data-testid="byok-keys-manager"]')).not.toBeNull();
+    expect(container?.querySelector('[data-testid="openai-chatgpt-card"]')).not.toBeNull();
+    expect(container?.querySelector('[data-testid="claude-billing-card"]')).not.toBeNull();
+    expect(container?.querySelector('[data-testid="kilocredits-fallback-card"]')).not.toBeNull();
   });
 
-  it('holds the card height while the flag is still loading', () => {
-    mockFlagEnabled = undefined;
-    const html = renderToStaticMarkup(createElement(PersonalBYOKPage));
+  it('places API key management above the direct connections and fallback sections', () => {
+    const { html } = renderPage();
+    const managerIndex = html.indexOf('data-testid="byok-keys-manager"');
+    const directHeadingIndex = html.indexOf('>Direct connections<');
+    const openAiIndex = html.indexOf('data-testid="openai-chatgpt-card"');
+    const claudeIndex = html.indexOf('data-testid="claude-billing-card"');
+    const fallbackHeadingIndex = html.indexOf('>Fallback behavior<');
+    const fallbackCardIndex = html.indexOf('data-testid="kilocredits-fallback-card"');
 
-    expect(html).toContain('card-skeleton');
-    expect(html).not.toMatch(/>card</);
+    expect(managerIndex).toBeGreaterThan(-1);
+    expect(managerIndex).toBeLessThan(directHeadingIndex);
+    expect(directHeadingIndex).toBeLessThan(openAiIndex);
+    expect(openAiIndex).toBeLessThan(claudeIndex);
+    expect(claudeIndex).toBeLessThan(fallbackHeadingIndex);
+    expect(fallbackHeadingIndex).toBeLessThan(fallbackCardIndex);
   });
 
-  it('shows the ChatGPT card when the flag is on', () => {
-    mockFlagEnabled = true;
-    const html = renderToStaticMarkup(createElement(PersonalBYOKPage));
+  it('groups the provider connections into a responsive two-column grid', () => {
+    const { document } = renderPage();
+    const directHeading = [...document.querySelectorAll('h2')].find(
+      heading => heading.textContent === 'Direct connections'
+    );
+    const section = directHeading?.closest('section');
+    const grid = section?.querySelector('.grid');
 
-    expect(html).toMatch(/>card</);
-    expect(html).toContain('BYOKKeysManager');
+    expect(grid?.className).toContain('@3xl:grid-cols-2');
+    expect(grid?.className).toContain('*:only:col-span-full');
+    expect(grid?.querySelector('[data-testid="openai-chatgpt-card"]')).not.toBeNull();
+    expect(grid?.querySelector('[data-testid="claude-billing-card"]')).not.toBeNull();
+
+    const fallbackHeading = [...document.querySelectorAll('h2')].find(
+      heading => heading.textContent === 'Fallback behavior'
+    );
+    expect(
+      fallbackHeading
+        ?.closest('section')
+        ?.querySelector('[data-testid="kilocredits-fallback-card"]')
+    ).not.toBeNull();
+  });
+
+  it('renders the propagation note in the page header', () => {
+    const { document } = renderPage();
+    const header = document.querySelector('header');
+    expect(header?.querySelector('[data-testid="propagation-note"]')).not.toBeNull();
   });
 });

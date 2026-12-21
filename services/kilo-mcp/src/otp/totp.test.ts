@@ -11,11 +11,8 @@ import {
   AUTHENTICATOR_STEP_SECONDS,
   AUTHENTICATOR_WINDOW_STEPS,
   InvalidBase32Error,
-  authenticatorUri,
   currentStep,
   decodeBase32,
-  encodeBase32,
-  generateAuthenticatorSecret,
   totpCode,
   verifyTotp,
 } from './totp';
@@ -40,23 +37,16 @@ describe('constants', () => {
   });
 });
 
-describe('encodeBase32 / decodeBase32', () => {
-  it('encodes RFC 4648 vectors, unpadded and uppercase', () => {
-    expect(encodeBase32(utf8('foo'))).toBe('MZXW6');
-    expect(encodeBase32(utf8('foobar'))).toBe('MZXW6YTBOI');
-    expect(encodeBase32(utf8('12345678901234567890'))).toBe(RFC_SECRET);
+describe('decodeBase32', () => {
+  it('decodes unpadded RFC 4648 vectors across bit boundaries', () => {
+    expect(decodeBase32('MY')).toEqual(utf8('f'));
+    expect(decodeBase32('MZXQ')).toEqual(utf8('fo'));
+    expect(decodeBase32('MZXW6')).toEqual(utf8('foo'));
+    expect(decodeBase32('MZXW6YQ')).toEqual(utf8('foob'));
+    expect(decodeBase32('MZXW6YTB')).toEqual(utf8('fooba'));
+    expect(decodeBase32('MZXW6YTBOI')).toEqual(utf8('foobar'));
+    expect(decodeBase32(RFC_SECRET)).toEqual(utf8('12345678901234567890'));
   });
-
-  it('round-trips arbitrary bytes, including each length that shifts the bit boundary', () => {
-    for (let length = 1; length <= 20; length++) {
-      const bytes = new Uint8Array(length);
-      for (let index = 0; index < length; index++) {
-        bytes[index] = (index * 37 + length * 11) & 0xff;
-      }
-      expect(decodeBase32(encodeBase32(bytes))).toEqual(bytes);
-    }
-  });
-
   it('accepts the padded form an external authenticator app may use', () => {
     expect(decodeBase32('MZXW6===')).toEqual(utf8('foo'));
     expect(decodeBase32('MZXW6YTBOI======')).toEqual(utf8('foobar'));
@@ -84,18 +74,6 @@ describe('encodeBase32 / decodeBase32', () => {
     // '74' encodes one 0xff byte; '75' differs only in the unused trailing bit.
     expect(decodeBase32('74')).toEqual(new Uint8Array([0xff]));
     expect(() => decodeBase32('75')).toThrow(InvalidBase32Error);
-  });
-});
-
-describe('generateAuthenticatorSecret', () => {
-  it('returns 32 unpadded base32 characters (20 bytes)', () => {
-    const secret = generateAuthenticatorSecret();
-    expect(secret).toMatch(/^[A-Z2-7]{32}$/);
-    expect(decodeBase32(secret)).toHaveLength(20);
-  });
-
-  it('returns a fresh secret on every call', () => {
-    expect(generateAuthenticatorSecret()).not.toBe(generateAuthenticatorSecret());
   });
 });
 
@@ -189,7 +167,7 @@ describe('verifyTotp', () => {
 
   it('rejects a code from a different secret', async () => {
     const nowMs = 1_111_111_109 * 1000;
-    const otherSecret = encodeBase32(utf8('abcdefghijklmnopqrst'));
+    const otherSecret = 'MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U';
     const otherCode = await totpCode(otherSecret, nowMs);
     expect(otherCode).not.toBe(await totpCode(RFC_SECRET, nowMs));
     await expect(verifyTotp(RFC_SECRET, otherCode, nowMs)).resolves.toEqual({ ok: false });
@@ -243,7 +221,7 @@ describe('verifyTotp', () => {
     const spies = ['log', 'info', 'warn', 'error', 'debug'].map(method =>
       vi.spyOn(console, method as 'log')
     );
-    const secret = generateAuthenticatorSecret();
+    const secret = RFC_SECRET;
     const nowMs = 1_111_111_109 * 1000;
     const code = await totpCode(secret, nowMs);
     await verifyTotp(secret, code, nowMs);
@@ -251,24 +229,5 @@ describe('verifyTotp', () => {
     for (const spy of spies) {
       expect(spy).not.toHaveBeenCalled();
     }
-  });
-});
-
-describe('authenticatorUri', () => {
-  it('is deterministic and carries the encoded secret and issuer', () => {
-    const secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
-    const first = authenticatorUri({ secret, account: 'admin@kilo.ai' });
-    const second = authenticatorUri({ secret, account: 'admin@kilo.ai' });
-
-    expect(second).toBe(first);
-    expect(first).toBe(
-      `otpauth://totp/Kilo%3AMCP-admin%40kilo.ai?secret=${secret}` +
-        '&issuer=Kilo&algorithm=SHA1&digits=6&period=30'
-    );
-  });
-
-  it('URL-encodes an account with reserved characters', () => {
-    const uri = authenticatorUri({ secret: 'MZXW6', account: 'a/b c' });
-    expect(uri.startsWith('otpauth://totp/Kilo%3AMCP-a%2Fb%20c?')).toBe(true);
   });
 });

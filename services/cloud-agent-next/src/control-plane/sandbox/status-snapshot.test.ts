@@ -58,8 +58,8 @@ describe('projectAllocationStatusSnapshot', () => {
     }
   );
 
-  it.each([null, 'cloudflare'] as const)(
-    'omits Containers runtime metadata without a versioned allocation: %s',
+  it.each([null, 'cloudflare', 'vercel'] as const)(
+    'omits runtime metadata without a live versioned allocation: %s',
     provider => {
       const snapshot = projectAllocationStatusSnapshot({
         allocation:
@@ -74,31 +74,36 @@ describe('projectAllocationStatusSnapshot', () => {
     }
   );
 
-  it('reports observed versions for a Vercel allocation with an unknown sandbox type', () => {
+  it.each(['c7i.large', 'c7i.xlarge', 'm7i.xlarge'] as const)(
+    'reports the AWS sandbox size %s',
+    instanceType => {
+      const snapshot = projectAllocationStatusSnapshot({
+        allocation: {
+          ...allocation({ kind: 'connected' }),
+          provider: 'aws-ec2',
+          configuration: { provider: 'aws-ec2', instanceType },
+        },
+        observedAt: OBSERVED_AT,
+        inactivityTimeoutMs: IDLE_MS,
+      });
+      expect(snapshot).toMatchObject({ provider: 'AWS', runtime: { instanceType } });
+      expect(SandboxStatusSnapshotSchema.parse(snapshot)).toEqual(snapshot);
+    }
+  );
+
+  it('keeps the legacy AWS size when a stored configuration has no instance type', () => {
     const snapshot = projectAllocationStatusSnapshot({
       allocation: {
-        ...allocation({ kind: 'connected', allocationId: 'allocation-1' }),
-        provider: 'vercel',
-        configuration: null,
+        ...allocation({ kind: 'connected' }),
+        provider: 'aws-ec2',
+        configuration: { provider: 'aws-ec2' },
       },
       observedAt: OBSERVED_AT,
       inactivityTimeoutMs: IDLE_MS,
-      runtimeIdentity: {
-        allocationId: 'allocation-1',
-        kiloCliVersion: '7.4.20',
-        wrapperVersion: '2.4.0',
-      },
     });
     expect(snapshot).toMatchObject({
-      status: 'active',
-      provider: 'Vercel',
-      runtime: {
-        sandboxType: 'unknown',
-        kiloCliVersion: '7.4.20',
-        wrapperVersion: '2.4.0',
-        startedAt: null,
-        stoppedAt: null,
-      },
+      provider: 'AWS',
+      runtime: { instanceType: 'm7i.large' },
     });
     expect(SandboxStatusSnapshotSchema.parse(snapshot)).toEqual(snapshot);
   });

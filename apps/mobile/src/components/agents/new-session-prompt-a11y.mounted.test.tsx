@@ -13,6 +13,8 @@ vi.mock('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }));
 vi.mock('react-native', () => ({
   AccessibilityInfo: { announceForAccessibility: vi.fn() },
   I18nManager: { isRTL: false },
+  InputAccessoryView: 'InputAccessoryView',
+  Keyboard: { dismiss: vi.fn() },
   Platform: { OS: 'android' },
   Pressable: 'Pressable',
   Text: 'Text',

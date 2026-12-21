@@ -1,50 +1,21 @@
-# managed index manual testing
+# Managed indexing smoke test
 
-## ⚠️ IMPORTANT: Setup Required
+Use this command only with an isolated local Web app, index, and UTS issuer. Do not run the collection setup script against production. Set `NEXT_PUBLIC_BASE_URL` to the local Web origin, enable managed indexing there, and mint UTS tokens for its kilo-api routes (the routes accept both bearer families).
 
-**Before Qdrant will work, you MUST run the setup script first.**
+Use one synthetic account with a live UTS browser session. Supply the following short-lived tokens from that session in the process environment. Keep them out of shell history and logs.
 
-The `setup` script will:
+| Variable | UTS scope |
+|---|---|
+| `INDEXING_FIXTURE_ENABLED_TOKEN` | `kilo-api:indexing.enabled` |
+| `INDEXING_FIXTURE_MANIFEST_TOKEN` | `kilo-api:indexing.manifest` |
+| `INDEXING_FIXTURE_SEARCH_TOKEN` | `kilo-api:indexing.search` |
+| `INDEXING_FIXTURE_UPSERT_TOKEN` | `kilo-api:indexing.upsert` |
+| `INDEXING_FIXTURE_DELETE_TOKEN` | `kilo-api:indexing.delete` |
 
-- **DELETE the entire production Qdrant index** (this action cannot be undone!)
-- Recreate the collection
-- Index a small test dataset to verify everything works
+For an organization test, all tokens must name the same test organization. For a personal test, use `personal` with tokens that do not name an organization. The script refuses a remote issuer or Web origin and does not mint a legacy credential.
 
-**WARNING**: This script will nuke the production index from orbit. You will be prompted to confirm before proceeding.
-
-```bash
-pnpm script:run managed-indexing setup
+```sh
+pnpm script:run managed-indexing test personal fixture-project ./path/to/local-fixture
 ```
 
-## test command (index + search)
-
-The `test` command combines indexing and searching into a single workflow:
-
-1. First, indexes all TypeScript files in `./src` folder
-2. Then, performs searches (either custom or default)
-
-- first, make sure you're running locally with `pnpm dev`
-- **second, run the setup script** (see above)
-- third, run `pnpm script:run managed-indexing test <org-id> [project-id] [search-query]`
-
-### Examples
-
-Run with default searches (5 predefined queries):
-
-```bash
-pnpm script:run managed-indexing test <org-id>
-pnpm script:run managed-indexing test <org-id> my-project
-```
-
-Run with a custom search query:
-
-```bash
-pnpm script:run managed-indexing test <org-id> test-project "authentication middleware"
-pnpm script:run managed-indexing test <org-id> my-project "database migration script"
-```
-
-### Arguments
-
-- `<org-id>` (required) - Organization UUID
-- `[project-id]` (optional) - Project identifier (defaults to `test-project`)
-- `[search-query]` (optional) - Custom search query. If provided, runs only this search after indexing. If not provided, runs 5 default searches.
+The command probes `enabled`, indexes the TypeScript files in the fixture directory, checks the manifest, runs the sample searches and deletes the indexed files. Keep the fixture small enough to finish before its tokens expire.

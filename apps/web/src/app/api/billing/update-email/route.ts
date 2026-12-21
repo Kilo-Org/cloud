@@ -1,11 +1,25 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
-import { client as stripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { captureException } from '@sentry/nextjs';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 
 export async function POST(request: NextRequest) {
-  const user = await getUserFromAuthOrRedirect('/users/sign_in');
+  if (!isSameOriginSubmission(request)) {
+    return NextResponse.json({ error: 'Cross-origin request is not allowed' }, { status: 403 });
+  }
+
+  if (request.headers.has('authorization')) {
+    return NextResponse.json({ error: 'Authorization header is not allowed' }, { status: 403 });
+  }
+
+  const auth = await getUserFromSessionForCredentialIssuance({ requestHeaders: request.headers });
+  if (!auth.user) {
+    return auth.authFailedResponse;
+  }
+  const user = auth.user;
+
   const body: unknown = await request.json().catch(() => undefined);
   const email =
     typeof body === 'object' && body !== null && 'email' in body && typeof body.email === 'string'
@@ -17,6 +31,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
+    const stripeClient = await getStripeClient();
     await stripeClient.customers.update(user.stripe_customer_id, {
       email,
       metadata: {

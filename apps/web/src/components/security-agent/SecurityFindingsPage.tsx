@@ -17,6 +17,10 @@ import { DismissFindingDialog, type DismissReason } from './DismissFindingDialog
 import { FindingDetailDialog } from './FindingDetailDialog';
 import { SecurityFindingsCard } from './SecurityFindingsCard';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
+import {
+  getEffectiveRemediationStatus,
+  isActiveRemediationStatus,
+} from '@kilocode/app-shared/security-agent';
 import { useSecurityAgent } from './SecurityAgentContext';
 import { tryReserveManualAnalysisCapacity } from './manual-analysis-admission-copy';
 
@@ -202,11 +206,8 @@ export function SecurityFindingsPage() {
         result.findings.some(
           finding => finding.analysis_status === 'pending' || finding.analysis_status === 'running'
         );
-      const hasActiveRemediation = result.findings.some(
-        finding =>
-          finding.remediationSummary?.status === 'queued' ||
-          finding.remediationSummary?.status === 'launching' ||
-          finding.remediationSummary?.status === 'running'
+      const hasActiveRemediation = result.findings.some(finding =>
+        isActiveRemediationStatus(getEffectiveRemediationStatus(finding.remediationSummary))
       );
       return hasActiveAnalysis || hasActiveRemediation ? 5000 : false;
     },

@@ -5,7 +5,7 @@ import {
   extractAndUploadAttachments,
   type UploadedBotAttachments,
 } from '@/lib/bot/attachments';
-import { botPlatforms } from '@/lib/bot/platforms';
+import { getBotPlatform } from '@/lib/bot/platforms';
 import type { BotPlatform } from '@/lib/bot/platforms/types';
 import type { PlatformIntegration, User } from '@kilocode/db';
 import type { Message, Thread } from 'chat';
@@ -22,7 +22,7 @@ export async function processLinkedMessage({
   platformIntegration: PlatformIntegration;
   user: User;
 }) {
-  const botPlatform = botPlatforms.requireByAdapter(thread.adapter);
+  const botPlatform = await getBotPlatform(thread.adapter);
 
   const authorization = await botPlatform.authorizeBotActions?.({
     thread,
@@ -106,7 +106,7 @@ async function processMessage({
   botRequestId: string;
 }): Promise<boolean> {
   const startedAt = Date.now();
-  const botPlatform = botPlatforms.requireByAdapter(thread.adapter);
+  const botPlatform = await getBotPlatform(thread.adapter);
 
   // Upload all supported files through the canonical attachments contract so
   // mixed image/document messages share one path and one five-file limit.

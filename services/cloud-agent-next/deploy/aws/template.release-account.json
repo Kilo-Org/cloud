@@ -1,0 +1,689 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Kilo BYOC release account: GitHub OIDC roles that bake and publish the public EC2 sandbox image, an isolated bake network, and the release bucket that serves customer templates.",
+  "Parameters": {
+    "GitHubOrg": {
+      "Type": "String",
+      "Default": "Kilo-Org",
+      "Description": "GitHub organization that owns the repository."
+    },
+    "GitHubOwnerId": {
+      "Type": "String",
+      "Default": "201822503",
+      "AllowedPattern": "^[0-9]+$",
+      "Description": "Immutable numeric repository_owner_id claim."
+    },
+    "GitHubRepo": {
+      "Type": "String",
+      "Default": "cloud",
+      "Description": "GitHub repository name."
+    },
+    "GitHubRepoId": {
+      "Type": "String",
+      "Default": "1145038391",
+      "AllowedPattern": "^[0-9]+$",
+      "Description": "Immutable numeric repository_id claim."
+    },
+    "BakeEnvironment": {
+      "Type": "String",
+      "Default": "byoc-image-bake",
+      "Description": "GitHub environment of the bake job."
+    },
+    "PublicationEnvironment": {
+      "Type": "String",
+      "Default": "byoc-image-publication",
+      "Description": "GitHub environment of the publish job. It must require a reviewer."
+    },
+    "BakeAvailabilityZone": {
+      "Type": "AWS::EC2::AvailabilityZone::Name",
+      "Default": "us-east-1a",
+      "Description": "Availability Zone of the bake subnet."
+    }
+  },
+  "Rules": {
+    "Region": {
+      "Assertions": [
+        {
+          "Assert": { "Fn::Equals": [{ "Ref": "AWS::Region" }, "us-east-1"] },
+          "AssertDescription": "The BYOC image release account stack must be deployed in us-east-1."
+        }
+      ]
+    }
+  },
+  "Resources": {
+    "GitHubOidcProvider": {
+      "Type": "AWS::IAM::OIDCProvider",
+      "Properties": {
+        "Url": "https://token.actions.githubusercontent.com",
+        "ClientIdList": ["sts.amazonaws.com"],
+        "Tags": [
+          {
+            "Key": "kilo:purpose",
+            "Value": "byoc-release-ci"
+          }
+        ]
+      }
+    },
+    "ReleaseBucket": {
+      "Type": "AWS::S3::Bucket",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BucketName": {
+          "Fn::Sub": "kilo-byoc-release-${AWS::AccountId}"
+        },
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        },
+        "OwnershipControls": {
+          "Rules": [
+            {
+              "ObjectOwnership": "BucketOwnerEnforced"
+            }
+          ]
+        },
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "IgnorePublicAcls": true,
+          "BlockPublicPolicy": false,
+          "RestrictPublicBuckets": false
+        },
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "expire-staged-bundles",
+              "Status": "Enabled",
+              "Prefix": "ec2-image/",
+              "ExpirationInDays": 7,
+              "AbortIncompleteMultipartUpload": {
+                "DaysAfterInitiation": 1
+              }
+            }
+          ]
+        },
+        "Tags": [
+          {
+            "Key": "kilo:purpose",
+            "Value": "byoc-release"
+          }
+        ]
+      }
+    },
+    "ReleaseBucketPolicy": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Properties": {
+        "Bucket": {
+          "Ref": "ReleaseBucket"
+        },
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "PublicReadTemplates",
+              "Effect": "Allow",
+              "Principal": "*",
+              "Action": "s3:GetObject",
+              "Resource": {
+                "Fn::Sub": "${ReleaseBucket.Arn}/templates/*"
+              }
+            },
+            {
+              "Sid": "DenyInsecureTransport",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:*",
+              "Resource": [
+                {
+                  "Fn::GetAtt": ["ReleaseBucket", "Arn"]
+                },
+                {
+                  "Fn::Sub": "${ReleaseBucket.Arn}/*"
+                }
+              ],
+              "Condition": {
+                "Bool": {
+                  "aws:SecureTransport": "false"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "BakeVpc": {
+      "Type": "AWS::EC2::VPC",
+      "Properties": {
+        "CidrBlock": "10.86.0.0/16",
+        "EnableDnsSupport": true,
+        "EnableDnsHostnames": true,
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": {
+              "Fn::Sub": "${AWS::StackName}-bake"
+            }
+          },
+          {
+            "Key": "kilo:purpose",
+            "Value": "image-bake"
+          }
+        ]
+      }
+    },
+    "BakeInternetGateway": {
+      "Type": "AWS::EC2::InternetGateway",
+      "Properties": {
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": {
+              "Fn::Sub": "${AWS::StackName}-bake"
+            }
+          },
+          {
+            "Key": "kilo:purpose",
+            "Value": "image-bake"
+          }
+        ]
+      }
+    },
+    "BakeGatewayAttachment": {
+      "Type": "AWS::EC2::VPCGatewayAttachment",
+      "Properties": {
+        "VpcId": {
+          "Ref": "BakeVpc"
+        },
+        "InternetGatewayId": {
+          "Ref": "BakeInternetGateway"
+        }
+      }
+    },
+    "BakeSubnet": {
+      "Type": "AWS::EC2::Subnet",
+      "Properties": {
+        "VpcId": {
+          "Ref": "BakeVpc"
+        },
+        "CidrBlock": "10.86.0.0/24",
+        "AvailabilityZone": {
+          "Ref": "BakeAvailabilityZone"
+        },
+        "MapPublicIpOnLaunch": false,
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": {
+              "Fn::Sub": "${AWS::StackName}-bake"
+            }
+          },
+          {
+            "Key": "kilo:purpose",
+            "Value": "image-bake"
+          }
+        ]
+      }
+    },
+    "BakeRouteTable": {
+      "Type": "AWS::EC2::RouteTable",
+      "Properties": {
+        "VpcId": {
+          "Ref": "BakeVpc"
+        },
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": {
+              "Fn::Sub": "${AWS::StackName}-bake"
+            }
+          },
+          {
+            "Key": "kilo:purpose",
+            "Value": "image-bake"
+          }
+        ]
+      }
+    },
+    "BakeDefaultRoute": {
+      "Type": "AWS::EC2::Route",
+      "DependsOn": "BakeGatewayAttachment",
+      "Properties": {
+        "RouteTableId": {
+          "Ref": "BakeRouteTable"
+        },
+        "DestinationCidrBlock": "0.0.0.0/0",
+        "GatewayId": {
+          "Ref": "BakeInternetGateway"
+        }
+      }
+    },
+    "BakeSubnetRouteTable": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Properties": {
+        "SubnetId": {
+          "Ref": "BakeSubnet"
+        },
+        "RouteTableId": {
+          "Ref": "BakeRouteTable"
+        }
+      }
+    },
+    "BakeSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Image builders: no inbound traffic; outbound HTTP and HTTPS for packages, toolchains and the bundle.",
+        "VpcId": {
+          "Ref": "BakeVpc"
+        },
+        "SecurityGroupEgress": [
+          {
+            "Description": "HTTPS",
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "0.0.0.0/0"
+          },
+          {
+            "Description": "HTTP for Debian package mirrors",
+            "IpProtocol": "tcp",
+            "FromPort": 80,
+            "ToPort": 80,
+            "CidrIp": "0.0.0.0/0"
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": {
+              "Fn::Sub": "${AWS::StackName}-bake"
+            }
+          },
+          {
+            "Key": "kilo:purpose",
+            "Value": "image-bake"
+          }
+        ]
+      }
+    },
+    "BuilderRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ec2.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "ReadStagedBundle",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "s3:GetObject",
+                  "Resource": {
+                    "Fn::Sub": "${ReleaseBucket.Arn}/ec2-image/*"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "kilo:purpose",
+            "Value": "image-bake"
+          }
+        ]
+      }
+    },
+    "BuilderInstanceProfile": {
+      "Type": "AWS::IAM::InstanceProfile",
+      "Properties": {
+        "Roles": [
+          {
+            "Ref": "BuilderRole"
+          }
+        ]
+      }
+    },
+    "BakeRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "Description": "GitHub bake job: launches tagged builders in the bake subnet and creates private images. It cannot publish images or change IAM.",
+        "MaxSessionDuration": 7200,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Federated": {
+                  "Ref": "GitHubOidcProvider"
+                }
+              },
+              "Action": "sts:AssumeRoleWithWebIdentity",
+              "Condition": {
+                "StringEquals": {
+                  "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                  "token.actions.githubusercontent.com:sub": {
+                    "Fn::Sub": "repo:${GitHubOrg}@${GitHubOwnerId}/${GitHubRepo}@${GitHubRepoId}:environment:${BakeEnvironment}"
+                  },
+                  "token.actions.githubusercontent.com:repository_owner_id": {
+                    "Ref": "GitHubOwnerId"
+                  },
+                  "token.actions.githubusercontent.com:repository_id": {
+                    "Ref": "GitHubRepoId"
+                  },
+                  "token.actions.githubusercontent.com:ref": "refs/heads/main",
+                  "token.actions.githubusercontent.com:environment": {
+                    "Ref": "BakeEnvironment"
+                  },
+                  "token.actions.githubusercontent.com:job_workflow_ref": {
+                    "Fn::Sub": "${GitHubOrg}/${GitHubRepo}/.github/workflows/byoc-image-release.yml@refs/heads/main"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "BakeImages",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "StageBundle",
+                  "Effect": "Allow",
+                  "Action": ["s3:PutObject", "s3:AbortMultipartUpload"],
+                  "Resource": {
+                    "Fn::Sub": "${ReleaseBucket.Arn}/ec2-image/*"
+                  }
+                },
+                {
+                  "Sid": "ResolveDebianImage",
+                  "Effect": "Allow",
+                  "Action": "ssm:GetParameter",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ssm:us-east-1::parameter/aws/service/debian/release/13/latest/amd64"
+                  }
+                },
+                {
+                  "Sid": "Inspect",
+                  "Effect": "Allow",
+                  "Resource": "*",
+                  "Action": [
+                    "ec2:DescribeImages",
+                    "ec2:DescribeInstances",
+                    "ec2:GetConsoleOutput",
+                    "ec2:GetEbsEncryptionByDefault",
+                    "sts:GetCallerIdentity"
+                  ]
+                },
+                {
+                  "Sid": "LaunchInBakeNetwork",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1::image/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:subnet/${BakeSubnet}"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:security-group/${BakeSecurityGroup}"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:network-interface/*"
+                    }
+                  ]
+                },
+                {
+                  "Sid": "LaunchTaggedBuilder",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:instance/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:volume/*"
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:RequestTag/kilo:purpose": "image-bake"
+                    }
+                  }
+                },
+                {
+                  "Sid": "TagOnCreate",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateTags",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:instance/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:volume/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1::image/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1::snapshot/*"
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "ec2:CreateAction": ["RunInstances", "CreateImage"]
+                    }
+                  }
+                },
+                {
+                  "Sid": "ManageTaggedBuilders",
+                  "Effect": "Allow",
+                  "Action": ["ec2:CreateImage", "ec2:TerminateInstances"],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:instance/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:ResourceTag/kilo:purpose": "image-bake"
+                    }
+                  }
+                },
+                {
+                  "Sid": "CreateImageOutputs",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateImage",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1::image/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1::snapshot/*"
+                    }
+                  ]
+                },
+                {
+                  "Sid": "PassBuilderRole",
+                  "Effect": "Allow",
+                  "Action": "iam:PassRole",
+                  "Resource": {
+                    "Fn::GetAtt": ["BuilderRole", "Arn"]
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "iam:PassedToService": "ec2.amazonaws.com"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "kilo:purpose",
+            "Value": "byoc-release-ci"
+          }
+        ]
+      }
+    },
+    "PublishRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "Description": "GitHub publish job, behind a required reviewer: makes a baked release image public and uploads new CloudFormation templates. It cannot replace a template.",
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Federated": {
+                  "Ref": "GitHubOidcProvider"
+                }
+              },
+              "Action": "sts:AssumeRoleWithWebIdentity",
+              "Condition": {
+                "StringEquals": {
+                  "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                  "token.actions.githubusercontent.com:sub": {
+                    "Fn::Sub": "repo:${GitHubOrg}@${GitHubOwnerId}/${GitHubRepo}@${GitHubRepoId}:environment:${PublicationEnvironment}"
+                  },
+                  "token.actions.githubusercontent.com:repository_owner_id": {
+                    "Ref": "GitHubOwnerId"
+                  },
+                  "token.actions.githubusercontent.com:repository_id": {
+                    "Ref": "GitHubRepoId"
+                  },
+                  "token.actions.githubusercontent.com:ref": "refs/heads/main",
+                  "token.actions.githubusercontent.com:environment": {
+                    "Ref": "PublicationEnvironment"
+                  },
+                  "token.actions.githubusercontent.com:job_workflow_ref": {
+                    "Fn::Sub": "${GitHubOrg}/${GitHubRepo}/.github/workflows/byoc-image-release.yml@refs/heads/main"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "PublishImages",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "Inspect",
+                  "Effect": "Allow",
+                  "Resource": "*",
+                  "Action": [
+                    "ec2:DescribeImages",
+                    "ec2:DescribeImageAttribute",
+                    "ec2:GetImageBlockPublicAccessState",
+                    "sts:GetCallerIdentity"
+                  ]
+                },
+                {
+                  "Sid": "PublishBakedImages",
+                  "Effect": "Allow",
+                  "Action": "ec2:ModifyImageAttribute",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:us-east-1::image/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:ResourceTag/kilo:purpose": "image-bake",
+                      "aws:ResourceTag/kilo:image-layer": "release"
+                    }
+                  }
+                },
+                {
+                  "Sid": "UploadNewTemplates",
+                  "Effect": "Allow",
+                  "Action": "s3:PutObject",
+                  "Resource": {
+                    "Fn::Sub": "${ReleaseBucket.Arn}/templates/*"
+                  },
+                  "Condition": {
+                    "Null": {
+                      "s3:if-none-match": "false"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "kilo:purpose",
+            "Value": "byoc-release-ci"
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "GitHubOidcProviderArn": {
+      "Value": {
+        "Ref": "GitHubOidcProvider"
+      }
+    },
+    "BakeRoleArn": {
+      "Description": "Environment variable AWS_BYOC_RELEASE_BAKE_ROLE_ARN of the byoc-image-bake environment.",
+      "Value": {
+        "Fn::GetAtt": ["BakeRole", "Arn"]
+      }
+    },
+    "PublishRoleArn": {
+      "Description": "Environment variable AWS_BYOC_RELEASE_PUBLISH_ROLE_ARN of the byoc-image-publication environment.",
+      "Value": {
+        "Fn::GetAtt": ["PublishRole", "Arn"]
+      }
+    },
+    "ReleaseBucketName": {
+      "Description": "Repository variable AWS_BYOC_RELEASE_BUCKET.",
+      "Value": {
+        "Ref": "ReleaseBucket"
+      }
+    },
+    "BakeSubnetId": {
+      "Description": "Repository variable AWS_BYOC_RELEASE_BAKE_SUBNET_ID.",
+      "Value": {
+        "Ref": "BakeSubnet"
+      }
+    },
+    "BakeSecurityGroupId": {
+      "Description": "Repository variable AWS_BYOC_RELEASE_BAKE_SECURITY_GROUP_ID.",
+      "Value": {
+        "Ref": "BakeSecurityGroup"
+      }
+    },
+    "BuilderInstanceProfileName": {
+      "Description": "Repository variable AWS_BYOC_RELEASE_BUILDER_INSTANCE_PROFILE.",
+      "Value": {
+        "Ref": "BuilderInstanceProfile"
+      }
+    }
+  }
+}

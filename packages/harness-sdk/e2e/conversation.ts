@@ -34,13 +34,12 @@
  * `pnpm test:e2e:conversation full` works through all eleven.
  */
 import { DatabaseSync } from 'node:sqlite';
-import { Duration, Effect, Fiber, Layer, Ref, Schedule, Stream } from 'effect';
+import { Duration, Effect, Layer, Ref, Schedule, Stream } from 'effect';
 import { SessionBusyError } from '../src/core/ask.js';
 import type { ModelUsage } from '../src/core/model.js';
 import { openSession } from '../src/core/run.js';
 import { cloneSession, continueSession } from '../src/core/resume.js';
 import type { SessionHandle } from '../src/core/handle.js';
-import type { Continued } from '../src/core/queue.js';
 import type { Turn } from '../src/core/turn.js';
 import { type Tool, ToolRegistry } from '../src/core/tool.js';
 import { hitRatio } from '../src/core/usage.js';
@@ -56,6 +55,7 @@ import { type Todo, todoTool } from '../src/plugins/tools/todo.js';
 import { layerNodeStore } from '../src/plugins/store/node.js';
 import { kilo, models, room } from './setup.js';
 import { passed, under, wrongIf } from './report.js';
+import { type Round, watch } from './rounds.js';
 
 /**
  * One convention of the project, of which there are two hundred.
@@ -136,45 +136,19 @@ const asking = (session: SessionHandle, input: string, timings: Timing[]) =>
   });
 
 /**
- * Watches the rounds the session runs on its own, per session.
+ * Watches the rounds one conversation runs on its own, and waits for it to go
+ * quiet.
  *
- * `e2e/rounds.ts` keeps its refusals in one array for the module, which is
- * right for a run that works through one session at a time. This one runs
- * several models at once, so each conversation counts its own.
- *
- * The deadline is on the waiting and never around the reading — see the note in
- * `e2e/rounds.ts`, which is where that was measured.
+ * Each watch owns its refusals, so the conversations running at the same time
+ * never share them. The deadline is on the waiting and never around the
+ * reading — see the note in `e2e/rounds.ts`, which is where that was measured.
  */
 const watching = (session: SessionHandle, within: Duration.Input) =>
   Effect.gen(function* () {
-    const rounds: { answering: readonly string[]; text: string }[] = [];
-    const refused: string[] = [];
-    const held = { answering: [] as readonly string[], text: '' };
-    const over = (one: Continued): boolean => {
-      const event = 'failed' in one ? undefined : one.event;
-      return event?.kind === 'done' && event.stop !== 'tools';
-    };
-    const fiber = yield* Effect.forkScoped(
-      Stream.runForEach(session.continued, (one: Continued) =>
-        Effect.sync(() => {
-          held.answering = one.answering;
-          const event = 'failed' in one ? undefined : one.event;
-          if (event?.kind === 'delta') {
-            held.text += event.text;
-          }
-          if ('failed' in one) {
-            refused.push(String(one.failed));
-          }
-          if (over(one) || 'failed' in one) {
-            rounds.push({ answering: held.answering, text: held.text });
-            held.text = '';
-          }
-        })
-      )
-    );
+    const watched = yield* watch(session, undefined, within);
     return {
-      rounds,
-      refused,
+      rounds: watched.rounds,
+      refused: watched.refused,
       /* Waits for the session to go quiet, not for a number of rounds. How
          many rounds a conversation runs is the model's to decide: one that
          waits for its subagent answers inline and runs none, and counting them
@@ -193,7 +167,7 @@ const watching = (session: SessionHandle, within: Duration.Input) =>
            when it ends. Five seconds is longer than any round here takes to
            write its sentence, and it is spent once per model. */
         Effect.andThen(Effect.sleep('5 seconds')),
-        Effect.andThen(Fiber.interrupt(fiber))
+        Effect.andThen(watched.stop)
       ),
     };
   });
@@ -205,7 +179,7 @@ interface Conversation {
   readonly todos: readonly Todo[];
   /** The questions of each call the asker took, so a run can count both. */
   readonly asked: readonly (readonly Question[])[];
-  readonly rounds: readonly { answering: readonly string[]; text: string }[];
+  readonly rounds: readonly Round[];
   readonly refused: readonly string[];
   readonly reports: readonly SubagentReport[];
   readonly queuedId: string;

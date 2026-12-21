@@ -44,12 +44,7 @@ type ConfirmAction =
   | { type: 'grant'; user: PlatformAdminUser }
   | { type: 'revoke'; user: PlatformAdminUser };
 
-type PermissionValues = {
-  isSuperadmin: boolean;
-  canViewSessions: boolean;
-  canManageCredits: boolean;
-  canExportApiRequestLogs: boolean;
-};
+type PermissionValues = RouterOutputs['admin']['getPermissions'];
 
 function AccountStatusBadge({ user }: { user: PlatformAdminUser }) {
   if (user.blocked_reason) {
@@ -194,6 +189,8 @@ export function PlatformAdminsContent() {
       canViewSessions: user.can_view_sessions,
       canManageCredits: user.can_manage_credits,
       canExportApiRequestLogs: user.can_export_api_request_logs,
+      canUseInternalReadProxy: user.can_use_internal_read_proxy,
+      canAccessFactory: user.can_access_factory,
     });
     setSuperadminAcknowledged(false);
   }
@@ -218,6 +215,13 @@ export function PlatformAdminsContent() {
       ...(permissionValues.canExportApiRequestLogs !==
         permissionTarget.can_export_api_request_logs && {
         canExportApiRequestLogs: permissionValues.canExportApiRequestLogs,
+      }),
+      ...(permissionValues.canUseInternalReadProxy !==
+        permissionTarget.can_use_internal_read_proxy && {
+        canUseInternalReadProxy: permissionValues.canUseInternalReadProxy,
+      }),
+      ...(permissionValues.canAccessFactory !== permissionTarget.can_access_factory && {
+        canAccessFactory: permissionValues.canAccessFactory,
       }),
     };
 
@@ -303,10 +307,18 @@ export function PlatformAdminsContent() {
                           {admin.can_export_api_request_logs && (
                             <Badge variant="secondary">API request log exporter</Badge>
                           )}
+                          {admin.can_use_internal_read_proxy && (
+                            <Badge variant="secondary">Read Proxy</Badge>
+                          )}
+                          {admin.can_access_factory && (
+                            <Badge variant="secondary">Factory access</Badge>
+                          )}
                           {!admin.is_super_admin &&
                             !admin.can_view_sessions &&
                             !admin.can_manage_credits &&
-                            !admin.can_export_api_request_logs && (
+                            !admin.can_export_api_request_logs &&
+                            !admin.can_use_internal_read_proxy &&
+                            !admin.can_access_factory && (
                               <span className="text-muted-foreground text-sm">None</span>
                             )}
                         </div>
@@ -480,9 +492,8 @@ export function PlatformAdminsContent() {
                 <>
                   Are you sure you want to grant platform admin access to{' '}
                   <span className="font-medium">{confirmAction.user.google_user_email}</span>? This
-                  grants Base admin access to the admin console and no superadmin, session-viewer,
-                  credit-manager, or API request log exporter permissions. Their current credentials
-                  will be rotated.
+                  grants Base admin access to the admin console only. No additional permissions are
+                  granted. Their current credentials will be rotated.
                 </>
               ) : confirmAction ? (
                 <>
@@ -527,6 +538,7 @@ export function PlatformAdminsContent() {
         }}
       >
         <DialogContent
+          className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
           showCloseButton={!setPermissionsMutation.isPending}
           onCloseAutoFocus={event => {
             event.preventDefault();
@@ -540,7 +552,9 @@ export function PlatformAdminsContent() {
         >
           <DialogHeader>
             <DialogTitle>Manage admin permissions</DialogTitle>
-            <DialogDescription>{permissionTarget?.google_user_email}</DialogDescription>
+            <DialogDescription className="break-all">
+              {permissionTarget?.google_user_email}
+            </DialogDescription>
           </DialogHeader>
 
           {permissionTarget && permissionValues && (
@@ -639,6 +653,57 @@ export function PlatformAdminsContent() {
                       setPermissionValues(
                         values => values && { ...values, canExportApiRequestLogs }
                       )
+                    }
+                  />
+                </Label>
+              </div>
+
+              <div className="flex min-h-11 items-center justify-between gap-4">
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor="permission-internal-read-proxy-user">Read Proxy</Label>
+                  <p
+                    id="permission-internal-read-proxy-user-help"
+                    className="text-muted-foreground text-sm"
+                  >
+                    Mint temporary read-only internal proxy tokens (DB replica).
+                  </p>
+                </div>
+                <Label
+                  htmlFor="permission-internal-read-proxy-user"
+                  className="flex size-11 shrink-0 cursor-pointer items-center justify-center"
+                >
+                  <Switch
+                    id="permission-internal-read-proxy-user"
+                    aria-describedby="permission-internal-read-proxy-user-help"
+                    checked={permissionValues.canUseInternalReadProxy}
+                    disabled={setPermissionsMutation.isPending}
+                    onCheckedChange={canUseInternalReadProxy =>
+                      setPermissionValues(
+                        values => values && { ...values, canUseInternalReadProxy }
+                      )
+                    }
+                  />
+                </Label>
+              </div>
+
+              <div className="flex min-h-11 items-center justify-between gap-4">
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor="permission-factory-access">Factory access</Label>
+                  <p id="permission-factory-access-help" className="text-muted-foreground text-sm">
+                    Can open Factory when enabled. Superadmins also need this permission.
+                  </p>
+                </div>
+                <Label
+                  htmlFor="permission-factory-access"
+                  className="flex size-11 shrink-0 cursor-pointer items-center justify-center"
+                >
+                  <Switch
+                    id="permission-factory-access"
+                    aria-describedby="permission-factory-access-help"
+                    checked={permissionValues.canAccessFactory}
+                    disabled={setPermissionsMutation.isPending}
+                    onCheckedChange={canAccessFactory =>
+                      setPermissionValues(values => values && { ...values, canAccessFactory })
                     }
                   />
                 </Label>

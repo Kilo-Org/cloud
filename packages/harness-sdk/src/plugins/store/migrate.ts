@@ -49,11 +49,16 @@ const applyPending = async (driver: SqlDriver, applied: number): Promise<void> =
 /** Migrates in one unit, so the version and the schema always agree. */
 const migrate = async (connection: Connection): Promise<void> => {
   const { driver } = connection;
-  const applied = await versionOf(driver);
-  if (applied >= migrations.length) {
+  if ((await versionOf(driver)) >= migrations.length) {
     return;
   }
-  await transact(connection, () => applyPending(driver, applied));
+  await transact(connection, async () => {
+    const applied = await versionOf(driver);
+    if (applied >= migrations.length) {
+      return;
+    }
+    await applyPending(driver, applied);
+  });
 };
 
 export { migrate };

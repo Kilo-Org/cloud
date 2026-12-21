@@ -17,11 +17,16 @@
  * in [100, 5000].
  */
 import {
+  SPEND_ALERT_RULE_KINDS,
   canManageOrganizationBilling,
   type OrganizationRole,
+  type SpendAlertRuleKind,
 } from '@kilocode/app-shared/organizations';
+import { effectivePushFor } from '../../lib/spend-alerts/push';
 
-export type SpendAlertRuleKind = 'threshold' | 'anomaly';
+export { effectivePushFor };
+
+export type { SpendAlertRuleKind };
 
 /** Rolling-window choices, in hours. Mirrors `SpendAlertWindowHoursSchema`. */
 export const SPEND_ALERT_WINDOW_HOURS = [24, 168, 720] as const;
@@ -236,7 +241,7 @@ export type SpendAlertsDraft = {
 };
 
 /** The rule kinds the panel always renders, in a stable order. */
-const RULE_KINDS: SpendAlertRuleKind[] = ['threshold', 'anomaly'];
+const RULE_KINDS: readonly SpendAlertRuleKind[] = SPEND_ALERT_RULE_KINDS;
 const DEFAULT_WINDOW_HOURS: SpendAlertWindowHours = 24;
 
 /** Wire rule → editable draft. `null` wire values become empty inputs. */
@@ -415,21 +420,6 @@ export function toSaveInput(draft: SpendAlertsDraft): SpendAlertValidation {
   return ok
     ? { ok, input: { enabled: draft.enabled, rules }, errors }
     : { ok, input: null, errors };
-}
-
-/**
- * Whether a rule's push passes the viewer's own category gate. Mirrors
- * `effectivePushFor` in `apps/web/src/lib/spend-alerts/settings.ts` (s3) — that
- * module is `server-only` (it opens the database), so the client panel cannot
- * import it and keeps the one-line rule here instead. A registered device is
- * the other half of delivery; that gate blocks every rule and is the
- * `pushChannelBlocked` input of {@link pushChannelNote}.
- */
-export function effectivePushFor(
-  viewerCategoryEnabled: boolean,
-  rule: Pick<SpendAlertRuleDraft, 'pushEnabled'>
-): boolean {
-  return rule.pushEnabled && viewerCategoryEnabled;
 }
 
 export type ChannelAgreement = {

@@ -1,4 +1,4 @@
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { emptyWatchPrProjection, type WatchPrCiEvent } from './watch-pr-events';
 import {
   readWatchPrCiEvents,
@@ -6,9 +6,14 @@ import {
   retainWatchPrCiEvent,
 } from './watch-pr-ci-inbox';
 
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { eval: jest.fn(), zrange: jest.fn() },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { eval: jest.fn(), zrange: jest.fn() };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
+
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 
 const now = Date.parse('2026-10-15T12:00:00Z');
 const event: WatchPrCiEvent = {
@@ -42,7 +47,7 @@ describe('bounded Watch PR CI inbox', () => {
   it('stores one normalized event with an atomic count bound, age bound, TTL, and first-delivery score', async () => {
     await retainWatchPrCiEvent({ event, deliveryId: receipt.deliveryId, appType: 'standard' });
     const [script, keys, args] = jest.mocked(redisClient.eval).mock.calls[0];
-    expect(keys).toEqual(['watch-pr-ci:v1:123:standard:456']);
+    expect(keys).toEqual([`watch-pr-ci:v2:123:standard:456:${event.sha}`]);
     expect(args).toEqual([now, JSON.stringify(receipt), now - 86400000, 100, 86400]);
     expect(script).toContain("'ZADD', KEYS[1], 'NX'");
     expect(script).toContain("'ZREMRANGEBYSCORE'");
@@ -61,7 +66,7 @@ describe('bounded Watch PR CI inbox', () => {
       ]);
     expect(await readWatchPrCiEvents(input)).toEqual([receipt]);
     expect(redisClient.zrange).toHaveBeenCalledWith(
-      'watch-pr-ci:v1:123:standard:456',
+      `watch-pr-ci:v2:123:standard:456:${event.sha}`,
       Date.parse(input.createdAt),
       '+inf',
       { byScore: true, offset: 0, count: 100 }
@@ -80,9 +85,44 @@ describe('bounded Watch PR CI inbox', () => {
 
   it('separates standard and lite apps for the same installation and repository', async () => {
     await retainWatchPrCiEvent({ event, deliveryId: receipt.deliveryId, appType: 'lite' });
-    expect(jest.mocked(redisClient.eval).mock.calls[0][1]).toEqual(['watch-pr-ci:v1:123:lite:456']);
+    expect(jest.mocked(redisClient.eval).mock.calls[0][1]).toEqual([
+      `watch-pr-ci:v2:123:lite:456:${event.sha}`,
+    ]);
     await readWatchPrCiEvents({ ...input, appType: 'lite' });
-    expect(jest.mocked(redisClient.zrange).mock.calls[0][0]).toBe('watch-pr-ci:v1:123:lite:456');
+    expect(jest.mocked(redisClient.zrange).mock.calls[0][0]).toBe(
+      `watch-pr-ci:v2:123:lite:456:${event.sha}`
+    );
+  });
+
+  it('partitions receipts by head SHA and normalizes SHA case', async () => {
+    const otherSha = 'b'.repeat(40);
+    await retainWatchPrCiEvent({
+      event: { ...event, sha: 'A'.repeat(40) },
+      deliveryId: receipt.deliveryId,
+      appType: 'standard',
+    });
+    expect(jest.mocked(redisClient.eval).mock.calls[0][1]).toEqual([
+      `watch-pr-ci:v2:123:standard:456:${event.sha}`,
+    ]);
+
+    jest.mocked(redisClient.zrange).mockResolvedValue([JSON.stringify(receipt)]);
+    expect(await readWatchPrCiEvents({ ...input, headSha: 'A'.repeat(40) })).toEqual([receipt]);
+    expect(redisClient.zrange).toHaveBeenCalledWith(
+      `watch-pr-ci:v2:123:standard:456:${event.sha}`,
+      Date.parse(input.createdAt),
+      '+inf',
+      { byScore: true, offset: 0, count: 100 }
+    );
+
+    jest.mocked(redisClient.zrange).mockClear();
+    jest.mocked(redisClient.zrange).mockResolvedValue([]);
+    expect(await readWatchPrCiEvents({ ...input, headSha: otherSha })).toEqual([]);
+    expect(redisClient.zrange).toHaveBeenCalledWith(
+      `watch-pr-ci:v2:123:standard:456:${otherSha}`,
+      Date.parse(input.createdAt),
+      '+inf',
+      { byScore: true, offset: 0, count: 100 }
+    );
   });
 
   it('skips malformed and old-schema stored events before projection', async () => {

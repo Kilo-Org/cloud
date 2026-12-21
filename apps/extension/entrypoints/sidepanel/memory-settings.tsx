@@ -1,12 +1,16 @@
 import { storage } from '#imports';
 import { Trash2 } from 'lucide-react';
 import type { JSX } from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { deleteAgentMemory } from '@/src/shared/agent-memories-storage';
 import { loadMemorySettings, saveMemorySettings } from '@/src/shared/agent-memory-settings';
-import { deriveMemoriesSettingsView, MEMORY_FILTER_MIN_COUNT } from './memory-settings-state';
+import { createSerialAsyncChain } from '@/src/shared/serial-async-chain';
+import {
+  deriveMemoriesSettingsViewFromPrepared,
+  MEMORY_FILTER_MIN_COUNT,
+  prepareMemorySettingsEntries,
+} from './memory-settings-state';
 import { useAgentMemories } from './use-agent-memories';
-import { createSerialAsyncChain } from './model-preferences-state';
 import { SettingsToggle } from './workflow-settings';
 
 const EMPTY_MESSAGE =
@@ -23,7 +27,17 @@ const secondaryButtonClass =
 export const MemorySettings = (): JSX.Element => {
   const { isLoaded, loadError, memories, reload } = useAgentMemories();
   const [query, setQuery] = useState('');
-  const view = deriveMemoriesSettingsView({ isLoaded, loadError, memories, query });
+  const preparedEntries = useMemo(() => prepareMemorySettingsEntries(memories), [memories]);
+  const view = useMemo(
+    () =>
+      deriveMemoriesSettingsViewFromPrepared({
+        entries: preparedEntries,
+        isLoaded,
+        loadError,
+        query,
+      }),
+    [isLoaded, loadError, preparedEntries, query]
+  );
   const showFilter =
     memories.length >= MEMORY_FILTER_MIN_COUNT ||
     (query !== '' && (view.kind === 'list' || view.kind === 'noMatches'));

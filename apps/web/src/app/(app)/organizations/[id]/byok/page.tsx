@@ -1,5 +1,88 @@
+import { Suspense } from 'react';
+import * as Sentry from '@sentry/nextjs';
+import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
+import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
+import { TRPCError } from '@trpc/server';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { rootRouter } from '@/routers/root-router';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
 import { BYOKContent } from '@/components/organizations/BYOKContent';
+
+/** A slow backend must not hold the page; the client loads what the server did not. */
+const BYOK_PAGE_PREFETCH_TIMEOUT_MS = 1500;
+
+function reportPrefetchError(error: unknown) {
+  // Auth refusals are expected for signed-out requests; the client handles its
+  // own sign-in redirect.
+  if (error instanceof TRPCError && (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')) {
+    return;
+  }
+  Sentry.captureException(error);
+}
+
+async function OrganizationBYOKPageContent({
+  organizationId,
+  role,
+}: {
+  organizationId: string;
+  role: OrganizationRole;
+}) {
+  // Seed the connection and fallback queries so the loaded page paints on
+  // first render instead of flashing loading or error states. A failed or slow
+  // prefetch is non-fatal: the client queries still fetch and retry.
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const deadlineAt = Date.now() + BYOK_PAGE_PREFETCH_TIMEOUT_MS;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const prefetch = (async () => {
+      const ctx = await createTRPCContext();
+      if (Date.now() >= deadlineAt) return;
+      const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
+      const scopedInput = { organizationId };
+      const queries: Promise<unknown>[] = [
+        queryClient.query(trpc.openAiChatGpt.status.queryOptions(scopedInput)),
+        queryClient.query(trpc.claudeBilling.status.queryOptions(scopedInput)),
+        queryClient.query(trpc.byok.getKiloCreditsFallback.queryOptions(scopedInput)),
+      ];
+      if (canManageOrganization(role)) {
+        queries.push(
+          queryClient.query(
+            trpc.openAiChatGpt.status.queryOptions({
+              organizationId,
+              scope: 'shared_services' as const,
+            })
+          ),
+          queryClient.query(trpc.byok.list.queryOptions(scopedInput)),
+          queryClient.query(trpc.byok.listSupportedModels.queryOptions()),
+          queryClient.query(trpc.byok.listCatalogModeSupportedModels.queryOptions()),
+          queryClient.query(trpc.byok.privateProvidersEnabled.queryOptions(scopedInput))
+        );
+      }
+      const results = await Promise.allSettled(queries);
+      for (const result of results) {
+        if (result.status === 'rejected') reportPrefetchError(result.reason);
+      }
+    })();
+    await Promise.race([
+      prefetch,
+      new Promise(resolve => {
+        timeout = setTimeout(resolve, BYOK_PAGE_PREFETCH_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (error) {
+    reportPrefetchError(error);
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  return (
+    <HydrationBoundary state={dehydrate(queryClient)}>
+      <BYOKContent organizationId={organizationId} role={role} />
+    </HydrationBoundary>
+  );
+}
 
 export default async function OrganizationBYOKPage({
   params,
@@ -10,7 +93,9 @@ export default async function OrganizationBYOKPage({
     <OrganizationByPageLayout
       params={params}
       render={({ role, organization }) => (
-        <BYOKContent organizationId={organization.id} role={role} />
+        <Suspense>
+          <OrganizationBYOKPageContent organizationId={organization.id} role={role} />
+        </Suspense>
       )}
     />
   );

@@ -4,10 +4,7 @@ import type Stripe from 'stripe';
 
 import { getOrganizationKiloPassMetadata } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
 import { getKiloPassMetadataFromStripeMetadata } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-metadata';
-import {
-  sendMissedServiceFeeAlert,
-  type MissedServiceFeeAlertInput,
-} from '@kilocode/web-shared/lib/service-fees/alerts';
+import type { MissedServiceFeeAlertInput } from '@kilocode/web-shared/lib/service-fees/alerts';
 import {
   markServiceFeeAssessmentCharged,
   markServiceFeeAssessmentMissed,
@@ -42,12 +39,22 @@ import {
   SERVICE_FEE_SUPPORTED_CURRENCY,
   type ServiceFeeFlow,
 } from '@kilocode/web-shared/lib/service-fees/types';
+import { failureCodeFromUnknown } from '@kilocode/web-shared/lib/service-fees/values';
+import {
+  alertSafely,
+  customerId,
+  loadSubscription,
+  unixToDate,
+} from '@/lib/service-fees/stripe-helpers';
+
+const LIVE_INVOICE_LINE_PAGE_SIZE = 100;
 
 export type KiloPassInvoiceCreatedStripe = InvoiceLineItemListClient & {
   prices?: StripePriceTaxReader['prices'];
   invoiceItems?: {
     create(
-      params: Stripe.InvoiceItemCreateParams
+      params: Stripe.InvoiceItemCreateParams,
+      options?: Stripe.RequestOptions
     ): Promise<Pick<Stripe.InvoiceItem, 'id' | 'amount'>>;
   };
   subscriptions?: {
@@ -77,6 +84,10 @@ export type KiloPassInvoiceCreatedResult = {
   status: 'skipped' | 'assessed' | 'charged' | 'missed';
   assessment: ServiceFeeAssessmentRecord | null;
 };
+
+export function createServiceFeeInvoiceItemIdempotencyKey(assessmentKey: string): string {
+  return `service-fee-invoice-item:${assessmentKey}`;
+}
 
 type ClassifiedKiloPassInvoice = {
   flow: Extract<ServiceFeeFlow, 'personal_kilo_pass' | 'organization_kilo_pass'>;
@@ -174,20 +185,24 @@ export async function handleKiloPassInvoiceCreated(params: {
       return { status: 'assessed', assessment: record };
     }
 
-    if (existingFeeLine) {
-      const charged = await markServiceFeeAssessmentCharged({
+    const feeLine =
+      existingFeeLine ??
+      (existing?.outcome === 'pending'
+        ? await findLiveAssessmentFeeLine({
+            invoiceId: params.invoice.id,
+            assessmentKey,
+            stripe: params.stripe,
+          })
+        : undefined);
+    if (feeLine) {
+      return markChargedFromInvoiceFeeLine({
         store: params.store,
         assessmentKey,
-        chargedFeeMinor: Math.max(0, existingFeeLine.amount),
-        stripeIds: {
-          ...stripeIds,
-          stripeInvoiceFeeItemId: getInvoiceLineInvoiceItemId(existingFeeLine),
-          stripeInvoiceFeeLineItemId:
-            params.invoice.status === 'draft' ? undefined : existingFeeLine.id,
-        },
+        feeLine,
+        invoice: params.invoice,
+        stripeIds,
         now,
       });
-      return { status: 'charged', assessment: charged };
     }
 
     if (params.invoice.status !== 'draft') {
@@ -243,7 +258,8 @@ export async function handleKiloPassInvoiceCreated(params: {
           customerId: stripeIds.stripeCustomerId,
           feeMinor: decision.expectedFeeMinor,
           taxInput,
-        })
+        }),
+        { idempotencyKey: createServiceFeeInvoiceItemIdempotencyKey(assessmentKey) }
       );
       const charged = await markServiceFeeAssessmentCharged({
         store: params.store,
@@ -257,6 +273,10 @@ export async function handleKiloPassInvoiceCreated(params: {
       });
       return { status: 'charged', assessment: charged };
     } catch (error) {
+      const committed = await findChargedAssessment(params.store, assessmentKey);
+      if (committed) {
+        return { status: 'charged', assessment: committed };
+      }
       return persistMissed({
         store: params.store,
         assessmentKey,
@@ -379,6 +399,62 @@ function findAssessmentFeeLine(
   });
 }
 
+async function findLiveAssessmentFeeLine(params: {
+  invoiceId: string;
+  assessmentKey: string;
+  stripe: KiloPassInvoiceCreatedStripe;
+}): Promise<Stripe.InvoiceLineItem | undefined> {
+  let startingAfter: string | undefined;
+  for (;;) {
+    const page = await params.stripe.invoices.listLineItems(params.invoiceId, {
+      limit: LIVE_INVOICE_LINE_PAGE_SIZE,
+      ...(startingAfter ? { starting_after: startingAfter } : {}),
+    });
+    const feeLine = findAssessmentFeeLine(page.data, params.assessmentKey);
+    if (feeLine) return feeLine;
+    if (!page.has_more) return undefined;
+    const cursor = page.data.at(-1)?.id;
+    if (!cursor) {
+      throw new Error(`invoice ${params.invoiceId} line page is marked has_more without a cursor`);
+    }
+    startingAfter = cursor;
+  }
+}
+
+async function markChargedFromInvoiceFeeLine(params: {
+  store: ServiceFeeAssessmentStore;
+  assessmentKey: string;
+  feeLine: Stripe.InvoiceLineItem;
+  invoice: Stripe.Invoice;
+  stripeIds: ServiceFeeStripeIds;
+  now: Date;
+}): Promise<KiloPassInvoiceCreatedResult> {
+  const charged = await markServiceFeeAssessmentCharged({
+    store: params.store,
+    assessmentKey: params.assessmentKey,
+    chargedFeeMinor: Math.max(0, params.feeLine.amount),
+    stripeIds: {
+      ...params.stripeIds,
+      stripeInvoiceFeeItemId: getInvoiceLineInvoiceItemId(params.feeLine),
+      stripeInvoiceFeeLineItemId: params.invoice.status === 'draft' ? undefined : params.feeLine.id,
+    },
+    now: params.now,
+  });
+  return { status: 'charged', assessment: charged };
+}
+
+async function findChargedAssessment(
+  store: ServiceFeeAssessmentStore,
+  assessmentKey: string
+): Promise<ServiceFeeAssessmentRecord | null> {
+  try {
+    const assessment = await store.findByAssessmentKey(assessmentKey);
+    return assessment?.outcome === 'charged' ? assessment : null;
+  } catch {
+    return null;
+  }
+}
+
 function taxPrincipalFromLines(
   lines: readonly Stripe.InvoiceLineItem[],
   subscription: Stripe.Subscription | null
@@ -386,21 +462,6 @@ function taxPrincipalFromLines(
   const eligible = lines.find(line => isEligibleKiloPassInvoiceLine(line, subscription));
   const priceId = eligible?.pricing?.price_details?.price;
   return priceId ? { kind: 'price', priceId } : { kind: 'inline' };
-}
-
-async function loadSubscription(
-  invoice: Stripe.Invoice,
-  stripe: KiloPassInvoiceCreatedStripe
-): Promise<Stripe.Subscription | null> {
-  const reference = invoice.parent?.subscription_details?.subscription;
-  if (!reference) return null;
-  if (typeof reference !== 'string') return reference;
-  if (!stripe.subscriptions?.retrieve) return null;
-  try {
-    return await stripe.subscriptions.retrieve(reference);
-  } catch {
-    return null;
-  }
 }
 
 async function persistMissed(params: {
@@ -453,66 +514,11 @@ async function persistMissed(params: {
   }
 }
 
-async function alertSafely(params: {
-  assessmentKey: string;
-  flow: ServiceFeeFlow;
-  kiloUserId?: string | null;
-  organizationId?: string | null;
-  stripeInvoiceId?: string | null;
-  livemode?: boolean;
-  eligibleSubtotalMinor: number;
-  expectedFeeMinor: number;
-  failureCode: string;
-  deps: KiloPassInvoiceCreatedDependencies;
-  now: Date;
-}): Promise<void> {
-  const sendAlert = params.deps.sendAlert ?? sendMissedServiceFeeAlert;
-  try {
-    await sendAlert({
-      assessmentKey: params.assessmentKey,
-      flow: params.flow,
-      kiloUserId: params.kiloUserId,
-      organizationId: params.organizationId,
-      stripeInvoiceId: params.stripeInvoiceId,
-      livemode: params.livemode,
-      eligibleSubtotalMinor: params.eligibleSubtotalMinor,
-      expectedFeeMinor: params.expectedFeeMinor,
-      currency: SERVICE_FEE_SUPPORTED_CURRENCY,
-      failureCode: params.failureCode,
-      attemptedAt: params.now,
-    });
-  } catch {
-    // Slack/Sentry failure must not change invoice-created outcome.
-  }
-}
-
 function invoiceStripeIds(invoice: Stripe.Invoice): ServiceFeeStripeIds {
   return {
     stripeInvoiceId: invoice.id,
     stripeCustomerId: customerId(invoice.customer),
   };
-}
-
-function customerId(
-  customer: string | Stripe.Customer | Stripe.DeletedCustomer | null | undefined
-): string | null {
-  if (typeof customer === 'string' && customer.trim()) return customer;
-  if (customer && typeof customer === 'object' && 'id' in customer && customer.id) {
-    return customer.id;
-  }
-  return null;
-}
-
-function unixToDate(value: number | null | undefined): Date | null {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
-  return new Date(value * 1000);
-}
-
-function failureCodeFromUnknown(error: unknown, fallback: string): string {
-  if (error instanceof Error && /^[a-z][a-z0-9_]{0,99}$/.test(error.message)) {
-    return error.message;
-  }
-  return fallback;
 }
 
 function skipped(): KiloPassInvoiceCreatedResult {

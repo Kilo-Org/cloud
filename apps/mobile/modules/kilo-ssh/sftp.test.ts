@@ -12,6 +12,7 @@ const native = vi.hoisted(() => ({
 }));
 
 vi.mock('expo', () => ({
+  // oxlint-disable-next-line typescript/no-extraneous-class -- the expo mock needs a base class for the module's declared native class
   NativeModule: class {},
   requireNativeModule: () => native,
 }));
@@ -28,18 +29,14 @@ beforeEach(() => {
   vi.resetAllMocks();
   native.downloadIds.length = 0;
   native.uploadIds.length = 0;
-  native.sftpDownload.mockImplementation(
-    (_sftpId: string, _remote: string, _local: string, transferId: string) => {
-      native.downloadIds.push(transferId);
-      return Promise.resolve(42);
-    }
-  );
-  native.sftpUpload.mockImplementation(
-    (_sftpId: string, _local: string, _remote: string, transferId: string) => {
-      native.uploadIds.push(transferId);
-      return Promise.resolve(7);
-    }
-  );
+  native.sftpDownload.mockImplementation((...args: [string, string, string, string]) => {
+    native.downloadIds.push(args[3]);
+    return Promise.resolve(42);
+  });
+  native.sftpUpload.mockImplementation((...args: [string, string, string, string]) => {
+    native.uploadIds.push(args[3]);
+    return Promise.resolve(7);
+  });
   native.addListener.mockReturnValue({ remove: vi.fn() });
 });
 
@@ -98,12 +95,10 @@ describe('sftp transfers', () => {
   it('cancels the running transfer when the signal aborts mid-flight', async () => {
     const controller = new AbortController();
     const pending = Promise.withResolvers<number>();
-    native.sftpDownload.mockImplementation(
-      (_sftpId: string, _remote: string, _local: string, transferId: string) => {
-        native.downloadIds.push(transferId);
-        return pending.promise;
-      }
-    );
+    native.sftpDownload.mockImplementation((...args: [string, string, string, string]) => {
+      native.downloadIds.push(args[3]);
+      return pending.promise;
+    });
 
     const transfer = download('sftp-1', '/remote/a.txt', 'file:///a.txt', {
       signal: controller.signal,
@@ -118,7 +113,7 @@ describe('sftp transfers', () => {
   });
 
   it('delivers progress for its own transfer only and removes the listener', async () => {
-    const onProgress = vi.fn();
+    const onProgress = vi.fn<(progress: { transferred: number; total: number | null }) => void>();
     const listeners: ((event: {
       transferId: string;
       transferred: number;

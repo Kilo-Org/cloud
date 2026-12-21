@@ -18,6 +18,12 @@ export const CONTROL_LOG_MAX_RECORD_BYTES = 4096;
 export const CONTROL_LOG_MAX_ARCHIVE_BYTES = 8 * 1024 * 1024;
 export const CONTROL_LOG_ARCHIVE_NAME = 'files.tar.gz';
 export const CONTROL_LOG_GRANT_SECONDS = 4 * 60 * 60;
+export const CONTROL_LOG_GRANT_AUDIENCE = 'cloud-agent-control-log-upload';
+export const SANDBOX_TRANSFER_GRANT_SECONDS = 4 * 60 * 60;
+export const SANDBOX_TRANSFER_GRANT_AUDIENCE = 'cloud-agent-sandbox-transfer';
+export const sandboxTransferScopes = ['logs', 'workspace_artifacts'] as const;
+export type SandboxTransferScope = (typeof sandboxTransferScopes)[number];
+export const sandboxTransferScopeSchema = z.enum(sandboxTransferScopes);
 export const controlLogUploadResults = [
   'accepted',
   'http_rejection',
@@ -49,9 +55,21 @@ export const nativeConnectionPhases = [
 ] as const;
 export type NativeConnectionPhase = (typeof nativeConnectionPhases)[number];
 
-/** Fault restart reasons; wrapper adds the deliberate `credentials` refresh. */
+/** Fault restart reasons; deliberate `credentials` refreshes and `catalog` recovery have their own reasons. */
 export const kiloRestartFaultReasonSchema = z.enum(['hang', 'exit', 'feed']);
 export type KiloRestartFaultReason = z.infer<typeof kiloRestartFaultReasonSchema>;
+/** Restart reasons the wrapper projects; credential refreshes are not logged. */
+export const kiloRestartDiagnosticReasonSchema = z.enum(['hang', 'exit', 'feed', 'catalog']);
+/** Bounded startup catalog failure subtype and recovery outcome. */
+export const catalogFailureKindSchema = z.enum(['network', 'http']);
+export const catalogRecoveryOutcomeSchema = z.enum([
+  'recovered',
+  'restart_failed',
+  'unresolved',
+  'cancelled',
+  'delivery_failed',
+]);
+export type CatalogRecoveryOutcome = z.infer<typeof catalogRecoveryOutcomeSchema>;
 
 export type ControlUploadFailureSample = {
   category: ControlLogUploadResult;
@@ -79,6 +97,56 @@ export function controlUploadFailureStartsEpisode(
 export type ControlDiagnosticFields = Record<string, string | number | boolean | undefined>;
 export type ControlDiagnosticReporter = (event: string, fields: ControlDiagnosticFields) => void;
 
+/** The four read outcomes of the quiet-drain background inventory record. */
+export const quietDrainInventoryStatuses = ['ok', 'timeout', 'error', 'unavailable'] as const;
+
+/**
+ * The one workload phase/failure vocabulary. The diagnostic schema and the
+ * wrapper types derive from these lists so a value cannot be added to one and
+ * silently dropped by the other.
+ */
+export const workloadPhases = [
+  'probe',
+  'applied',
+  'protection',
+  'migration',
+  'oom',
+  'stats',
+  'rollback',
+  'failed',
+] as const;
+export type WorkloadPhase = (typeof workloadPhases)[number];
+
+export const workloadFailures = [
+  'flag_off',
+  'no_finite_limit',
+  'below_minimum',
+  'not_delegated',
+  'occupied',
+  'controller_unavailable',
+  'readback_mismatch',
+  'write_failed',
+  'oom_score_write_failed',
+  'unavailable',
+  'pid_changed',
+  'membership_unconfirmed',
+] as const;
+export type WorkloadFailure = (typeof workloadFailures)[number];
+
+/**
+ * The terminal `session.execution` phases. Both terminal retention/accounting
+ * and native stderr projection consult this list.
+ */
+export const terminalExecutionPhases = [
+  'deadline_expired',
+  'execution_failed',
+  'outcome_sending',
+  'outcome_sent',
+  'outcome_failed',
+  'abort_completed',
+  'abort_failed',
+] as const;
+
 export const controlLogSandboxIdSchema = z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/);
 export const controlLogAllocationIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 export const controlLogWrapperIdSchema = z.string().uuid();
@@ -86,6 +154,27 @@ const identifier = z.string().regex(/^[A-Za-z0-9_:-]{1,128}$/);
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const milliseconds = z.number().min(0).max(Number.MAX_SAFE_INTEGER);
 const syncStatusSchema = z.enum(['idle', 'busy', 'retry', 'finalizing', 'other']);
+const sessionStatusSchema = z.enum(['completed', 'failed', 'cancelled']);
+const statusSchema = z.union([sessionStatusSchema, z.enum(quietDrainInventoryStatuses)]);
+
+const terminalFailureCodeSchema = z.enum([
+  'create_failed',
+  'resize_failed',
+  'delete_failed',
+  'snapshot_failed',
+  'connect_failed',
+  'idle_probe_failed',
+  'cleanup_list_failed',
+  'cleanup_limit_exceeded',
+  'cleanup_owner_mismatch',
+  'cleanup_delete_failed',
+]);
+export type TerminalFailureCode = z.infer<typeof terminalFailureCodeSchema>;
+
+export const terminalFailureFieldsSchema = z.strictObject({
+  terminalFailureCode: terminalFailureCodeSchema,
+  statusCode: z.number().int().min(100).max(599).optional(),
+});
 
 export const controlDiagnosticFieldsSchema = z
   .object({
@@ -148,17 +237,21 @@ export const controlDiagnosticFieldsSchema = z
       'publication_receipt',
       'publication_summary',
       'forward_response_timeout',
+      'wakeup_cleanup_failed',
+      'wakeup_rejected',
       'outbox_rejected',
       'socket_overflow',
       'kilo_unavailable',
       'kilo_restarting',
       'kilo_restarted',
       'kilo_restart_failed',
+      'catalog_recovery',
       'kilo_memory_hold_started',
       'kilo_memory_hold_ended',
       'prepare_failed',
       'session_ready',
       'session_outcome',
+      'background_inventory',
       'status',
     ]),
     stage: z
@@ -201,7 +294,19 @@ export const controlDiagnosticFieldsSchema = z
     workspaceAction: z.enum(['reuse', 'bootstrap', 'not_needed']).optional(),
     sessionResolution: z.enum(['existing', 'restored', 'created']).optional(),
     kind: z.enum(['preparation', 'execution', 'finalizing']).optional(),
-    status: z.enum(['completed', 'failed', 'cancelled']).optional(),
+    status: statusSchema.optional(),
+    errorKind: z.enum(['rejected']).optional(),
+    observation: z.enum(['best_effort']).optional(),
+    boardRead: z
+      .enum([
+        'initial_discriminator_aborted',
+        'startup_retry',
+        'recovered',
+        'unsupported',
+        'readiness_failed',
+        'retry_failed',
+      ])
+      .optional(),
     nativeStatus: z.enum(['missing', ...syncStatusSchema.options]).optional(),
     syncStatus: syncStatusSchema.optional(),
     category: z
@@ -240,7 +345,10 @@ export const controlDiagnosticFieldsSchema = z
     reason: z.string().min(1).max(128).optional(),
     preparationStep: controlPlanePreparationStepSchema.optional(),
     subtype: controlPlaneWorkspaceFailureSubtypeSchema.optional(),
-    kiloRestartReason: kiloRestartFaultReasonSchema.optional(),
+    kiloRestartReason: kiloRestartDiagnosticReasonSchema.optional(),
+    catalogFailureKind: catalogFailureKindSchema.optional(),
+    catalogFailureStatus: z.number().int().min(100).max(599).optional(),
+    catalogRecoveryOutcome: catalogRecoveryOutcomeSchema.optional(),
     memoryHoldOutcome: z
       .enum(['recovered', 'cleared', 'expired', 'restarted', 'stopped'])
       .optional(),
@@ -264,6 +372,7 @@ export const controlDiagnosticFieldsSchema = z
       ])
       .optional(),
     operation: z.enum([...CONTROL_OPERATIONS, 'other']).optional(),
+    wakeupAction: z.enum(['schedule', 'cancel']).optional(),
     retirementCause: z
       .enum([
         'event_feed_unhealthy',
@@ -300,6 +409,7 @@ export const controlDiagnosticFieldsSchema = z
       .regex(/^[A-Za-z0-9_.:-]{1,128}$/)
       .optional(),
     messageId: identifier.optional(),
+    attemptId: z.string().uuid().optional(),
     partId: identifier.optional(),
     toolStatus: z.enum(['pending', 'running', 'completed', 'error']).optional(),
     probeStatus: z.enum(['found', 'missing', 'unavailable']).optional(),
@@ -338,6 +448,11 @@ export const controlDiagnosticFieldsSchema = z
     eventsReceived: count.optional(),
     descendantProgressEvents: count.optional(),
     sessionCount: count.optional(),
+    sessionsInTree: count.optional(),
+    runningJobs: count.optional(),
+    shellJobs: count.optional(),
+    subagentJobs: count.optional(),
+    waits: count.optional(),
     questionCount: count.optional(),
     permissionCount: count.optional(),
     bufferedBytes: count.optional(),
@@ -380,28 +495,12 @@ export const controlDiagnosticFieldsSchema = z
     aborted: z.boolean().optional(),
     timedOut: z.boolean().optional(),
     ownedTask: z.boolean().optional(),
+    atLimit: z.boolean().optional(),
     statusQueryPending: z.boolean().optional(),
     questionQueryPending: z.boolean().optional(),
     permissionQueryPending: z.boolean().optional(),
-    workloadPhase: z
-      .enum(['probe', 'applied', 'protection', 'migration', 'oom', 'stats', 'rollback', 'failed'])
-      .optional(),
-    workloadFailure: z
-      .enum([
-        'flag_off',
-        'no_finite_limit',
-        'below_minimum',
-        'not_delegated',
-        'occupied',
-        'controller_unavailable',
-        'readback_mismatch',
-        'write_failed',
-        'oom_score_write_failed',
-        'unavailable',
-        'pid_changed',
-        'membership_unconfirmed',
-      ])
-      .optional(),
+    workloadPhase: z.enum(workloadPhases).optional(),
+    workloadFailure: z.enum(workloadFailures).optional(),
     containerLimitBytes: count.optional(),
     aggregateMaxBytes: count.optional(),
     toolsMaxBytes: count.optional(),
@@ -451,7 +550,7 @@ export const controlDiagnosticFieldsSchema = z
   })
   .strict();
 
-export const controlDiagnosticRecordSchema = z
+export const runtimeDiagnosticRecordSchema = z
   .object({
     timestamp: milliseconds,
     event: z.enum([
@@ -462,6 +561,7 @@ export const controlDiagnosticRecordSchema = z
       'control.feed',
       'control.socket',
       'control.request',
+      'control.wakeup',
       'control.event',
       'control.upload',
       'control.workload',
@@ -471,10 +571,25 @@ export const controlDiagnosticRecordSchema = z
   })
   .strict();
 
+export const controlDiagnosticRecordSchema = z.discriminatedUnion('event', [
+  runtimeDiagnosticRecordSchema,
+  z.strictObject({
+    timestamp: milliseconds,
+    event: z.literal('control.terminal'),
+    fields: terminalFailureFieldsSchema,
+  }),
+]);
+
 export type ControlDiagnosticRecord = z.infer<typeof controlDiagnosticRecordSchema>;
 
 const NON_PROJECTABLE_PHASES = new Set(['keepalive_sent', 'keepalive_failed', 'retry_scheduled']);
 const PROJECTABLE_SOCKET_PHASES = new Set(['closed', 'connect_attempt', 'hello_rejected']);
+const TERMINAL_SOCKET_PHASES = new Set([
+  'hello_rejected',
+  'reconnect_exhausted',
+  'explicitly_closed',
+]);
+const terminalExecutionPhaseSet = new Set<string>(terminalExecutionPhases);
 const PROJECTABLE_LIFECYCLE_PHASES = new Set([
   'starting',
   'ready',
@@ -518,12 +633,7 @@ export function isProjectableControlDiagnostic(
     case 'session.execution':
       return (
         fields.status !== undefined ||
-        phase === 'execution_failed' ||
-        phase === 'outcome_sending' ||
-        phase === 'outcome_sent' ||
-        phase === 'outcome_failed' ||
-        phase === 'abort_completed' ||
-        phase === 'abort_failed'
+        (typeof phase === 'string' && terminalExecutionPhaseSet.has(phase))
       );
     case 'control.upload':
       return phase === 'failed';
@@ -535,11 +645,46 @@ export function isProjectableControlDiagnostic(
       );
     case 'control.request':
       return phase === 'response_failed' || phase === 'forward_response_timeout';
+    case 'control.wakeup':
+      return (
+        phase === 'deadline_expired' ||
+        phase === 'send_failed' ||
+        phase === 'closed' ||
+        phase === 'wakeup_cleanup_failed' ||
+        phase === 'wakeup_rejected'
+      );
     case 'wrapper.status':
       return phase === 'status';
     default:
       return false;
   }
+}
+
+/**
+ * Terminal diagnostic classification shared by wrapper retention and
+ * `droppedTerminalRecords` accounting. It reuses the same terminal phase lists
+ * as the native projection allowlist.
+ */
+export function isTerminalControlDiagnostic(record: ControlDiagnosticRecord): boolean {
+  const { event, fields } = record;
+  if (event === 'wrapper.lifecycle')
+    return (
+      fields.phase === 'stopping' || fields.phase === 'start_failed' || fields.phase === 'failed'
+    );
+  if (event === 'session.task') {
+    return (
+      fields.phase === 'finished' ||
+      fields.phase === 'failed' ||
+      fields.phase === 'deadline_expired'
+    );
+  }
+  if (event === 'control.socket')
+    return fields.phase !== undefined && TERMINAL_SOCKET_PHASES.has(fields.phase);
+  return (
+    event === 'session.execution' &&
+    (fields.status !== undefined ||
+      (typeof fields.phase === 'string' && terminalExecutionPhaseSet.has(fields.phase)))
+  );
 }
 
 export function diagnosticDetail(value: string): string | undefined {
@@ -578,6 +723,25 @@ export function isUnreapedOwnedProcessDiagnostic(record: ControlDiagnosticRecord
   );
 }
 
+export function isAgentBoardStartupDiagnostic(record: ControlDiagnosticRecord): boolean {
+  return record.event === 'control.request' && record.fields.boardRead !== undefined;
+}
+
+const quietDrainInventoryStatus = new Set<string>(quietDrainInventoryStatuses);
+
+/**
+ * One best-effort background inventory taken when a quiet drain expired. The
+ * phase identifies it, and the inventory statuses bound its read outcome.
+ */
+export function isQuietDrainInventoryDiagnostic(record: ControlDiagnosticRecord): boolean {
+  return (
+    record.event === 'session.execution' &&
+    record.fields.phase === 'background_inventory' &&
+    record.fields.status !== undefined &&
+    quietDrainInventoryStatus.has(record.fields.status)
+  );
+}
+
 export function emitControlDiagnostic(
   callback: ControlDiagnosticReporter | undefined,
   event: string,
@@ -604,7 +768,7 @@ export function createControlDiagnosticRecord(
     const parsed = controlDiagnosticRecordSchema.safeParse({
       timestamp,
       event,
-      fields: allowedFields,
+      fields: event === 'control.terminal' ? fields : allowedFields,
     });
     if (!parsed.success) return undefined;
     if (
@@ -644,8 +808,8 @@ export function createControlDiagnosticProjector(options: {
       const record = createControlDiagnosticRecord(event, fields, now());
       if (!record) return;
       const safeFields = { ...record.fields };
-      delete safeFields.detail;
-      delete safeFields.reason;
+      if ('detail' in safeFields) delete safeFields.detail;
+      if ('reason' in safeFields) delete safeFields.reason;
       write(JSON.stringify({ ...record, fields: safeFields }));
     } catch {
       // The projector must never throw into its caller.

@@ -1,9 +1,17 @@
+/* eslint-disable max-lines -- WebMCP runtime tests cover transport delegation, execution serialization, and discovery validation */
 import { describe, expect, it, vi } from 'vitest';
 import { createWebMcpToolCall } from '@/src/shared/agent-conversation';
-import { WEB_MCP_DISCOVER_MESSAGE, WEB_MCP_EXECUTE_MESSAGE } from '@/src/shared/tab-debugger';
+import type { EvalTabResult } from '@/src/shared/tab-debugger';
+import {
+  CLAIM_TAB_MESSAGE,
+  EVAL_TAB_MESSAGE,
+  WEB_MCP_DISCOVER_MESSAGE,
+  WEB_MCP_EXECUTE_MESSAGE,
+} from '@/src/shared/tab-debugger';
 
 const mocks = vi.hoisted(() => ({
   sendMessage: vi.fn(),
+  sendTabDebuggerMessage: vi.fn(),
 }));
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
@@ -13,10 +21,111 @@ vi.mock('#imports', () => ({
   },
 }));
 
+vi.mock(import('./tab-debugger-transport'), async importOriginal => {
+  const actual = await importOriginal();
+  mocks.sendTabDebuggerMessage.mockImplementation(actual.sendTabDebuggerMessage);
+  return { ...actual, sendTabDebuggerMessage: mocks.sendTabDebuggerMessage };
+});
+
 // eslint-disable-next-line import/first
 import { discoverWebMcpTools, executeWebMcpToolCall } from './agent-web-mcp-tool-runtime';
+// eslint-disable-next-line import/first
+import { sendTabDebuggerMessage } from './tab-debugger-transport';
+
+const getFailedError = (result: EvalTabResult): string => {
+  if (result.ok) {
+    throw new Error('expected the call to fail');
+  }
+
+  return result.error;
+};
 
 const definitionSignature = '["double","Double","D","https://example.com",{}]';
+
+describe('sidepanel tab debugger transport', () => {
+  const request = {
+    caller: { kind: 'workflow', runId: 'run-1' },
+    code: 'return 1;',
+    tabId: 7,
+    type: EVAL_TAB_MESSAGE,
+  } as const;
+
+  it('routes runtime requests through the shared transport', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockResolvedValueOnce({
+      ok: true,
+      result: { ok: true, value: 1 },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+    mocks.sendTabDebuggerMessage.mockClear();
+
+    await executeWebMcpToolCall(createEvent());
+
+    expect(mocks.sendTabDebuggerMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: WEB_MCP_EXECUTE_MESSAGE }),
+      'Failed to run WebMCP tool.'
+    );
+  });
+
+  it('returns the parsed response for a matching response type', async () => {
+    mocks.sendMessage.mockReset();
+    const response = {
+      ok: true,
+      result: { ok: true, value: 1 },
+      type: EVAL_TAB_MESSAGE,
+    };
+    mocks.sendMessage.mockResolvedValueOnce(response);
+
+    await expect(sendTabDebuggerMessage(request, 'fallback')).resolves.toStrictEqual({
+      ok: true,
+      response,
+    });
+  });
+
+  it('rejects an invalid response with the parser error', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockResolvedValueOnce({ unexpected: true });
+
+    await expect(sendTabDebuggerMessage(request, 'fallback')).resolves.toStrictEqual({
+      error: 'Extension background returned an invalid response.',
+      ok: false,
+    });
+  });
+
+  it('rejects a response of the wrong message type', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockResolvedValueOnce({
+      granted: true,
+      ok: true,
+      type: CLAIM_TAB_MESSAGE,
+    });
+
+    await expect(sendTabDebuggerMessage(request, 'fallback')).resolves.toStrictEqual({
+      error: 'Extension background returned the wrong response.',
+      ok: false,
+    });
+  });
+
+  it('uses the Error message when the transport rejects', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockRejectedValueOnce(new Error('transport gone'));
+
+    await expect(sendTabDebuggerMessage(request, 'fallback')).resolves.toStrictEqual({
+      error: 'transport gone',
+      ok: false,
+    });
+  });
+
+  it('uses the fallback when the transport rejects with a non-Error', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockRejectedValueOnce('transport gone');
+
+    await expect(sendTabDebuggerMessage(request, 'fallback')).resolves.toStrictEqual({
+      error: 'fallback',
+      ok: false,
+    });
+  });
+});
 
 const createEvent = () =>
   createWebMcpToolCall({
@@ -94,6 +203,20 @@ describe('webmcp tool executor', () => {
     });
   });
 
+  it('returns a wrong-typed response as an error', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockResolvedValueOnce({
+      granted: true,
+      ok: true,
+      type: CLAIM_TAB_MESSAGE,
+    });
+
+    await expect(executeWebMcpToolCall(createEvent())).resolves.toStrictEqual({
+      error: 'Extension background returned the wrong response.',
+      ok: false,
+    });
+  });
+
   it('returns a thrown sendMessage rejection as an error', async () => {
     mocks.sendMessage.mockReset();
     mocks.sendMessage.mockRejectedValueOnce(new Error('background disconnected'));
@@ -141,6 +264,43 @@ describe('webmcp tool executor', () => {
       type: WEB_MCP_EXECUTE_MESSAGE,
     });
   });
+
+  it('returns an error result when the tool arguments cannot be serialized', async () => {
+    mocks.sendMessage.mockReset();
+    const circular: Record<string, unknown> = {};
+    circular['self'] = circular;
+
+    const result = await executeWebMcpToolCall(
+      createWebMcpToolCall({
+        arguments: circular,
+        definitionSignature,
+        documentId: 'doc-1',
+        name: 'double',
+        tabId: 7,
+        webMcpOrigin: 'https://example.com',
+      })
+    );
+
+    const error = getFailedError(result);
+    expect(error).toBeTypeOf('string');
+    expect(error.length).toBeGreaterThan(0);
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('returns an error result when the returned value cannot be serialized', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockResolvedValueOnce({
+      ok: true,
+      result: { ok: true, value: { count: 1n } },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+
+    const result = await executeWebMcpToolCall(createEvent());
+
+    const error = getFailedError(result);
+    expect(error).toBeTypeOf('string');
+    expect(error.length).toBeGreaterThan(0);
+  });
 });
 
 describe('webmcp tool discovery', () => {
@@ -157,6 +317,23 @@ describe('webmcp tool discovery', () => {
     ],
   };
 
+  it('delegates discovery to the shared transport', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockResolvedValueOnce({
+      ok: true,
+      result: { ok: true, value: discoveryResult },
+      type: WEB_MCP_DISCOVER_MESSAGE,
+    });
+    mocks.sendTabDebuggerMessage.mockClear();
+
+    await discoverWebMcpTools(7);
+
+    expect(mocks.sendTabDebuggerMessage).toHaveBeenCalledWith(
+      { tabId: 7, type: WEB_MCP_DISCOVER_MESSAGE },
+      'Failed to discover WebMCP tools.'
+    );
+  });
+
   it('returns the discovery result on a valid ok response', async () => {
     mocks.sendMessage.mockReset();
     mocks.sendMessage.mockResolvedValueOnce({
@@ -167,6 +344,46 @@ describe('webmcp tool discovery', () => {
 
     await expect(discoverWebMcpTools(7)).resolves.toStrictEqual(discoveryResult);
     expect(mocks.sendMessage).toHaveBeenCalledWith({ tabId: 7, type: WEB_MCP_DISCOVER_MESSAGE });
+  });
+
+  it('accepts a discovery result with a string tabOrigin', async () => {
+    mocks.sendMessage.mockReset();
+    const withOrigin = { ...discoveryResult, tabOrigin: 'https://example.com' };
+    mocks.sendMessage.mockResolvedValueOnce({
+      ok: true,
+      result: { ok: true, value: withOrigin },
+      type: WEB_MCP_DISCOVER_MESSAGE,
+    });
+
+    await expect(discoverWebMcpTools(7)).resolves.toStrictEqual(withOrigin);
+  });
+
+  it('returns undefined when a tool descriptor is malformed', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockResolvedValueOnce({
+      ok: true,
+      result: {
+        ok: true,
+        value: {
+          ...discoveryResult,
+          tools: [{ ...discoveryResult.tools[0], name: 42 }],
+        },
+      },
+      type: WEB_MCP_DISCOVER_MESSAGE,
+    });
+
+    await expect(discoverWebMcpTools(7)).resolves.toBeUndefined();
+  });
+
+  it('returns undefined when tabOrigin is not a string', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockResolvedValueOnce({
+      ok: true,
+      result: { ok: true, value: { ...discoveryResult, tabOrigin: 42 } },
+      type: WEB_MCP_DISCOVER_MESSAGE,
+    });
+
+    await expect(discoverWebMcpTools(7)).resolves.toBeUndefined();
   });
 
   it('returns undefined on a non-ok response', async () => {

@@ -10,7 +10,10 @@ import { SeatUsageCard } from './SeatUsageCard';
 import { KiloPassUsageCard } from './KiloPassUsageCard';
 import { SSOSignupCard } from './SSOSignupCard';
 import { LockableContainer } from './LockableContainer';
-import { OrganizationAdminContextProvider } from './OrganizationContextWrapper';
+import {
+  OrganizationAdminContextProvider,
+  useEffectiveOrganizationRole,
+} from './OrganizationContextWrapper';
 import { OrganizationPageHeader } from './OrganizationPageHeader';
 import { OrganizationWelcomeHeader } from './OrganizationWelcomeHeader';
 import { NewOrganizationWelcomeHeader } from './NewOrganizationWelcomeHeader';
@@ -20,9 +23,10 @@ import {
   canManageOrganizationBilling,
 } from '@kilocode/app-shared/organizations';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { useRoleTesting } from '@/contexts/RoleTestingContext';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { OrganizationProvidersAndModelsConfigurationCard } from '@/components/organizations/OrganizationProvidersAndModelsConfigurationCard';
+import { OrganizationBrowserControlCard } from '@/components/organizations/OrganizationBrowserControlCard';
+import { OrganizationLocalSessionSyncCard } from '@/components/organizations/OrganizationLocalSessionSyncCard';
 import { OrganizationChildOrganizationsCard } from '@/components/organizations/OrganizationChildOrganizationsCard';
 import { OrganizationEmailPreferencesCard } from '@/components/organizations/OrganizationEmailPreferencesCard';
 import { OrgActiveKiloclawsCard } from '@/components/organizations/OrgActiveKiloclawsCard';
@@ -57,26 +61,22 @@ type Props = {
   organizationId: string;
   role: OrganizationRole;
   topupAmount: number;
-  isAutoTopUpEnabled: boolean;
   isGuardrailsEnabled: boolean;
+  showLocalSessionSync: boolean;
 };
 
 export function OrganizationDashboard({
   organizationId,
   role,
   topupAmount,
-  isAutoTopUpEnabled,
   isGuardrailsEnabled,
+  showLocalSessionSync,
 }: Props) {
   const [showWelcomeMessage, setShowWelcomeMessage] = useState(false);
   const [showNewOrgWelcome, setShowNewOrgWelcome] = useState(false);
   const [showTopupSuccess, setShowTopupSuccess] = useState(topupAmount !== 0);
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
-  const { assumedRole } = useRoleTesting();
-
-  // Use assumed role if available, otherwise use actual role
-  const currentRole = assumedRole === 'KILO ADMIN' ? 'owner' : assumedRole || role;
-  const isKiloAdmin = assumedRole === 'KILO ADMIN';
+  const { userRole: currentRole } = useEffectiveOrganizationRole(role);
 
   const trpc = useTRPC();
   const canBilling = canManageOrganizationBilling(currentRole);
@@ -126,7 +126,7 @@ export function OrganizationDashboard({
   };
 
   return (
-    <OrganizationAdminContextProvider role={role} isAutoTopUpEnabled={isAutoTopUpEnabled}>
+    <OrganizationAdminContextProvider role={role}>
       <div className="flex w-full flex-col gap-y-6">
         <OrganizationPageHeader
           organizationId={organizationId}
@@ -173,13 +173,28 @@ export function OrganizationDashboard({
                 ) : (
                   <OrganizationProvidersAndModelsConfigurationCard
                     organizationId={organizationId}
-                    readonly={!(canManageOrganization(currentRole) || isKiloAdmin)}
+                    readonly={!canManageOrganization(currentRole)}
                   />
                 )}
               </>
             )}
-            {isGuardrailsEnabled && (canManageOrganization(currentRole) || isKiloAdmin) && (
+            {isGuardrailsEnabled && canManageOrganization(currentRole) && (
               <OrganizationGuardrailsCard organizationId={organizationId} />
+            )}
+            {organizationData && (
+              <OrganizationBrowserControlCard
+                organizationId={organizationId}
+                readonly={!canManageOrganization(currentRole)}
+              />
+            )}
+            {organizationData && showLocalSessionSync && (
+              <LockableContainer>
+                <OrganizationLocalSessionSyncCard
+                  organizationId={organizationId}
+                  localSessionSync={organizationData.settings.localSessionSync}
+                  readonly={!canManageOrganization(currentRole)}
+                />
+              </LockableContainer>
             )}
           </div>
           <div className="space-y-8 lg:col-span-2">
@@ -199,7 +214,7 @@ export function OrganizationDashboard({
                 <SSOSignupCard organization={organizationData} role={currentRole} />
               </LockableContainer>
             )}
-            {(canManageOrganization(currentRole) || isKiloAdmin) && (
+            {canManageOrganization(currentRole) && (
               <OrganizationEmailPreferencesCard organizationId={organizationId} />
             )}
             <SupportCard forOrganization />

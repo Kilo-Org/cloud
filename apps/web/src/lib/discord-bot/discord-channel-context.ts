@@ -1,8 +1,10 @@
 import 'server-only';
-import { DISCORD_BOT_TOKEN } from '@kilocode/web-shared/lib/config.server';
 import { captureException } from '@sentry/nextjs';
+import { z } from 'zod';
 import { sanitizeForDelimiters } from '@/lib/bot/platforms/shared';
-import { buildDiscordApiUrl, parseDiscordSnowflake } from './discord-id';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
+import { readDiscordBotToken } from './credentials';
+import { buildDiscordApiUrl, isDiscordSnowflake, parseDiscordSnowflake } from './discord-id';
 
 export type DiscordEventContext = {
   channelId: string;
@@ -31,57 +33,101 @@ export type DiscordConversationContext = {
   errors: string[];
 };
 
-type DiscordApiChannel = {
-  id: string;
-  name?: string;
-  type: number;
-  topic?: string | null;
+export const DISCORD_CHANNEL_INFO_CACHE_TTL_MS = 5 * 60_000;
+export const MAX_CACHED_DISCORD_CHANNELS = 500;
+
+type ChannelInfoResult = { ok: true; channel: DiscordChannelInfo } | { ok: false; error: string };
+
+type CachedDiscordChannelInfo = {
+  channel: DiscordChannelInfo;
+  expiresAtMs: number;
 };
 
-type DiscordApiMessage = {
-  id: string;
-  content: string;
-  timestamp: string;
-  author: { id: string; username: string; bot?: boolean };
+type InFlightChannelInfoRequest = {
+  promise: Promise<ChannelInfoResult>;
+  token: symbol;
 };
+
+const channelInfoCache = new Map<string, CachedDiscordChannelInfo>();
+const inFlightChannelInfoRequests = new Map<string, InFlightChannelInfoRequest>();
+
+export function invalidateDiscordChannelInfoCache(channelId?: string): void {
+  if (channelId === undefined) {
+    channelInfoCache.clear();
+    inFlightChannelInfoRequests.clear();
+    return;
+  }
+  channelInfoCache.delete(channelId);
+  inFlightChannelInfoRequests.delete(channelId);
+}
+
+function trimChannelInfoCache(now: number): void {
+  for (const [channelId, entry] of channelInfoCache) {
+    if (entry.expiresAtMs <= now) channelInfoCache.delete(channelId);
+  }
+
+  while (channelInfoCache.size > MAX_CACHED_DISCORD_CHANNELS) {
+    const oldestChannelId = channelInfoCache.keys().next().value;
+    if (oldestChannelId === undefined) return;
+    channelInfoCache.delete(oldestChannelId);
+  }
+}
+
+function cacheChannelInfo(channelId: string, channel: DiscordChannelInfo): void {
+  const now = Date.now();
+  channelInfoCache.delete(channelId);
+  channelInfoCache.set(channelId, {
+    channel,
+    expiresAtMs: now + DISCORD_CHANNEL_INFO_CACHE_TTL_MS,
+  });
+  trimChannelInfoCache(now);
+}
+
+const DiscordIdSchema = z.string().refine(isDiscordSnowflake);
+const DiscordChannelSchema = z.object({
+  id: DiscordIdSchema,
+  name: z.string().nullish(),
+  type: z.number(),
+  topic: z.string().nullish(),
+});
+const DiscordMessagesSchema = z.array(
+  z.object({
+    id: DiscordIdSchema,
+    content: z.string(),
+    timestamp: z.string(),
+    author: z.object({ id: DiscordIdSchema }),
+  })
+);
 
 async function fetchDiscordApi<T>(
   pathSegments: string[],
+  schema: z.ZodType<T>,
   query?: Record<string, string | number>
 ): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
-  if (!DISCORD_BOT_TOKEN) {
+  const botToken = await readDiscordBotToken();
+  if (!botToken) {
     return { ok: false, error: 'DISCORD_BOT_TOKEN is not configured' };
   }
 
   try {
     const response = await fetch(buildDiscordApiUrl(pathSegments, query), {
-      headers: { Authorization: `Bot ${DISCORD_BOT_TOKEN}` },
+      headers: { Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}` },
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
-      return { ok: false, error: `Discord API ${response.status}: ${errorText}` };
+      return { ok: false, error: `Discord API ${response.status}` };
     }
 
-    const data = (await response.json()) as T;
-    return { ok: true, data };
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    return { ok: false, error: errorMessage };
+    const parsed = schema.safeParse(await response.json().catch(() => null));
+    if (!parsed.success) return { ok: false, error: 'Discord API returned invalid payload' };
+    return { ok: true, data: parsed.data };
+  } catch {
+    return { ok: false, error: 'Discord API request failed' };
   }
 }
 
-async function getChannelInfo(
-  channelId: string
-): Promise<{ ok: true; channel: DiscordChannelInfo } | { ok: false; error: string }> {
-  let validatedChannelId: string;
-  try {
-    validatedChannelId = parseDiscordSnowflake(channelId, 'channel ID');
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'Invalid channel ID' };
-  }
-
-  const result = await fetchDiscordApi<DiscordApiChannel>(['channels', validatedChannelId]);
+async function fetchChannelInfo(validatedChannelId: string): Promise<ChannelInfoResult> {
+  const result = await fetchDiscordApi(['channels', validatedChannelId], DiscordChannelSchema);
   if (!result.ok) return result;
 
   return {
@@ -93,6 +139,49 @@ async function getChannelInfo(
       topic: result.data.topic ?? null,
     },
   };
+}
+
+async function getChannelInfo(channelId: string): Promise<ChannelInfoResult> {
+  let validatedChannelId: string;
+  try {
+    validatedChannelId = parseDiscordSnowflake(channelId, 'channel ID');
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : 'Invalid channel ID' };
+  }
+
+  const now = Date.now();
+  const cached = channelInfoCache.get(validatedChannelId);
+  if (cached) {
+    if (cached.expiresAtMs > now) {
+      channelInfoCache.delete(validatedChannelId);
+      channelInfoCache.set(validatedChannelId, cached);
+      return { ok: true, channel: cached.channel };
+    }
+    channelInfoCache.delete(validatedChannelId);
+  }
+
+  const pending = inFlightChannelInfoRequests.get(validatedChannelId);
+  if (pending) return pending.promise;
+
+  const token = Symbol();
+  const promise = fetchChannelInfo(validatedChannelId).then(
+    result => {
+      if (inFlightChannelInfoRequests.get(validatedChannelId)?.token === token) {
+        inFlightChannelInfoRequests.delete(validatedChannelId);
+        if (result.ok) cacheChannelInfo(validatedChannelId, result.channel);
+      }
+      return result;
+    },
+    error => {
+      if (inFlightChannelInfoRequests.get(validatedChannelId)?.token === token) {
+        inFlightChannelInfoRequests.delete(validatedChannelId);
+      }
+      throw error;
+    }
+  );
+  inFlightChannelInfoRequests.set(validatedChannelId, { promise, token });
+
+  return promise;
 }
 
 async function getChannelMessages(
@@ -110,11 +199,10 @@ async function getChannelMessages(
     return { ok: false, error: 'Invalid Discord channel message limit' };
   }
 
-  const result = await fetchDiscordApi<DiscordApiMessage[]>(
+  const result = await fetchDiscordApi(
     ['channels', validatedChannelId, 'messages'],
-    {
-      limit,
-    }
+    DiscordMessagesSchema,
+    { limit }
   );
   if (!result.ok) return result;
 

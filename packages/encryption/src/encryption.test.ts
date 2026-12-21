@@ -1,6 +1,9 @@
 import { describe, test, expect, beforeAll } from 'vitest';
-import { generateKeyPairSync } from 'node:crypto';
+import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
 import {
+  assertEncryptedEnvelope,
+  decryptEnvelopeDek,
+  decryptEnvelopeWithDek,
   encryptWithPublicKey,
   decryptWithPrivateKey,
   encryptWithSymmetricKey,
@@ -149,6 +152,23 @@ describe('RSA envelope encryption', () => {
         privateKey
       )
     ).toThrow('Invalid encrypted data: too short');
+  });
+
+  test('cached-key helpers validate the envelope and decrypt with an unwrapped DEK', () => {
+    const aad = 'cached-key:v1';
+    const envelope = encryptWithPublicKey('cached secret', publicKey, aad);
+    assertEncryptedEnvelope(envelope);
+
+    const dek = decryptEnvelopeDek(envelope.encryptedDEK, createPrivateKey(privateKey));
+    expect(decryptEnvelopeWithDek(envelope, dek, aad)).toBe('cached secret');
+    expect(() => decryptEnvelopeWithDek(envelope, dek)).toThrow();
+    expect(() =>
+      decryptEnvelopeWithDek(
+        { ...envelope, algorithm: 'unsupported' } as unknown as EncryptedEnvelope,
+        dek
+      )
+    ).toThrow(EncryptionFormatError);
+    dek.fill(0);
   });
 
   test('corrupted ciphertext fails auth tag validation', () => {

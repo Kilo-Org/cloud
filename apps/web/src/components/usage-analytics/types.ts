@@ -1,29 +1,36 @@
 import type { inferRouterOutputs } from '@trpc/server';
 import type { RootRouter } from '@/routers/root-router';
+import {
+  CostSourceSchema,
+  type CostSource,
+  type Dimension as RouterDimension,
+  type Granularity,
+  type Metric,
+} from '@/routers/usage-analytics-schemas';
 
 export type PeriodOption = 'today' | 'yesterday' | '7d' | '30d' | '1y';
 
-export type Granularity = 'hour' | 'day' | 'week' | 'month';
+export type { CostSource, Granularity };
 
-export type CostSource = 'cost' | 'market';
+/**
+ * Tabs of the usage page. `feature-adoption` and `ai-usage` exist only for
+ * enterprise organizations; elsewhere `overview` is the usage tab itself.
+ */
+export type UsageView = 'overview' | 'feature-adoption' | 'ai-usage' | 'compute' | 'spend-alerts';
 
-export type OrganizationUsageView = 'overview' | 'feature-adoption' | 'ai-usage';
+export const VALID_PERIODS: readonly PeriodOption[] = ['today', 'yesterday', '7d', '30d', '1y'];
 
-export type Dimension = 'feature' | 'model' | 'mode' | 'user' | 'provider' | 'project';
+export const VALID_USAGE_VIEWS: readonly UsageView[] = [
+  'overview',
+  'feature-adoption',
+  'ai-usage',
+  'compute',
+  'spend-alerts',
+];
 
-export type MetricKey =
-  | 'cost'
-  | 'requests'
-  | 'tokens'
-  | 'inputTokens'
-  | 'outputTokens'
-  | 'errorRate'
-  | 'avgLatencyMs'
-  | 'avgGenerationTimeMs'
-  | 'costPerRequest'
-  | 'tokensPerRequest'
-  | 'cacheHitRatio'
-  | 'outputInputRatio';
+export type Dimension = Exclude<RouterDimension, 'autoModel' | 'inferenceProvider'>;
+
+export type MetricKey = Metric;
 
 export type FilterDirection = 'include' | 'exclude';
 
@@ -42,6 +49,10 @@ export type UsageTimeseries = RouterOutputs['usageAnalytics']['getTimeseries'];
 export type UsageBreakdown = RouterOutputs['usageAnalytics']['getBreakdown'];
 
 export type UsageTable = RouterOutputs['usageAnalytics']['getTable'];
+
+export type BenchmarkChargesOutput = RouterOutputs['usageAnalytics']['getBenchmarkCharges'];
+
+export type BenchmarkPoolCharge = BenchmarkChargesOutput['pools'][number];
 
 export const PERIOD_LABELS: Record<PeriodOption, string> = {
   today: 'Today',
@@ -68,15 +79,16 @@ export const GRANULARITY_LABELS: Record<Granularity, string> = {
 };
 
 export const COST_SOURCE_LABELS: Record<CostSource, string> = {
-  cost: 'Cost',
-  market: 'Estimated Market Cost',
+  cost: 'Billed Cost',
+  market: 'Market Estimate',
 };
 
 export function parseCostSource(
   value: string | null | undefined,
   fallback: CostSource = 'cost'
 ): CostSource {
-  return value === 'cost' || value === 'market' ? value : fallback;
+  const parsed = CostSourceSchema.safeParse(value);
+  return parsed.success ? parsed.data : fallback;
 }
 
 export const METRIC_LABELS: Record<MetricKey, string> = {

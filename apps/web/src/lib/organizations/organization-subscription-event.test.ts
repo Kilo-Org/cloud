@@ -7,12 +7,14 @@ import {
   organization_membership_removals,
   organization_invitations,
   external_side_effect_outbox,
+  organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq, and, sql } from 'drizzle-orm';
 import type Stripe from 'stripe';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { removeUserFromOrganization } from '@/lib/organizations/organization-member-removal';
 import {
   createOrganization,
@@ -32,13 +34,14 @@ if (STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID?.trim() === '') {
 // organization-seats.ts can verify the existing subscription without hitting
 // the real Stripe API. Return ended_at: null so the guard treats the existing
 // subscription as still active and rejects the duplicate.
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     subscriptions: {
       retrieve: jest.fn().mockResolvedValue({ ended_at: null }),
     },
-  },
-}));
+  };
+  return { getStripeClient: async () => client };
+});
 
 function createMockSubscription(overrides: Partial<Stripe.Subscription> = {}): Stripe.Subscription {
   const baseSubscription = {
@@ -238,9 +241,8 @@ describe('handleSubscriptionEvent', () => {
     const newUser = await insertTestUser({ google_user_email: 'buyer@example.com' });
     const newOrganization = await createOrganization('SSO Organization');
     await db
-      .update(organizations)
-      .set({ sso_domain: 'example.com' })
-      .where(eq(organizations.id, newOrganization.id));
+      .insert(organization_sso_domains)
+      .values({ organization_id: newOrganization.id, domain: 'example.com' });
     const subscription = createMockSubscription({
       metadata: {
         type: 'organization_seats',
@@ -2172,5 +2174,73 @@ describe('H1: Duplicate subscription guard', () => {
     await expect(
       handleSubscriptionEvent(secondSubscription, 'test-h1-second-sub', true)
     ).rejects.toThrow('already has a non-ended seat subscription');
+  });
+
+  test('should allow creation when Stripe verification fails with a duplicate-like message', async () => {
+    const baseTime = Math.floor(Date.now() / 1000);
+    const base = createMockSubscription();
+    const baseItem = base.items.data[0];
+
+    const firstSubscription = createMockSubscription({
+      id: 'sub_first_active_for_error',
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '5',
+      },
+      items: {
+        ...base.items,
+        data: [
+          {
+            ...baseItem,
+            quantity: 5,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+      },
+    });
+
+    await handleSubscriptionEvent(firstSubscription, 'test-h1-error-first-sub', true);
+
+    const retrieveMock = (await getStripeClient()).subscriptions.retrieve as unknown as jest.Mock;
+    retrieveMock.mockRejectedValueOnce(
+      new Error('Organization test already has a non-ended seat subscription')
+    );
+
+    const secondSubscription = createMockSubscription({
+      id: 'sub_second_attempt_after_error',
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '3',
+      },
+      items: {
+        ...base.items,
+        data: [
+          {
+            ...baseItem,
+            quantity: 3,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+      },
+    });
+
+    try {
+      await handleSubscriptionEvent(secondSubscription, 'test-h1-error-second-sub', true);
+    } finally {
+      retrieveMock.mockReset();
+      retrieveMock.mockResolvedValue({ ended_at: null });
+    }
+
+    const purchases = await db
+      .select()
+      .from(organization_seats_purchases)
+      .where(eq(organization_seats_purchases.organization_id, testOrganization.id));
+    expect(purchases.some(p => p.subscription_stripe_id === secondSubscription.id)).toBe(true);
   });
 });

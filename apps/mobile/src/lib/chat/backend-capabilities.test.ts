@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   rememberKiloImageModels,
+  rememberKiloToolModels,
   targetSupportsImages,
   targetSupportsTools,
 } from './backend-capabilities';
@@ -44,6 +45,7 @@ const backend: StoredChatBackend = {
 beforeEach(() => {
   stored.backends = [backend];
   rememberKiloImageModels([]);
+  rememberKiloToolModels([]);
 });
 
 describe('image support', () => {
@@ -76,5 +78,25 @@ describe('image support', () => {
     expect(targetSupportsImages(localTargetId('gguf', 'vision'))).toBe(true);
     expect(targetSupportsImages(localTargetId('gguf', 'plain'))).toBe(false);
     expect(targetSupportsImages(localTargetId('android'))).toBe(false);
+  });
+});
+
+describe('tool support', () => {
+  it('follows the gateway catalog and defaults an unlisted model to supported', () => {
+    expect(targetSupportsTools('vendor/listed')).toBe(true);
+
+    rememberKiloToolModels([
+      { id: 'vendor/tools', supportsTools: true },
+      { id: 'vendor/no-tools', supportsTools: false },
+      { id: 'vendor/unknown' },
+    ]);
+
+    expect(targetSupportsTools('vendor/tools')).toBe(true);
+    expect(targetSupportsTools('vendor/no-tools')).toBe(false);
+    expect(targetSupportsTools('vendor/unknown')).toBe(true);
+    expect(targetSupportsTools('vendor/missing')).toBe(true);
+
+    rememberKiloToolModels([{ id: 'vendor/no-tools', supportsTools: true }]);
+    expect(targetSupportsTools('vendor/no-tools')).toBe(true);
   });
 });

@@ -4,6 +4,40 @@
  * named report to the user.
  */
 
+export const RESTORE_SKIP_REASONS = [
+  'patch_apply_failed',
+  'outside_workspace',
+  'missing_content',
+  'unlink_failed',
+  'write_failed',
+  'index_reset_failed',
+] as const;
+
+export type RestoreSkipReason = (typeof RESTORE_SKIP_REASONS)[number];
+
+/** A recorded skip for a reason the wrapper itself produces. */
+export type RestoreDiffSkip = { file: string; reason: RestoreSkipReason };
+
+/**
+ * A skip record as it crosses the wrapper boundary: reasons are kept as strings
+ * so mixed-version wrappers with a newer vocabulary still pass through.
+ */
+export type RestoreSkipRecord = { file: string; reason: string };
+
+/** Diff totals for a restore, including the optional bounded skip records. */
+export type RestoreDiffs = {
+  applied: number;
+  skipped: number;
+  total: number;
+  skippedDiffs?: RestoreSkipRecord[];
+};
+
+/**
+ * The wrapper retains at most this many skip records, bounding the
+ * session-ready ingest frame. `skipped` keeps the true count.
+ */
+export const MAX_RECORDED_SKIPPED_DIFFS = 100;
+
 export type RestoreIncompleteReport = {
   applied: number;
   skipped: number;
@@ -20,7 +54,7 @@ export type RestoreIncompleteReport = {
 /** Paths listed in `message`/`paths` before the remainder is summarised. */
 const MAX_REPORTED_PATHS = 50;
 
-const RESTORE_SKIP_REASON_WORDS: Record<string, string> = {
+export const RESTORE_SKIP_REASON_WORDS: Record<RestoreSkipReason, string> = {
   patch_apply_failed: 'the patch did not apply',
   outside_workspace: 'the path is outside the workspace',
   missing_content: 'the snapshot carried no content for the file',
@@ -31,7 +65,7 @@ const RESTORE_SKIP_REASON_WORDS: Record<string, string> = {
 
 /** Human-readable wording for a skip reason; unknown reasons pass through verbatim. */
 function describeReason(reason: string): string {
-  return RESTORE_SKIP_REASON_WORDS[reason] ?? reason;
+  return (RESTORE_SKIP_REASON_WORDS as Readonly<Record<string, string>>)[reason] ?? reason;
 }
 
 /**
@@ -39,12 +73,9 @@ function describeReason(reason: string): string {
  * applied. A missing `skippedDiffs` record (an older wrapper) reports the
  * reason as `unknown` rather than dropping the fact that the restore is short.
  */
-export function buildRestoreIncompleteReport(diffs: {
-  applied: number;
-  skipped: number;
-  total: number;
-  skippedDiffs?: { file: string; reason: string }[];
-}): RestoreIncompleteReport | undefined {
+export function buildRestoreIncompleteReport(
+  diffs: RestoreDiffs
+): RestoreIncompleteReport | undefined {
   if (diffs.skipped === 0) return undefined;
 
   const retainedDiffs = diffs.skippedDiffs ?? [];

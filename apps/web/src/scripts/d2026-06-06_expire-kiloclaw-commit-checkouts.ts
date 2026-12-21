@@ -1,7 +1,8 @@
 import '@/lib/load-env';
 
 import { closeAllDrizzleConnections, db } from '@kilocode/web-shared/lib/drizzle';
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import type Stripe from 'stripe';
 import { KILOCLAW_COMMIT_SALES_CUTOFF, isBeforeKiloClawCommitSalesCutoff } from '@kilocode/db';
 import { getClawPlanForStripePriceId } from '@kilocode/web-shared/lib/kiloclaw/stripe-price-ids.server';
 import { sql } from 'drizzle-orm';
@@ -10,9 +11,7 @@ const isDryRun = !process.argv.includes('--run-actually');
 
 type SessionKind = 'direct_commit' | 'kilo_pass_commit_intent' | 'other';
 
-function getSessionKind(
-  session: Awaited<ReturnType<typeof stripe.checkout.sessions.retrieve>>
-): SessionKind {
+function getSessionKind(session: Stripe.Checkout.Session): SessionKind {
   if (session.status !== 'open') return 'other';
 
   if (session.metadata?.type === 'kiloclaw') {
@@ -50,6 +49,7 @@ async function main() {
     })
   );
 
+  const stripe = await getStripeClient();
   let openSessions = 0;
   let directCommitSessions = 0;
   let kiloPassCommitIntents = 0;

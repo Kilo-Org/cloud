@@ -1,5 +1,9 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -22,10 +26,38 @@ import {
   selectImportItems,
 } from '@kilocode/cloud-agent-profile/import';
 import { AgentConfigSchema } from '@kilocode/db/schema-types';
-import type { ProfileOwner } from '@kilocode/cloud-agent-profile';
+import {
+  combinedProfilesResultSchema,
+  createProfileBodySchema,
+  profileAgentResponseSchema as ProfileAgentResponseSchema,
+  profileCommandResponseSchema as ProfileCommandResponseSchema,
+  profileCommandsInputSchema,
+  profileInstructionResponseSchema as ProfileInstructionResponseSchema,
+  profileKiloCommandResponseSchema as ProfileKiloCommandResponseSchema,
+  profileMcpServerResponseSchema as ProfileMcpServerResponseSchema,
+  profileResponseSchema as ProfileResponseSchema,
+  profileSkillResponseSchema as ProfileSkillResponseSchema,
+  profileSummarySchema as ProfileSummarySchema,
+  profileVarInputSchema,
+  profileVarResponseSchema as ProfileVarResponseSchema,
+  updateProfileBodySchema,
+  type ProfileOwner,
+} from '@kilocode/cloud-agent-profile';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { AGENT_ENV_VARS_PUBLIC_KEY } from '@kilocode/web-shared/lib/config.server';
-import { getPostgresErrorCode, isUniqueViolation } from '@/lib/db-errors';
+import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
+import {
+  getPostgresErrorCode,
+  getUniqueViolationConstraint,
+  isProfileNameUniqueConstraint,
+  isUniqueViolation,
+} from '@/lib/db-errors';
+
+const SKILL_NAME_UNIQUE_CONSTRAINT = 'UQ_agent_env_profile_skills_profile_name';
+
+/** Only the per-profile skill name index earns the duplicate-skill sentence. */
+function isSkillNameConflict(error: unknown): boolean {
+  return getUniqueViolationConstraint(error) === SKILL_NAME_UNIQUE_CONSTRAINT;
+}
 
 /**
  * Mutating anything on an organization-owned profile — its content, its MCP
@@ -43,142 +75,6 @@ async function ensureOrganizationManageAccess(
 // Input schemas
 const ProfileIdSchema = z.object({
   profileId: z.uuid(),
-});
-
-const ProfileNameSchema = z.object({
-  name: z.string().min(1).max(100),
-  description: z.string().max(500).optional(),
-});
-
-const VarSchema = z.object({
-  key: z.string().min(1).max(256),
-  value: z.string().max(10000),
-  isSecret: z.boolean(),
-});
-
-const CommandsSchema = z.object({
-  commands: z.array(z.string().max(500)).max(20),
-});
-
-// Owner type schema
-const ProfileOwnerTypeSchema = z.enum(['organization', 'user']);
-
-// Output schemas
-const ProfileSummarySchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  description: z.string().nullable(),
-  isDefault: z.boolean(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-  varCount: z.number(),
-  commandCount: z.number(),
-  mcpServerCount: z.number(),
-  skillCount: z.number(),
-  agentCount: z.number(),
-  kiloCommandCount: z.number(),
-  instructionCount: z.number(),
-});
-
-const ProfileSummaryWithOwnerSchema = ProfileSummarySchema.extend({
-  ownerType: ProfileOwnerTypeSchema,
-});
-
-const ProfileVarResponseSchema = z.object({
-  key: z.string(),
-  value: z.string(),
-  isSecret: z.boolean(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-
-const ProfileCommandResponseSchema = z.object({
-  sequence: z.number(),
-  command: z.string(),
-});
-
-const McpServerLocalConfigSchema = z.object({
-  command: z.array(z.string()),
-  environment: z.record(z.string(), z.string()).optional(),
-});
-
-const McpServerRemoteConfigSchema = z.object({
-  url: z.string(),
-  headers: z.record(z.string(), z.string()).optional(),
-});
-
-const ProfileMcpServerResponseSchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  type: z.enum(['local', 'remote']),
-  enabled: z.boolean(),
-  timeout: z.number().nullable(),
-  /** env/header values are always the masked placeholder on GET responses. */
-  config: z.union([McpServerLocalConfigSchema, McpServerRemoteConfigSchema]),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-
-const ProfileSkillResponseSchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  description: z.string().nullable(),
-  sourceType: z.enum(['marketplace', 'custom', 'skills-sh']),
-  sourceUrl: z.string().nullable(),
-  rawMarkdown: z.string(),
-  files: z.record(z.string(), z.string()),
-  enabled: z.boolean(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-
-const ProfileAgentResponseSchema = z.object({
-  id: z.uuid(),
-  slug: z.string(),
-  name: z.string(),
-  config: AgentConfigSchema,
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-
-const ProfileKiloCommandResponseSchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  description: z.string().nullable(),
-  template: z.string(),
-  agent: z.string().nullable(),
-  model: z.string().nullable(),
-  subtask: z.boolean(),
-  enabled: z.boolean(),
-  sortOrder: z.number(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-
-const ProfileInstructionResponseSchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  content: z.string(),
-  enabled: z.boolean(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-
-const ProfileResponseSchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  description: z.string().nullable(),
-  isDefault: z.boolean(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-  lastUsedAt: z.iso.datetime().nullable(),
-  vars: z.array(ProfileVarResponseSchema),
-  commands: z.array(ProfileCommandResponseSchema),
-  mcpServers: z.array(ProfileMcpServerResponseSchema),
-  skills: z.array(ProfileSkillResponseSchema),
-  agents: z.array(ProfileAgentResponseSchema),
-  kiloCommands: z.array(ProfileKiloCommandResponseSchema),
-  instructions: z.array(ProfileInstructionResponseSchema),
 });
 
 const ImportFieldChangeSchema = z.object({
@@ -272,6 +168,34 @@ function getOwner(organizationId: string | undefined, userId: string): ProfileOw
   return { type: 'user', id: userId };
 }
 
+type ProfileAccess = 'read' | 'manage';
+
+/**
+ * Resolve the profile owner for a procedure whose organization target is
+ * optional. A credential bound to an organization may only act in that
+ * organization, so an omitted or mismatched target is refused before any
+ * membership lookup or database access — otherwise it would fall through to
+ * the caller's personal namespace. Personal credentials keep their personal
+ * behavior when organizationId is omitted.
+ */
+async function resolveProfileOwner(
+  ctx: Parameters<typeof ensureOrganizationAccess>[0] & {
+    utsSignedOrganizationId?: string;
+  },
+  organizationId: string | undefined,
+  access: ProfileAccess
+): Promise<ProfileOwner> {
+  assertSignedOrganizationScope(ctx, organizationId);
+  if (organizationId) {
+    if (access === 'read') {
+      await ensureOrganizationAccess(ctx, organizationId);
+    } else {
+      await ensureOrganizationManageAccess(ctx, organizationId);
+    }
+  }
+  return getOwner(organizationId, ctx.user.id);
+}
+
 /**
  * Decode the base64 archive supplied by the client. The encoded-length budget
  * is enforced on the raw string before any base64 decoding or archive work, so
@@ -288,13 +212,6 @@ function decodeImportArchive(encoded: string): Uint8Array {
 }
 
 /**
- * The agent env vars public key, base64-encoded. Empty string when not
- * configured — the package helpers throw a clear error if encryption is
- * attempted in that case, matching the pre-refactor behavior.
- */
-const publicKey = AGENT_ENV_VARS_PUBLIC_KEY ?? '';
-
-/**
  * Agent Environment Profiles Router
  *
  * Supports both user-owned and organization-owned profiles.
@@ -306,13 +223,11 @@ export const agentProfilesRouter = createTRPCRouter({
    * List all profiles for the current user or organization.
    */
   list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(z.object({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileSummarySchema))
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileService.listProfiles(db, owner);
     }),
 
@@ -322,29 +237,33 @@ export const agentProfilesRouter = createTRPCRouter({
    * Personal default takes precedence over org default.
    */
   listCombined: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(z.object({ organizationId: z.uuid() }))
-    .output(
-      z.object({
-        orgProfiles: z.array(ProfileSummaryWithOwnerSchema),
-        personalProfiles: z.array(ProfileSummaryWithOwnerSchema),
-        effectiveDefaultId: z.uuid().nullable(),
-      })
-    )
+    .output(combinedProfilesResultSchema)
     .query(async ({ ctx, input }) => {
       await ensureOrganizationAccess(ctx, input.organizationId);
 
+      // An organization-delegated credential reads only its organization's
+      // collection: the personal collection is another tenant's data.
+      const organizationDelegated =
+        ctx.signedOrganizationId !== undefined || ctx.utsSignedOrganizationId !== undefined;
       const [orgProfiles, personalProfiles] = await Promise.all([
         profileService.listProfiles(db, { type: 'organization', id: input.organizationId }),
-        profileService.listProfiles(db, { type: 'user', id: ctx.user.id }),
+        organizationDelegated
+          ? []
+          : profileService.listProfiles(db, { type: 'user', id: ctx.user.id }),
       ]);
 
-      const effectiveDefault =
-        personalProfiles.find(p => p.isDefault) ?? orgProfiles.find(p => p.isDefault);
+      const effectiveDefaultId = profileService.resolveEffectiveDefaultProfileId({
+        personalDefaultProfileId: personalProfiles.find(p => p.isDefault)?.id ?? null,
+        organizationDefaultProfileId: orgProfiles.find(p => p.isDefault)?.id ?? null,
+        includePersonalDefault: !organizationDelegated,
+      });
 
       return {
         orgProfiles: orgProfiles.map(p => ({ ...p, ownerType: 'organization' as const })),
         personalProfiles: personalProfiles.map(p => ({ ...p, ownerType: 'user' as const })),
-        effectiveDefaultId: effectiveDefault?.id ?? null,
+        effectiveDefaultId,
       };
     }),
 
@@ -352,13 +271,11 @@ export const agentProfilesRouter = createTRPCRouter({
    * Get a single profile by ID.
    */
   get: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(ProfileResponseSchema)
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileService.getProfile(db, input.profileId, owner);
     }),
 
@@ -371,13 +288,11 @@ export const agentProfilesRouter = createTRPCRouter({
    * client's request budget on bytes the screen never reads.
    */
   overview: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(ProfileSummarySchema)
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileService.getProfileOverview(db, input.profileId, owner);
     }),
 
@@ -389,13 +304,11 @@ export const agentProfilesRouter = createTRPCRouter({
    * companion files) is not part of that decision.
    */
   agents: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileAgentResponseSchema))
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileAgentsService.getProfileAgents(db, input.profileId, owner);
     }),
 
@@ -407,61 +320,51 @@ export const agentProfilesRouter = createTRPCRouter({
    * collection the screen never renders cannot take the whole screen down.
    */
   vars: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileVarResponseSchema))
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileVarsService.listVars(db, input.profileId, owner);
     }),
 
   /** A single profile's setup commands, in sequence order. See `vars`. */
   commands: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileCommandResponseSchema))
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileCommandsService.listCommands(db, input.profileId, owner);
     }),
 
   /** A single profile's MCP servers, env/header values masked. See `vars`. */
   mcpServers: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileMcpServerResponseSchema))
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileMcpService.getProfileMcpServers(db, input.profileId, owner);
     }),
 
   /** A single profile's skills. See `vars`. */
   skills: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileSkillResponseSchema))
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileSkillsService.getProfileSkills(db, input.profileId, owner);
     }),
 
   /** A single profile's slash commands, in display order. See `vars`. */
   kiloCommands: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileKiloCommandResponseSchema))
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileKiloCommandsService.getProfileKiloCommands(db, input.profileId, owner);
     }),
 
@@ -473,50 +376,77 @@ export const agentProfilesRouter = createTRPCRouter({
    * carries, so it reads this rather than `get`, which ships every collection.
    */
   instructions: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileInstructionResponseSchema))
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileInstructionsService.getProfileInstructions(db, input.profileId, owner);
     }),
 
   /**
    * Create a new profile.
    *
+   * A caller may create the profile together with its content in one call: the
+   * variables, the setup commands, and the default flag are written in the same
+   * transaction as the profile row, so a rejected payload stores nothing.
+   *
    * The service refuses a create past `MAX_OWNER_PROFILES` with
    * `PRECONDITION_FAILED`, whose sentence the dialog shows as the reason.
    */
   create: baseProcedure
-    .input(ProfileNameSchema.extend({ organizationId: z.uuid().optional() }))
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
+    .input(createProfileBodySchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
+      try {
+        return await profileService.createProfileWithContent(
+          db,
+          agentSecretEncryption(),
+          owner,
+          ctx.user.id,
+          input
+        );
+      } catch (error) {
+        // Separates a per-owner profile name clash from every other constraint
+        // a create can trip. Only `UQ_agent_env_profiles_org_name` and
+        // `UQ_agent_env_profiles_user_name` earn the duplicate-name sentence the
+        // dialog shows as its inline error. Every other 23505 on this path keeps
+        // a CONFLICT code with a truthful sentence, so the client shows a
+        // readable answer instead of an internal error. A 23505 that carries no
+        // constraint name takes the same fallback, because the name is unknown.
+        const constraint = getUniqueViolationConstraint(error);
+        if (isProfileNameUniqueConstraint(constraint)) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'A profile with this name already exists',
+          });
+        }
+        if (isUniqueViolation(error)) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'A profile could not be created. Try again.',
+          });
+        }
+        throw error;
       }
-      const owner = getOwner(input.organizationId, ctx.user.id);
-      return profileService.createProfile(db, owner, ctx.user.id, input.name, input.description);
     }),
 
   /**
    * Update profile metadata (name, description).
    */
   update: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
-      ProfileIdSchema.extend({
+      updateProfileBodySchema.extend({
+        profileId: z.uuid(),
         organizationId: z.uuid().optional(),
-        name: z.string().min(1).max(100).optional(),
-        description: z.string().max(500).optional(),
       })
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileService.updateProfile(db, input.profileId, owner, {
         name: input.name,
         description: input.description,
@@ -529,13 +459,11 @@ export const agentProfilesRouter = createTRPCRouter({
    * Returns an error if the profile is referenced by webhook triggers.
    */
   delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      const owner = getOwner(input.organizationId, ctx.user.id);
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       try {
         await profileService.deleteProfile(db, input.profileId, owner);
         return { success: true };
@@ -559,13 +487,11 @@ export const agentProfilesRouter = createTRPCRouter({
    * Set a profile as the default for the user/org.
    */
   setAsDefault: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileService.setDefaultProfile(db, input.profileId, owner);
       return { success: true };
     }),
@@ -574,13 +500,11 @@ export const agentProfilesRouter = createTRPCRouter({
    * Clear the default status from a profile.
    */
   clearDefault: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileService.clearDefaultProfile(db, input.profileId, owner);
       return { success: true };
     }),
@@ -590,25 +514,24 @@ export const agentProfilesRouter = createTRPCRouter({
    * If isSecret is true, the value is encrypted before storage.
    */
   setVar: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
-      }).merge(VarSchema)
+      }).merge(profileVarInputSchema)
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileVarsService.setVar(
         db,
-        publicKey,
+        agentSecretEncryption(),
         input.profileId,
         input.key,
         input.value,
         input.isSecret,
-        owner
+        owner,
+        input.networkSecret
       );
       return { success: true };
     }),
@@ -617,6 +540,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Delete an environment variable.
    */
   deleteVar: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -625,10 +549,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileVarsService.deleteVar(db, input.profileId, input.key, owner);
       return { success: true };
     }),
@@ -637,17 +558,16 @@ export const agentProfilesRouter = createTRPCRouter({
    * Set commands for a profile (replaces all existing commands).
    */
   setCommands: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
-      }).merge(CommandsSchema)
+        commands: profileCommandsInputSchema,
+      })
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileCommandsService.setCommands(db, input.profileId, input.commands, owner);
       return { success: true };
     }),
@@ -656,6 +576,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Bind an environment profile to a repository.
    */
   bindToRepo: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       z.object({
         organizationId: z.uuid().optional(),
@@ -665,10 +586,7 @@ export const agentProfilesRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await repoBindingService.bindProfileToRepo(
         db,
         owner,
@@ -682,6 +600,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Remove the profile binding for a repository.
    */
   unbindRepo: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       z.object({
         organizationId: z.uuid().optional(),
@@ -690,10 +609,7 @@ export const agentProfilesRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await repoBindingService.unbindRepo(db, owner, input.repoFullName, input.platform);
     }),
 
@@ -701,16 +617,14 @@ export const agentProfilesRouter = createTRPCRouter({
    * List all repo-profile bindings for the current user or organization.
    */
   listRepoBindings: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(
       z.object({
         organizationId: z.uuid().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return repoBindingService.listBindings(db, owner);
     }),
 
@@ -722,6 +636,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * and stored inline in the server's config jsonb.
    */
   createMcp: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -730,14 +645,11 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       try {
         return await profileMcpService.createMcpServer(
           db,
-          publicKey,
+          agentSecretEncryption(),
           input.profileId,
           input.server,
           owner
@@ -760,6 +672,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * input are plaintext; they are encrypted before write.
    */
   updateMcp: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -769,14 +682,11 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       try {
         await profileMcpService.updateMcpServer(
           db,
-          publicKey,
+          agentSecretEncryption(),
           input.profileId,
           input.mcpServerId,
           input.server,
@@ -798,6 +708,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Delete an MCP server.
    */
   deleteMcp: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -806,10 +717,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileMcpService.deleteMcpServer(db, input.profileId, input.mcpServerId, owner);
       return { success: true };
     }),
@@ -818,6 +726,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Toggle an MCP server's enabled flag.
    */
   setMcpEnabled: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -827,10 +736,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileMcpService.setMcpEnabled(
         db,
         input.profileId,
@@ -848,6 +754,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * companion files extracted from an uploaded archive by the client).
    */
   createCustomSkill: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -855,22 +762,29 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
+      try {
+        return await profileSkillsService.createCustomSkill(
+          db,
+          input.profileId,
+          {
+            name: input.name,
+            description: input.description,
+            rawMarkdown: input.rawMarkdown,
+            files: input.files,
+            enabled: input.enabled,
+          },
+          owner
+        );
+      } catch (error) {
+        if (isSkillNameConflict(error)) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: `A skill named '${input.name}' already exists in this profile`,
+          });
+        }
+        throw error;
       }
-      const owner = getOwner(input.organizationId, ctx.user.id);
-      return profileSkillsService.createCustomSkill(
-        db,
-        input.profileId,
-        {
-          name: input.name,
-          description: input.description,
-          rawMarkdown: input.rawMarkdown,
-          files: input.files,
-          enabled: input.enabled,
-        },
-        owner
-      );
     }),
 
   /**
@@ -885,10 +799,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       try {
         return await profileSkillsService.createSkillsShSkill(
           db,
@@ -897,7 +808,7 @@ export const agentProfilesRouter = createTRPCRouter({
           owner
         );
       } catch (error) {
-        if (isUniqueViolation(error)) {
+        if (isSkillNameConflict(error)) {
           throw new TRPCError({
             code: 'CONFLICT',
             message: `A skill named '${input.source.skill}' already exists in this profile`,
@@ -911,6 +822,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Update a skill's fields (name, description, rawMarkdown, files, enabled).
    */
   updateSkill: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -919,23 +831,33 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
+      try {
+        await profileSkillsService.updateSkill(
+          db,
+          input.profileId,
+          input.skillId,
+          {
+            name: input.name,
+            description: input.description,
+            rawMarkdown: input.rawMarkdown,
+            files: input.files,
+            enabled: input.enabled,
+          },
+          owner
+        );
+      } catch (error) {
+        if (isSkillNameConflict(error)) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message:
+              input.name !== undefined
+                ? `A skill named '${input.name}' already exists in this profile`
+                : 'A skill with this name already exists in this profile',
+          });
+        }
+        throw error;
       }
-      const owner = getOwner(input.organizationId, ctx.user.id);
-      await profileSkillsService.updateSkill(
-        db,
-        input.profileId,
-        input.skillId,
-        {
-          name: input.name,
-          description: input.description,
-          rawMarkdown: input.rawMarkdown,
-          files: input.files,
-          enabled: input.enabled,
-        },
-        owner
-      );
       return { success: true };
     }),
 
@@ -943,6 +865,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Delete a skill from a profile.
    */
   deleteSkill: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -951,10 +874,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileSkillsService.deleteSkill(db, input.profileId, input.skillId, owner);
       return { success: true };
     }),
@@ -963,6 +883,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Toggle a skill's enabled flag.
    */
   setSkillEnabled: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -972,10 +893,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileSkillsService.setSkillEnabled(
         db,
         input.profileId,
@@ -993,6 +911,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * `KILO_CONFIG_CONTENT.agent.<slug>` at session preparation time.
    */
   createAgent: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1000,10 +919,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       try {
         return await profileAgentsService.createAgent(
           db,
@@ -1030,6 +946,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Update an agent's fields (slug, name, config).
    */
   updateAgent: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1038,10 +955,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       try {
         await profileAgentsService.updateAgent(
           db,
@@ -1070,6 +984,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Delete an agent from a profile.
    */
   deleteAgent: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1078,10 +993,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileAgentsService.deleteAgent(db, input.profileId, input.agentId, owner);
       return { success: true };
     }),
@@ -1089,6 +1001,7 @@ export const agentProfilesRouter = createTRPCRouter({
   // ============ KILO COMMANDS ============
 
   createKiloCommand: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1096,10 +1009,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       try {
         return await profileKiloCommandsService.createKiloCommand(
           db,
@@ -1128,6 +1038,7 @@ export const agentProfilesRouter = createTRPCRouter({
     }),
 
   updateKiloCommand: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1136,10 +1047,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       try {
         await profileKiloCommandsService.updateKiloCommand(
           db,
@@ -1168,6 +1076,7 @@ export const agentProfilesRouter = createTRPCRouter({
     }),
 
   deleteKiloCommand: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1176,10 +1085,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileKiloCommandsService.deleteKiloCommand(
         db,
         input.profileId,
@@ -1190,6 +1096,7 @@ export const agentProfilesRouter = createTRPCRouter({
     }),
 
   setKiloCommandEnabled: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1199,10 +1106,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileKiloCommandsService.setKiloCommandEnabled(
         db,
         input.profileId,
@@ -1214,6 +1118,7 @@ export const agentProfilesRouter = createTRPCRouter({
     }),
 
   reorderKiloCommands: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1222,10 +1127,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileKiloCommandsService.reorderKiloCommands(
         db,
         input.profileId,
@@ -1242,6 +1144,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * materialized as `.kilocode/rules/<name>.md` at session preparation time.
    */
   createInstruction: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1249,10 +1152,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       return profileInstructionsService.createInstruction(
         db,
         input.profileId,
@@ -1265,6 +1165,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Update an instruction's fields (name, content).
    */
   updateInstruction: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1273,10 +1174,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileInstructionsService.updateInstruction(
         db,
         input.profileId,
@@ -1291,6 +1189,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Delete an instruction from a profile.
    */
   deleteInstruction: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1299,10 +1198,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileInstructionsService.deleteInstruction(
         db,
         input.profileId,
@@ -1316,6 +1212,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Toggle an instruction's enabled flag.
    */
   setInstructionEnabled: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1325,10 +1222,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       await profileInstructionsService.setInstructionEnabled(
         db,
         input.profileId,
@@ -1347,6 +1241,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * decoding and validation; the client only supplies the raw base64 ZIP.
    */
   previewConfigImport: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1355,10 +1250,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(ConfigImportPreviewSchema)
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       const parsed = parseLocalConfigArchive(decodeImportArchive(input.archive));
       return profileImportService.buildImportPreview(db, input.profileId, parsed, owner);
     }),
@@ -1369,6 +1261,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * so apply cannot bypass the preview's validation.
    */
   applyConfigImport: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1378,10 +1271,7 @@ export const agentProfilesRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationManageAccess(ctx, input.organizationId);
-      }
-      const owner = getOwner(input.organizationId, ctx.user.id);
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
       if (IMPORT_CATEGORIES.every(category => input.selection[category].length === 0)) {
         throw new TRPCError({
           code: 'BAD_REQUEST',

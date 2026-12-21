@@ -10,9 +10,17 @@ import {
   type ExportCompletionResult,
   type ExportJob,
   type HyperdriveBinding,
+  type PendingOutboxClaim,
   type ReplicaDatabase,
+  type StateDb,
 } from './databases';
 import { SourceReadError, TerminalExportError } from './errors';
+import {
+  STS_WEB_USER_DATA_EXPORT_READY,
+  webInternalSender,
+  webInternalCredential,
+  type WebInternalAuthEnv,
+} from '@kilocode/worker-utils/web-internal-credential';
 import {
   createSourceAdapters,
   findPresentWarehouseTables,
@@ -25,6 +33,14 @@ import {
 import type { SourceAdapter } from './source-adapters';
 import { uploadGzipStream } from './gzip';
 import { classifyFetchFailure, logExportEvent, safeError, withSpan } from './observability';
+import {
+  readUserDataExportSecret,
+  userDataExportBrokerProof,
+  type UserDataExportSecretsEnv,
+} from './secrets';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { InternalReceiverEnv } from '@kilocode/worker-utils/internal-service-receiver';
+import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 
 /**
  * The wall-clock deadlines, and the reason tuning past this point does not help.
@@ -141,20 +157,21 @@ export async function handleGenerationFailure(input: {
   return 'retry';
 }
 
-export type ExportEnv = {
+export type ExportEnv = UserDataExportSecretsEnv & {
   PRIMARY_STATE_DB: HyperdriveBinding;
   /** Export warehouse. Read only, frozen at its load cutoff. */
   EXPORT_WAREHOUSE_DB: HyperdriveBinding;
   EXPORT_BUCKET: R2Bucket;
   EXPORT_QUEUE: Queue<ExportQueueMessage>;
-  INTERNAL_API_SECRET: string;
-  NEXTAUTH_SECRET: string;
-  R2_ACCESS_KEY_ID: string;
-  R2_SECRET_ACCESS_KEY: string;
   R2_ACCOUNT_ID: string;
   R2_BUCKET_NAME: string;
   USER_DATA_EXPORT_WEB_URL?: string;
-};
+  /** The UTS feed Worker's `FeedReader` entrypoint; absent until that Worker is deployed. */
+  UTS_FEED?: UtsFeedBinding;
+  /** Keys the privacy-safe client network hash in the unauthorized log; absent omits the hash. */
+  CLIENT_GEO_HASH_KEY?: string;
+} & WebInternalAuthEnv &
+  InternalReceiverEnv;
 
 function objectKey(exportId: string): string {
   return `exports/${exportId}/kilo-data-export.jsonl.gz`;
@@ -282,6 +299,58 @@ function jsonLine(record: ExportRecord): string {
   return `${JSON.stringify(record)}\n`;
 }
 
+/**
+ * Target size, in UTF-16 code units, of a serialized JSONL chunk. Buffering up to
+ * this many characters before encoding keeps TextEncoder and stream writes
+ * proportional to the export size rather than the record count, while bounding peak
+ * buffered memory and keeping stream backpressure and deadline aborts responsive.
+ */
+export const EXPORT_CHUNK_CHARS = 65_536;
+
+export type ExportChunkWriter = { write(chunk: Uint8Array): Promise<unknown> };
+
+/**
+ * Serialize records as JSONL and write them to `writer` in bounded chunks, returning
+ * the exact number of UTF-8 bytes written.
+ *
+ * Output is byte-for-byte identical to encoding each `jsonLine(record)` on its own.
+ * Lines are flushed before adding a record that would push the buffer past
+ * `maxChunkChars`, and a single record larger than the bound is flushed on its own
+ * rather than splitting a line. Writer rejections propagate unchanged.
+ */
+export async function writeExportRecords(
+  records: Iterable<ExportRecord>,
+  writer: ExportChunkWriter,
+  options: { encoder?: TextEncoder; maxChunkChars?: number } = {}
+): Promise<number> {
+  const encoder = options.encoder ?? new TextEncoder();
+  const maxChunkChars = options.maxChunkChars ?? EXPORT_CHUNK_CHARS;
+  let buffered = '';
+  let bufferedChars = 0;
+  let writtenBytes = 0;
+  const flush = async () => {
+    if (bufferedChars === 0) return;
+    const bytes = encoder.encode(buffered);
+    await writer.write(bytes);
+    writtenBytes += bytes.byteLength;
+    buffered = '';
+    bufferedChars = 0;
+  };
+  for (const record of records) {
+    const line = jsonLine(record);
+    if (bufferedChars > 0 && bufferedChars + line.length > maxChunkChars) {
+      await flush();
+    }
+    buffered += line;
+    bufferedChars += line.length;
+    if (bufferedChars >= maxChunkChars) {
+      await flush();
+    }
+  }
+  await flush();
+  return writtenBytes;
+}
+
 function strictIsoTimestamp(value: string): string {
   return new Date(value).toISOString();
 }
@@ -392,6 +461,201 @@ export function exportTrailer(failedSources: string[]): string {
   })}\n`;
 }
 
+export type StreamExportSourcesInput = {
+  adapters: SourceAdapter[];
+  initialAdapter: SourceAdapter;
+  subject: ExportSubject;
+  snapshotAt: string;
+  writer: ExportChunkWriter;
+  encoder: TextEncoder;
+  processingStartedAt: number;
+  deadlineError?: () => TerminalExportError | undefined;
+  now?: () => number;
+  onActiveSource?: (source: string) => void;
+  onSourceFailed?: (source: string, cause: unknown) => void;
+};
+
+export type StreamExportSourcesResult = {
+  failedSources: string[];
+  pageCount: number;
+  recordCount: number;
+  uncompressedBytes: number;
+};
+
+type SourceReadTarget = {
+  adapter: SourceAdapter;
+  cursor: ExportCursor | null;
+};
+
+type PageReadOutcome = { ok: true; page: SourcePage } | { ok: false; error: unknown };
+
+type StartedPageResult = { page: SourcePage; pageBytes: number };
+
+type StartedPageRead = {
+  adapter: SourceAdapter;
+  sourceName: string;
+  pageNumber: number;
+  outcome: Promise<PageReadOutcome>;
+  process: () => Promise<StartedPageResult>;
+};
+
+/**
+ * Read every selected source page into `writer`, keeping one page read in flight while
+ * the previous page is serialized, compressed, and uploaded. The lookahead is bounded to
+ * a single page and a single warehouse query, so it never contends for the warehouse's
+ * one-connection pool or buffers more than one page.
+ */
+export async function streamExportSources(
+  input: StreamExportSourcesInput
+): Promise<StreamExportSourcesResult> {
+  const { adapters, subject, snapshotAt, writer, encoder } = input;
+  const now = input.now ?? Date.now;
+  const failedSources: string[] = [];
+  let pageCount = 0;
+  let recordCount = 0;
+  let uncompressedBytes = 0;
+
+  const deadlineTriggered = () => input.deadlineError?.();
+  const sourceDeadlineExceeded = () => now() - input.processingStartedAt >= SOURCE_PROCESSING_MS;
+
+  const beginPageRead = (
+    adapter: SourceAdapter,
+    cursor: ExportCursor | null,
+    pageNumber: number
+  ): StartedPageRead => {
+    const readPage = adapter.readPage;
+    if (!readPage) throw new Error('Export job has an invalid current source');
+    const sourceName = adapter.name;
+    const pageLimit = adapter.pageSize ?? PAGE_SIZE;
+    // The read runs outside any page span: a lookahead read overlaps the previous
+    // page's write, so a span opened here would overlap the previous page's span and
+    // could outlive the export if the read hung after the loop exited. Every rejection
+    // is folded into an outcome so an abandoned lookahead can never surface as an
+    // unhandled rejection when a write fails or the deadline fires.
+    const outcome = (async (): Promise<PageReadOutcome> => {
+      try {
+        return {
+          ok: true,
+          page: await readPage({ subject, snapshotAt, cursor, limit: pageLimit }),
+        };
+      } catch (error) {
+        return { ok: false, error };
+      }
+    })();
+
+    return {
+      adapter,
+      sourceName,
+      pageNumber,
+      outcome,
+      // The span covers only the page's own processing, so page spans never overlap
+      // even though the read of the next page runs in parallel with this write. The
+      // loop awaits the outcome before calling this, so there is no read wait inside
+      // the span.
+      process: () =>
+        withSpan(
+          'export_source_page',
+          { 'export.source': sourceName, 'export.page.number': pageNumber },
+          async (span): Promise<StartedPageResult> => {
+            const read = await outcome;
+            if (!read.ok) {
+              if (deadlineTriggered()) throw deadlineTriggered();
+              // A terminal error is a decision the adapter has already made about the
+              // whole export — `kilocode_users` raises one when the subject is absent
+              // from the snapshot, carrying the message the requester is meant to see.
+              // Wrapping it would demote that to a skipped source and hand back a file
+              // missing its identity section with nothing saying why.
+              if (read.error instanceof TerminalExportError) throw read.error;
+              throw new SourceReadError(sourceName, read.error);
+            }
+            // Only the read is wrapped: a failure there is one source's problem and the
+            // export moves on without it. Everything below writes to the stream, and a
+            // stream that cannot be written to is the export's problem, so those throw
+            // bare and stay fatal. See `SourceReadError`.
+            const result = read.page;
+            const pageBytes = await writeExportRecords(result.records, writer, { encoder });
+            // Records, not database rows: an adapter can fan one row out to several
+            // records, so this deliberately differs from db.response.returned_rows on the
+            // nested read span.
+            span.setAttribute('export.page.records', result.records.length);
+            span.setAttribute('export.page.uncompressed_bytes', pageBytes);
+            span.setAttribute('export.page.has_more', result.nextCursor !== null);
+            return { page: result, pageBytes };
+          }
+        ),
+    };
+  };
+
+  let nextTarget: SourceReadTarget | null = { adapter: input.initialAdapter, cursor: null };
+  let pending: StartedPageRead | undefined;
+
+  while (nextTarget || pending) {
+    const expired = deadlineTriggered();
+    if (expired) throw expired;
+    if (sourceDeadlineExceeded()) {
+      throw deadlineTriggered() ?? exportDeadlineError();
+    }
+    if (!pending) {
+      if (!nextTarget) break;
+      pending = beginPageRead(nextTarget.adapter, nextTarget.cursor, pageCount + 1);
+      nextTarget = null;
+    }
+    const current = pending;
+    pending = undefined;
+    input.onActiveSource?.(current.sourceName);
+    const outcome = await current.outcome;
+    if (outcome.ok) {
+      let continuation: SourceReadTarget | null;
+      if (outcome.page.nextCursor) {
+        continuation = { adapter: current.adapter, cursor: outcome.page.nextCursor };
+      } else {
+        const nextAdapter = nextReadableAdapter(adapters, current.adapter);
+        continuation =
+          nextAdapter && nextAdapter.readPage ? { adapter: nextAdapter, cursor: null } : null;
+      }
+      if (continuation) {
+        if (!deadlineTriggered() && !sourceDeadlineExceeded()) {
+          pending = beginPageRead(
+            continuation.adapter,
+            continuation.cursor,
+            current.pageNumber + 1
+          );
+        } else {
+          nextTarget = continuation;
+        }
+      }
+    }
+    // One span per page rather than per source: the loop advances cursors and adapters
+    // with continue/break, so a per-source span cannot wrap it without restructuring
+    // the control flow. Group by export.source to get per-source totals.
+    //
+    // Every key below stays a leaf under the export.page object. Setting a scalar at
+    // export.page alongside export.page.* silently loses the nested keys, because
+    // dotted attribute names are expanded into nested objects on export and a scalar
+    // cannot also be an object.
+    const processed = await current.process().catch(error => {
+      // A deadline is the export's, not a source's, and must not be absorbed here: the
+      // loop would carry on past it, one source at a time, until the outer timer fired.
+      if (deadlineTriggered()) throw deadlineTriggered();
+      if (!(error instanceof SourceReadError)) throw error;
+      failedSources.push(current.sourceName);
+      // The error itself never reaches the file; it is recorded here instead.
+      input.onSourceFailed?.(current.sourceName, error.cause);
+      const afterFailed = nextReadableAdapter(adapters, current.adapter);
+      nextTarget =
+        afterFailed && afterFailed.readPage ? { adapter: afterFailed, cursor: null } : null;
+      return null;
+    });
+    if (!processed) continue;
+
+    pageCount += 1;
+    recordCount += processed.page.records.length;
+    uncompressedBytes += processed.pageBytes;
+  }
+
+  return { failedSources, pageCount, recordCount, uncompressedBytes };
+}
+
 export async function processGenerateMessage(
   env: ExportEnv,
   message: ExportQueueMessage
@@ -500,7 +764,7 @@ export async function processGenerateMessage(
       );
     }
 
-    let adapter = resolveSourceAdapter(adapters, job.current_source);
+    const adapter = resolveSourceAdapter(adapters, job.current_source);
     if (!adapter || !adapter.readPage) {
       throw new Error('Export job has an invalid current source');
     }
@@ -558,128 +822,37 @@ export async function processGenerateMessage(
       void writer?.abort(deadlineError).catch(() => undefined);
     }, MAX_PROCESSING_MS);
     let uncompressedSize = 0;
-    let pageCount = 0;
     const header = encoder.encode(exportHeader(job, sources));
     await writer.write(header);
     uncompressedSize += header.byteLength;
-    // Annotated because the page span reads this inside a closure, which stops the
-    // implicit widening TypeScript would otherwise infer from the assignments below.
-    let cursor: ExportCursor | null = null;
-    let recordCount = 0;
-    // Sources that failed to read. Named in the trailer, so a file says what is missing
-    // from it rather than leaving a consumer to infer absence from silence.
-    const failedSources: string[] = [];
     // What could be read at all, which is what "everything failed" has to be measured
     // against. See the guard after the loop.
     const readableAdapters = adapters.filter(item => item.readPage);
-    let nextSource: string | null = adapter.name;
-
-    while (nextSource) {
-      if (Date.now() - processingStartedAt >= SOURCE_PROCESSING_MS) {
-        throw deadlineError ?? exportDeadlineError();
-      }
-      const readPage = adapter.readPage;
-      if (!readPage) throw new Error('Export job has an invalid current source');
-      phase = 'source_read';
-      activeSource = adapter.name;
-      // One span per page rather than per source: the loop advances cursors and adapters
-      // with continue/break, so a per-source span cannot wrap it without restructuring
-      // the control flow. Group by export.source to get per-source totals. The nested
-      // postgres_read_page span splits read time from compress-and-write time.
-      //
-      // Every key below stays a leaf under the export.page object. Setting a scalar at
-      // export.page alongside export.page.* silently loses the nested keys, because
-      // dotted attribute names are expanded into nested objects on export and a scalar
-      // cannot also be an object.
-      const pageNumber = pageCount + 1;
-      const pageLimit = adapter.pageSize ?? PAGE_SIZE;
-      // Captured because the loop reassigns `adapter`, which costs the narrowing inside
-      // the closure below.
-      const sourceName = adapter.name;
-      let page: SourcePage;
-      try {
-        page = await withSpan(
-          'export_source_page',
-          { 'export.source': adapter.name, 'export.page.number': pageNumber },
-          async span => {
-            // Only the read is wrapped: a failure here is one source's problem and the
-            // export moves on without it. Everything below writes to the stream, and a
-            // stream that cannot be written to is the export's problem, so those throw
-            // bare and stay fatal. See `SourceReadError`.
-            let result: SourcePage;
-            try {
-              result = await readPage({
-                subject,
-                snapshotAt: job.snapshot_at,
-                cursor,
-                limit: pageLimit,
-              });
-            } catch (error) {
-              // A terminal error is a decision the adapter has already made about the
-              // whole export — `kilocode_users` raises one when the subject is absent
-              // from the snapshot, carrying the message the requester is meant to see.
-              // Wrapping it would demote that to a skipped source and hand back a file
-              // missing its identity section with nothing saying why.
-              if (error instanceof TerminalExportError) throw error;
-              throw new SourceReadError(sourceName, error);
-            }
-            let pageBytes = 0;
-            for (const record of result.records) {
-              const recordBytes = encoder.encode(jsonLine(record));
-              await activeWriter.write(recordBytes);
-              pageBytes += recordBytes.byteLength;
-            }
-            uncompressedSize += pageBytes;
-            // Records, not database rows: an adapter can fan one row out to several
-            // records, so this deliberately differs from db.response.returned_rows on the
-            // nested read span.
-            span.setAttribute('export.page.records', result.records.length);
-            span.setAttribute('export.page.uncompressed_bytes', pageBytes);
-            span.setAttribute('export.page.has_more', result.nextCursor !== null);
-            return result;
-          }
-        );
-      } catch (error) {
-        // A deadline is the export's, not a source's, and must not be absorbed here: the
-        // loop would carry on past it, one source at a time, until the outer timer fired.
-        if (deadlineError) throw deadlineError;
-        if (!(error instanceof SourceReadError)) throw error;
-        failedSources.push(adapter.name);
+    phase = 'source_read';
+    const streamed = await streamExportSources({
+      adapters,
+      initialAdapter: adapter,
+      subject,
+      snapshotAt: job.snapshot_at,
+      writer: activeWriter,
+      encoder,
+      processingStartedAt,
+      deadlineError: () => deadlineError,
+      onActiveSource: source => {
+        activeSource = source;
+      },
+      onSourceFailed: (source, cause) => {
         logExportEvent('warn', 'export_source_failed', {
           exportId: job.id,
           generation: job.dispatch_generation,
-          source: adapter.name,
+          source,
           // The error itself never reaches the file; it is recorded here instead.
-          ...safeError(error.cause),
+          ...safeError(cause),
         });
-        const afterFailed = nextReadableAdapter(adapters, adapter);
-        if (!afterFailed) {
-          nextSource = null;
-          cursor = null;
-          break;
-        }
-        adapter = afterFailed;
-        cursor = null;
-        nextSource = adapter.name;
-        continue;
-      }
-      pageCount += 1;
-      recordCount += page.records.length;
-      if (page.nextCursor) {
-        cursor = page.nextCursor;
-        nextSource = adapter.name;
-        continue;
-      }
-      const nextAdapter = nextReadableAdapter(adapters, adapter);
-      if (!nextAdapter) {
-        nextSource = null;
-        cursor = null;
-        break;
-      }
-      adapter = nextAdapter;
-      cursor = null;
-      nextSource = adapter.name;
-    }
+      },
+    });
+    uncompressedSize += streamed.uncompressedBytes;
+    const { pageCount, recordCount, failedSources } = streamed;
     // Every source failing is not a partial export, it is a broken one. Completing here
     // would hand someone an empty file that claims to be their data, which is a worse
     // outcome than the failure the retry path exists for.
@@ -862,20 +1035,22 @@ export async function consumeDeadLetterBatch(
  * The cron runs every five minutes and its four stages are sequential, so without spans
  * per stage a slow sweep is indistinguishable from a slow lease expiry query.
  */
-export async function reconcile(env: ExportEnv): Promise<void> {
+export async function reconcile(env: ExportEnv, ctx?: SecretsExecutionContext): Promise<void> {
   const state = createStateDb(env.PRIMARY_STATE_DB);
   await withSpan('reconcile_leases', {}, () => state.reconcile());
   await withSpan('reconcile_object_deletions', {}, () =>
     deletePendingObjects(env.EXPORT_BUCKET, state)
   );
   await withSpan('reconcile_scheduled_work', {}, () => processScheduledExportWork(env, state));
-  await withSpan('reconcile_notifications', {}, () => dispatchReadyNotifications(env, state));
+  await withSpan('reconcile_notifications', {}, () => dispatchReadyNotifications(env, state, ctx));
 }
 
 export async function processScheduledExportWork(
   env: {
     EXPORT_BUCKET: Pick<R2Bucket, 'delete' | 'resumeMultipartUpload'>;
-    EXPORT_QUEUE: Pick<Queue<ExportQueueMessage>, 'send'>;
+    EXPORT_QUEUE: Pick<Queue<ExportQueueMessage>, 'send'> & {
+      sendBatch?: Queue<ExportQueueMessage>['sendBatch'];
+    };
   },
   state: Pick<
     ReturnType<typeof createStateDb>,
@@ -883,9 +1058,9 @@ export async function processScheduledExportWork(
     | 'markExpired'
     | 'failedMultipartUploads'
     | 'clearMultipartUpload'
-    | 'pendingOutbox'
-    | 'markOutboxSent'
-    | 'recordOutboxFailure'
+    | 'claimPendingOutbox'
+    | 'completeOutboxClaims'
+    | 'releaseOutboxClaims'
   >
 ): Promise<void> {
   for (const item of await state.expiredObjects()) {
@@ -921,61 +1096,174 @@ export async function processScheduledExportWork(
       });
     }
   }
-  for (const item of await state.pendingOutbox()) {
+  const claimed = await state.claimPendingOutbox();
+  if (claimed.length === 0) return;
+  const messages: ExportQueueMessage[] = claimed.map(item => ({
+    version: 1,
+    operation: 'generate',
+    exportId: item.export_id,
+    generation: item.generation,
+  }));
+
+  const releaseClaims = async (items: PendingOutboxClaim[]): Promise<void> => {
     try {
-      await env.EXPORT_QUEUE.send({
-        version: 1,
-        operation: 'generate',
-        exportId: item.export_id,
-        generation: item.generation,
-      });
-      await state.markOutboxSent(item.id);
+      await state.releaseOutboxClaims(items.map(item => ({ id: item.id, version: item.version })));
+    } catch (error) {
+      for (const item of items) {
+        logExportEvent('warn', 'export_outbox_dispatch_failed', {
+          exportId: item.export_id,
+          generation: item.generation,
+          stage: 'release',
+          ...safeError(error),
+        });
+      }
+    }
+  };
+  const completeClaims = async (items: PendingOutboxClaim[]): Promise<boolean> => {
+    try {
+      await state.completeOutboxClaims(items.map(item => ({ id: item.id, version: item.version })));
+      return true;
+    } catch (error) {
+      for (const item of items) {
+        logExportEvent('warn', 'export_outbox_dispatch_failed', {
+          exportId: item.export_id,
+          generation: item.generation,
+          stage: 'complete',
+          ...safeError(error),
+        });
+      }
+      return false;
+    }
+  };
+
+  if (env.EXPORT_QUEUE.sendBatch) {
+    try {
+      for (let index = 0; index < messages.length; index += 100) {
+        await env.EXPORT_QUEUE.sendBatch(
+          messages.slice(index, index + 100).map(body => ({ body }))
+        );
+      }
+    } catch (error) {
+      await releaseClaims(claimed);
+      for (const item of claimed) {
+        logExportEvent('warn', 'export_outbox_dispatch_failed', {
+          exportId: item.export_id,
+          generation: item.generation,
+          ...safeError(error),
+        });
+      }
+      return;
+    }
+    if (!(await completeClaims(claimed))) return;
+    for (const item of claimed) {
       logExportEvent('info', 'export_outbox_dispatched', {
         exportId: item.export_id,
         generation: item.generation,
       });
+    }
+    return;
+  }
+
+  for (const [index, item] of claimed.entries()) {
+    const message = messages[index];
+    if (message === undefined) continue;
+    try {
+      await env.EXPORT_QUEUE.send(message);
     } catch (error) {
-      await state.recordOutboxFailure(item.id);
+      await releaseClaims([item]);
       logExportEvent('warn', 'export_outbox_dispatch_failed', {
         exportId: item.export_id,
         generation: item.generation,
         ...safeError(error),
       });
+      continue;
     }
+    if (!(await completeClaims([item]))) continue;
+    logExportEvent('info', 'export_outbox_dispatched', {
+      exportId: item.export_id,
+      generation: item.generation,
+    });
   }
 }
+
+const MULTIPART_ABORT_CONCURRENCY = 8;
 
 export async function deletePendingObjects(
   bucket: Pick<R2Bucket, 'delete' | 'resumeMultipartUpload'>,
   state: Pick<
     ReturnType<typeof createStateDb>,
-    'pendingObjectDeletions' | 'completeObjectDeletion' | 'recordObjectDeletionFailure'
+    'pendingObjectDeletions' | 'completeObjectDeletions' | 'recordObjectDeletionFailures'
   >
 ): Promise<void> {
-  for (const item of await state.pendingObjectDeletions()) {
-    const exportId = exportIdFromObjectKey(item.object_key);
-    let stage = item.multipart_upload_id ? 'multipart_abort' : 'r2_delete';
-    try {
-      if (item.multipart_upload_id) {
+  const items = await state.pendingObjectDeletions();
+  if (items.length === 0) return;
+
+  const failedAbortKeys = new Set<string>();
+  const abortable = items.filter(
+    (item): item is (typeof items)[number] & { multipart_upload_id: string } =>
+      item.multipart_upload_id !== null
+  );
+  let nextIndex = 0;
+  const workers = Array.from(
+    { length: Math.min(MULTIPART_ABORT_CONCURRENCY, abortable.length) },
+    async () => {
+      while (nextIndex < abortable.length) {
+        const item = abortable[nextIndex++];
+        if (item === undefined) break;
         try {
-          await bucket.resumeMultipartUpload(item.object_key, item.multipart_upload_id).abort();
+          await abortMultipartUpload(
+            bucket.resumeMultipartUpload(item.object_key, item.multipart_upload_id)
+          );
         } catch (error) {
-          if (!isMissingMultipartUpload(error)) throw error;
+          failedAbortKeys.add(item.object_key);
+          logExportEvent('warn', 'account_export_object_cleanup_failed', {
+            exportId: exportIdFromObjectKey(item.object_key),
+            stage: 'multipart_abort',
+            ...safeError(error),
+          });
         }
       }
-      stage = 'r2_delete';
-      await bucket.delete(item.object_key);
-      stage = 'state_update';
-      await state.completeObjectDeletion(item.object_key);
-      logExportEvent('info', 'account_export_object_deleted', { exportId });
-    } catch (error) {
-      await state.recordObjectDeletionFailure(item.object_key);
+    }
+  );
+  await Promise.all(workers);
+  if (failedAbortKeys.size > 0) {
+    await state.recordObjectDeletionFailures([...failedAbortKeys]);
+  }
+
+  const ready = items.filter(item => !failedAbortKeys.has(item.object_key));
+  if (ready.length === 0) return;
+  const keys = ready.map(item => item.object_key);
+  try {
+    await bucket.delete(keys);
+  } catch (error) {
+    await state.recordObjectDeletionFailures(keys);
+    for (const item of ready) {
       logExportEvent('warn', 'account_export_object_cleanup_failed', {
-        exportId,
-        stage,
+        exportId: exportIdFromObjectKey(item.object_key),
+        stage: 'r2_delete',
         ...safeError(error),
       });
     }
+    return;
+  }
+
+  try {
+    await state.completeObjectDeletions(keys);
+  } catch (error) {
+    await state.recordObjectDeletionFailures(keys);
+    for (const item of ready) {
+      logExportEvent('warn', 'account_export_object_cleanup_failed', {
+        exportId: exportIdFromObjectKey(item.object_key),
+        stage: 'state_update',
+        ...safeError(error),
+      });
+    }
+    return;
+  }
+  for (const item of ready) {
+    logExportEvent('info', 'account_export_object_deleted', {
+      exportId: exportIdFromObjectKey(item.object_key),
+    });
   }
 }
 
@@ -994,9 +1282,10 @@ export function redirectTargetHost(response: Response, requestUrl: URL): string 
   }
 }
 
-async function dispatchReadyNotifications(
-  env: ExportEnv,
-  state: ReturnType<typeof createStateDb>
+export async function dispatchReadyNotifications(
+  env: Pick<ExportEnv, 'USER_DATA_EXPORT_WEB_URL'> & UserDataExportSecretsEnv & WebInternalAuthEnv,
+  state: Pick<StateDb, 'pendingNotifications'>,
+  ctx?: SecretsExecutionContext
 ): Promise<void> {
   if (!env.USER_DATA_EXPORT_WEB_URL) return;
   if (!isAllowedWebCallbackUrl(env.USER_DATA_EXPORT_WEB_URL)) {
@@ -1005,10 +1294,51 @@ async function dispatchReadyNotifications(
   }
   const baseUrl = new URL(env.USER_DATA_EXPORT_WEB_URL);
   const callbackUrl = new URL('/api/internal/user-data-exports/ready', baseUrl);
-  for (const item of await state.pendingNotifications()) {
+  const pending = await state.pendingNotifications();
+  // Nothing to send is the common cron run, and it must not fail on a secret read.
+  if (pending.length === 0) return;
+  const production = env.WORKER_ENV === 'production';
+  const authEnv = webInternalSender(env, production);
+  // Only non-production legacy sends read the shared key, once per sweep.
+  let sharedKey: Promise<string> | undefined;
+  const legacy = {
+    header: 'x-internal-api-key',
+    secret: production
+      ? async () => undefined
+      : () => (sharedKey ??= readUserDataExportSecret(env, 'INTERNAL_API_SECRET', ctx)),
+  };
+  for (const item of pending) {
+    // Per item: a held STS token is a memory read, and a long sweep presents a fresh one.
+    let credential: Awaited<ReturnType<typeof webInternalCredential>>;
+    try {
+      credential = await webInternalCredential(
+        authEnv,
+        STS_WEB_USER_DATA_EXPORT_READY,
+        legacy,
+        callbackUrl.href,
+        { brokerProof: () => userDataExportBrokerProof(env) }
+      );
+    } catch (error) {
+      // An unreadable shared key is a credential problem, not a failed sweep: report it the way the
+      // unavailable path does and leave every item for the next run.
+      logExportEvent('warn', 'export_notification_callback_failed', {
+        exportId: item.id,
+        reason: 'credential_unavailable',
+        ...safeError(error),
+      });
+      return;
+    }
+    if (credential.kind === 'unavailable') {
+      logExportEvent('warn', 'export_notification_callback_failed', {
+        exportId: item.id,
+        reason: 'credential_unavailable',
+      });
+      if (production) continue;
+      return;
+    }
     try {
       // redirect: 'manual' is fail-closed — we never follow a redirect and therefore
-      // never re-send x-internal-api-key to the redirect target. We still capture the
+      // never re-send the credential to the redirect target. We still capture the
       // redirect's target host (no path/query, so no secrets) to diagnose an
       // unexpected 3xx on the api.kilo.ai callback path.
       const response = await fetch(callbackUrl, {
@@ -1016,7 +1346,7 @@ async function dispatchReadyNotifications(
         redirect: 'manual',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': env.INTERNAL_API_SECRET,
+          [credential.header]: credential.value,
         },
         body: JSON.stringify({ exportId: item.id }),
         signal: AbortSignal.timeout(10_000),

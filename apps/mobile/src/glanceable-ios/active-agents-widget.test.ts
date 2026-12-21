@@ -4,13 +4,20 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildGlanceableSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { buildHomeWidgetData, type HomeWidgetSessionRow } from '@kilocode/app-shared/home-widget';
 
+import { i18n } from '@/i18n';
 import { type GlanceableActionFeedback, setSurfaceExtras } from '@/lib/glanceable/surface-extras';
 
 import { type WidgetFamily } from 'expo-widgets';
 
-import { activeAgentsWidgetLayout } from './active-agents-widget';
+import {
+  activeAgentsWidgetLayout,
+  refreshActiveAgentsWidgetCopy,
+  WIDGET_NAME,
+} from './active-agents-widget';
+
 import {
   buildGlanceableViewProps,
+  buildWidgetPlaceholderProps,
   type GlanceableViewProps,
   type GlanceableWidgetProps,
   toWidgetProps,
@@ -26,7 +33,15 @@ function mockModifier(name: string) {
   return (args?: unknown) => ({ $type: name, args });
 }
 
-vi.mock('expo-widgets', () => ({ createWidget: () => ({}), widgetsDirectory: '' }));
+const createWidgetCalls = vi.hoisted((): [string, unknown, unknown][] => []);
+vi.mock('expo-widgets', () => ({
+  createWidget: (name: string, layout: unknown, initialProps: unknown) => {
+    createWidgetCalls.push([name, layout, initialProps]);
+    return { updateSnapshot: vi.fn() };
+  },
+  widgetsDirectory: '',
+}));
+
 vi.mock('@expo/ui/swift-ui', () => ({
   AccessoryWidgetBackground: mockComponent('AccessoryWidgetBackground'),
   Button: mockComponent('Button'),
@@ -50,6 +65,7 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({
   }),
   buttonStyle: mockModifier('buttonStyle'),
   cornerRadius: mockModifier('cornerRadius'),
+  dynamicTypeSize: mockModifier('dynamicTypeSize'),
   containerBackground: (style: unknown) => ({ $type: 'containerBackground', args: style }),
   environment: mockModifier('environment'),
   fixedSize: mockModifier('fixedSize'),
@@ -84,12 +100,14 @@ const ENGLISH: Record<string, string> = {
   'common.working': 'Working',
   'common.scheduled': 'Scheduled',
   'common.idle': 'Idle',
+  'glanceable.privacy': 'Open Kilo to see agents',
+  'glanceable.signedOut': 'Sign in to see agents',
 };
 const translate = (key: string) => ENGLISH[key] ?? key;
 
 type Options = {
   feedback?: GlanceableActionFeedback;
-  status?: 'waiting' | 'empty' | 'signed_out' | 'privacy' | 'stale';
+  status?: 'waiting' | 'signed_out' | 'privacy' | 'stale';
   now?: number;
 };
 
@@ -112,6 +130,15 @@ function propsFor(sessions: HomeWidgetSessionRow[], options: Options = {}): Glan
     options.now ?? NOW
   );
 }
+
+/** The props `HomeWidgetRefreshStore.swift` writes on a rejected widget credential. */
+const NATIVE_401_BLANK = {
+  statusLine: 'Open Kilo to see agents',
+  countLines: [],
+  primaryCount: 0,
+  actions: { approve: false, newAgent: false },
+  accessibilityLabel: 'Open Kilo to see agents',
+} satisfies GlanceableWidgetProps;
 
 type Rendered = { kind: string; props: Record<string, unknown> };
 type Modifier = { $type: string; args: Record<string, unknown> | undefined };
@@ -190,6 +217,16 @@ function textNode(tree: Rendered, value: string): Rendered | undefined {
   return collect(tree).find(node => node.kind === 'Text' && node.props.children === value);
 }
 
+/** The texts under a node that holds Dynamic Type at the default size. */
+function defaultSizeTexts(node: Rendered, capped = false): string[] {
+  const here = capped || modifier(node, 'dynamicTypeSize')?.max === 'large';
+  const own = here && node.kind === 'Text' && typeof node.props.children === 'string';
+  return [
+    ...(own ? [node.props.children as string] : []),
+    ...children(node).flatMap(child => defaultSizeTexts(child, here)),
+  ];
+}
+
 function buttons(tree: Rendered): Record<string, unknown>[] {
   return collect(tree)
     .filter(node => node.kind === 'Button' && typeof node.props.onPress === 'function')
@@ -209,8 +246,24 @@ const SIZE: Record<string, [number, number]> = {
 
 type Baseline = { text: string; baseline: number };
 
+// Apple's default sizes of the Dynamic Type text styles the layout uses.
+const TEXT_STYLE_SIZE: Record<string, number> = {
+  caption2: 11,
+  caption: 12,
+  footnote: 13,
+  subheadline: 15,
+  body: 17,
+  title3: 20,
+  title2: 22,
+};
+
 function fontSize(node: Rendered | undefined): number {
-  return (modifier(node, 'font')?.size as number | undefined) ?? 17;
+  const font = modifier(node, 'font');
+  const style = font?.textStyle;
+  if (typeof style === 'string') {
+    return TEXT_STYLE_SIZE[style] ?? 17;
+  }
+  return (font?.size as number | undefined) ?? 17;
 }
 
 function fixedHeight(node: Rendered): number | undefined {
@@ -342,7 +395,7 @@ describe('Home header', () => {
   const STATES = [
     propsFor([PERMISSION, BUSY]),
     propsFor([BUSY]),
-    propsFor([], { status: 'empty' }),
+    propsFor([]),
     propsFor([], { status: 'waiting' }),
     propsFor([], { status: 'privacy' }),
     propsFor([], { status: 'signed_out' }),
@@ -381,6 +434,25 @@ describe('Home header', () => {
       });
     }
   });
+
+  it.each(HOME_FAMILIES)(
+    'grows every text run but the big count with Dynamic Type, capped at xLarge, in %s',
+    family => {
+      for (const props of [...STATES, propsFor([PERMISSION, QUESTION, BUSY, IDLE])]) {
+        const tree = render(props, family);
+        expect(modifier(tree, 'dynamicTypeSize')).toEqual({ max: 'xLarge' });
+        for (const node of collect(tree).filter(entry => entry.kind === 'Text')) {
+          const font = modifier(node, 'font');
+          if (font?.textStyle === undefined) {
+            // Only the count keeps a fixed size, and it is never smaller than 44pt.
+            expect(font?.size, String(node.props.children)).toBeGreaterThanOrEqual(44);
+          } else {
+            expect(font.size, String(node.props.children)).toBeUndefined();
+          }
+        }
+      }
+    }
+  );
 
   it.each(['accented', 'vibrant'] as const)(
     'draws the glyph template and see-through action fills when %s',
@@ -423,12 +495,15 @@ describe('Home header', () => {
       );
     expect(background('light')).toBe('#FBFAF5');
     expect(background('dark')).toBe('#17171A');
-    const dot = (rows: HomeWidgetSessionRow[]) =>
-      collect(render(propsFor(rows), 'systemSmall')).find(node => node.kind === 'Circle');
+    const dot = (rows: HomeWidgetSessionRow[], scheme: 'light' | 'dark' = 'light') =>
+      collect(render(propsFor(rows), 'systemSmall', { colorScheme: scheme })).find(
+        node => node.kind === 'Circle'
+      );
     expect(modifier(dot([PERMISSION]), 'foregroundStyle')).toBe('#956011');
     expect(modifier(dot([BUSY]), 'foregroundStyle')).toBe('#24784A');
     expect(modifier(dot([scheduled('Usage report', null)]), 'foregroundStyle')).toBe('#2260EB');
-    expect(modifier(dot([IDLE]), 'foregroundStyle')).toBe('#A9A39A');
+    expect(modifier(dot([IDLE]), 'foregroundStyle')).toBe('#6F6A61');
+    expect(modifier(dot([IDLE], 'dark'), 'foregroundStyle')).toBe('#8A8680');
   });
 });
 
@@ -615,6 +690,28 @@ describe('scheduled', () => {
     }
   });
 
+  it('names the clock time a wake was due once its retry window has closed', () => {
+    // `awaitingUpdate` is a bounded claim: inside the retry window the line
+    // asks for an update, and after it the line states the time the run was
+    // due. Small and large own the line; medium keeps its per-row detail.
+    const due = NOW + MINUTE;
+    const at = due + 16 * MINUTE;
+    const props = propsFor([scheduled('Dependency audit', due)], { now: at });
+    expect(props.home?.awaitingUpdate).toBe(false);
+    for (const family of ['systemSmall', 'systemLarge'] as const) {
+      const tree = render(props, family, { at });
+      const label = textNode(tree, 'Was due');
+      expect(label, family).toBeDefined();
+      expect(modifier(label, 'foregroundStyle')).toBe('#6F6A61');
+      const time = collect(tree).find(
+        node => node.kind === 'Text' && node.props.dateStyle === 'time'
+      );
+      expect(time, family).toBeDefined();
+      expect(modifier(time, 'foregroundStyle')).toBe('#6F6A61');
+      expect(texts(tree)).not.toContain('Next run');
+    }
+  });
+
   it('shows nothing for an unknown time: the title in small, no detail in the rows', () => {
     const rows = [scheduled('Dependency audit', null), scheduled('Usage report', null)];
     expectBaselines(render(propsFor(rows), 'systemSmall'), 'systemSmall', [
@@ -653,7 +750,7 @@ describe('scheduled', () => {
 
 describe('nothing running, updating, last known', () => {
   it('keeps + on the small card and moves create into a pill on medium and large', () => {
-    const props = propsFor([], { status: 'empty' });
+    const props = propsFor([]);
     expectBaselines(render(props, 'systemSmall'), 'systemSmall', [
       ['Nothing running right now', 123],
       ['Checked', 151],
@@ -692,6 +789,11 @@ describe('nothing running, updating, last known', () => {
     expect(intrinsicHeight).toBeLessThanOrEqual(164 - 16 * 2);
   });
 
+  it('keeps the medium updating line at the default size, so it stays out of the band', () => {
+    const tree = render(propsFor([], { status: 'waiting' }), 'systemMedium');
+    expect(defaultSizeTexts(tree)).toEqual(['Updating agents']);
+  });
+
   it.each(HOME_FAMILIES)(
     'keeps last known work with its time and no relative age in %s',
     family => {
@@ -725,6 +827,58 @@ describe('locked', () => {
       expect(collect(tree).some(node => node.props.systemName === 'lock.fill')).toBe(true);
     }
   });
+
+  it.each(HOME_FAMILIES)(
+    'draws the neutral locked copy, never a sign-out, without a Home presentation in %s',
+    family => {
+      // The widget process sees no presentation in WidgetKit's placeholder, an
+      // empty or cleared timeline, and the native 401 blank. None of them is
+      // evidence that the user signed out.
+      const tree = render({}, family);
+      expect(texts(tree).join(' ')).toBe('Open Kilo to see agents');
+      expect(buttons(tree)).toEqual([]);
+      expect(collect(tree).some(node => node.props.systemName === 'lock.fill')).toBe(true);
+    }
+  );
+
+  it.each(HOME_FAMILIES)(
+    'draws props with no Home presentation exactly like the privacy card in %s',
+    family => {
+      const noData = render({}, family);
+      const privacy = render(propsFor([], { status: 'privacy' }), family);
+      expect(texts(noData)).toEqual(texts(privacy));
+      // Centred like every other count-less state (design rule 7).
+      expect(baselines(noData, family)).toEqual(baselines(privacy, family));
+    }
+  );
+
+  it.each(HOME_FAMILIES)('keeps the native 401 blank neutral, not signed out, in %s', family => {
+    expect(texts(render(NATIVE_401_BLANK, family)).join(' ')).toBe('Open Kilo to see agents');
+  });
+
+  it.each(HOME_FAMILIES)('keeps the signed-out card when the app says so in %s', family => {
+    const tree = render(toWidgetProps(propsFor([], { status: 'signed_out' })), family);
+    expect(texts(tree).join(' ')).toBe('Sign in to see agents');
+  });
+
+  it.each(HOME_FAMILIES)('draws the placeholder props as the neutral locked card in %s', family => {
+    const tree = render(buildWidgetPlaceholderProps(translate), family);
+    expect(texts(tree).join(' ')).toBe('Open Kilo to see agents');
+    expect(buttons(tree)).toEqual([]);
+  });
+
+  it('registers the neutral placeholder props initially and on copy refresh', () => {
+    const expected = buildWidgetPlaceholderProps(key => i18n.t(key));
+    const initialCalls = createWidgetCalls.filter(call => call[0] === WIDGET_NAME);
+    expect(initialCalls.length).toBeGreaterThanOrEqual(1);
+    expect(initialCalls[0]?.[2]).toEqual(expected);
+
+    const beforeRefresh = initialCalls.length;
+    refreshActiveAgentsWidgetCopy();
+    const afterCalls = createWidgetCalls.filter(call => call[0] === WIDGET_NAME);
+    expect(afterCalls).toHaveLength(beforeRefresh + 1);
+    expect(afterCalls.at(-1)?.[2]).toEqual(expected);
+  });
 });
 
 describe('stress', () => {
@@ -746,6 +900,25 @@ describe('stress', () => {
         )
       ).toBe(false);
     }
+  });
+
+  it('keeps the large needs-input header and reason lines at the default size', () => {
+    const sessions = [
+      ...Array.from({ length: 128 }, () => PERMISSION),
+      ...Array.from({ length: 1234 }, () => BUSY),
+      ...Array.from({ length: 999 }, () => IDLE),
+    ];
+    const tree = render(propsFor(sessions), 'systemLarge');
+    const capped = defaultSizeTexts(tree);
+    // The other counts, so the longest one is never cut beside the big count.
+    expect(capped).toEqual(
+      expect.arrayContaining(['128', 'Needs input', '1,234 Working', '999 Idle'])
+    );
+    // The reason lines, so three rows still clear the footer.
+    expect(capped.filter(value => value === 'Permission required')).toHaveLength(3);
+    // The titles and the footer still grow.
+    expect(capped).not.toContain(PERMISSION.title);
+    expect(capped).not.toContain('Checked');
   });
 
   it.each(HOME_FAMILIES)('names an untitled agent in %s', family => {
@@ -855,18 +1028,18 @@ describe('Lock Screen accessories', () => {
   });
 
   it('draws the Kilo glyph over a state glyph, never a placeholder dash, when nothing counts', () => {
-    const expected = {
-      waiting: 'arrow.triangle.2.circlepath',
-      empty: 'checkmark.circle.fill',
-      privacy: 'lock.fill',
-      signed_out: 'person.fill',
-    } as const;
-    for (const status of Object.keys(expected) as (keyof typeof expected)[]) {
-      const tree = render(propsFor([], { status }), 'accessoryCircular');
+    const expected: [GlanceableViewProps, string][] = [
+      [propsFor([], { status: 'waiting' }), 'arrow.triangle.2.circlepath'],
+      [propsFor([]), 'checkmark.circle.fill'],
+      [propsFor([], { status: 'privacy' }), 'lock.fill'],
+      [propsFor([], { status: 'signed_out' }), 'person.fill'],
+    ];
+    for (const [props, stateGlyph] of expected) {
+      const tree = render(props, 'accessoryCircular');
       const images = collect(tree).filter(node => node.kind === 'Image');
       expect(images.map(node => node.props.uiImage ?? node.props.systemName)).toEqual([
         '__KILO_WIDGET_GLYPH_URI__',
-        expected[status],
+        stateGlyph,
       ]);
       expect(texts(tree)).not.toContain('—');
     }
@@ -878,4 +1051,57 @@ describe('Lock Screen accessories', () => {
     expect(marks.map(node => node.props.uiImage)).toEqual(['__KILO_WIDGET_GLYPH_URI__']);
     expect(texts(tree)).not.toContain('Kilo');
   });
+
+  it.each(['accessoryInline', 'accessoryRectangular'] as const)(
+    'prints the neutral copy, never a sign-out, without a Home presentation in %s',
+    family => {
+      const tree = render({}, family);
+      expect(texts(tree)).toEqual(['Open Kilo to see agents']);
+    }
+  );
+
+  it('draws the lock state glyph for an entry with no data', () => {
+    const tree = render({}, 'accessoryCircular');
+    const images = collect(tree).filter(node => node.kind === 'Image');
+    expect(images.map(node => node.props.uiImage ?? node.props.systemName)).toEqual([
+      '__KILO_WIDGET_GLYPH_URI__',
+      'lock.fill',
+    ]);
+    expect(texts(tree)).toEqual([]);
+  });
+
+  it('keeps the signed-out accessory copy when the app states it', () => {
+    expect(texts(render(propsFor([], { status: 'signed_out' }), 'accessoryRectangular'))).toEqual([
+      'Sign in to see agents',
+    ]);
+  });
+
+  it.each(['accessoryInline', 'accessoryRectangular'] as const)(
+    'keeps the native 401 blank’s privacy line in %s',
+    family => {
+      expect(texts(render(NATIVE_401_BLANK, family))).toEqual(['Open Kilo to see agents']);
+    }
+  );
+
+  it.each(['accessoryInline', 'accessoryRectangular'] as const)(
+    'prints the placeholder props as the neutral line in %s',
+    family => {
+      expect(texts(render(buildWidgetPlaceholderProps(translate), family))).toEqual([
+        'Open Kilo to see agents',
+      ]);
+    }
+  );
+
+  it.each(['accessoryInline', 'accessoryRectangular'] as const)(
+    'keeps a healthy count frame free of status copy in %s',
+    family => {
+      // A happy frame carries no status line at all; its counts are the whole
+      // message, so the neutral fallback must never replace them.
+      const props = propsFor([PERMISSION]);
+      expect(props.statusLine).toBeNull();
+      const shown = texts(render(props, family)).join(' ');
+      expect(shown).toContain('1 Needs input');
+      expect(shown).not.toContain('Open Kilo');
+    }
+  );
 });

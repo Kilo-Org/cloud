@@ -23,6 +23,7 @@ import {
   Sparkles,
   ChevronLeft,
   ChevronRight,
+  ScrollText,
 } from 'lucide-react';
 import HeaderLogo from '@/components/HeaderLogo';
 import OrganizationSwitcher from './OrganizationSwitcher';
@@ -35,7 +36,14 @@ import { useTRPC } from '@/lib/trpc/utils';
 
 const SIDEBAR_PROMO_ELIGIBILITY_STALE_TIME_MS = 5 * 60_000;
 
-export default function PersonalAppSidebar(props: React.ComponentProps<typeof Sidebar>) {
+type PersonalAppSidebarProps = React.ComponentProps<typeof Sidebar> & {
+  factoryAvailable?: boolean;
+};
+
+export default function PersonalAppSidebar({
+  factoryAvailable = false,
+  ...props
+}: PersonalAppSidebarProps) {
   const trpc = useTRPC();
   const { data: user, isLoading } = useUser();
   const kiloClawNavStateQuery = useKiloClawNavState();
@@ -67,6 +75,11 @@ export default function PersonalAppSidebar(props: React.ComponentProps<typeof Si
       title: 'Usage',
       icon: ChartColumnIncreasing,
       url: '/usage',
+    },
+    {
+      title: 'Request Logs',
+      icon: ScrollText,
+      url: '/request-logs',
     },
   ];
 
@@ -284,7 +297,7 @@ export default function PersonalAppSidebar(props: React.ComponentProps<typeof Si
       </SidebarContent>
 
       {sidebarPromoEligibility?.showPromoBanner && <SidebarPromoBanner />}
-      <SidebarUserFooter user={user} isLoading={isLoading} />
+      <SidebarUserFooter user={user} isLoading={isLoading} factoryAvailable={factoryAvailable} />
       <SidebarRail />
     </Sidebar>
   );

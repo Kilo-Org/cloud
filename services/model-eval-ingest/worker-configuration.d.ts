@@ -2,10 +2,6 @@ declare type Hyperdrive = {
   connectionString: string;
 };
 
-declare type SecretBinding = {
-  get(): Promise<string>;
-};
-
 declare type ScheduledController = {
   scheduledTime: number;
   cron: string;
@@ -27,6 +23,7 @@ declare type BenchDashboardService = {
 declare type CloudflareEnv = {
   HYPERDRIVE: Hyperdrive;
   BENCH_DASHBOARD: BenchDashboardService;
-  INTERNAL_API_SECRET: SecretBinding | string;
   ENVIRONMENT: string;
+  STS_ENVIRONMENT?: string;
+  STS_RESOURCE_ORIGIN?: string;
 };

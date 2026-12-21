@@ -1,7 +1,8 @@
 /* eslint-disable max-lines -- one cohesive suite: batching, hydration, expiry, persistence and the generation-staleness cases share one mocked store and client */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type ToolSummaryTranslationScope } from './tool-summary-translation-client';
+import { BATCH_WINDOW_MS } from './tool-summary-translation-runtime';
 import type * as runtimeModule from './tool-summary-translation-runtime';
 
 const { requestMock, readMock, writeMock } = vi.hoisted(() => ({
@@ -84,11 +85,10 @@ function pendingBatches(): ((results: (string | null)[]) => void)[] {
   return resolvers;
 }
 
-/** Longer than the 40 ms batch window plus the lazy client import. */
+/** Advances the runtime's batch window and settles the lazy client import. */
 async function flushBatch(): Promise<void> {
-  await new Promise<void>(resolve => {
-    setTimeout(resolve, 150);
-  });
+  await vi.advanceTimersByTimeAsync(BATCH_WINDOW_MS);
+  await vi.advanceTimersByTimeAsync(0);
 }
 
 /** Wait until every item of the batch is cached under its own id. */
@@ -108,11 +108,16 @@ function waitForTranslations(
 }
 
 beforeEach(() => {
+  vi.useFakeTimers();
   requestMock.mockReset();
   readMock.mockReset();
   writeMock.mockReset();
   readMock.mockResolvedValue([]);
   writeMock.mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('tool summary translation runtime', () => {
@@ -365,15 +370,6 @@ describe('tool summary translation runtime', () => {
     expect(requestMock).not.toHaveBeenCalled();
   });
 
-  /**
-   * Every unresolved row owns a retry timer, and each tick asks the runtime for
-   * its summary again. A summary parked behind the batch window or the in-flight
-   * cap is neither cached nor in flight, so a dedupe that knew only those two
-   * states would stack another copy of it on every tick: the queue would grow
-   * with the outage, and the copies would replay as extra store writes once a
-   * slot freed. The queue must hold one entry per summary however often a row
-   * asks.
-   */
   it('keeps one queue entry per summary however often a waiting row retries', async () => {
     const mod = await loadRuntime();
     mod.setConfig({ enabled: true, model: MODEL });
@@ -535,10 +531,6 @@ describe('tool summary translation hydration', () => {
   });
 
   it('does not seed the cache from a store read that settles after an account reset', async () => {
-    // Sign-out (or a direct account switch) can reset the memory while the
-    // store read is still in flight. The entries that read returns belong to
-    // the account the reset just dropped, so seeding them would repopulate the
-    // cache the reset cleared.
     const gate = Promise.withResolvers<StoreEntry[]>();
     readMock.mockImplementation(
       // eslint-disable-next-line typescript-eslint/promise-function-async -- the mock hands back a promise the test resolves later
@@ -623,17 +615,12 @@ describe('tool summary translation hydration', () => {
     );
     const mod = await loadRuntime();
     echoBatch();
-    vi.useFakeTimers();
-    try {
-      mod.ensureTranslation({ itemId: 'part-1', text: 'Hello', language: 'de', model: MODEL });
-      await vi.advanceTimersByTimeAsync(10_000);
-      await vi.advanceTimersByTimeAsync(0);
+    mod.ensureTranslation({ itemId: 'part-1', text: 'Hello', language: 'de', model: MODEL });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(0);
 
-      expect(requestMock).toHaveBeenCalledTimes(1);
-      expect(requestCalls()[0]?.texts).toEqual(['Hello']);
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(requestMock).toHaveBeenCalledTimes(1);
+    expect(requestCalls()[0]?.texts).toEqual(['Hello']);
   });
 
   it('still translates when the store read fails', async () => {
@@ -671,8 +658,6 @@ describe('tool summary translation hydration', () => {
         translation: 'de:Alpha',
         storedAt: expect.any(Number),
       }),
-      // The auth epoch captured at dispatch, so a late write can remove itself
-      // after a sign-out or direct-switch scope clear.
       expect.any(Number)
     );
     expect(writeMock).toHaveBeenCalledWith(
@@ -1300,7 +1285,6 @@ describe('translation failure exhaustion', () => {
       language: 'de',
       model: MODEL,
     });
-    // eslint-disable-next-line no-await-in-loop -- each batch depends on the previous round's outcome.
     await flushBatch();
     expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(false);
 
@@ -1346,7 +1330,6 @@ describe('translation failure exhaustion', () => {
     // The stale attempt settles unresolved: the remount's fresh budget must
     // not be charged, so it still holds three full failures.
     resolvers[0]?.([]);
-    // eslint-disable-next-line no-await-in-loop -- each batch depends on the previous round's outcome.
     await flushBatch();
     expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(false);
 
@@ -1390,7 +1373,6 @@ describe('translation failure exhaustion', () => {
     // not a reset. Only a resolution clears the failure state.
     requestMock.mockRejectedValueOnce(new Error('gateway down'));
     mod.retryUnresolvedTranslations();
-    // eslint-disable-next-line no-await-in-loop -- each batch depends on the previous round's outcome.
     await flushBatch();
     expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(true);
 
@@ -1414,7 +1396,6 @@ describe('translation failure exhaustion', () => {
     // so settling it unresolved must not spend the new generation's budget.
     mod.setConfig({ enabled: true, model: OTHER_MODEL });
     resolvers[0]?.([null]);
-    // eslint-disable-next-line no-await-in-loop -- each batch depends on the previous round's outcome.
     await flushBatch();
     expect(mod.isTranslationFailed('part-1', 'hello', 'de', OTHER_MODEL.id)).toBe(false);
 

@@ -6,6 +6,7 @@ import {
   inspectLive,
   inventory,
   listWorkerScripts,
+  memoizeCredentials,
   operatorAPI,
   resolveOperatorToken,
 } from './perf-identity.mjs';
@@ -19,7 +20,7 @@ assert(
 const manifest = JSON.parse(readFileSync(file, 'utf8'));
 assertManifestIdentity(manifest);
 assert(/^[a-f0-9]{32}$/.test(manifest.secretsStoreID), 'Secrets store ID');
-const api = operatorAPI(() => resolveOperatorToken(manifest.wrangler));
+const api = operatorAPI(memoizeCredentials(() => resolveOperatorToken(manifest.wrangler)));
 const account = `/accounts/${manifest.accountID}`;
 if (mode === 'absent') {
   const workers = await listWorkerScripts(api);

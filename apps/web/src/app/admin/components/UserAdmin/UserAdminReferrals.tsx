@@ -83,6 +83,8 @@ export function UserAdminReferrals({ kilo_user_id, className }: Props) {
     );
   };
 
+  const code = data?.code;
+
   const renderReferredUsersSection = () => {
     const users = data?.referredUsers ?? [];
 
@@ -147,24 +149,26 @@ export function UserAdminReferrals({ kilo_user_id, className }: Props) {
         ) : (
           <div>
             <h4 className="text-muted-foreground text-sm font-medium">Referral code</h4>
-            <div className="mb-2 flex items-baseline gap-2">
-              <span className="font-mono text-sm">{data?.code?.code}</span>
-              <Button
-                variant="outline"
-                size="icon"
-                className="h-8 w-8"
-                onClick={() => doCopy(data?.code?.code ?? '', 'code')}
-                aria-label="Copy referral code"
-                title="Copy referral code"
-              >
-                <Copy className="h-4 w-4" />
-              </Button>
-              <span className="text-muted-foreground text-xs">
-                {copied.kind === 'code'
-                  ? 'Copied'
-                  : `Max redemptions: ${data?.code?.maxRedemptions}`}
-              </span>
-            </div>
+            {code ? (
+              <div className="mb-2 flex items-baseline gap-2">
+                <span className="font-mono text-sm">{code.code}</span>
+                <Button
+                  variant="outline"
+                  size="icon"
+                  className="h-8 w-8"
+                  onClick={() => doCopy(code.code, 'code')}
+                  aria-label="Copy referral code"
+                  title="Copy referral code"
+                >
+                  <Copy className="h-4 w-4" />
+                </Button>
+                <span className="text-muted-foreground text-xs">
+                  {copied.kind === 'code' ? 'Copied' : `Max redemptions: ${code.maxRedemptions}`}
+                </span>
+              </div>
+            ) : (
+              <p className="text-muted-foreground mb-2 text-sm">This user has no referral code.</p>
+            )}
             {renderReferrerSection()}
             {renderReferredUsersSection()}
           </div>

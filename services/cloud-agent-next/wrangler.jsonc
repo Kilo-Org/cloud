@@ -8,8 +8,10 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal", "webcrypto_modern_algorithms"],
   "preview_urls": false,
+  "upload_source_maps": true,
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   "workers_dev": true,
   "dev": {
@@ -17,6 +19,8 @@
     "local_protocol": "http",
     "ip": "0.0.0.0",
   },
+  // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+  // (services/sts/test/repo/worker-configs.ts).
   "observability": {
     "enabled": false,
     "head_sampling_rate": 1,
@@ -33,6 +37,17 @@
     },
   },
   "logpush": true,
+  // Keyless GCP Cloud KMS access: Cloudflare exchanges the Worker's OIDC token through the
+  // `cloudflare-workers/kilo-federated` Workload Identity Provider. Decrypt-only IAM.
+  "federated_credentials": [
+    {
+      "binding": "KMS_GCP",
+      "provider": "gcp",
+      "workload_identity_provider": "projects/1000529458754/locations/global/workloadIdentityPools/cloudflare-workers/providers/kilo-federated",
+      "service_account": "kilo-kms-cloud-agent-next@kilocode.iam.gserviceaccount.com",
+      "scopes": ["https://www.googleapis.com/auth/cloudkms"],
+    },
+  ],
   "triggers": {
     "crons": ["17 2 * * *", "*/5 * * * *"],
   },
@@ -53,31 +68,58 @@
     },
   ],
   "vars": {
+    // Deployment environment shared with the token minters' `env` claim
+    // (`process.env.NODE_ENV` on the web app): admission refused on mismatch.
+    "ENVIRONMENT": "production",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
     "GITHUB_APP_SLUG": "kiloconnect",
     "GITHUB_APP_BOT_USER_ID": "240665456",
     "GITHUB_LITE_APP_SLUG": "kiloconnect-lite",
     "GITHUB_LITE_APP_BOT_USER_ID": "257753004",
     "WORKER_URL": "https://cloud-agent-next.kilosessions.ai",
+    "CLOUD_AGENT_SENTRY_DSN": "https://df8ec0d2b1218b4445eabb7c18e14595@o4506633492365312.ingest.us.sentry.io/4512260752146432",
+    "R2_ENDPOINT": "https://e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com",
     "CLI_TIMEOUT_SECONDS": "900",
     "REAPER_INTERVAL_MS": "300000",
     "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments",
-    // The web origins that open /stream and /terminal. The staging web target
-    // reaches this Worker too, because cloud-agent-next has no staging
-    // deployment of its own.
-    "WS_ALLOWED_ORIGINS": "https://app.kilo.ai,https://api.kilo.ai,https://staging-app.kilo.ai",
+    "WORKSPACE_ARTIFACTS_BUCKET_NAME": "cloud-agent-workspace-artifacts",
+    // The web origins that open /stream and /terminal.
+    "WS_ALLOWED_ORIGINS": "https://app.kilo.ai,https://api.kilo.ai",
     "KILO_SESSION_INGEST_URL": "https://ingest.kilosessions.ai",
     "TOOL_CGROUP_RESERVE_MB": "2048",
     "TOOL_CGROUP_CPU_WEIGHT": "50",
     "TOOL_CGROUP_SERVER_CPU_WEIGHT": "75",
     "CONTAINER_BILLING_HEARTBEAT_SECONDS": "300",
+    "SANDBOX_V1_ENABLED_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     "SANDBOX_SELECTION_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56,30f1620a-4aad-4456-bf4d-550f335e6f55",
-    "WORKSPACE_SNAPSHOT_IDS": "*",
     "PREVIEW_HOST_SUFFIX": "cloud-agent.kiloapps.ai",
-    "BYOC_VERCEL_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
-    "VERCEL_SANDBOX_RUNTIME": "node24",
-    "VERCEL_SANDBOX_INITIAL_TIMEOUT_MS": "300000",
-    "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
+    // A `vars` entry, not an STS secret: `sandboxAllocationUnavailableReason` reads it
+    // synchronously (src/sandbox-selection.ts) and a deployment replaces the old secret of the
+    // same name in the same version.
+    "BYOC_AWS_IDS": "org:*",
+    "AWS_EC2_BYOC_CONFIG": {
+      "approvedHostAmiIds": ["ami-03db87ae65858bf34", "ami-006d0d9635535d4c4"],
+      "release": {
+        "format": 1,
+        "templateVersion": 2,
+        "imageId": "ami-006d0d9635535d4c4",
+        "proxyImageId": "ami-006d0d9635535d4c4",
+        "template": {
+          "bucket": "kilo-byoc-release-481448018896",
+          "key": "templates/ce9b5859204478decd7beea8b2621a931778ee7ccfcc724a56d6bc9f98c397c3/template.ec2.json",
+          "sha256": "ce9b5859204478decd7beea8b2621a931778ee7ccfcc724a56d6bc9f98c397c3",
+        },
+      },
+    },
+    // Stay on Worker-signed handles until STS grants the sandbox scopes and UTS serves the grant
+    // routes; flipping either here without those deployed breaks every user runtime prepare.
+    "RUNTIME_HANDLE_ISSUER": "legacy",
+    "SANDBOX_GRANT_ISSUER": "legacy",
+    "GITHUB_EGRESS_ORIGIN": "https://ghe.kiloapps.io",
+    "GITHUB_EGRESS_ORG_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
+    // The one STS environment (`env` claim and issuer) service tokens must carry. The `/internal`
+    // metadata document answers only while a guard above admits STS.
+    "STS_ENVIRONMENT": "production",
   },
   "placement": { "mode": "smart" },
   "ai": { "binding": "AI" },
@@ -111,11 +153,29 @@
       "binding": "SESSION_INGEST",
       "service": "session-ingest",
       "entrypoint": "SessionIngestRPC",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    {
+      "binding": "WEBHOOK_RUNTIME_ADMISSION",
+      "service": "cloudflare-webhook-agent-ingest",
+      "entrypoint": "WebhookRuntimeAdmission",
+      "props": { "caller": "cloud-agent-next" },
     },
     {
       "binding": "GIT_TOKEN_SERVICE",
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    {
+      "binding": "GIT_COMMIT_SIGNER",
+      "service": "git-token-service",
+      "entrypoint": "GitCommitSigningRPCEntrypoint",
+    },
+    {
+      "binding": "SECURITY_AUTO_ANALYSIS",
+      "service": "security-auto-analysis",
+      "props": { "caller": "cloud-agent-next" },
     },
     {
       "binding": "NOTIFICATIONS",
@@ -127,12 +187,30 @@
       "service": "container-usage-meter",
       "entrypoint": "ContainerUsageMeter",
     },
-  ],
-  "secrets_store_secrets": [
+    // STS serves the runtime secret bundle and mints this Worker's outbound service tokens over
+    // the account-internal binding. `props.caller` is what STS authorizes on and must equal this
+    // Worker's top-level name; services/sts/policy/cloud-agent-next.yaml grants the names, the
+    // audiences and the scopes. Production reads every runtime secret from this bundle; nothing
+    // mints while every outbound switch (ENVIRONMENT.md) is unset.
     {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    // UTS redeems this Worker's one-use stream and terminal tickets through its `TicketRedeemer`
+    // entrypoint, which authorizes `props.caller` for this Worker's audiences only.
+    {
+      "binding": "UTS_TICKET_REDEEMER",
+      "service": "uts",
+      "entrypoint": "TicketRedeemer",
+      "props": { "caller": "cloud-agent-next" },
     },
   ],
   /**
@@ -169,6 +247,10 @@
     {
       "binding": "R2_BUCKET",
       "bucket_name": "kilocode-sessions",
+    },
+    {
+      "binding": "WORKSPACE_ARTIFACTS_BUCKET",
+      "bucket_name": "cloud-agent-workspace-artifacts",
     },
   ],
   // Native Cloudflare Containers is the only sandbox runtime. The retired
@@ -207,6 +289,10 @@
         "name": "SANDBOX_SESSION",
       },
       {
+        "class_name": "CloudAgentWorkspace",
+        "name": "CLOUD_AGENT_WORKSPACE",
+      },
+      {
         "class_name": "SandboxContainers",
         "name": "SANDBOX_CONTAINERS",
       },
@@ -217,6 +303,14 @@
       {
         "class_name": "VercelSnapshotBuild",
         "name": "VERCEL_SNAPSHOT_BUILD",
+      },
+      {
+        "class_name": "PreviewTunnel",
+        "name": "PREVIEW_TUNNEL",
+      },
+      {
+        "class_name": "AwsStackProxy",
+        "name": "AWS_STACK_PROXY",
       },
     ],
   },
@@ -291,6 +385,19 @@
         "SandboxCodeReviewContainment",
       ],
     },
+    {
+      "new_sqlite_classes": ["CloudAgentWorkspace"],
+      "tag": "v16",
+    },
+    // Cloudflare refuses `wrangler rollback` to a version before this migration.
+    {
+      "new_sqlite_classes": ["PreviewTunnel"],
+      "tag": "v17",
+    },
+    {
+      "new_sqlite_classes": ["AwsStackProxy"],
+      "tag": "v18",
+    },
   ],
   /**
    * Hyperdrive Bindings
@@ -340,52 +447,73 @@
   "env": {
     "dev": {
       "name": "cloud-agent-next-dev",
+      "logpush": true,
       // Do not inherit the top-level custom-domain route. `wrangler dev` takes its
       // origin host from the first route, which would hide the preview Host.
       "routes": [],
+      "workers_dev": false,
+      "preview_urls": false,
+      // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+      // (services/sts/test/repo/worker-configs.ts).
+      "observability": { "traces": { "enabled": false } },
       "triggers": {
-        "crons": ["17 2 * * *", "*/5 * * * *"],
+        "crons": [],
       },
       "hyperdrive": [
         {
           "binding": "HYPERDRIVE",
-          "id": "624ec80650dd414199349f4e217ddb10",
+          "id": "local-only",
           "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
         },
       ],
       "vars": {
+        "ENVIRONMENT": "development",
+        "STS_ENVIRONMENT": "development",
+        "STS_ISSUER": "http://localhost:8825",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",
         "KILO_OPENROUTER_BASE": "http://localhost:3000/api",
-        "GITHUB_APP_SLUG": "kiloconnect-development",
-        "GITHUB_APP_BOT_USER_ID": "242397087",
+        "GITHUB_APP_SLUG": "kilo-code-local-dev",
+        "GITHUB_APP_BOT_USER_ID": "367816113",
         "GITHUB_LITE_APP_SLUG": "",
         "GITHUB_LITE_APP_BOT_USER_ID": "",
         "WORKER_URL": "http://localhost:8794",
-        "SANDBOX_TRANSPORT": "rpc",
         "CLI_TIMEOUT_SECONDS": "900",
         "REAPER_INTERVAL_MS": "300000",
         "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments-dev",
+        "WORKSPACE_ARTIFACTS_BUCKET_NAME": "cloud-agent-workspace-artifacts-dev",
         "WS_ALLOWED_ORIGINS": "http://localhost:3000,http://host.docker.internal:3000",
-        "KILO_SESSION_INGEST_URL": "http://localhost:8800",
+        "KILO_SESSION_INGEST_URL": "http://localhost:8821",
         "CONTAINER_BILLING_HEARTBEAT_SECONDS": "60",
         "SANDBOX_SELECTION_IDS": "*",
-        "WORKSPACE_SNAPSHOT_IDS": "",
-        "BYOC_VERCEL_IDS": "",
-        "VERCEL_SANDBOX_RUNTIME": "node24",
-        "VERCEL_SANDBOX_INITIAL_TIMEOUT_MS": "300000",
-        "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
+        // Local QA of the `/v1` Sandbox API. Production keeps both unset.
+        "SANDBOX_V1_ENABLED_IDS": "*",
+        "SANDBOX_V1_MANAGED_COMPUTE_IDS": "*",
+        "CLOUD_WAKEUP_ORG_IDS": "",
       },
       "services": [
+        {
+          "binding": "STS",
+          "service": "sts-local",
+          "entrypoint": "SecretsBroker",
+          "props": { "caller": "cloud-agent-next" },
+        },
         { "binding": "SESSION_SYNC", "service": "session-sync-local" },
         {
           "binding": "SESSION_INGEST",
           "service": "session-ingest",
           "entrypoint": "SessionIngestRPC",
+          "props": { "caller": "cloud-agent-next" },
         },
         {
           "binding": "GIT_TOKEN_SERVICE",
           "service": "git-token-service-dev",
           "entrypoint": "GitTokenRPCEntrypoint",
+          "props": { "caller": "cloud-agent-next" },
+        },
+        {
+          "binding": "GIT_COMMIT_SIGNER",
+          "service": "git-token-service-dev",
+          "entrypoint": "GitCommitSigningRPCEntrypoint",
         },
         {
           "binding": "NOTIFICATIONS",
@@ -397,18 +525,37 @@
           "service": "container-usage-meter",
           "entrypoint": "ContainerUsageMeter",
         },
+        {
+          "binding": "UTS_TICKET_REDEEMER",
+          "service": "uts-local",
+          "entrypoint": "TicketRedeemer",
+          "props": { "caller": "cloud-agent-next" },
+        },
+        {
+          "binding": "UTS_FEED",
+          "service": "uts-feed-local",
+          "entrypoint": "FeedReader",
+          "props": { "caller": "cloud-agent-next-dev" },
+        },
       ],
       "secrets_store_secrets": [
         {
           "binding": "INTERNAL_API_SECRET_PROD",
           "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-          "secret_name": "INTERNAL_API_SECRET_PROD",
+          // A config that binds STS may not read a production-named store secret from a
+          // non-production block (services/sts/test/repo/worker-configs.ts), and this block
+          // points every base URL at localhost. The store already holds the development copy.
+          "secret_name": "INTERNAL_API_SECRET_DEV",
         },
       ],
       "r2_buckets": [
         {
           "binding": "R2_BUCKET",
           "bucket_name": "kilocode-sessions-dev",
+        },
+        {
+          "binding": "WORKSPACE_ARTIFACTS_BUCKET",
+          "bucket_name": "cloud-agent-workspace-artifacts-dev",
         },
         {
           "binding": "RUNTIME_RELEASE_BUCKET",
@@ -446,6 +593,10 @@
             "name": "SANDBOX_SESSION",
           },
           {
+            "class_name": "CloudAgentWorkspace",
+            "name": "CLOUD_AGENT_WORKSPACE",
+          },
+          {
             "class_name": "SandboxContainers",
             "name": "SANDBOX_CONTAINERS",
           },
@@ -456,6 +607,14 @@
           {
             "class_name": "VercelSnapshotBuild",
             "name": "VERCEL_SNAPSHOT_BUILD",
+          },
+          {
+            "class_name": "PreviewTunnel",
+            "name": "PREVIEW_TUNNEL",
+          },
+          {
+            "class_name": "AwsStackProxy",
+            "name": "AWS_STACK_PROXY",
           },
         ],
       },

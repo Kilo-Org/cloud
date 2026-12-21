@@ -14,7 +14,13 @@ import { compareOrganizationsForDefault } from '@/lib/organizations/sales-demo-s
 const UUID = '[0-9a-f-]{36}';
 
 // Routes linked from the footer user menu (see SidebarUserFooter). Keep in sync.
-const FOOTER_MENU_ROUTES = ['/connected-accounts', '/data-exports'];
+const FOOTER_MENU_ROUTES = [
+  '/account/sessions',
+  '/connected-accounts',
+  '/data-exports',
+  '/factory',
+  '/profile',
+];
 
 function isKiloClawNewPath(pathname: string): boolean {
   return pathname === '/claw/new' || new RegExp(`^/organizations/${UUID}/claw/new$`).test(pathname);
@@ -24,7 +30,9 @@ function isOrganizationSetupStep(pathname: string, step: string | null): boolean
   return new RegExp(`^/organizations/${UUID}/welcome$`).test(pathname) && step !== 'complete';
 }
 
-export default function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
+type AppSidebarProps = React.ComponentProps<typeof Sidebar> & { factoryAvailable?: boolean };
+
+export default function AppSidebar({ factoryAvailable = false, ...props }: AppSidebarProps) {
   const trpc = useTRPC();
   const currentOrgId = useUrlOrganizationId();
   const { data: user } = useUser();
@@ -82,7 +90,13 @@ export default function AppSidebar(props: React.ComponentProps<typeof Sidebar>) 
 
   // Render organization sidebar if viewing an organization
   if (currentOrgId) {
-    return <OrganizationAppSidebar organizationId={currentOrgId} {...props} />;
+    return (
+      <OrganizationAppSidebar
+        organizationId={currentOrgId}
+        factoryAvailable={factoryAvailable}
+        {...props}
+      />
+    );
   }
 
   // On routes we link to from the footer user menu, keep users with a disabled
@@ -90,7 +104,13 @@ export default function AppSidebar(props: React.ComponentProps<typeof Sidebar>) 
   // personal one. Any other personal route falls through to the personal sidebar.
   if (useOrgSidebarForFooterRoute) {
     if (defaultOrganizationId) {
-      return <OrganizationAppSidebar organizationId={defaultOrganizationId} {...props} />;
+      return (
+        <OrganizationAppSidebar
+          organizationId={defaultOrganizationId}
+          factoryAvailable={factoryAvailable}
+          {...props}
+        />
+      );
     }
     // Avoid flashing the personal sidebar while resolving their default org.
     // Only fall through for the rare case of a user with a disabled personal
@@ -101,5 +121,5 @@ export default function AppSidebar(props: React.ComponentProps<typeof Sidebar>) 
   }
 
   // Otherwise render personal sidebar
-  return <PersonalAppSidebar {...props} />;
+  return <PersonalAppSidebar factoryAvailable={factoryAvailable} {...props} />;
 }

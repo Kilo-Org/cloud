@@ -47,30 +47,17 @@ function generateModel(): OpenRouterModel {
 export function generateProvider(): OpenRouterProvider {
   const slug = randomChoice(rng, PROVIDERS);
   const providerName = toDisplayName(slug);
-  const adapterName = slug; // Derive from provider slug
 
   return {
     name: providerName,
     displayName: providerName,
     slug,
-    baseUrl: `https://api.${slug}.com`,
     dataPolicy: {
       training: randomBoolean(rng),
       retainsPrompts: randomBoolean(rng),
       canPublish: randomBoolean(rng),
     },
     headquarters: randomChoice(rng, PROVIDER_HEADQUARTERS),
-    hasChatCompletions: randomBoolean(rng),
-    hasCompletions: randomBoolean(rng),
-    isAbortable: randomBoolean(rng),
-    moderationRequired: randomBoolean(rng),
-    editors: [],
-    owners: [],
-    adapterName,
-    isMultipartSupported: randomBoolean(rng),
-    statusPageUrl: randomBoolean(rng) ? `https://status.${slug}.com` : null,
-    byokEnabled: randomBoolean(rng),
-    ignoredProviderModels: [],
     models: Array.from({ length: randomInt(rng, 1, 3) }, generateModel),
   };
 }
@@ -83,14 +70,12 @@ export function generateAnthropicProvider(): OpenRouterProvider {
     name: 'Anthropic',
     displayName: 'Anthropic',
     slug: 'anthropic',
-    baseUrl: 'https://api.anthropic.com',
     dataPolicy: {
       training: false,
       retainsPrompts: true,
       canPublish: false,
     },
     headquarters: 'US',
-    adapterName: 'anthropic',
     models: Array.from({ length: randomInt(rng, 2, 3) }, generateModel),
   };
 }

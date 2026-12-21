@@ -1,6 +1,6 @@
 'use client';
 
-import { AlertCircle, ArrowRight, TrendingUp } from 'lucide-react';
+import { AlertCircle, ArrowRight, Clock, TrendingUp } from 'lucide-react';
 import { useOrganizationAIAdoptionTimeseries } from '@/app/api/organizations/hooks';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -22,8 +22,14 @@ export function AIAdoptionSummaryCard({
     dateRange.startDate,
     dateRange.endDate
   );
-  const latest = adoption.timeseries?.at(-1);
-  const score = latest ? Math.round(latest.frequency + latest.depth + latest.coverage) : null;
+  // The latest day with activity; days without any have null scores.
+  let score: number | null = null;
+  for (const point of adoption.timeseries ?? []) {
+    if (point.frequency !== null && point.depth !== null && point.coverage !== null) {
+      score = Math.round(point.frequency + point.depth + point.coverage);
+    }
+  }
+  const noActivityInPeriod = (adoption.timeseries?.length ?? 0) > 0 && score === null;
 
   if (adoption.error) {
     return (
@@ -33,6 +39,27 @@ export function AIAdoptionSummaryCard({
           <div>
             <p className="font-medium">AI adoption score is unavailable</p>
             <p className="text-muted-foreground mt-1 text-sm">Open AI usage to try again.</p>
+          </div>
+          <Button variant="secondary" size="sm" onClick={onViewDetails}>
+            View AI usage
+            <ArrowRight className="size-4" />
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (adoption.unavailable) {
+    return (
+      <Card className="h-full">
+        <CardContent className="flex h-full min-h-56 flex-col items-center justify-center gap-3 p-6 text-center">
+          <Clock className="text-muted-foreground size-5" />
+          <div>
+            <p className="font-medium">AI adoption score is unavailable</p>
+            <p className="text-muted-foreground mt-1 text-sm">
+              Usage data is unavailable for this period. Try a different date range or try again
+              later.
+            </p>
           </div>
           <Button variant="secondary" size="sm" onClick={onViewDetails}>
             View AI usage
@@ -58,12 +85,21 @@ export function AIAdoptionSummaryCard({
           </div>
         </CardHeader>
         <CardContent className="space-y-5">
-          <div>
-            <p className="font-medium">Not enough activity yet</p>
-            <p className="text-muted-foreground mt-1 text-sm">
-              The score appears after at least three days of AI usage.
-            </p>
-          </div>
+          {noActivityInPeriod && !adoption.isNewOrganization ? (
+            <div>
+              <p className="font-medium">No AI activity in this period</p>
+              <p className="text-muted-foreground mt-1 text-sm">
+                The score covers days with AI usage. Choose a longer period to see it.
+              </p>
+            </div>
+          ) : (
+            <div>
+              <p className="font-medium">Not enough activity yet</p>
+              <p className="text-muted-foreground mt-1 text-sm">
+                The score appears after at least three days of AI usage.
+              </p>
+            </div>
+          )}
           <Button variant="secondary" size="sm" onClick={onViewDetails}>
             View AI usage
             <ArrowRight className="size-4" />

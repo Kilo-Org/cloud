@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { sessionIdSchema as kiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  runtimeHarnessSchema,
+  sessionIdSchema as kiloSessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
 import {
   CloudAgentFailureCodeSchema,
   CloudAgentFailureReasonSchema,
@@ -27,6 +30,7 @@ export const CloudAgentRunFailureClassifications = [
   { failureStage: 'pre_dispatch', failureCode: 'payment_required' },
   { failureStage: 'pre_dispatch', failureCode: 'admission_billing_unavailable' },
   { failureStage: 'pre_dispatch', failureCode: 'container_limit_reached' },
+  { failureStage: 'pre_dispatch', failureCode: 'compute_account_limit_reached' },
   { failureStage: 'pre_dispatch', failureCode: 'account_blocked' },
   { failureStage: 'pre_dispatch', failureCode: 'delivery_failure_unknown' },
   { failureStage: 'post_dispatch_no_activity', failureCode: 'wrapper_disconnected' },
@@ -57,7 +61,7 @@ const IsoTimestampSchema = z.string().datetime({ offset: true });
 const OperationalIdentifierSchema = z.string().min(1).max(MAX_OPERATIONAL_IDENTIFIER_LENGTH);
 export const CloudAgentRunContainerSchema = z
   .object({
-    provider: z.enum(['cloudflare', 'vercel', 'cloudflare-containers']),
+    provider: z.enum(['cloudflare', 'vercel', 'cloudflare-containers', 'aws']),
     sandboxId: OperationalIdentifierSchema,
     allocationId: OperationalIdentifierSchema.optional(),
     instanceId: OperationalIdentifierSchema.optional(),
@@ -67,7 +71,7 @@ export const CloudAgentRunContainerSchema = z
     snapshotId: OperationalIdentifierSchema.optional(),
     runtimeBuildId: OperationalIdentifierSchema.optional(),
     startSource: z.enum(['image', 'snapshot']).optional(),
-    runtimeHarness: z.enum(['kilo', 'kilo2']).optional(),
+    runtimeHarness: runtimeHarnessSchema.optional(),
   })
   .strict();
 

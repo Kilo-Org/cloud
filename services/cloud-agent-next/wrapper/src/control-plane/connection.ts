@@ -7,8 +7,16 @@ import {
   WORKTREE_RUNTIME_VERSION,
   WORKSPACE_CONFIGURATION_HEADER,
   WORKSPACE_CONFIGURATION_VERSION,
+  FRESH_ALLOCATION_HEADER,
+  FRESH_ALLOCATION_VERSION,
   RUNTIME_INSTRUCTIONS_HEADER,
   RUNTIME_INSTRUCTIONS_VERSION,
+  RUNTIME_WEB_SEARCH_HEADER,
+  RUNTIME_WEB_SEARCH_VERSION,
+  REVIEW_PUBLICATION_HEADER,
+  REVIEW_PUBLICATION_VERSION,
+  REVIEW_EXPECTED_HEAD_HEADER,
+  REVIEW_EXPECTED_HEAD_VERSION,
 } from '../../../src/shared/control-plane-runtime-contract.js';
 import {
   CONTROL_PLANE_PROTOCOL_VERSION,
@@ -20,6 +28,8 @@ import type {
   NativeConnectionPhase,
 } from '../../../src/shared/control-diagnostics.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
+import { redactSecrets } from '../redact-output.js';
+import { CLOUD_WAKEUP_HEADER, CLOUD_WAKEUP_CAPABILITY } from '../../../src/shared/cloud-wakeup.js';
 
 /** Spec §7 Connection: the bounded outbound buffer holds at most this many frames. */
 export const CONTROL_PLANE_OUTBOX_MAX_FRAMES = 1_000;
@@ -30,10 +40,99 @@ const RECONNECT_JITTER_DIVISOR = 4;
 
 /**
  * Older Workers reject unknown hello fields with their strict frame schema, so a
- * capability-bearing hello is retried with the previous capability set first, then
- * with the original hello that every supported Worker accepts.
+ * capability-bearing hello is retried with the previous capability set first,
+ * then with older sets and finally the bare hello every supported Worker accepts.
+ * The first retry keeps every capability and field of the immediately preceding
+ * release, including `autoGit`, `sandboxV1` and the process inventory, and drops
+ * only `sandboxTerminals`, so a rollback to the merge-base Worker does not shut
+ * the wrapper down. The next retry drops `autoGit`, then `gitFailureEvidence`,
+ * the outcome subtype, then `sandboxV1` and its process inventory, then
+ * `supportsGitSigning`, so older Workers keep worktree Git, transfers, previews
+ * and startup commands. The process inventory exists only beside `sandboxV1`, so
+ * older sets omit it.
  */
 const FALLBACK_HELLO_CAPABILITIES = [
+  {
+    heartbeatAck: true,
+    workspaceSnapshots: true,
+    redactsNamedSecrets: true,
+    // The merge-base Worker accepts everything but `sandboxTerminals`.
+    assistantOutcomeSubtype: true,
+    gitFailureEvidence: true,
+    autoGit: true,
+    installsSkillsSh: true,
+    startCommands: true,
+    worktreeGit: true,
+    transferGrants: true,
+    previewTunnel: true,
+    supportsGitSigning: true,
+    sandboxV1: true,
+  },
+  {
+    heartbeatAck: true,
+    workspaceSnapshots: true,
+    redactsNamedSecrets: true,
+    // A Worker built before `autoGit` keeps `gitFailureEvidence` and the outcome subtype.
+    assistantOutcomeSubtype: true,
+    gitFailureEvidence: true,
+    installsSkillsSh: true,
+    startCommands: true,
+    worktreeGit: true,
+    transferGrants: true,
+    previewTunnel: true,
+    supportsGitSigning: true,
+    sandboxV1: true,
+  },
+  {
+    heartbeatAck: true,
+    workspaceSnapshots: true,
+    redactsNamedSecrets: true,
+    // A Worker built before `gitFailureEvidence` still has the outcome subtype;
+    // keep it so that rollback target can reconnect.
+    assistantOutcomeSubtype: true,
+    installsSkillsSh: true,
+    startCommands: true,
+    worktreeGit: true,
+    transferGrants: true,
+    previewTunnel: true,
+    supportsGitSigning: true,
+    sandboxV1: true,
+  },
+  {
+    heartbeatAck: true,
+    workspaceSnapshots: true,
+    redactsNamedSecrets: true,
+    // A Worker built before the outcome subtype still has the workspace-first
+    // runtime; keep it so that rollback target can reconnect.
+    installsSkillsSh: true,
+    startCommands: true,
+    worktreeGit: true,
+    transferGrants: true,
+    previewTunnel: true,
+    supportsGitSigning: true,
+    sandboxV1: true,
+  },
+  {
+    heartbeatAck: true,
+    workspaceSnapshots: true,
+    redactsNamedSecrets: true,
+    installsSkillsSh: true,
+    startCommands: true,
+    worktreeGit: true,
+    transferGrants: true,
+    previewTunnel: true,
+    supportsGitSigning: true,
+  },
+  {
+    heartbeatAck: true,
+    workspaceSnapshots: true,
+    redactsNamedSecrets: true,
+    installsSkillsSh: true,
+    startCommands: true,
+    worktreeGit: true,
+    transferGrants: true,
+    previewTunnel: true,
+  },
   {
     heartbeatAck: true,
     workspaceSnapshots: true,
@@ -48,26 +147,37 @@ const FALLBACK_HELLO_CAPABILITIES = [
  * Spec §7 Connection: events are evicted first, then display-only route progress. Route
  * transitions, outcomes and request results are never evicted; at capacity the newest is rejected.
  */
-type OutboxKind = 'event' | 'progress' | 'critical';
+type OutboxKind = 'event' | 'progress' | 'bulk' | 'critical';
 
 const OUTBOX_EVICTABLE_BY: Record<OutboxKind, readonly OutboxKind[]> = {
-  event: ['event'],
-  progress: ['event', 'progress'],
-  critical: ['event', 'progress'],
+  event: ['bulk', 'event'],
+  progress: ['bulk', 'event', 'progress'],
+  bulk: ['bulk'],
+  critical: ['bulk', 'event', 'progress'],
 };
 
 function outboxKindOf(frame: ControlPlaneWrapperFrame): OutboxKind {
   if (frame.type === 'session.events') return 'event';
   if (frame.type === 'session.progress') return 'progress';
+  // Bulk runtime data is evictable before any state or request frame, so a
+  // busy stdout or file transfer can never delay a heartbeat or a control
+  // request.
+  if (frame.type === 'sandbox.process.output' || frame.type === 'sandbox.file.data') return 'bulk';
   return 'critical';
 }
 
 type WebSocketWithHeadersCtor = new (
   url: string,
-  options?: { headers?: Record<string, string> }
+  options?: { headers?: Record<string, string>; proxy?: string }
 ) => WebSocket;
 
-export type ControlPlaneHeartbeat = { active: boolean; degraded: boolean; workspaceBusy?: boolean };
+export type ControlPlaneHeartbeat = {
+  active: boolean;
+  degraded: boolean;
+  workspaceBusy?: boolean;
+  /** Live-process inventory, sent only on a `sandboxV1` connection. */
+  processes?: Array<{ processId: string; status: 'running' | 'exited' }>;
+};
 
 /** The live connection phase, derived from the shared tuple so it cannot drift. */
 export type ControlPlaneConnectionPhase = NativeConnectionPhase;
@@ -81,14 +191,18 @@ export type ControlPlaneConnectionSnapshot = {
 export type ControlPlaneConnectionOptions = {
   url: string;
   credential: string;
+  proxyUrl?: string;
   allocationId: string;
   timers: ControlPlaneTimers;
+  snapshotRestoreConfirmed?: true;
   wrapperId?: string;
   /** Sent as an upgrade header so the Worker can attribute runs to Kilo v1 or v2. */
   runtimeHarness?: RuntimeHarness;
   runtimeVersions?: { kiloCliVersion: string | null; wrapperVersion: string };
   log?: (message: string) => void;
   getHeartbeat?: () => ControlPlaneHeartbeat;
+  /** The live-process inventory sent once in the first hello. */
+  getProcesses?: () => Array<{ processId: string; status: 'running' | 'exited' }>;
   onFrame?: (frame: ControlPlaneWrapperFrame) => void;
   onShutdown?: (reason: string | undefined) => void;
   onConnected?: () => void;
@@ -104,8 +218,31 @@ export type ControlPlaneConnection = {
   readonly wrapperId: string;
   /** The live phase, reconnect attempt and buffered bytes, without a recount. */
   snapshot(): ControlPlaneConnectionSnapshot;
+  /**
+   * True when the current socket accepted the full hello, including the
+   * `transferGrants` capability. A fallback hello means renewal is unavailable.
+   */
+  supportsTransferGrants(): boolean;
+  /** True when the Worker negotiated the workspace-first runtime. */
+  supportsSandboxV1(): boolean;
+  /**
+   * True when the welcome echoed the wrapper's `assistantOutcomeSubtype`
+   * capability, so the outcome may carry the bounded native subtype.
+   */
+  supportsAssistantOutcomeSubtype(): boolean;
+  /**
+   * True when the welcome echoed the wrapper's `gitFailureEvidence` capability,
+   * so a `session.failed` may carry the git classifier's closed evidence.
+   */
+  supportsGitFailureEvidence(): boolean;
+  /**
+   * True when the welcome echoed the wrapper's `autoGit` capability, so the
+   * automatic-git fields and the outcome branch may be sent.
+   */
+  supportsAutoGit(): boolean;
   start(): void;
   send(frame: ControlPlaneWrapperFrame): void;
+  sendWakeupRequest(frame: Extract<ControlPlaneWrapperFrame, { type: 'wakeup.request' }>): boolean;
   recycle(): void;
   close(): void;
 };
@@ -148,7 +285,17 @@ export function createControlPlaneConnection(
   const WebSocketWithHeaders = WebSocket as unknown as WebSocketWithHeadersCtor;
 
   type Phase = ControlPlaneConnectionPhase;
-  type OutboxEntry = { serialized: string; bytes: number; kind: OutboxKind };
+  type OutboxEntry = {
+    serialized: string;
+    bytes: number;
+    kind: OutboxKind;
+    /**
+     * Only an outcome that carries the native subtype keeps its frame: the
+     * receiving connection decides whether the field survives the replay.
+     * Every other entry keeps only the serialized string.
+     */
+    outcome?: Extract<ControlPlaneWrapperFrame, { type: 'session.outcome' }>;
+  };
 
   let phase: Phase = 'idle';
   let socket: WebSocket | null = null;
@@ -159,6 +306,14 @@ export function createControlPlaneConnection(
   let negotiationTimer: ReturnType<typeof setTimeout> | undefined;
   let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
   let heartbeatAck = false;
+  /** When the heartbeat interval last ran, on the monotonic clock. */
+  let lastTickAt = 0;
+  let helloTransferGrants = false;
+  let transferGrantsSupported = false;
+  let sandboxV1Supported = false;
+  let assistantOutcomeSubtypeSupported = false;
+  let gitFailureEvidenceSupported = false;
+  let autoGitSupported = false;
   const outbox: OutboxEntry[] = [];
   let outboxBytes = 0;
   let droppedEvents = 0;
@@ -214,8 +369,32 @@ export function createControlPlaneConnection(
         if (removed.kind === 'event') droppedEvents += 1;
       }
     }
-    outbox.push({ serialized, bytes, kind });
+    const outcome = frame.type === 'session.outcome' ? frame : undefined;
+    outbox.push({ serialized, bytes, kind, ...(outcome === undefined ? {} : { outcome }) });
     outboxBytes += bytes;
+  }
+
+  /**
+   * One frame serialized for the receiving connection. An outcome keeps only the
+   * fields the welcome echoed: the bounded native subtype needs
+   * `assistantOutcomeSubtype`, and the observed branch needs `autoGit`. An old
+   * Worker's strict parser therefore never rejects the frame. Every other frame
+   * is unchanged.
+   */
+  function serializeForCapability(frame: ControlPlaneWrapperFrame): string {
+    if (frame.type !== 'session.outcome') return JSON.stringify(frame);
+    const subtypeSupported =
+      assistantOutcomeSubtypeSupported || frame.assistantUnknownSubtype === undefined;
+    const branchSupported =
+      autoGitSupported || (frame.branch === undefined && frame.branchRepoFullName === undefined);
+    if (subtypeSupported && branchSupported) return JSON.stringify(frame);
+    const withoutUnsupported = { ...frame };
+    if (!subtypeSupported) delete withoutUnsupported.assistantUnknownSubtype;
+    if (!branchSupported) {
+      delete withoutUnsupported.branch;
+      delete withoutUnsupported.branchRepoFullName;
+    }
+    return JSON.stringify(withoutUnsupported);
   }
 
   function write(target: WebSocket, serialized: string): boolean {
@@ -244,7 +423,11 @@ export function createControlPlaneConnection(
     while (outbox.length > 0) {
       const entry = outbox[0];
       if (!entry) break;
-      if (!write(target, entry.serialized)) return false;
+      const serialized =
+        entry.outcome === undefined || (assistantOutcomeSubtypeSupported && autoGitSupported)
+          ? entry.serialized
+          : serializeForCapability(entry.outcome);
+      if (!write(target, serialized)) return false;
       outbox.shift();
       outboxBytes -= entry.bytes;
     }
@@ -272,13 +455,18 @@ export function createControlPlaneConnection(
     negotiationTimer = setTimeout(() => {
       if (socket !== target || phase !== 'awaiting_welcome') return;
       negotiationTimer = undefined;
+      const capabilities = FALLBACK_HELLO_CAPABILITIES[index] ?? {};
+      helloTransferGrants = 'transferGrants' in capabilities;
+      const processes = 'sandboxV1' in capabilities ? (options.getProcesses?.() ?? []) : [];
       if (
         !writeRaw(target, {
           type: 'hello',
           wrapperId,
           allocationId: options.allocationId,
           protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
-          ...(FALLBACK_HELLO_CAPABILITIES[index] ?? {}),
+          ...capabilities,
+          ...(options.snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
+          ...(processes.length === 0 ? {} : { processes }),
         })
       )
         return;
@@ -291,28 +479,57 @@ export function createControlPlaneConnection(
     const deadline = setTimeout(() => {
       if (ackTimer !== deadline || socket !== target || phase !== 'connected' || !heartbeatAck)
         return;
+      if (stalled()) {
+        resumeAfterStall(target);
+        return;
+      }
       reconnectSocket(target, 'heartbeat acknowledgement timeout');
     }, options.timers.wrapper.heartbeatAckTimeoutMs);
     ackTimer = deadline;
   }
 
+  /**
+   * The wrapper's own event loop did not run for over two heartbeat intervals: the container was
+   * paused (a local snapshot freezes it) or the process was blocked. No heartbeat went out in that
+   * time, so a missing acknowledgement says nothing about the peer, and reconnecting would void a
+   * capture that is about to finish.
+   */
+  function stalled(): boolean {
+    return performance.now() - lastTickAt > options.timers.wrapper.heartbeatIntervalMs * 2;
+  }
+
+  function resumeAfterStall(target: WebSocket): void {
+    lastTickAt = performance.now();
+    log('control-plane event loop stalled; the peer gets a fresh acknowledgement window');
+    armAckDeadline(target);
+  }
+
   function startHeartbeat(
     target: WebSocket,
     acknowledged: boolean,
-    workspaceSnapshots: boolean
+    workspaceSnapshots: boolean,
+    sandboxV1: boolean
   ): void {
     stopHeartbeat();
     heartbeatAck = acknowledged;
+    lastTickAt = performance.now();
     if (heartbeatAck) armAckDeadline(target);
     heartbeatTimer = setInterval(() => {
       if (socket !== target || phase !== 'connected') return;
+      const resumed = heartbeatAck && stalled();
       const heartbeat = options.getHeartbeat?.() ?? { active: false, degraded: false };
-      writeRaw(target, {
+      const sent = writeRaw(target, {
         type: 'heartbeat',
         active: heartbeat.active,
         ...(workspaceSnapshots ? { workspaceBusy: heartbeat.workspaceBusy ?? false } : {}),
+        ...(sandboxV1 && heartbeat.processes !== undefined
+          ? { processes: heartbeat.processes }
+          : {}),
         degraded: heartbeat.degraded,
       });
+      // A failed write has already scheduled a reconnect, so the old socket gets no new window.
+      if (resumed && sent) resumeAfterStall(target);
+      else lastTickAt = performance.now();
     }, options.timers.wrapper.heartbeatIntervalMs);
   }
 
@@ -334,6 +551,12 @@ export function createControlPlaneConnection(
     attempt = 0;
     stopHandshake();
     stopHeartbeat();
+    helloTransferGrants = false;
+    transferGrantsSupported = false;
+    sandboxV1Supported = false;
+    assistantOutcomeSubtypeSupported = false;
+    gitFailureEvidenceSupported = false;
+    autoGitSupported = false;
     const previous = socket;
     socket = null;
     phase = 'idle';
@@ -355,6 +578,12 @@ export function createControlPlaneConnection(
     socket = null;
     stopHandshake();
     stopHeartbeat();
+    helloTransferGrants = false;
+    transferGrantsSupported = false;
+    sandboxV1Supported = false;
+    assistantOutcomeSubtypeSupported = false;
+    gitFailureEvidenceSupported = false;
+    autoGitSupported = false;
     if (phase === 'closed') return;
     if (wasConnected) reportDisconnectEpisode('closed');
     else if (wasConnecting) reportDisconnectEpisode('connect_attempt');
@@ -393,11 +622,23 @@ export function createControlPlaneConnection(
     if (frame.type === 'welcome') {
       if (phase !== 'awaiting_welcome') return;
       stopHandshake();
+      transferGrantsSupported = helloTransferGrants;
+      sandboxV1Supported = frame.sandboxV1 === true;
+      assistantOutcomeSubtypeSupported = frame.assistantOutcomeSubtype === true;
+      gitFailureEvidenceSupported = frame.gitFailureEvidence === true;
+      autoGitSupported = frame.autoGit === true;
+      // The capability decides how a buffered outcome is replayed, so it must be
+      // current before the outbox flush.
       if (!flushOutbox(target)) return;
       phase = 'connected';
       disconnectEpisodeReported = false;
       attempt = 0;
-      startHeartbeat(target, frame.heartbeatAck === true, frame.workspaceSnapshots === true);
+      startHeartbeat(
+        target,
+        frame.heartbeatAck === true,
+        frame.workspaceSnapshots === true,
+        sandboxV1Supported
+      );
       options.onConnected?.();
       return;
     }
@@ -417,14 +658,28 @@ export function createControlPlaneConnection(
   function connect(): void {
     if (phase === 'closed') return;
     phase = 'connecting';
+    helloTransferGrants = false;
+    transferGrantsSupported = false;
+    sandboxV1Supported = false;
+    assistantOutcomeSubtypeSupported = false;
+    gitFailureEvidenceSupported = false;
+    autoGitSupported = false;
     let target: WebSocket;
     try {
       target = new WebSocketWithHeaders(options.url, {
+        proxy: options.proxyUrl,
         headers: {
           Authorization: `Bearer ${options.credential}`,
           [WORKTREE_RUNTIME_HEADER]: WORKTREE_RUNTIME_VERSION,
           [WORKSPACE_CONFIGURATION_HEADER]: WORKSPACE_CONFIGURATION_VERSION,
+          [FRESH_ALLOCATION_HEADER]: FRESH_ALLOCATION_VERSION,
           [RUNTIME_INSTRUCTIONS_HEADER]: RUNTIME_INSTRUCTIONS_VERSION,
+          [RUNTIME_WEB_SEARCH_HEADER]: RUNTIME_WEB_SEARCH_VERSION,
+          [REVIEW_PUBLICATION_HEADER]: REVIEW_PUBLICATION_VERSION,
+          [REVIEW_EXPECTED_HEAD_HEADER]: REVIEW_EXPECTED_HEAD_VERSION,
+          ...(options.runtimeHarness === 'kilo2'
+            ? { [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY }
+            : {}),
           ...(options.runtimeHarness ? { [RUNTIME_HARNESS_HEADER]: options.runtimeHarness } : {}),
           ...(options.runtimeVersions?.kiloCliVersion
             ? { [KILO_CLI_VERSION_HEADER]: options.runtimeVersions.kiloCliVersion }
@@ -435,7 +690,8 @@ export function createControlPlaneConnection(
         },
       });
     } catch (error) {
-      log(`control-plane connection failed: ${messageOf(error)}`);
+      // The reason can embed the proxy URL, so strip its credentials first.
+      log(`control-plane connection failed: ${redactSecrets(messageOf(error))}`);
       reportDisconnectEpisode('connect_attempt');
       phase = 'idle';
       scheduleReconnect();
@@ -455,6 +711,8 @@ export function createControlPlaneConnection(
     target.onopen = () => {
       if (socket !== target || phase !== 'connecting') return;
       phase = 'awaiting_welcome';
+      helloTransferGrants = true;
+      const processes = options.getProcesses?.() ?? [];
       if (
         !writeRaw(target, {
           type: 'hello',
@@ -463,10 +721,20 @@ export function createControlPlaneConnection(
           protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
           heartbeatAck: true,
           workspaceSnapshots: true,
+          ...(options.snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
           redactsNamedSecrets: true,
+          assistantOutcomeSubtype: true,
+          gitFailureEvidence: true,
+          autoGit: true,
           installsSkillsSh: true,
           startCommands: true,
           worktreeGit: true,
+          transferGrants: true,
+          previewTunnel: true,
+          supportsGitSigning: true,
+          sandboxV1: true,
+          sandboxTerminals: true,
+          ...(processes.length === 0 ? {} : { processes }),
         })
       )
         return;
@@ -484,14 +752,28 @@ export function createControlPlaneConnection(
 
   function send(frame: ControlPlaneWrapperFrame): void {
     if (phase === 'closed') return;
+    if (phase === 'connected' && socket !== null) {
+      let serialized: string;
+      try {
+        serialized = serializeForCapability(frame);
+      } catch {
+        return;
+      }
+      if (write(socket, serialized)) return;
+    }
     let serialized: string;
     try {
       serialized = JSON.stringify(frame);
     } catch {
       return;
     }
-    if (phase === 'connected' && socket && write(socket, serialized)) return;
     enqueue(frame, serialized);
+  }
+
+  function sendWakeupRequest(
+    frame: Extract<ControlPlaneWrapperFrame, { type: 'wakeup.request' }>
+  ): boolean {
+    return phase === 'connected' && socket !== null && writeRaw(socket, frame);
   }
 
   function recycle(): void {
@@ -506,6 +788,12 @@ export function createControlPlaneConnection(
   function close(): void {
     if (phase === 'closed') return;
     phase = 'closed';
+    helloTransferGrants = false;
+    transferGrantsSupported = false;
+    sandboxV1Supported = false;
+    assistantOutcomeSubtypeSupported = false;
+    gitFailureEvidenceSupported = false;
+    autoGitSupported = false;
     if (reconnectTimer !== undefined) {
       clearTimeout(reconnectTimer);
       reconnectTimer = undefined;
@@ -526,8 +814,14 @@ export function createControlPlaneConnection(
   return {
     wrapperId,
     snapshot: () => ({ phase, attempt, outboxBytes }),
+    supportsTransferGrants: () => transferGrantsSupported,
+    supportsSandboxV1: () => sandboxV1Supported,
+    supportsAssistantOutcomeSubtype: () => assistantOutcomeSubtypeSupported,
+    supportsGitFailureEvidence: () => gitFailureEvidenceSupported,
+    supportsAutoGit: () => autoGitSupported,
     start,
     send,
+    sendWakeupRequest,
     recycle,
     close,
   };

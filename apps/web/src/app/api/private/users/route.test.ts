@@ -56,6 +56,17 @@ describe('GET /api/private/users', () => {
     expect(response).toBe(authFailedResponse);
   });
 
+  test('uses the plain admin guard with no credential exemption', async () => {
+    await setAdminAuth();
+
+    await GET(makeRequest('someone@example.com'));
+
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
+      adminOnly: true,
+      requestMethod: 'GET',
+    });
+  });
+
   test('returns empty list when search term is missing', async () => {
     await setAdminAuth();
 

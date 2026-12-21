@@ -431,10 +431,16 @@ describe('startSession allocation selection', () => {
   it('forwards the driver-wide allocation as a structured request for a prompt-only start', async () => {
     const fetchMock = installFetch(startEnvelope);
 
-    await startSession({ ...config, sandboxAllocation: 'vercel-small' }, { prompt: 'echo:hi' });
+    await startSession(
+      { ...config, sandboxAllocation: 'cloudflare-containers-standard-4' },
+      { prompt: 'echo:hi' }
+    );
 
     expect(bodyOf(fetchMock).runtime).toEqual({
-      sandboxAllocation: { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'small' },
+      sandboxAllocation: {
+        provider: { id: 'cloudflare-containers', account: 'kilo' },
+        instanceType: 'standard-4',
+      },
     });
   });
 
@@ -453,13 +459,17 @@ describe('startSession allocation selection', () => {
     });
 
     await prepareBrowserSession(
-      { ...config, internalApiSecret: 'secret', sandboxAllocation: 'vercel-small' },
+      {
+        ...config,
+        internalApiSecret: 'secret',
+        sandboxAllocation: 'cloudflare-containers-standard-4',
+      },
       { prompt: 'worktree:create' }
     );
 
     expect(bodyOf(fetchMock).sandboxAllocation).toEqual({
-      provider: { id: 'vercel', account: 'byoc' },
-      instanceType: 'small',
+      provider: { id: 'cloudflare-containers', account: 'kilo' },
+      instanceType: 'standard-4',
     });
   });
 
@@ -469,7 +479,7 @@ describe('startSession allocation selection', () => {
 
     await expect(
       startSession(
-        { ...config, sandboxAllocation: 'vercel-small' },
+        { ...config, sandboxAllocation: 'cloudflare-containers-standard-4' },
         { prompt: 'echo:hi' },
         'legacy'
       )
@@ -495,6 +505,27 @@ describe('trpcCall auth headers', () => {
       Authorization: 'Bearer deployed-token',
       'x-skip-balance-check': 'true',
     });
+  });
+
+  it('prefers getBearerToken over bearerToken without minting', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okEnvelope({}));
+    vi.stubGlobal('fetch', fetchMock);
+    const getBearerToken = vi.fn(async () => 'control-token');
+
+    await trpcCall(
+      {
+        ...baseConfig,
+        bearerToken: 'source-token',
+        getBearerToken,
+        nextAuthSecret: undefined,
+      },
+      'start',
+      {}
+    );
+
+    const request = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect(request.headers).toMatchObject({ Authorization: 'Bearer control-token' });
+    expect(getBearerToken).toHaveBeenCalledTimes(1);
   });
 
   it('omits x-skip-balance-check only when skipBalanceCheck is false', async () => {

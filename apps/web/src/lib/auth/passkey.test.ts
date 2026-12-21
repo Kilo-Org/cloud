@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it } from '@jest/globals';
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createHash, randomBytes, randomUUID } from 'crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { isoBase64URL } from '@simplewebauthn/server/helpers';
 import {
   buildAuthenticationResponse,
@@ -11,24 +11,50 @@ import {
 
 import {
   kilocode_users,
+  device_sessions,
+  magic_link_tokens,
   passkey_challenges,
   passkey_credentials,
+  passkey_management_authorizations,
+  organization_memberships,
+  organization_sso_domains,
+  organizations,
   passkey_sign_in_tickets,
+  uts_account_import_outbox,
+  uts_web_authority_outbox,
 } from '@kilocode/db/schema';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 
 import {
-  cleanupExpiredPasskeySignInTickets,
+  createPasskeyEnrollmentCode,
+  PasskeyEnrollmentCodeRefusedError,
+  type PasskeyEnrollmentEmailCode,
+} from './passkey-enrollment-email-code';
+
+import {
+  bindPasskeyManagementChallenge,
+  consumePasskeyManagementAuthorization,
+  mintPasskeyManagementAuthorization,
+} from './passkey-management';
+
+import {
+  cleanupExpiredPasskeyRows,
   consumeSignInTicket,
   createAuthenticationOptions,
   createRegistrationOptions,
   createSignInTicket,
   deletePasskey,
   listPasskeysForUser,
+  readSignInTicket,
+  readSignInTicketWithUserAndSsoAuthority,
   renamePasskey,
   verifyAuthentication,
+  verifyNativeRegistration,
   verifyRegistration,
   PasskeyVerificationError,
 } from './passkey';
@@ -59,6 +85,31 @@ async function expectRefusal(promise: Promise<unknown>, code: string): Promise<v
   );
   expect(error).toBeInstanceOf(PasskeyVerificationError);
   expect((error as PasskeyVerificationError).code).toBe(code);
+}
+
+const ENROLLMENT_EMAILS: Record<string, string> = {
+  [userId]: userEmail,
+  [otherUserId]: 'passkey-test-other@example.com',
+};
+
+/** A fresh enrollment email code for the user's test browser session. */
+async function enrollmentCode(kiloUserId: string = userId): Promise<PasskeyEnrollmentEmailCode> {
+  const binding = {
+    userId: kiloUserId,
+    email: ENROLLMENT_EMAILS[kiloUserId],
+    webSessionId: 'passkey-test-web-session',
+  };
+  await db
+    .delete(magic_link_tokens)
+    .where(
+      and(
+        eq(magic_link_tokens.email, binding.email),
+        eq(magic_link_tokens.purpose, 'passkey_enrollment')
+      )
+    );
+  const created = await createPasskeyEnrollmentCode(binding);
+  if (created.status !== 'created') throw new Error(`no enrollment code: ${created.status}`);
+  return { binding, emailCodeId: created.emailCodeId, code: created.code };
 }
 
 async function insertCredential(
@@ -113,7 +164,7 @@ describe('passkey', () => {
     for (const id of [userId, otherUserId]) {
       await db
         .insert(kilocode_users)
-        .values(defineTestUser({ id, web_session_pepper: SESSION_PEPPER }))
+        .values(defineTestUserInsert({ id, web_session_pepper: SESSION_PEPPER }))
         .onConflictDoUpdate({
           target: kilocode_users.id,
           set: { web_session_pepper: SESSION_PEPPER },
@@ -128,6 +179,10 @@ describe('passkey', () => {
       expect(options.challenge).toHaveLength(43);
       expect(options.rp).toEqual({ id: rpId, name: 'Kilo Code' });
       expect(options.user.name).toBe(userEmail);
+      expect(options.pubKeyCredParams).toEqual([
+        { type: 'public-key', alg: -35 },
+        { type: 'public-key', alg: -7 },
+      ]);
       expect(options.user.id).toBe(
         isoBase64URL.fromBuffer(createHash('sha256').update(userId).digest())
       );
@@ -160,7 +215,8 @@ describe('passkey', () => {
         userId,
         first.challengeId,
         buildRegistrationResponse(authenticator, { challenge: first.options.challenge }),
-        SESSION_PEPPER
+        SESSION_PEPPER,
+        await enrollmentCode()
       );
 
       const second = await createRegistrationOptions(userId, userEmail);
@@ -171,6 +227,52 @@ describe('passkey', () => {
   });
 
   describe('verifyRegistration', () => {
+    it('captures enrollment and exact removal without keeping an aborted removal', async () => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      try {
+        const authenticator = createTestAuthenticator();
+        const { challengeId, options } = await createRegistrationOptions(userId, userEmail);
+        const enrolled = await verifyRegistration(
+          userId,
+          challengeId,
+          buildRegistrationResponse(authenticator, { challenge: options.challenge }),
+          SESSION_PEPPER,
+          await enrollmentCode()
+        );
+        const marker = () =>
+          db.query.uts_account_import_outbox.findFirst({
+            where: eq(uts_account_import_outbox.user_id, userId),
+          });
+        const original = await marker();
+        expect(original?.source_version).toBeGreaterThan(0);
+        await expect(
+          withWebAuthorityWriter(async tx => {
+            expect(await deletePasskey(userId, enrolled.credential_id, tx)).not.toBeNull();
+            throw new Error('abort removal');
+          })
+        ).rejects.toThrow('abort removal');
+        expect(await marker()).toMatchObject({ source_version: original?.source_version });
+        expect(await listPasskeysForUser(userId)).toHaveLength(1);
+
+        await deletePasskey(userId, enrolled.credential_id);
+        expect(await listPasskeysForUser(userId)).toHaveLength(0);
+        expect((await marker())?.source_version).toBeGreaterThan(original?.source_version ?? 0);
+        const queued = await db.query.uts_web_authority_outbox.findFirst({
+          where: eq(uts_web_authority_outbox.subject, userId),
+        });
+        expect(queued).toMatchObject({
+          kind: 'credential-removal',
+          body: { credential: { kind: 'passkey', credential_id: enrolled.credential_id } },
+        });
+      } finally {
+        env.restore();
+        await clearUtsCopyFixtures([userId]);
+      }
+    });
+
     it('binds the credential to the authenticated user and stores the public key', async () => {
       const authenticator = createTestAuthenticator();
       const { challengeId, options } = await createRegistrationOptions(userId, userEmail);
@@ -179,7 +281,8 @@ describe('passkey', () => {
         userId,
         challengeId,
         buildRegistrationResponse(authenticator, { challenge: options.challenge }),
-        SESSION_PEPPER
+        SESSION_PEPPER,
+        await enrollmentCode()
       );
 
       expect(credential.kilo_user_id).toBe(userId);
@@ -189,6 +292,27 @@ describe('passkey', () => {
       expect(credential.transports).toEqual(['internal']);
       expect(credential.device_type).toBe('singleDevice');
       expect(credential.backed_up).toBe(false);
+      // A zeroed AAGUID names no authenticator, so the passkey stays unnamed.
+      expect(credential.name).toBeNull();
+    });
+
+    it('names a new passkey after the authenticator its AAGUID lists', async () => {
+      const authenticator = createTestAuthenticator();
+      const { challengeId, options } = await createRegistrationOptions(userId, userEmail);
+
+      const credential = await verifyRegistration(
+        userId,
+        challengeId,
+        buildRegistrationResponse(authenticator, {
+          challenge: options.challenge,
+          aaguid: Buffer.from('cb69481e8ff7403993ec0a2729a154a8', 'hex'),
+        }),
+        SESSION_PEPPER,
+        await enrollmentCode()
+      );
+
+      expect(credential.aaguid).toBe('cb69481e-8ff7-4039-93ec-0a2729a154a8');
+      expect(credential.name).toBe('YubiKey 5 Series');
     });
 
     it('refuses a response signed for a different challenge', async () => {
@@ -200,7 +324,8 @@ describe('passkey', () => {
           userId,
           challengeId,
           buildRegistrationResponse(authenticator, { challenge: 'not-the-stored-challenge' }),
-          SESSION_PEPPER
+          SESSION_PEPPER,
+          await enrollmentCode()
         ),
         'WRONG_CHALLENGE'
       );
@@ -214,13 +339,81 @@ describe('passkey', () => {
       });
 
       await expect(
-        verifyRegistration(userId, challengeId, response, SESSION_PEPPER)
+        verifyRegistration(userId, challengeId, response, SESSION_PEPPER, await enrollmentCode())
       ).resolves.toBeDefined();
 
       await expectRefusal(
-        verifyRegistration(userId, challengeId, response, SESSION_PEPPER),
+        verifyRegistration(userId, challengeId, response, SESSION_PEPPER, await enrollmentCode()),
         'CHALLENGE_ALREADY_USED'
       );
+    });
+
+    it('refuses a second passkey with a code that already added one', async () => {
+      const emailCode = await enrollmentCode();
+      const first = await createRegistrationOptions(userId, userEmail);
+      await verifyRegistration(
+        userId,
+        first.challengeId,
+        buildRegistrationResponse(createTestAuthenticator(), {
+          challenge: first.options.challenge,
+        }),
+        SESSION_PEPPER,
+        emailCode
+      );
+
+      const second = await createRegistrationOptions(userId, userEmail);
+      const refusal: unknown = await verifyRegistration(
+        userId,
+        second.challengeId,
+        buildRegistrationResponse(createTestAuthenticator(), {
+          challenge: second.options.challenge,
+        }),
+        SESSION_PEPPER,
+        emailCode
+      ).then(
+        () => null,
+        (error: unknown) => error
+      );
+
+      expect(refusal).toBeInstanceOf(PasskeyEnrollmentCodeRefusedError);
+      expect((refusal as PasskeyEnrollmentCodeRefusedError).refusal).toEqual({ status: 'expired' });
+      expect(await listPasskeysForUser(userId)).toHaveLength(1);
+    });
+
+    it('leaves the code unused when the insert transaction rolls back', async () => {
+      const emailCode = await enrollmentCode();
+      const taken = createTestAuthenticator();
+      await insertCredential(taken, { kiloUserId: otherUserId });
+      const refused = await createRegistrationOptions(userId, userEmail);
+      await expectRefusal(
+        verifyRegistration(
+          userId,
+          refused.challengeId,
+          buildRegistrationResponse(taken, { challenge: refused.options.challenge }),
+          SESSION_PEPPER,
+          emailCode
+        ),
+        'VERIFICATION_FAILED'
+      );
+
+      const [row] = await db
+        .select({ consumed_at: magic_link_tokens.consumed_at })
+        .from(magic_link_tokens)
+        .where(eq(magic_link_tokens.challenge_id, emailCode.emailCodeId));
+      expect(row?.consumed_at).toBeNull();
+
+      const retry = await createRegistrationOptions(userId, userEmail);
+      await expect(
+        verifyRegistration(
+          userId,
+          retry.challengeId,
+          buildRegistrationResponse(createTestAuthenticator(), {
+            challenge: retry.options.challenge,
+          }),
+          SESSION_PEPPER,
+          emailCode
+        )
+      ).resolves.toMatchObject({ kilo_user_id: userId });
     });
 
     it('refuses an expired challenge', async () => {
@@ -240,7 +433,8 @@ describe('passkey', () => {
           userId,
           challengeId,
           buildRegistrationResponse(authenticator, { challenge }),
-          SESSION_PEPPER
+          SESSION_PEPPER,
+          await enrollmentCode()
         ),
         'CHALLENGE_EXPIRED'
       );
@@ -254,7 +448,8 @@ describe('passkey', () => {
           userId,
           randomUUID(),
           buildRegistrationResponse(authenticator, { challenge: 'anything' }),
-          SESSION_PEPPER
+          SESSION_PEPPER,
+          await enrollmentCode()
         ),
         'CHALLENGE_EXPIRED'
       );
@@ -272,7 +467,8 @@ describe('passkey', () => {
             challenge: options.challenge,
             origin: 'https://evil.example',
           }),
-          SESSION_PEPPER
+          SESSION_PEPPER,
+          await enrollmentCode()
         ),
         'VERIFICATION_FAILED'
       );
@@ -290,7 +486,8 @@ describe('passkey', () => {
             challenge: options.challenge,
             rpIdHash: createHash('sha256').update('api.kilo.ai').digest(),
           }),
-          SESSION_PEPPER
+          SESSION_PEPPER,
+          await enrollmentCode()
         ),
         'VERIFICATION_FAILED'
       );
@@ -305,7 +502,8 @@ describe('passkey', () => {
           userId,
           challengeId,
           buildRegistrationResponse(authenticator, { challenge: options.challenge }),
-          SESSION_PEPPER
+          SESSION_PEPPER,
+          await enrollmentCode()
         ),
         'VERIFICATION_FAILED'
       );
@@ -321,7 +519,8 @@ describe('passkey', () => {
           otherUserId,
           challengeId,
           buildRegistrationResponse(authenticator, { challenge: options.challenge }),
-          SESSION_PEPPER
+          SESSION_PEPPER,
+          await enrollmentCode(otherUserId)
         ),
         'VERIFICATION_FAILED'
       );
@@ -355,6 +554,30 @@ describe('passkey', () => {
   });
 
   describe('verifyAuthentication', () => {
+    it('signs in with a newly registered ES384 passkey', async () => {
+      const authenticator = createTestAuthenticator(rpId, 'ES384');
+      const registration = await createRegistrationOptions(userId, userEmail);
+      const enrolled = await verifyRegistration(
+        userId,
+        registration.challengeId,
+        buildRegistrationResponse(authenticator, { challenge: registration.options.challenge }),
+        SESSION_PEPPER,
+        await enrollmentCode()
+      );
+      expect(enrolled.credential_id).toBe(authenticator.credentialId);
+
+      const { challengeId, options } = await createAuthenticationOptions();
+      const { ticket } = await verifyAuthentication(
+        challengeId,
+        buildAuthenticationResponse(authenticator, {
+          challenge: options.challenge,
+          counter: 1,
+          userHandle: isoBase64URL.toBuffer(registration.options.user.id),
+        })
+      );
+      expect((await consumeSignInTicket(ticket))?.kilo_user_id).toBe(userId);
+    });
+
     it('returns a ticket and advances the stored counter', async () => {
       const authenticator = createTestAuthenticator();
       await insertCredential(authenticator, { signCount: 1 });
@@ -523,7 +746,8 @@ describe('passkey', () => {
         userId,
         challengeId,
         buildRegistrationResponse(authenticator, { challenge: options.challenge, origin }),
-        SESSION_PEPPER
+        SESSION_PEPPER,
+        await enrollmentCode()
       );
 
       expect(credential.credential_id).toBe(authenticator.credentialId);
@@ -559,7 +783,8 @@ describe('passkey', () => {
             challenge: options.challenge,
             origin: 'android:apk-key-hash:not-a-registered-certificate',
           }),
-          SESSION_PEPPER
+          SESSION_PEPPER,
+          await enrollmentCode()
         ),
         'VERIFICATION_FAILED'
       );
@@ -578,7 +803,8 @@ describe('passkey', () => {
               challenge: options.challenge,
               origin: ANDROID_DEBUG_ORIGIN,
             }),
-            SESSION_PEPPER
+            SESSION_PEPPER,
+            await enrollmentCode()
           ),
           'VERIFICATION_FAILED'
         );
@@ -597,7 +823,8 @@ describe('passkey', () => {
             challenge: options.challenge,
             origin: ANDROID_UPLOAD_ORIGIN,
           }),
-          SESSION_PEPPER
+          SESSION_PEPPER,
+          await enrollmentCode()
         );
 
         expect(credential.credential_id).toBe(authenticator.credentialId);
@@ -622,14 +849,26 @@ describe('passkey', () => {
       await insertCredential(mine, { kiloUserId: userId });
       await insertCredential(theirs, { kiloUserId: otherUserId });
 
-      expect(await deletePasskey(userId, theirs.credentialId)).toBe(false);
-      expect(await deletePasskey(userId, mine.credentialId)).toBe(true);
+      expect(await deletePasskey(userId, theirs.credentialId)).toBeNull();
+      expect(await deletePasskey(userId, mine.credentialId)).toMatchObject({
+        id: expect.any(String),
+      });
 
       const remaining = await db
         .select()
         .from(passkey_credentials)
         .where(eq(passkey_credentials.credential_id, theirs.credentialId));
       expect(remaining).toHaveLength(1);
+    });
+
+    it('retires live sign-in tickets when a passkey is deleted', async () => {
+      const mine = createTestAuthenticator();
+      await insertCredential(mine, { kiloUserId: userId });
+      const ticket = await createSignInTicket(userId);
+
+      await deletePasskey(userId, mine.credentialId);
+
+      expect(await consumeSignInTicket(ticket)).toBeNull();
     });
 
     it('renames only a credential that belongs to the user', async () => {
@@ -666,6 +905,115 @@ describe('passkey', () => {
       expect(await consumeSignInTicket(ticket)).toBeNull();
     });
 
+    it('reads a ticket without redeeming it', async () => {
+      const ticket = await createSignInTicket(userId);
+
+      const first = await readSignInTicket(ticket);
+      const second = await readSignInTicket(ticket);
+      expect(first?.kilo_user_id).toBe(userId);
+      expect(second?.kilo_user_id).toBe(userId);
+
+      const rows = await db
+        .select()
+        .from(passkey_sign_in_tickets)
+        .where(eq(passkey_sign_in_tickets.ticket_hash, sha256Hex(ticket)));
+      expect(rows).toHaveLength(1);
+      expect(rows[0].consumed_at).toBeNull();
+
+      const consumed = await consumeSignInTicket(ticket);
+      expect(consumed?.kilo_user_id).toBe(userId);
+      expect(await consumeSignInTicket(ticket)).toBeNull();
+      expect(await readSignInTicket(ticket)).toBeNull();
+    });
+
+    it('reads the ticket, its user, and live SSO authority in one joined read', async () => {
+      const domain = `${randomUUID()}.example.com`;
+      const email = `passkey-sso@${domain}`;
+      const [previousUser] = await db
+        .select({ google_user_email: kilocode_users.google_user_email })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId));
+      await db
+        .update(kilocode_users)
+        .set({ google_user_email: email })
+        .where(eq(kilocode_users.id, userId));
+      const organization = await createTestOrganization(`Passkey SSO ${domain}`, userId, 0);
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain,
+      });
+      try {
+        const ticket = await createSignInTicket(userId);
+
+        const resolved = await readSignInTicketWithUserAndSsoAuthority(ticket);
+
+        expect(resolved?.ticket.kilo_user_id).toBe(userId);
+        expect(resolved?.user?.id).toBe(userId);
+        expect(resolved?.user?.google_user_email).toBe(email);
+        expect(resolved?.ssoAuthority).toEqual({
+          status: 'required',
+          domain,
+          sourceOrganizationId: organization.id,
+          workosOrganizationId: null,
+        });
+      } finally {
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, organization.id));
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, organization.id));
+        await db.delete(organizations).where(eq(organizations.id, organization.id));
+        await db
+          .update(kilocode_users)
+          .set({ google_user_email: previousUser?.google_user_email ?? userEmail })
+          .where(eq(kilocode_users.id, userId));
+      }
+    });
+
+    it('reads a ticket whose user row was deleted with a null user', async () => {
+      const missingUserId = `missing-${randomUUID()}`;
+      try {
+        const ticket = await createSignInTicket(missingUserId);
+
+        const resolved = await readSignInTicketWithUserAndSsoAuthority(ticket);
+
+        expect(resolved?.ticket.kilo_user_id).toBe(missingUserId);
+        expect(resolved?.user).toBeNull();
+        expect(resolved?.ssoAuthority).toBeUndefined();
+        expect(await consumeSignInTicket(ticket)).not.toBeNull();
+      } finally {
+        await db
+          .delete(passkey_sign_in_tickets)
+          .where(eq(passkey_sign_in_tickets.kilo_user_id, missingUserId));
+      }
+    });
+
+    it('leaves gmail tickets to the live resolver without a preloaded authority', async () => {
+      const email = `passkey-${randomUUID()}@gmail.com`;
+      const [previousUser] = await db
+        .select({ google_user_email: kilocode_users.google_user_email })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId));
+      await db
+        .update(kilocode_users)
+        .set({ google_user_email: email })
+        .where(eq(kilocode_users.id, userId));
+      try {
+        const ticket = await createSignInTicket(userId);
+
+        const resolved = await readSignInTicketWithUserAndSsoAuthority(ticket);
+
+        expect(resolved?.user?.google_user_email).toBe(email);
+        expect(resolved?.ssoAuthority).toBeUndefined();
+      } finally {
+        await db
+          .update(kilocode_users)
+          .set({ google_user_email: previousUser?.google_user_email ?? userEmail })
+          .where(eq(kilocode_users.id, userId));
+      }
+    });
+
     it('refuses an expired ticket', async () => {
       const ticket = await createSignInTicket(userId);
       await db
@@ -690,7 +1038,7 @@ describe('passkey', () => {
 
       // The cleanup deletes every expired ticket in the table; other tickets
       // this worker left behind must not make the count exact.
-      expect(await cleanupExpiredPasskeySignInTickets()).toBeGreaterThanOrEqual(1);
+      expect((await cleanupExpiredPasskeyRows()).tickets).toBeGreaterThanOrEqual(1);
 
       const expiredRows = await db
         .select()
@@ -703,6 +1051,131 @@ describe('passkey', () => {
         .from(passkey_sign_in_tickets)
         .where(eq(passkey_sign_in_tickets.ticket_hash, sha256Hex(live)));
       expect(liveRows).toHaveLength(1);
+    });
+  });
+
+  describe('verifyNativeRegistration', () => {
+    async function mintEnrollGrant(deviceSessionId: string, kiloUserId = userId) {
+      return mintPasskeyManagementAuthorization({
+        userId: kiloUserId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
+        operation: 'enroll',
+      });
+    }
+
+    async function insertNativeSession(kiloUserId = userId): Promise<string> {
+      const [row] = await db
+        .insert(device_sessions)
+        .values({ kilo_user_id: kiloUserId })
+        .returning({ id: device_sessions.id });
+      return row!.id;
+    }
+
+    /** The consumption the register route hands to `verifyNativeRegistration`. */
+    function redeem(grant: { token: string }, deviceSessionId: string, challengeId: string) {
+      return (tx: DrizzleTransaction) =>
+        consumePasskeyManagementAuthorization({
+          token: grant.token,
+          userId,
+          binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
+          operation: 'enroll',
+          challengeId,
+          fromDb: tx,
+        });
+    }
+
+    it('stores the credential and spends the grant in the same transaction', async () => {
+      const deviceSessionId = await insertNativeSession();
+      const grant = await mintEnrollGrant(deviceSessionId);
+      const authenticator = createTestAuthenticator();
+      const { challengeId, options } = await createRegistrationOptions(userId, userEmail);
+      await bindPasskeyManagementChallenge({
+        token: grant.token,
+        userId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
+        challengeId,
+      });
+
+      const credential = await verifyNativeRegistration(
+        userId,
+        challengeId,
+        buildRegistrationResponse(authenticator, { challenge: options.challenge }),
+        redeem(grant, deviceSessionId, challengeId)
+      );
+
+      expect(credential.credential_id).toBe(authenticator.credentialId);
+      const [grantRow] = await db
+        .select({ consumed_at: passkey_management_authorizations.consumed_at })
+        .from(passkey_management_authorizations)
+        .where(eq(passkey_management_authorizations.id, grant.id));
+      expect(grantRow?.consumed_at).not.toBeNull();
+    });
+
+    it('stores nothing when the grant does not authorize this enrollment', async () => {
+      const otherSessionId = await insertNativeSession(otherUserId);
+      const otherGrant = await mintEnrollGrant(otherSessionId, otherUserId);
+      const authenticator = createTestAuthenticator();
+      const { challengeId, options } = await createRegistrationOptions(userId, userEmail);
+
+      await expectRefusal(
+        verifyNativeRegistration(
+          userId,
+          challengeId,
+          buildRegistrationResponse(authenticator, { challenge: options.challenge }),
+          redeem(otherGrant, otherSessionId, challengeId)
+        ),
+        'PASSKEY_MANAGEMENT_AUTHORIZATION_INVALID'
+      );
+
+      const rows = await db
+        .select({ id: passkey_credentials.id })
+        .from(passkey_credentials)
+        .where(eq(passkey_credentials.credential_id, authenticator.credentialId));
+      expect(rows).toHaveLength(0);
+      // The failed attempt must not spend the other account's grant.
+      const [otherGrantRow] = await db
+        .select({ consumed_at: passkey_management_authorizations.consumed_at })
+        .from(passkey_management_authorizations)
+        .where(eq(passkey_management_authorizations.id, otherGrant.id));
+      expect(otherGrantRow?.consumed_at).toBeNull();
+    });
+
+    it('cannot enroll a second credential with a spent grant', async () => {
+      const deviceSessionId = await insertNativeSession();
+      const grant = await mintEnrollGrant(deviceSessionId);
+      const first = createTestAuthenticator();
+      const firstOptions = await createRegistrationOptions(userId, userEmail);
+      await bindPasskeyManagementChallenge({
+        token: grant.token,
+        userId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
+        challengeId: firstOptions.challengeId,
+      });
+      await verifyNativeRegistration(
+        userId,
+        firstOptions.challengeId,
+        buildRegistrationResponse(first, { challenge: firstOptions.options.challenge }),
+        redeem(grant, deviceSessionId, firstOptions.challengeId)
+      );
+
+      const second = createTestAuthenticator();
+      const secondOptions = await createRegistrationOptions(userId, userEmail);
+
+      await expectRefusal(
+        verifyNativeRegistration(
+          userId,
+          secondOptions.challengeId,
+          buildRegistrationResponse(second, { challenge: secondOptions.options.challenge }),
+          redeem(grant, deviceSessionId, secondOptions.challengeId)
+        ),
+        'PASSKEY_MANAGEMENT_AUTHORIZATION_INVALID'
+      );
+
+      const rows = await db
+        .select({ credential_id: passkey_credentials.credential_id })
+        .from(passkey_credentials)
+        .where(eq(passkey_credentials.kilo_user_id, userId));
+      expect(rows.map(row => row.credential_id)).toEqual([first.credentialId]);
     });
   });
 });

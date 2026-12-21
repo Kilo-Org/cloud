@@ -21,6 +21,7 @@ const holder = vi.hoisted(() => ({
   sshEnabled: false,
   isPending: false,
   copied: [] as string[],
+  utsUserId: undefined as string | undefined,
   copyResult: true as boolean | Promise<boolean>,
   copiedLinks: [] as { sessionId: string; anchorMessageId: string | null }[],
   linkCopyResult: true as boolean | Promise<boolean>,
@@ -28,6 +29,9 @@ const holder = vi.hoisted(() => ({
   // the "nothing recorded" read, which is what the model-only assertions want.
   computeCharges: undefined as SessionComputeCharges | undefined,
 }));
+vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ utsUserId: holder.utsUserId }) }));
+const routerPush = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', () => ({ router: { push: routerPush } }));
 
 vi.mock('@tanstack/react-query', () => ({
   useQuery: (options: { sandbox?: boolean }) => ({
@@ -93,6 +97,7 @@ vi.mock('react-i18next', async importOriginal => {
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
   useColorScheme: () => 'light',
+  useWindowDimensions: () => ({ width: 400, height: 700, fontScale: 1, scale: 1 }),
   Pressable: 'Pressable',
   ScrollView: 'ScrollView',
   Switch: 'Switch',
@@ -123,7 +128,14 @@ vi.mock('@/components/ui/text', async () => {
   const React = await import('react');
   return { Text: 'Text', TextClassContext: React.createContext<string | undefined>(undefined) };
 });
-vi.mock('@/components/ui/icons', () => ({ ChevronDown: 'ChevronDown' }));
+vi.mock('@/components/ui/icons', () => ({
+  Bot: 'Bot',
+  ChevronDown: 'ChevronDown',
+  ChevronUp: 'ChevronUp',
+  Copy: 'Copy',
+  FileDiff: 'FileDiff',
+  History: 'History',
+}));
 vi.mock('@/components/ui/directional-icons', () => ({ DirectionalChevronRight: 'ChevronRight' }));
 vi.mock('@/components/agents/context-usage-ring', () => ({
   ContextUsageRing: 'ContextUsageRing',
@@ -192,11 +204,13 @@ function renderSheet(
 }
 
 function findByTestID(root: Instance, testID: string): Instance[] {
-  return root.findAll(node => node.props.testID === testID);
+  return root.findAll(node => typeof node.type === 'string' && node.props.testID === testID);
 }
 
 function indexOfTestID(root: Instance, testID: string): number {
-  return root.findAll(() => true).findIndex(node => node.props.testID === testID);
+  return root
+    .findAll(node => typeof node.type === 'string')
+    .findIndex(node => node.props.testID === testID);
 }
 
 function indexOfType(root: Instance, type: string): number {
@@ -223,6 +237,19 @@ function renderedTexts(root: Instance): string[] {
   );
 }
 
+it.each([undefined, 'fixture-user'])('offers View Changes only with a UTS account (%s)', userId => {
+  holder.utsUserId = userId;
+  const view = renderSheet('unavailable');
+  try {
+    expect(
+      view.root.findAllByProps({ testID: 'session-context-sheet-view-changes' }).length > 0
+    ).toBe(userId !== undefined);
+  } finally {
+    view.unmount();
+    holder.utsUserId = undefined;
+  }
+});
+
 describe('SessionContextSheet auto-approve row', () => {
   it.each(['on', 'off', 'unavailable'] as const)(
     'renders %s controls without usage and reserves the detail rows as usage arrives',
@@ -239,6 +266,13 @@ describe('SessionContextSheet auto-approve row', () => {
       expect(switchBefore.props.disabled).toBe(state === 'unavailable');
       expect(renderedTexts(renderer.root)).toContain('-');
       expect(renderedTexts(renderer.root)).not.toContain('1,000');
+      // A lone placeholder, not a broken "- tokens" row: the USED row paints no
+      // unit copy until a usage report arrives. The harness's `t` replaces the
+      // key without interpolating, so the copy is compared by key.
+      expect(renderedTexts(renderer.root)).not.toContain(i18n.t('agentChat.contextUsage.tokens'));
+      expect(renderedTexts(renderer.root)).not.toContain(
+        i18n.t('agentChat.contextUsage.ofWindowTokens')
+      );
       const labels = [
         i18n.t('common.model'),
         i18n.t('agentChat.contextUsage.provider'),
@@ -261,6 +295,10 @@ describe('SessionContextSheet auto-approve row', () => {
       });
       expect(switchNode(renderer.root)).toBe(switchBefore);
       expect(renderedTexts(renderer.root)).toContain('1,000');
+      // The unit comes back with the value once usage reports a window.
+      expect(renderedTexts(renderer.root)).toContain(
+        i18n.t('agentChat.contextUsage.ofWindowTokens')
+      );
       for (const label of labels) {
         expect(renderedTexts(renderer.root)).toContain(label);
       }
@@ -392,7 +430,9 @@ async function unmount(renderer: TestRenderer.ReactTestRenderer): Promise<void> 
 function textValues(renderer: TestRenderer.ReactTestRenderer): string[] {
   return renderer.root
     .findAll(node => node.type === Text)
-    .map(node => node.props.children)
+    .flatMap(node =>
+      Array.isArray(node.props.children) ? node.props.children : [node.props.children]
+    )
     .filter((value): value is string => typeof value === 'string');
 }
 
@@ -406,6 +446,7 @@ function pressByTestID(renderer: TestRenderer.ReactTestRenderer, testID: string)
 
 beforeEach(() => {
   holder.sshEnabled = false;
+  holder.utsUserId = undefined;
   holder.instances = [];
   holder.isPending = false;
   holder.copied = [];
@@ -688,14 +729,56 @@ describe('SessionContextSheet copy row touch targets', () => {
         node => node.props.testID === testID
       );
       expect(target?.props.accessibilityRole).toBe('button');
-      expect(target?.props.className).toContain(ROW_TARGET_CLASS);
+      const rowClasses =
+        target
+          ?.findAll(node => typeof node.props.className === 'string')
+          .map(node => node.props.className as string) ?? [];
+      expect(rowClasses.some(classes => classes.includes(ROW_TARGET_CLASS))).toBe(true);
       await unmount(renderer);
     }
   );
 });
 
+describe('SessionContextSheet copy row values', () => {
+  it.each([
+    { testID: 'session-context-sheet-copy-id', value: 'ses-123' },
+    {
+      testID: 'session-context-sheet-copy-link',
+      value: sessionResumeUrl({ sessionId: 'ses-123', anchorMessageId: null }),
+    },
+  ])(
+    'paints the $testID value in the mono face, wrapping over its lines',
+    async ({ testID, value }) => {
+      // The row is the only place either value is readable in full — an id's tail
+      // and a link's target — so the line keeps the mono face and wraps instead
+      // of clamping to one ellipsized line.
+      const renderer = await mountSheet();
+      const target = findByType(renderer.root, 'Pressable').find(
+        node => node.props.testID === testID
+      );
+      const valueLine = target
+        ?.findAll(node => node.props.variant === 'mono')
+        .find(node => node.props.children === value);
+      expect(valueLine?.props.numberOfLines).toBeUndefined();
+      expect(valueLine?.props.className).toContain('text-foreground');
+      await unmount(renderer);
+    }
+  );
+});
+
+it('opens the release changes route for the sheet session', async () => {
+  holder.utsUserId = 'fixture-user';
+  const renderer = await mountSheet();
+  pressByTestID(renderer, 'session-context-sheet-view-changes');
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(routerPush).toHaveBeenCalledWith('/(app)/session-changes/ses-123');
+});
+
 describe('SessionContextSheet view changes row touch target', () => {
   it('renders the view changes row on the shared full target', async () => {
+    holder.utsUserId = 'fixture-user';
     // It kept a 44 dp frame between two 48 dp copy rows, so one action list
     // used two row heights — visible the moment a row gets a pressed fill.
     const renderer = await mountSheet();
@@ -703,8 +786,12 @@ describe('SessionContextSheet view changes row touch target', () => {
       node => node.props.testID === 'session-context-sheet-view-changes'
     );
     expect(target?.props.accessibilityRole).toBe('button');
-    expect(target?.props.className).toContain(ROW_TARGET_CLASS);
-    expect(target?.props.className).not.toContain('min-h-[44px]');
+    const rowClasses =
+      target
+        ?.findAll(node => typeof node.props.className === 'string')
+        .map(node => node.props.className as string) ?? [];
+    expect(rowClasses.some(classes => classes.includes(ROW_TARGET_CLASS))).toBe(true);
+    expect(rowClasses.some(classes => classes.includes('min-h-[44px]'))).toBe(false);
     await unmount(renderer);
   });
 });

@@ -3,7 +3,8 @@
 // Default `React` is required by Jest's SWC classic JSX transform; production
 // uses the automatic JSX runtime from tsconfig.
 import React, { useState, type FormEvent } from 'react';
-import { signOut } from 'next-auth/react';
+import Link from 'next/link';
+import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { useMutation } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -24,6 +25,7 @@ type DialogStep = 'confirm' | 'code';
 
 export function DeleteAccountDialog() {
   const trpc = useTRPC();
+  const signOutBrowser = useBrowserSignOut();
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState<DialogStep>('confirm');
   const [challengeId, setChallengeId] = useState<string | null>(null);
@@ -44,7 +46,7 @@ export function DeleteAccountDialog() {
     trpc.user.requestAccountDeletion.mutationOptions({
       onSuccess: async () => {
         toast.success('Account deletion has started. Completion will be confirmed by email.');
-        await signOut({ callbackUrl: '/users/sign_in' });
+        await signOutBrowser({ callbackUrl: '/users/sign_in' });
       },
       onError: error => toast.error(error.message),
     })
@@ -89,10 +91,18 @@ export function DeleteAccountDialog() {
         <DialogHeader>
           <DialogTitle>Delete account</DialogTitle>
           <DialogDescription>
-            This permanently deletes and anonymizes your Kilo account and signs you out. Cancel any
-            active Kilo Pass or KiloClaw subscription before continuing.
+            This permanently erases and anonymizes your personal account data across Kilo services
+            and signs you out. Marketing emails and newsletters are unsubscribed automatically, and
+            a negative credit balance does not block deletion. We will confirm completion by email.
+            Cancel any active Kilo Pass or KiloClaw subscription before continuing.
           </DialogDescription>
         </DialogHeader>
+
+        <p className="text-muted-foreground text-sm">
+          <Link href="/subscriptions" className="underline underline-offset-4">
+            Review and cancel your subscriptions
+          </Link>
+        </p>
 
         {step === 'confirm' ? (
           <DialogFooter>

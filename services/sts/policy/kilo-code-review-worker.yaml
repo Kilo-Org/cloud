@@ -1,0 +1,24 @@
+# The kilo-code-review-worker Worker (services/code-review-infra/wrangler.jsonc). Production only.
+# It writes a review's status to the web app's /api/internal/code-review-status/{reviewId} with a
+# web:code-review.status-callback token over its `STS` SecretsBroker binding. Production reads its
+# callback name from /shared through the same binding. It pins the Cloud Agent Next caller to
+# `sts` (ENVIRONMENT=production), so no request reads INTERNAL_API_SECRET there. A rollback that
+# re-admits the shared key in production must restore this grant first, because production reads
+# every secret over STS and the retained plain binding is no runtime fallback. `/health` is public,
+# so no route reads the retired shared bearer. For supported rollback versions, see
+# services/code-review-infra/README.md, "Production secret rollback".
+workload: kilo-code-review-worker
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - CODE_REVIEW_CALLBACK_TOKEN_SECRET
+scopes:
+  - web:code-review.status-callback
+  - cloud-agent-next:session.prepare
+  - cloud-agent-next:session.update
+  - cloud-agent-next:balance.bypass
+  - uts:token-exchange
+  - uts:work-grant.revoke
+  - uts:work-grant.derive

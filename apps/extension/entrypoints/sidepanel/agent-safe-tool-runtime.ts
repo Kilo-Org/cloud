@@ -1,35 +1,12 @@
 import { storage } from '#imports';
-import type {
-  AgentConversationEvent,
-  KiloBrowserToolName,
-  SafeToolName,
-} from '@/src/shared/agent-conversation';
+import type { AgentConversationEvent, SafeToolName } from '@/src/shared/agent-conversation';
 import { searchAgentMemories, toAgentMemorySnippet } from '@/src/shared/agent-memories';
 import { loadAgentMemories } from '@/src/shared/agent-memories-storage';
-import { executeKiloBrowserToolCall } from './browser-tool-runtime';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 
 type SafeToolCall = Extract<AgentConversationEvent, { readonly name: SafeToolName }>;
-type BrowserToolCall = Extract<AgentConversationEvent, { readonly name: KiloBrowserToolName }>;
-type DispatchableToolCall = SafeToolCall | BrowserToolCall;
 
-/*
- * The browser tools live behind the background browser-tool session; the side
- * panel forwards the call and the upstream arguments verbatim. A call the
- * current mode does not expose never reaches here (the turn runner turns it
- * into a refusal tool result).
- */
-const runBrowserToolCall = (toolCall: BrowserToolCall): Promise<EvalTabResult> =>
-  executeKiloBrowserToolCall(toolCall);
-
-const isBrowserToolCall = (toolCall: DispatchableToolCall): toolCall is BrowserToolCall =>
-  'arguments' in toolCall;
-
-const runSafeToolCall = async (toolCall: DispatchableToolCall): Promise<EvalTabResult> => {
-  if (isBrowserToolCall(toolCall)) {
-    return runBrowserToolCall(toolCall);
-  }
-
+export const executeSafeToolCall = async (toolCall: SafeToolCall): Promise<EvalTabResult> => {
   if (toolCall.name === 'web_search') {
     // Web search needs the caller's auth context; the turn runners route it to executeWebSearchToolCall before this dispatch.
     return { error: 'Web search is not available in this context.', ok: false };
@@ -77,9 +54,3 @@ const runSafeToolCall = async (toolCall: DispatchableToolCall): Promise<EvalTabR
   // Every `SafeToolName` has a handler above; a name added without one lands here instead of reporting a false success.
   return { error: 'This safe tool is not available.', ok: false };
 };
-
-export const createSafeToolExecutor = (): ((
-  toolCall: DispatchableToolCall
-) => Promise<EvalTabResult>) => runSafeToolCall;
-
-export const executeSafeToolCall = createSafeToolExecutor();

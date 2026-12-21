@@ -20,6 +20,50 @@ export const SUPPORT_READ_MAX_DURATION_SECONDS = 60 * 60;
 export const SUPPORT_WRITE_MAX_DURATION_SECONDS = 15 * 60;
 export const SUPPORT_WRITE_REQUEST_TTL_SECONDS = 30 * 60;
 
+/** The longest window a grant of the given class may issue. */
+export function supportMaxDurationSeconds(actionClass: SupportActionClass): number {
+  return actionClass === 'support_read'
+    ? SUPPORT_READ_MAX_DURATION_SECONDS
+    : SUPPORT_WRITE_MAX_DURATION_SECONDS;
+}
+
+/**
+ * The effective window a support grant writes: an omitted duration defaults to
+ * the class maximum and a larger request clamps to it. Callers that accept
+ * untrusted input validate positivity before calling.
+ */
+export function clampSupportDuration(
+  actionClass: SupportActionClass,
+  requested: number | undefined
+): number {
+  const maximum = supportMaxDurationSeconds(actionClass);
+  return Math.min(requested ?? maximum, maximum);
+}
+
+/**
+ * The target id an approval proof names: the organization, the grant it approves, and the
+ * window it issues.
+ */
+export function supportApprovalTargetId(
+  organizationId: string,
+  approval: { grantId: string; durationSeconds: number }
+): string {
+  return `${organizationId}/grant/${approval.grantId}/${approval.durationSeconds}s`;
+}
+
+/**
+ * The target id an emergency-issue proof names: the organization and the exact
+ * effective window it issues (defaulted to and capped at the write maximum).
+ * Middleware-derived and resolver-minted proofs both use this formatter.
+ */
+export function supportEmergencyIssueTargetId(
+  organizationId: string,
+  durationSeconds?: number
+): string {
+  const effective = clampSupportDuration('support_write', durationSeconds);
+  return `${organizationId}/duration/${effective}s`;
+}
+
 export type SupportDecision =
   | 'member'
   | 'support_grant'
@@ -165,7 +209,15 @@ function writeEntries(entries: readonly WriteEntry[]): SupportAllowEntry[] {
 
 const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.withMembers'],
+  ['organizations.trialStatus'],
   ['organizations.usageStats'],
+  ['usageAnalytics.getCoverage'],
+  ['usageAnalytics.getSummary', 'billing'],
+  ['usageAnalytics.getTimeseries', 'billing'],
+  ['usageAnalytics.getBreakdown', 'billing'],
+  ['usageAnalytics.getTable', 'billing'],
+  ['usageAnalytics.getBenchmarkCharges', 'billing'],
+  ['usageAnalytics.resolveOrgUsers', 'billing'],
   ['organizations.creditTransactions'],
   ['organizations.creditTransactionsPage'],
   ['organizations.getCreditBlocks'],
@@ -184,7 +236,7 @@ const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.mcpGuardrails.list', 'manage'],
   ['organizations.modes.list'],
   ['organizations.modes.getById'],
-  ['organizations.sso.getConfig'],
+  ['organizations.sso.getConfig', 'manage'],
   ['organizations.usageDetails.getFeatureAdoption'],
   ['organizations.usageDetails.getRecommendations'],
   ['organizations.usageDetails.getAIAdoptionTimeseries'],
@@ -221,13 +273,18 @@ const REST_READS: readonly ReadEntry[] = [
   ['/api/organizations/[id]/defaults'],
   ['/api/organizations/[id]/modes'],
   ['/api/organizations/[id]/guardrails'],
+  ['/api/organizations/[id]/browser-policy'],
 ];
 
-const SERVER_COMPONENT_READS: readonly ReadEntry[] = [['/organizations/[id]']];
+const SERVER_COMPONENT_READS: readonly ReadEntry[] = [
+  ['/organizations/[id]'],
+  ['/organizations/[id]/usage-details'],
+];
 
 const ORGANIZATION_WRITES: readonly WriteEntry[] = [
   ['organizations.settings.updateAllowLists', 'manage'],
   ['organizations.settings.updateDefaultModel', 'manage'],
+  ['organizations.settings.updateBrowserControl', 'manage'],
   ['organizations.settings.configureOrganizationDefaultBehavior', 'manage'],
   ['organizations.reviewAgent.patchReviewConfig', 'manage'],
   ['organizations.reviewAgent.toggleReviewAgent', 'manage'],
@@ -260,7 +317,6 @@ export const SUPPORT_WRITE_ALLOWLIST: readonly SupportAllowEntry[] =
 export const SUPPORT_NEVER_KEYS: readonly string[] = [
   '/api/organizations/[id]/user-tokens',
   '/api/auth/resource-token',
-  '/api/cloud-agent/sessions/stream-ticket',
   '/api/claw/openclaw-export',
   '/data-exports',
   '/payments/topup',
@@ -275,19 +331,30 @@ export const SUPPORT_NEVER_KEYS: readonly string[] = [
   'organizations.subscription.changeBillingCycle',
   'organizations.subscription.getCustomerPortalUrl',
   'organizations.subscription.getSubscriptionStripeUrl',
+  'organizations.billingDetails.get',
+  'organizations.billingDetails.updateCustomer',
+  'organizations.billingDetails.addTaxId',
+  'organizations.billingDetails.deleteTaxId',
   'organizations.kiloPass.createCheckout',
   'organizations.kiloPass.cancel',
   'organizations.admin.delete',
   'organizations.bitbucket.connect',
   'organizations.bitbucket.replaceToken',
   'organizations.sso.createConfig',
-  'organizations.sso.updateSsoDomain',
+  'organizations.sso.addSsoDomain',
+  'organizations.sso.removeSsoDomain',
   'organizations.sso.deleteConfig',
   'organizations.members.invite',
   'organizations.members.update',
   'organizations.members.remove',
   'organizations.members.setChildMemberships',
   'githubApps.cancelPendingInstallation',
+  'gitlab.connectWithPAT',
+  'dolthub.getInstallationCredentials',
+  'organizations.reviewAgent.rotateGitLabWebhookSecret',
+  'byok.create',
+  'byok.update',
+  'byok.delete',
   'organizations.cloudAgentNext.createWorktreeChat',
   'organizations.kiloclaw.createAgent',
   'organizations.kiloclaw.destroy',
@@ -341,19 +408,12 @@ export function supportEntrySatisfiesRoles(
 }
 
 /**
- * Support access is binary. Only the exact string `true` enables enforcement;
- * unset, `false`, or any other value is OFF.
- */
-export function isSupportAccessEnabled(): boolean {
-  return process.env.SUPPORT_ACCESS_ENABLED === 'true';
-}
-
-/**
  * Narrow step-up port. The implementation lives in `support-step-up.ts` and
  * delegates to PR2's session-bound guard.
  */
 export type SupportStepUpCredential =
   | 'session'
+  | 'uts_session'
   | 'human_bearer'
   | 'delegated_workload'
   | 'service_assertion';
@@ -367,8 +427,25 @@ export type SupportStepUpPort = {
       | 'support_approval'
       | 'support_emergency_issue'
       | 'support_write_use';
+    /** The class the proof is minted for. A write is bound to one operation. */
+    actionClass: SupportActionClass;
+    /** The organization the action acts on. A write proof is bound to it. */
+    organizationId: string;
+    /**
+     * What a `support_approval` proof is bound to beside the organization: the grant it
+     * approves and the window it issues, so a proof confirmed for one grant or duration
+     * covers no other. Required for `support_approval`.
+     */
+    approval?: { grantId: string; durationSeconds: number };
+    /**
+     * The effective duration an emergency issue will write. Omitted defaults to
+     * and larger values clamp to the write maximum, so a proof confirmed for
+     * one duration issues no other.
+     */
+    durationSeconds?: number;
     credential?: SupportStepUpCredential;
     webSessionId?: string | null;
+    utsPasskeyVerifiedAt?: Date | null;
     route?: string | null;
     method?: string | null;
     surface?: SupportSurface;

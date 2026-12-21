@@ -1,7 +1,12 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   blacklisted_domains,
+  credit_transactions,
+  kilocode_users,
   organization_memberships,
+  organization_seats_purchases,
+  organization_service_accounts,
+  organization_sso_domains,
   organization_user_limits,
   organization_user_usage,
   organizations,
@@ -9,7 +14,16 @@ import {
   type OrganizationUserLimitType,
 } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
+import {
+  ORGANIZATION_TRIAL_DURATION_DAYS,
+  PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
+} from '@kilocode/organization-entitlement';
 import { and, eq, inArray, isNull, not, sql } from 'drizzle-orm';
+import { alias, type PgSelect } from 'drizzle-orm/pg-core';
+import {
+  activeOrganizationJoinCondition,
+  directOrganizationMembershipCondition,
+} from './organization-membership';
 
 // Account access rules shared by the Next.js gateway and Workers that authenticate Kilo users.
 
@@ -24,14 +38,6 @@ export function requestOrganizationId(
   return tokenOrganizationId ?? headerOrganizationId ?? undefined;
 }
 
-// An account without a pepper accepts its tokens; otherwise a token must carry the current one.
-export function isApiTokenPepperCurrent(
-  accountPepper: string | null | undefined,
-  tokenPepper: string | null | undefined
-): boolean {
-  return !accountPepper || accountPepper === tokenPepper;
-}
-
 // A membership resolves only for a live organization: the join excludes a soft-deleted
 // organization, so the caller sees no role (and therefore no membership).
 export async function findOrganizationMemberRole(
@@ -42,14 +48,11 @@ export async function findOrganizationMemberRole(
   const [membership] = await db
     .select({ role: organization_memberships.role })
     .from(organization_memberships)
-    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
-    .where(
-      and(
-        eq(organization_memberships.organization_id, organizationId),
-        eq(organization_memberships.kilo_user_id, userId),
-        isNull(organizations.deleted_at)
-      )
+    .innerJoin(
+      organizations,
+      activeOrganizationJoinCondition(organization_memberships.organization_id)
     )
+    .where(directOrganizationMembershipCondition({ organizationId, kiloUserId: userId }))
     .limit(1);
   return membership?.role ?? null;
 }
@@ -72,17 +75,29 @@ export function accountBalanceMicrodollars(account: {
 /**
  * The organization a bouncer report identifies as the payer, with the totals bouncer judges: the
  * root of the organization family (the parent when the organization has one, else the organization
- * itself) and the sums over that root together with its child organizations. Organizations nest one
- * level deep, so a child is never itself a root of another family.
+ * itself), the sums over that root together with its child organizations, and the root facts that
+ * tell an established paying organization from a trial. Organizations nest one level deep, so a child
+ * is never itself a root of another family.
  */
 export type OrganizationPayerFamily = {
   payerRootOrganizationId: string;
   /** `created_at` of the root organization. */
   payerRootCreatedAt: string;
+  /** `free_trial_end_at` of the root organization, null when it has no trial end. */
+  payerRootFreeTrialEndAt: string | null;
+  /** Lexicographically first SSO domain of the live root organization, null when it has none. */
+  payerRootSsoDomain: string | null;
   /** Sum of `microdollars_used` over the root and its children. */
   payerMicrodollarsUsed: number;
   /** Sum of `total_microdollars_acquired` over the root and its children. */
   payerTotalMicrodollarsAcquired: number;
+  /**
+   * Whether the family is an established paying organization: the root has left its trial (a paid
+   * seat ends the trial), and the family has paid for credits or seats or proved its domain with
+   * SSO. Bouncer uses it to tell a sub-organization sharing its parent's card apart from card
+   * sharing.
+   */
+  payerTrustedOrganization: boolean;
 };
 
 // One row per organization holding its family root and the family's totals. It is correlated on the
@@ -91,6 +106,13 @@ const organizationFamily = sql`(
   select
     root.id as root_organization_id,
     root.created_at as root_created_at,
+    root.free_trial_end_at as root_free_trial_end_at,
+    (
+      select min(sso.domain)
+      from ${organization_sso_domains} sso
+      where sso.organization_id = root.id
+        and root.deleted_at is null
+    ) as root_sso_domain,
     coalesce(sum(member.microdollars_used), 0) as microdollars_used,
     coalesce(sum(member.total_microdollars_acquired), 0) as total_microdollars_acquired
   from organizations root
@@ -100,12 +122,65 @@ const organizationFamily = sql`(
   group by root.id
 ) as organization_family`;
 
+// The root and its children, for paid evidence the trust predicate reads only when it must.
+const organizationFamilyMemberIds = sql`(
+  select family_member.id
+  from ${organizations} family_member
+  where family_member.id = organization_family.root_organization_id
+    or family_member.parent_organization_id = organization_family.root_organization_id
+)`;
+
+const paidOrganizationSeatStatuses = sql.join(
+  PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES.map(status => sql`${status}`),
+  sql`, `
+);
+
+// A seat row is payment evidence only when Stripe charged it: failed, incomplete, disputed and
+// 100%-discount rows carry no amount, and only the paid statuses mean the subscription is live.
+const organizationFamilyHasPaidSeat = sql`exists (
+  select 1
+  from ${organization_seats_purchases} seat
+  where seat.organization_id in ${organizationFamilyMemberIds}
+    and seat.amount_usd > 0
+    and seat.subscription_status in (${paidOrganizationSeatStatuses})
+)`;
+
+const organizationFamilyHasPaidCredits = sql`exists (
+  select 1
+  from ${credit_transactions} paid
+  where paid.organization_id in ${organizationFamilyMemberIds}
+    and paid.organization_id is not null
+    and paid.is_free = false
+    and paid.amount_microdollars > 0
+)`;
+
+// `getOrganizationTrialEndDate` reads an unset trial end as the creation time plus the standard
+// trial length.
+const organizationFamilyTrialEnded = sql`coalesce(
+  organization_family.root_free_trial_end_at,
+  organization_family.root_created_at + ${ORGANIZATION_TRIAL_DURATION_DAYS} * interval '1 day'
+) <= now()`;
+
 const organizationPayerFamily = {
   payerRootOrganizationId: sql<string>`organization_family.root_organization_id`,
   payerRootCreatedAt: sql<string>`organization_family.root_created_at`,
+  payerRootFreeTrialEndAt: sql<string | null>`organization_family.root_free_trial_end_at`,
+  payerRootSsoDomain: sql<string | null>`organization_family.root_sso_domain`,
   payerMicrodollarsUsed: sql<number>`organization_family.microdollars_used`.mapWith(Number),
   payerTotalMicrodollarsAcquired:
     sql<number>`organization_family.total_microdollars_acquired`.mapWith(Number),
+  // Ordered so the hot path reads only what decides: a trial root needs the paid-seat bypass alone,
+  // a past-trial SSO root needs no paid evidence, and only a past-trial non-SSO root checks both.
+  payerTrustedOrganization: sql<boolean>`(
+    case
+      when ${organizationFamilyTrialEnded} then
+        case
+          when organization_family.root_sso_domain is not null then true
+          else ${organizationFamilyHasPaidSeat} or ${organizationFamilyHasPaidCredits}
+        end
+      else ${organizationFamilyHasPaidSeat}
+    end
+  )`,
 };
 
 /**
@@ -126,6 +201,9 @@ export async function findOrganizationPayerFamily(
   return row ?? null;
 }
 
+const monthlyUserLimits = alias(organization_user_limits, 'monthly_organization_user_limits');
+const monthlyUserUsage = alias(organization_user_usage, 'monthly_organization_user_usage');
+
 export type OrganizationMemberBalanceRow = Pick<
   Organization,
   | 'total_microdollars_acquired'
@@ -140,41 +218,70 @@ export type OrganizationMemberBalanceRow = Pick<
   OrganizationPayerFamily & {
     microdollar_limit: number | null;
     microdollar_usage: number | null;
+    monthly_microdollar_limit?: number | null;
+    monthly_microdollar_usage?: number | null;
+    is_bot?: boolean;
   };
 
-// Billing managers manage credits but cannot spend them, so they have no member balance.
-export async function findOrganizationMemberBalanceRow(
-  db: AccountDb,
+/**
+ * The fields a balance display reads: the organization's own ledger totals, its next credit
+ * expiry, the seat rule, the caller's bot status, and the caller's daily/monthly allowance
+ * facts. It carries no payer-family or organization configuration fields.
+ */
+export type OrganizationMemberDisplayBalanceRow = Pick<
+  Organization,
+  | 'total_microdollars_acquired'
+  | 'microdollars_used'
+  | 'require_seats'
+  | 'next_credit_expiration_at'
+> & {
+  microdollar_limit: number | null;
+  microdollar_usage: number | null;
+  monthly_microdollar_limit: number | null;
+  monthly_microdollar_usage: number | null;
+  is_bot: boolean;
+};
+
+const memberDisplayBalanceSelection = {
+  microdollar_limit: organization_user_limits.microdollar_limit,
+  microdollar_usage: organization_user_usage.microdollar_usage,
+  monthly_microdollar_limit: monthlyUserLimits.microdollar_limit,
+  monthly_microdollar_usage: monthlyUserUsage.microdollar_usage,
+  is_bot: kilocode_users.is_bot,
+  total_microdollars_acquired: organizations.total_microdollars_acquired,
+  microdollars_used: organizations.microdollars_used,
+  require_seats: organizations.require_seats,
+  next_credit_expiration_at: organizations.next_credit_expiration_at,
+};
+
+// One member-balance eligibility chain shared by the full and display readers. Billing managers
+// manage credits but cannot spend them, so they have no member balance; a service account counts
+// only while active and not deleted. Only the full reader joins the payer family lateral before
+// passing the query here.
+function withMemberBalanceEligibility<TQuery extends PgSelect>(
+  query: TQuery,
   organizationId: string,
-  userId: string,
-  limitType: OrganizationUserLimitType = 'daily'
-): Promise<OrganizationMemberBalanceRow | null> {
-  const [row] = await db
-    .select({
-      microdollar_limit: organization_user_limits.microdollar_limit,
-      microdollar_usage: organization_user_usage.microdollar_usage,
-      total_microdollars_acquired: organizations.total_microdollars_acquired,
-      microdollars_used: organizations.microdollars_used,
-      settings: organizations.settings,
-      require_seats: organizations.require_seats,
-      plan: organizations.plan,
-      auto_top_up_enabled: organizations.auto_top_up_enabled,
-      next_credit_expiration_at: organizations.next_credit_expiration_at,
-      created_at: organizations.created_at,
-      ...organizationPayerFamily,
-    })
-    .from(organizations)
-    .innerJoinLateral(organizationFamily, sql`true`)
+  userId: string
+) {
+  return query
     .innerJoin(
       organization_memberships,
       eq(organization_memberships.organization_id, organizations.id)
+    )
+    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+    .leftJoin(
+      organization_service_accounts,
+      and(
+        eq(organization_service_accounts.kilo_user_id, organization_memberships.kilo_user_id),
+        eq(organization_service_accounts.organization_id, organization_memberships.organization_id)
+      )
     )
     .leftJoin(
       organization_user_limits,
       and(
         eq(organization_user_limits.organization_id, organizations.id),
         eq(organization_user_limits.kilo_user_id, userId),
-        eq(organization_user_limits.limit_type, limitType)
+        eq(organization_user_limits.limit_type, 'daily')
       )
     )
     .leftJoin(
@@ -182,19 +289,78 @@ export async function findOrganizationMemberBalanceRow(
       and(
         eq(organization_user_usage.organization_id, organizations.id),
         eq(organization_user_usage.kilo_user_id, userId),
-        eq(organization_user_usage.limit_type, limitType),
-        eq(organization_user_usage.usage_date, sql`CURRENT_DATE`)
+        eq(organization_user_usage.limit_type, 'daily'),
+        eq(organization_user_usage.usage_date, sql`(now() AT TIME ZONE 'UTC')::date`)
+      )
+    )
+    .leftJoin(
+      monthlyUserLimits,
+      and(
+        eq(monthlyUserLimits.organization_id, organizations.id),
+        eq(monthlyUserLimits.kilo_user_id, userId),
+        eq(monthlyUserLimits.limit_type, 'monthly')
+      )
+    )
+    .leftJoin(
+      monthlyUserUsage,
+      and(
+        eq(monthlyUserUsage.organization_id, organizations.id),
+        eq(monthlyUserUsage.kilo_user_id, userId),
+        eq(monthlyUserUsage.limit_type, 'monthly'),
+        eq(monthlyUserUsage.usage_date, sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`)
       )
     )
     .where(
       and(
-        eq(organizations.id, organizationId),
-        eq(organization_memberships.kilo_user_id, userId),
+        directOrganizationMembershipCondition({ organizationId, kiloUserId: userId }),
         isNull(organizations.deleted_at),
-        not(eq(organization_memberships.role, 'billing_manager'))
+        not(eq(organization_memberships.role, 'billing_manager')),
+        sql`(${organization_service_accounts.id} IS NULL OR (${organization_service_accounts.status} = 'active' AND ${organization_service_accounts.deleted_at} IS NULL))`
       )
     )
     .limit(1);
+}
+
+export async function findOrganizationMemberBalanceRow(
+  db: AccountDb,
+  organizationId: string,
+  userId: string,
+  _limitType: OrganizationUserLimitType = 'daily'
+): Promise<OrganizationMemberBalanceRow | null> {
+  const [row] = await withMemberBalanceEligibility(
+    db
+      .select({
+        ...memberDisplayBalanceSelection,
+        settings: organizations.settings,
+        plan: organizations.plan,
+        auto_top_up_enabled: organizations.auto_top_up_enabled,
+        created_at: organizations.created_at,
+        ...organizationPayerFamily,
+      })
+      .from(organizations)
+      .innerJoinLateral(organizationFamily, sql`true`)
+      .$dynamic(),
+    organizationId,
+    userId
+  );
+  return row ?? null;
+}
+
+/**
+ * The display-balance counterpart of `findOrganizationMemberBalanceRow`: same member
+ * eligibility in one statement, without the payer-family lateral or organization
+ * configuration fields a display never reads.
+ */
+export async function findOrganizationMemberDisplayBalanceRow(
+  db: AccountDb,
+  organizationId: string,
+  userId: string
+): Promise<OrganizationMemberDisplayBalanceRow | null> {
+  const [row] = await withMemberBalanceEligibility(
+    db.select(memberDisplayBalanceSelection).from(organizations).$dynamic(),
+    organizationId,
+    userId
+  );
   return row ?? null;
 }
 
@@ -205,8 +371,9 @@ export type OrganizationMemberBalance = {
   limitedByUserAllowance: boolean;
 };
 
-// Seat-based organizations ignore member limits. Otherwise a member spends the smaller of the
-// remaining daily allowance and the organization balance; both can be negative.
+// Seat-based organizations ignore member limits for human members, but enforce daily and monthly
+// caps for bot users (service accounts). Otherwise a caller spends the smallest of any active
+// remaining allowances and the organization balance; values can be negative.
 export function organizationMemberBalance(
   row: Pick<
     OrganizationMemberBalanceRow,
@@ -215,16 +382,30 @@ export function organizationMemberBalance(
     | 'require_seats'
     | 'total_microdollars_acquired'
     | 'microdollars_used'
-  >
+  > & {
+    monthly_microdollar_limit?: number | null;
+    monthly_microdollar_usage?: number | null;
+    is_bot?: boolean;
+  }
 ): OrganizationMemberBalance {
   const organizationBalance = accountBalanceMicrodollars(row);
-  if (row.require_seats || row.microdollar_limit == null) {
+  if (row.require_seats && !row.is_bot) {
     return { balanceMicrodollars: organizationBalance, limitedByUserAllowance: false };
   }
-  const remainingAllowance = row.microdollar_limit - (row.microdollar_usage ?? 0);
+  const activeAllowances: number[] = [];
+  if (row.microdollar_limit != null) {
+    activeAllowances.push(row.microdollar_limit - (row.microdollar_usage ?? 0));
+  }
+  if (row.is_bot && row.monthly_microdollar_limit != null) {
+    activeAllowances.push(row.monthly_microdollar_limit - (row.monthly_microdollar_usage ?? 0));
+  }
+  if (activeAllowances.length === 0) {
+    return { balanceMicrodollars: organizationBalance, limitedByUserAllowance: false };
+  }
+  const smallestAllowance = Math.min(...activeAllowances);
   return {
-    balanceMicrodollars: Math.min(remainingAllowance, organizationBalance),
-    limitedByUserAllowance: remainingAllowance <= 0,
+    balanceMicrodollars: Math.min(smallestAllowance, organizationBalance),
+    limitedByUserAllowance: smallestAllowance <= 0,
   };
 }
 

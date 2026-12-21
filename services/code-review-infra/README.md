@@ -16,12 +16,62 @@ HTTP API worker that uses Durable Objects to dispatch and track Code Review sess
 Copy `.dev.vars.example` to `.dev.vars` for local development. Required values are:
 
 - `API_URL`: Next.js backend URL used for status callbacks.
-- `INTERNAL_API_SECRET`: Shared secret for internal Cloud Agent Next procedures.
+- `INTERNAL_API_SECRET`: Shared secret for internal Cloud Agent Next procedures; non-production
+  only, because production pins the caller to `sts`.
 - `CALLBACK_TOKEN_SECRET`: HMAC secret used to derive callback tokens.
-- `BACKEND_AUTH_TOKEN`: Token authenticating Next.js requests to this worker.
 - `CLOUD_AGENT_NEXT_URL`: Cloud Agent Next service URL.
 
 Production secrets are set with `wrangler secret put`; public URLs are configured in `wrangler.jsonc`.
+Production always reads its runtime secrets from the bundle over the `STS` SecretsBroker binding and
+never falls back to the legacy bindings. Outside production, `SECRETS_SOURCE` selects the source:
+`secrets-store` (the bindings above) or `sts` (the bundle); an absent value means `secrets-store`,
+and any other value refuses every read.
+
+### Cloud Agent Next caller credential
+
+Production sends route-scoped STS tokens to Cloud Agent Next over HTTP. Calls keep their customer bearer and balance skips carry a separate scoped bypass token. A failed mint sends nothing. Local development keeps the shared-key header.
+
+### Production secret rollback
+
+Use the [pinned Worker deployment workflow](../../.github/workflows/worker-version-deploy.yml)
+with `kilo-code-review-worker` version `f391521e-7097-4762-8c7b-7a1eaaf81c17`. This version uses
+the canonical STS names for its runtime reads. Do not redeploy the
+pre-cutover version `1cefbaac-65db-48f8-b5c1-bf4b816644e9` or any version that still reads the
+old STS names. This replaces the rollback allowance in the [pregrant](https://github.com/Kilo-Org/cloud/pull/13281)
+and [cutover](https://github.com/Kilo-Org/cloud/pull/13285).
+Outside production, the `secrets-store` selector still reads the original Worker bindings;
+those bindings are not the retired STS grants. The shipped policy no longer grants
+`INTERNAL_API_SECRET`: a rollback to a version that reads the shared key in production must
+restore that grant in `services/sts/policy/kilo-code-review-worker.yaml` and deploy it first,
+because production reads every secret over STS and the plain binding does not serve it there.
+
+### Status writes
+
+Production status writes to the canonical Web origin carry a scoped STS bearer and the private review-attempt proof. Local development uses a derived callback token. Writes do not follow redirects or fall back after an STS failure.
+
+### Review route credentials
+
+Web calls the review routes with an STS service token in `Authorization: Bearer`
+(`src/backend-auth.ts`). The shared
+`BACKEND_AUTH_TOKEN` bearer is retired: the Worker no longer holds it, `/health` is public and
+unmatched paths answer 404.
+
+The STS token must carry audience `code-review`, the scope of its route and the `web` workload,
+from the issuer of `STS_ENVIRONMENT` (`production`, or `development` for `wrangler dev`):
+
+| Route | Scope |
+|---|---|
+| `POST /review` | `code-review:review.dispatch` |
+| `GET /reviews/:reviewId/status` | `code-review:review.status-read` |
+| `POST /reviews/:reviewId/cancel` | `code-review:review.cancel` |
+| `POST /reviews/:reviewId/retry-fresh` | `code-review:review.retry-fresh` |
+
+`GET /.well-known/oauth-protected-resource` serves the RFC 9728 document that every STS challenge
+names. Admissions are counted in `kilo_internal_auth` lines (`@kilocode/worker-utils`, aggregated
+per minute; the first admission of a bucket is written at once) under route `review`, as before,
+with `auth` `sts` and `caller`, which for `sts` is the verified workload; a refusal logs
+`internal_receiver_sts_refused` with the receiver, route name, status and rule. Neither carries a
+credential.
 
 ## Development
 

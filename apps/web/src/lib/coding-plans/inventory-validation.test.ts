@@ -1,16 +1,14 @@
 import { createGateway, generateText } from 'ai';
+import { createAiSdkProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { listBytePlusSeatsByUsername } from '@/lib/coding-plans/byteplus-control-plane';
 import { validateCodingPlanCredential } from '@/lib/coding-plans/inventory-validation';
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
-  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'test-byteplus-secret',
-}));
 
 const mockDirectModel = jest.fn((modelId: string) => ({ directModelId: modelId }));
 
 jest.mock('@/lib/coding-plans/byteplus-control-plane', () => ({
+  ...jest.requireActual('@/lib/coding-plans/byteplus-control-plane'),
   BytePlusControlPlaneError: class BytePlusControlPlaneError extends Error {
     code = 'application';
   },
@@ -37,7 +35,16 @@ const mockedSentryLogger = jest.mocked(
 );
 const mockLogWarning = mockedSentryLogger.mock.results[0]?.value as jest.Mock;
 
+const gatewayEnvName = 'VERCEL_AI_GATEWAY_API_KEY';
+const gatewayKey = 'synthetic-legacy-gateway-key';
+
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    [gatewayEnvName]: gatewayKey,
+    BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
+    BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'test-byteplus-secret',
+  });
   mockedListBytePlusSeatsByUsername.mockResolvedValue([
     {
       seatId: 'seat-lite',
@@ -50,11 +57,54 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
+  jest.restoreAllMocks();
   jest.clearAllMocks();
 });
 
 describe('validateCodingPlanCredential', () => {
+  it.each(['', ' \t ', 'prefix\nsynthetic-gateway-header-marker'])(
+    'rejects an unusable selected Gateway key before calling the SDK (%#)',
+    async value => {
+      const name = 'AI_GATEWAY_PROVIDER_API_KEY';
+      const previousReader = globalThis.__kilocodeServerSecretRead;
+      const read = jest.fn(async () => value);
+      installServerSecretRead(Object.assign(read, { fromSts: (key: string) => key === name }));
+      try {
+        await expect(
+          validateCodingPlanCredential({
+            apiKey: 'synthetic-minimax-key',
+            planId: 'minimax-token-plan-plus',
+            providerId: 'minimax',
+            upstreamPlanId: 'minimax-plan-fixture',
+          })
+        ).resolves.toEqual({ valid: false });
+        expect(read).toHaveBeenCalledWith(name, '');
+        expect(createGateway).not.toHaveBeenCalled();
+        expect(generateText).not.toHaveBeenCalled();
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previousReader;
+      }
+    }
+  );
+
+  it('rejects a malformed BytePlus key before dispatching the SDK or looking up seats', async () => {
+    await expect(
+      validateCodingPlanCredential({
+        apiKey: 'prefix\nsynthetic-byteplus-header-marker',
+        planId: 'byteplus-coding-plan-team-lite',
+        providerId: 'byteplus-coding',
+        upstreamPlanId: 'synthetic-byteplus-username',
+      })
+    ).resolves.toEqual({ valid: false });
+    expect(createAiSdkProvider).not.toHaveBeenCalled();
+    expect(generateText).not.toHaveBeenCalled();
+    expect(listBytePlusSeatsByUsername).not.toHaveBeenCalled();
+  });
+
   it('tests MiniMax inventory credentials through ordinary BYOK routing with a minimal request', async () => {
+    const read = jest.fn(async () => 'bundle-provider-key');
+    installServerSecretRead(read);
     mockedGenerateText.mockResolvedValueOnce({ finishReason: 'stop' } as never);
 
     await expect(
@@ -66,9 +116,10 @@ describe('validateCodingPlanCredential', () => {
       })
     ).resolves.toEqual({ valid: true });
 
-    expect(createGateway).toHaveBeenCalled();
+    expect(read).toHaveBeenCalledWith('AI_GATEWAY_PROVIDER_API_KEY', gatewayKey);
+    expect(createGateway).toHaveBeenCalledWith({ apiKey: 'bundle-provider-key' });
     expect(mockedGenerateText).toHaveBeenCalledWith({
-      model: { modelId: 'minimax/minimax-m2.5' },
+      model: { modelId: 'minimax/minimax-m3.1-flash' },
       prompt: 'Say hi',
       maxOutputTokens: 1,
       providerOptions: {
@@ -134,6 +185,100 @@ describe('validateCodingPlanCredential', () => {
     expect(mockedGenerateText).toHaveBeenCalled();
   });
 
+  it('starts BytePlus inference and seat lookup before awaiting either', async () => {
+    let resolveInference!: (output: { finishReason: string }) => void;
+    let resolveSeatLookup!: (
+      seats: Array<{
+        seatId: string;
+        bizInfo: 'Lite';
+        seatStatus: 2;
+        billingStatus: 2;
+        apiKey: string;
+      }>
+    ) => void;
+    mockedGenerateText.mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveInference = resolve;
+      }) as never
+    );
+    mockedListBytePlusSeatsByUsername.mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveSeatLookup = resolve;
+      }) as never
+    );
+
+    const validation = validateCodingPlanCredential({
+      apiKey: 'byteplus-inventory-key',
+      planId: 'byteplus-coding-plan-team-lite',
+      providerId: 'byteplus-coding',
+      upstreamPlanId: 'byteplus-plan-123',
+    });
+
+    await Promise.resolve();
+    expect(mockedGenerateText).toHaveBeenCalledTimes(1);
+    expect(mockedListBytePlusSeatsByUsername).toHaveBeenCalledTimes(1);
+
+    resolveSeatLookup([
+      {
+        seatId: 'seat-lite',
+        bizInfo: 'Lite',
+        seatStatus: 2,
+        billingStatus: 2,
+        apiKey: 'byteplus-inventory-key',
+      },
+    ]);
+    resolveInference({ finishReason: 'stop' });
+
+    await expect(validation).resolves.toEqual({ valid: true, upstreamUsageId: 'seat-lite' });
+  });
+
+  it('does not surface a late seat lookup rejection when inference fails first', async () => {
+    let rejectInference!: (error: Error) => void;
+    let rejectSeatLookup!: (error: Error) => void;
+    mockedGenerateText.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectInference = reject;
+      }) as never
+    );
+    mockedListBytePlusSeatsByUsername.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectSeatLookup = reject;
+      }) as never
+    );
+
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+    try {
+      const validation = validateCodingPlanCredential({
+        apiKey: 'byteplus-inventory-key',
+        planId: 'byteplus-coding-plan-team-lite',
+        providerId: 'byteplus-coding',
+        upstreamPlanId: 'byteplus-plan-123',
+      });
+
+      await Promise.resolve();
+      rejectInference(new Error('inference failed'));
+      await expect(validation).resolves.toEqual({ valid: false });
+
+      rejectSeatLookup(new Error('seat lookup failed'));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(unhandledRejections).toEqual([]);
+      expect(mockLogWarning).toHaveBeenCalledWith(
+        'BytePlus coding plan inventory validation failed',
+        {
+          providerId: 'byteplus-coding',
+          stage: 'inference',
+          reason: 'inference_request_failed',
+        }
+      );
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+    }
+  });
+
   it('tests BytePlus credentials with its direct provider and validation model', async () => {
     mockedGenerateText.mockResolvedValueOnce({ finishReason: 'stop' } as never);
 
@@ -146,9 +291,9 @@ describe('validateCodingPlanCredential', () => {
       })
     ).resolves.toEqual({ valid: true, upstreamUsageId: 'seat-lite' });
 
-    expect(mockDirectModel).toHaveBeenCalledWith('bytedance-seed-code');
+    expect(mockDirectModel).toHaveBeenCalledWith('dola-seed-2.0-lite');
     expect(mockedGenerateText).toHaveBeenCalledWith({
-      model: { directModelId: 'bytedance-seed-code' },
+      model: { directModelId: 'dola-seed-2.0-lite' },
       prompt: 'Say hi',
       maxOutputTokens: 1,
     });
@@ -156,6 +301,34 @@ describe('validateCodingPlanCredential', () => {
       username: 'byteplus-plan-123',
       bizInfo: 'Lite',
     });
+  });
+
+  it.each([
+    ['access key id', 'BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID'],
+    ['secret access key', 'BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY'],
+  ])('rejects BytePlus validation when the %s is blank', async (_, name) => {
+    process.env[name] = ' \t';
+
+    await expect(
+      validateCodingPlanCredential({
+        apiKey: 'byteplus-inventory-key',
+        planId: 'byteplus-coding-plan-team-lite',
+        providerId: 'byteplus-coding',
+        upstreamPlanId: 'byteplus-plan-123',
+      })
+    ).resolves.toEqual({ valid: false });
+
+    expect(generateText).not.toHaveBeenCalled();
+    expect(listBytePlusSeatsByUsername).not.toHaveBeenCalled();
+    expect(mockLogWarning).toHaveBeenCalledWith(
+      'BytePlus coding plan inventory validation failed',
+      {
+        providerId: 'byteplus-coding',
+        stage: 'configuration',
+        reason: 'missing_management_credentials',
+        code: 'configuration',
+      }
+    );
   });
 
   it('accepts BytePlus Pro credentials through the same direct provider validation', async () => {
@@ -179,7 +352,7 @@ describe('validateCodingPlanCredential', () => {
       })
     ).resolves.toEqual({ valid: true, upstreamUsageId: 'seat-pro' });
 
-    expect(mockDirectModel).toHaveBeenCalledWith('bytedance-seed-code');
+    expect(mockDirectModel).toHaveBeenCalledWith('dola-seed-2.0-lite');
     expect(mockedListBytePlusSeatsByUsername).toHaveBeenCalledWith({
       username: 'byteplus-pro-plan-123',
       bizInfo: 'Pro',

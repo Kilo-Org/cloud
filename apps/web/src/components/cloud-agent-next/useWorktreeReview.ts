@@ -1,16 +1,26 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { skipToken, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  skipToken,
+  useQueries,
+  useQuery,
+  useQueryClient,
+  type QueryKey,
+  type UseQueryOptions,
+} from '@tanstack/react-query';
 import { v4 as uuidv4 } from 'uuid';
-import { useTRPC } from '@/lib/trpc/utils';
+import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
 import type { StoredSession } from './types';
 import type { SessionConfig } from '@kilocode/cloud-agent-sdk';
 import type { WorktreeFileReviewBindings, WorktreeReviewEditor } from './worktree-review-bindings';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import type { WorktreeReviewSendApi } from './worktree-review-send';
-import type { WorktreeFileQuery } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import type {
+  GetWorktreeChangesOutput,
+  WorktreeFileQuery,
+} from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
   getWorktreeReviewFreshness,
   sameWorktreeReviewCapture,
@@ -34,6 +44,7 @@ import {
   type WorktreeReviewScope,
 } from './worktree-review-state';
 import { createWorktreeReviewPersistence } from './worktree-review-persistence';
+import { getWorktreeChangesQueryKey, isControlPlaneSessionId } from './worktree-changes';
 
 export type WorktreeReviewDestination = {
   sessionId: string;
@@ -129,6 +140,7 @@ export function useWorktreeReview({
   onAccepted: (destinationKiloSessionId: string) => void;
 }) {
   const trpc = useTRPC();
+  const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
   const parsedWorktreeId = cloudAgentWorktreeIdSchema.safeParse(selectedWorktreeId);
   const worktreeId = parsedWorktreeId.success ? parsedWorktreeId.data : null;
@@ -214,36 +226,65 @@ export function useWorktreeReview({
     : [];
 
   const sources = getWorktreeReviewSourceSessionIds(draft);
-  const savedCaptures = useQueries({
-    queries: sources.map(cloudAgentSessionId => {
-      const options = organizationId
-        ? trpc.organizations.cloudAgentNext.getWorktreeChanges.queryOptions({
-            organizationId,
-            cloudAgentSessionId,
-          })
-        : trpc.cloudAgentNext.getWorktreeChanges.queryOptions({ cloudAgentSessionId });
-      return {
-        ...options,
-        ...worktreeReviewSavedReadOptions(options.queryFn),
-        enabled: enabled && Boolean(scope),
-        staleTime: 0,
-        refetchOnMount: 'always' as const,
-        refetchOnWindowFocus: true,
-        refetchOnReconnect: true,
-        retry: false,
-      };
-    }),
-  });
+  const accessibleSource =
+    enabled && scope && userId && worktreeId
+      ? (sources.find(
+          source =>
+            isControlPlaneSessionId(source) &&
+            destinations.some(destination => destination.cloudAgentSessionId === source)
+        ) ?? null)
+      : null;
+  const savedChangesQueryKey =
+    accessibleSource && userId && worktreeId
+      ? getWorktreeChangesQueryKey({
+          userId,
+          organizationId,
+          worktreeId,
+          cloudAgentSessionId: accessibleSource,
+        })
+      : null;
+  const savedCaptureQueries: UseQueryOptions<
+    GetWorktreeChangesOutput,
+    Error,
+    GetWorktreeChangesOutput,
+    QueryKey
+  >[] =
+    accessibleSource && savedChangesQueryKey
+      ? [
+          {
+            queryKey: savedChangesQueryKey,
+            ...worktreeReviewSavedReadOptions<QueryKey>(
+              ({ signal }) =>
+                organizationId
+                  ? trpcClient.organizations.cloudAgentNext.getWorktreeChanges.query(
+                      { organizationId, cloudAgentSessionId: accessibleSource },
+                      { signal, context: { skipBatch: true } }
+                    )
+                  : trpcClient.cloudAgentNext.getWorktreeChanges.query(
+                      { cloudAgentSessionId: accessibleSource },
+                      { signal, context: { skipBatch: true } }
+                    ),
+              { requireCapture: false }
+            ),
+            enabled: true,
+            staleTime: 0,
+            refetchOnMount: 'always' as const,
+            refetchOnWindowFocus: true,
+            refetchOnReconnect: true,
+            retry: false,
+          },
+        ]
+      : [];
+  const savedCaptures = useQueries({ queries: savedCaptureQueries });
+  const sharedSnapshot = savedCaptures[0]?.isSuccess
+    ? (savedCaptures[0].data?.snapshot ?? null)
+    : null;
   const latestSnapshots = new Map(
-    sources.map((source, index) => {
-      const query = savedCaptures[index];
+    sources.map(source => {
       const accessible = destinations.some(
         destination => destination.cloudAgentSessionId === source
       );
-      return [
-        source,
-        scope && accessible && query?.isSuccess ? (query.data?.snapshot ?? null) : null,
-      ] as const;
+      return [source, scope && accessible ? sharedSnapshot : null] as const;
     })
   );
   const captures = new Map(
@@ -558,7 +599,7 @@ export function useWorktreeReview({
       activeSessionConfig,
       isScopeCurrent,
       prepare: async (frozenDraft, configuration) => {
-        const [latestSessions, latestCaptures] = await Promise.all([
+        const [latestSessions, [latestCapture]] = await Promise.all([
           sessions.refetch(),
           Promise.all(savedCaptures.map(query => query.refetch())),
         ]);
@@ -581,14 +622,14 @@ export function useWorktreeReview({
           };
         }
         const latestSnapshotFor = (source: string) => {
-          const index = sources.indexOf(source);
-          const latest = index < 0 ? undefined : latestCaptures[index];
           const accessible =
             latestSessions.isSuccess &&
             latestSessions.data?.cliSessions.some(
               session => session.cloud_agent_session_id === source
             );
-          return accessible && latest?.isSuccess ? (latest.data?.snapshot ?? null) : null;
+          return accessible && latestCapture?.isSuccess
+            ? (latestCapture.data?.snapshot ?? null)
+            : null;
         };
         const rebased: WorktreeReviewComment[] = [];
         for (const comment of frozenDraft.comments) {

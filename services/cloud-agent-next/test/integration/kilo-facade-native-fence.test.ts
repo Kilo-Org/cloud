@@ -1,29 +1,18 @@
-import { SELF, env, evictDurableObject, reset, runInDurableObject } from 'cloudflare:test';
+import { SELF, env, reset, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
 import { createMessageId } from '../../src/session/message-id.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
-import {
-  CONTROL_PLANE_PROTOCOL_VERSION,
-  type ControlPlaneEvent,
-  type ControlPlanePromptPayload,
-} from '../../src/shared/control-plane-protocol.js';
 import type {
-  ProviderAdapter,
-  ProviderCreateIntent,
-  StopResult,
-} from '../../src/sandbox-control/provider.js';
-import {
-  createFakeCredentialBroker,
-  FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
-  FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-  installFakeSandboxEnv,
-} from './helpers/fake-credentials.js';
-import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
-import { FakeWrapper } from './helpers/fake-wrapper.js';
+  ControlPlaneEvent,
+  ControlPlanePromptPayload,
+} from '../../src/shared/control-plane-protocol.js';
+import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
+import { createFakeProvider } from './helpers/fake-provider.js';
+import type { FakeWrapper } from './helpers/fake-wrapper.js';
+import { connectAndHello, installSandbox, startWrapperPump } from './helpers/sandbox-fixture.js';
 import { createSseDataReader, readSseUntil } from './helpers/sse-reader.js';
 import {
   clearTestSessionIngestState,
@@ -32,10 +21,8 @@ import {
 } from './helpers/session-ingest-double.js';
 import { waitFor } from './wait-for.js';
 
-type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
 
-const sandboxes = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace }).SANDBOX_CONTROL;
 const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDBOX_SESSION;
 
 const USER_ID = 'user_native_fence';
@@ -76,86 +63,10 @@ function metadata(input: { sessionId: string; kiloSessionId: string; sandboxId: 
   });
 }
 
-function createFakeProvider(): {
-  adapter: ProviderAdapter;
-  launchEnvs: Record<string, string>[];
-} {
-  const provider = {
-    adapter: null as unknown as ProviderAdapter,
-    launchEnvs: [] as Record<string, string>[],
-  };
-  provider.adapter = {
-    async ensureBillingAdmission() {},
-    async create(intent: ProviderCreateIntent) {
-      return { providerRef: `mem_${intent.intentId}` };
-    },
-    async launch(_ref, { env: launchEnv }) {
-      provider.launchEnvs.push({ ...launchEnv });
-      return { startSource: 'image' as const };
-    },
-    async observe(ref) {
-      return { status: 'active', ...(ref === null ? {} : { providerRef: ref }) };
-    },
-    async stop(): Promise<StopResult> {
-      return 'terminal';
-    },
-    async ensureLeaseAtLeast() {},
-    async logs() {
-      return '';
-    },
-  };
-  return provider;
-}
-
-async function installSandbox(
-  sandboxId: string,
-  provider: ProviderAdapter
-): Promise<DurableObjectStub<SandboxControlV2>> {
-  const sandboxStub = sandboxes.getByName(sandboxId);
-  const broker = createFakeCredentialBroker();
-  await runInDurableObject(sandboxStub, async instance => {
-    await instance.getAllocationState();
-    installFakeSandboxEnv(instance, broker, {
-      SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-      WORKER_URL: 'https://control.test',
-      KILOCODE_BACKEND_BASE_URL: 'https://control.test',
-      KILO_OPENROUTER_BASE: 'https://control.test',
-      KILO_SESSION_INGEST_URL: 'https://control.test',
-    });
-    Object.assign(instance, { createProviderAdapter: () => provider, provider });
-    installFakeRuntimeProxyPeer(instance);
-  });
-  return sandboxStub;
-}
-
-/**
- * Answers `session.prepare` with `session.ready`, the one wrapper behavior the
- * route needs before it can deliver native events.
- */
-function startWrapperPump(wrapper: FakeWrapper): () => void {
-  let stopped = false;
-  void (async () => {
-    while (!stopped) {
-      const frame = await wrapper.next(250);
-      if (frame === null) continue;
-      try {
-        if (frame.type === 'session.prepare') {
-          wrapper.send({ type: 'session.ready', sessionId: frame.spec.sessionId });
-        }
-      } catch {
-        return;
-      }
-    }
-  })();
-  return () => {
-    stopped = true;
-  };
-}
-
 async function startReadySession(): Promise<ActiveSession> {
   const sandboxId = await generateSandboxId(cloudAgentSessionId);
   const provider = createFakeProvider();
-  await installSandbox(sandboxId, provider.adapter);
+  await installSandbox(sandboxId, provider);
 
   const stub = sessions.getByName(sessionDoName(USER_ID, cloudAgentSessionId));
   const message: ControlPlanePromptPayload = {
@@ -174,19 +85,7 @@ async function startReadySession(): Promise<ActiveSession> {
   });
 
   await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
-  const launchEnv = provider.launchEnvs[0];
-  if (!launchEnv?.SANDBOX_CONTROL_CREDENTIAL || !launchEnv.CONTROL_PLANE_ALLOCATION_ID) {
-    throw new Error('launch environment is missing identity');
-  }
-  const wrapper = await FakeWrapper.connect({
-    sandboxId,
-    credential: launchEnv.SANDBOX_CONTROL_CREDENTIAL,
-  });
-  const welcome = await wrapper.hello({
-    wrapperId: 'wr_native_fence',
-    allocationId: launchEnv.CONTROL_PLANE_ALLOCATION_ID,
-  });
-  expect(welcome).toEqual({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
+  const wrapper = await connectAndHello(provider, sandboxId, 'wr_native_fence');
   const stopPump = startWrapperPump(wrapper);
 
   await waitFor(async () => {
@@ -200,7 +99,7 @@ async function startReadySession(): Promise<ActiveSession> {
 async function startPreparationFailureSession(): Promise<ActiveSession> {
   const sandboxId = await generateSandboxId(cloudAgentSessionId);
   const provider = createFakeProvider();
-  await installSandbox(sandboxId, provider.adapter);
+  await installSandbox(sandboxId, provider);
 
   const stub = sessions.getByName(sessionDoName(USER_ID, cloudAgentSessionId));
   const message: ControlPlanePromptPayload = {
@@ -219,18 +118,7 @@ async function startPreparationFailureSession(): Promise<ActiveSession> {
   });
 
   await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
-  const launchEnv = provider.launchEnvs[0];
-  if (!launchEnv?.SANDBOX_CONTROL_CREDENTIAL || !launchEnv.CONTROL_PLANE_ALLOCATION_ID) {
-    throw new Error('launch environment is missing identity');
-  }
-  const wrapper = await FakeWrapper.connect({
-    sandboxId,
-    credential: launchEnv.SANDBOX_CONTROL_CREDENTIAL,
-  });
-  await wrapper.hello({
-    wrapperId: 'wr_native_fence_failure',
-    allocationId: launchEnv.CONTROL_PLANE_ALLOCATION_ID,
-  });
+  const wrapper = await connectAndHello(provider, sandboxId, 'wr_native_fence_failure');
   expect(await wrapper.next()).toMatchObject({
     type: 'session.prepare',
     spec: { sessionId: cloudAgentSessionId },
@@ -436,23 +324,6 @@ function permissionAsked(id: string): ControlPlaneEvent {
       patterns: ['*'],
     },
   };
-}
-
-function partDelta(messageId: string, partId: string, delta: string): ControlPlaneEvent {
-  return {
-    type: 'message.part.delta',
-    properties: {
-      sessionID: qualifiedKiloSessionId,
-      messageID: messageId,
-      partID: partId,
-      field: 'text',
-      delta,
-    },
-  };
-}
-
-function isPartDelta(value: unknown): boolean {
-  return isFrame(value, 'message.part.delta');
 }
 
 async function pushEvents(
@@ -1088,95 +959,6 @@ describe('hosted native history/live fence', { timeout: 30_000 }, () => {
         await runInDurableObject(session.stub, (_instance, state) => {
           for (const socket of state.getWebSockets('stream')) socket.close(1011, 'test close');
         });
-        const noticed = await readSseUntil(attached.reader, frame =>
-          isFrame(frame, 'kilo.native.resnapshot')
-        );
-        const notice = noticed.match as { properties: { sessionID?: string; reason?: string } };
-        expect(notice.properties.sessionID).toBe(qualifiedKiloSessionId);
-        expect(notice.properties.reason).toBe('continuity_unproven');
-        await expect(attached.reader.nextOptional()).resolves.toBeNull();
-      } finally {
-        await attached.reader.cancel().catch(() => undefined);
-      }
-    } finally {
-      session.stopPump();
-      session.wrapper.close();
-    }
-  });
-
-  // Miniflare cannot hibernate a DO-to-DO `/stream` socket here. Awaiting
-  // `evictDurableObject` on the warm session DO wedges the test isolate (later
-  // timers and socket sends never complete), and not awaiting it turns the
-  // eviction window into a race that sometimes drops the post-eviction frames.
-  // The assertion is kept intact for a harness that can multiplex DO-to-DO
-  // sockets; it is not replaced with a forced-close case.
-  it.skip('keeps the same SSE open across a hibernating session eviction', async () => {
-    const session = await startReadySession();
-    try {
-      await seedFacadeRoots({
-        kiloSessionId: qualifiedKiloSessionId,
-        cloudAgentSessionId,
-        title: 'native eviction hibernate',
-      });
-      const assistantMessageId = 'msg_assistant_evict';
-      await pushEvents(session, [
-        messageUpdated('msg_user_evict', 'user', 'hello'),
-        messageUpdated(assistantMessageId, 'assistant', ''),
-      ]);
-      await waitFor(async () => {
-        const snapshot = await durableSnapshot(session.stub);
-        expect(snapshot.events.length).toBeGreaterThanOrEqual(2);
-      });
-
-      const attached = await readAttach(await attach());
-      try {
-        await evictDurableObject(session.stub, { webSockets: 'hibernate' });
-        await pushEvents(session, [
-          partUpdated(assistantMessageId, 'prt_evict_persisted', 'persisted after eviction'),
-          partDelta(assistantMessageId, 'prt_evict_persisted', 'live delta'),
-        ]);
-        const delta = await readSseUntil(attached.reader, isPartDelta);
-        const observed = JSON.stringify(delta.observed);
-        expect(observed).toContain('persisted after eviction');
-        expect(observed).not.toContain('kilo.native.resnapshot');
-
-        // A later event on the same reader proves the response never closed.
-        await pushEvents(session, [
-          partUpdated(assistantMessageId, 'prt_evict_marker', 'still open'),
-        ]);
-        const marker = await readSseUntil(attached.reader, frame =>
-          isPartUpdate(frame, 'prt_evict_marker')
-        );
-        expect(JSON.stringify(marker.observed)).not.toContain('kilo.native.resnapshot');
-      } finally {
-        await attached.reader.cancel().catch(() => undefined);
-      }
-    } finally {
-      session.stopPump();
-      session.wrapper.close();
-    }
-  });
-
-  // Same harness limitation as the hibernating case above: the eviction cannot
-  // complete deterministically while `/event` is open, so this close-path
-  // assertion cannot run in Miniflare either.
-  it.skip('reports continuity_unproven and closes when the session eviction closes the socket', async () => {
-    const session = await startReadySession();
-    try {
-      await seedFacadeRoots({
-        kiloSessionId: qualifiedKiloSessionId,
-        cloudAgentSessionId,
-        title: 'native eviction close',
-      });
-      await pushEvents(session, [messageUpdated('msg_user_close', 'user', 'hello')]);
-      await waitFor(async () => {
-        const snapshot = await durableSnapshot(session.stub);
-        expect(snapshot.events.length).toBeGreaterThanOrEqual(1);
-      });
-
-      const attached = await readAttach(await attach());
-      try {
-        await evictDurableObject(session.stub, { webSockets: 'close' });
         const noticed = await readSseUntil(attached.reader, frame =>
           isFrame(frame, 'kilo.native.resnapshot')
         );

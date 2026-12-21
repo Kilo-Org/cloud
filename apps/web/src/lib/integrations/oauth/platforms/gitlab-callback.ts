@@ -1,7 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import {
@@ -12,6 +11,7 @@ import {
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import { normalizeGitLabInstanceUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
 import { resetCodeReviewConfigForOwner } from '@/lib/agent-config/db/agent-configs';
+import { repairGitLabForgeGrantEnrollment } from '@/lib/integrations/gitlab-service';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
   type VerifiedGitLabOAuthState,
@@ -20,11 +20,15 @@ import {
 import { getGitLabOAuthCredentials } from '@/lib/integrations/platforms/gitlab/oauth-credentials';
 import {
   appendIntegrationOAuthRedirectQuery,
+  assertOAuthOrganizationSso,
+  oauthCallbackActorSsoContext,
+  oauthCallbackRedirectPath,
   organizationAccessDenialErrorCode,
+  resolveOAuthCallbackActor,
+  signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
 import { storeGitLabOAuthIntegration } from '@/lib/integrations/platforms/gitlab/oauth-integration-writer';
 import { oauthStateHash } from '@/lib/integrations/oauth/callback-safety';
-import { getIntegrationForOrganization } from '@/lib/integrations/db/platform-integrations';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 
 function buildGitLabRedirectPath(
@@ -71,24 +75,35 @@ function gitLabOAuthSentryContext(searchParams: URLSearchParams): {
  */
 export async function handleGitLabOAuthCallback(request: NextRequest) {
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-    if (authFailedResponse) {
-      return NextResponse.redirect(new URL('/', APP_URL));
-    }
-
     const searchParams = request.nextUrl.searchParams;
     const code = searchParams.get('code');
     const state = searchParams.get('state');
     const error = searchParams.get('error');
 
-    const verifiedState = verifyGitLabOAuthState(state);
+    const verifiedState = await verifyGitLabOAuthState(state);
+
+    // The caller is the web session, or — only for a state the app shell
+    // minted — the shell's signed state plus its flow cookie.
+    const actor = await resolveOAuthCallbackActor({
+      request,
+      rawState: state,
+      verified: verifiedState,
+    });
+    if (actor.status === 'unauthenticated') {
+      return NextResponse.redirect(new URL(oauthCallbackRedirectPath(request, '/'), APP_URL));
+    }
+    const user = actor.user;
+    const ssoContext = oauthCallbackActorSsoContext(actor);
+
     if (!verifiedState) {
       captureMessage('GitLab callback invalid or tampered state signature', {
         level: 'warning',
         tags: { endpoint: 'gitlab/callback', source: 'gitlab_oauth' },
         extra: gitLabOAuthSentryContext(searchParams),
       });
-      return NextResponse.redirect(new URL('/integrations?error=invalid_state', APP_URL));
+      return NextResponse.redirect(
+        new URL(oauthCallbackRedirectPath(request, '/integrations?error=invalid_state'), APP_URL)
+      );
     }
 
     if (verifiedState.userId !== user.id) {
@@ -97,23 +112,33 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
         tags: { endpoint: 'gitlab/callback', source: 'gitlab_oauth' },
         extra: { stateUserId: verifiedState.userId, sessionUserId: user.id },
       });
-      return NextResponse.redirect(new URL('/integrations?error=unauthorized', APP_URL));
+      return NextResponse.redirect(
+        new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)
+      );
     }
 
     const { owner, instanceUrl, customCredentialsRef } = verifiedState;
     const normalizedInstanceUrl = normalizeGitLabInstanceUrl(instanceUrl);
 
-    if (owner.type === 'org') {
-      // Replacing an existing org GitLab integration is a billing-scoped action;
-      // a first-time connect keeps member-level access.
-      const existingIntegration = await getIntegrationForOrganization(owner.id, PLATFORM.GITLAB);
-      await ensureOrganizationAccess(
-        { user },
-        owner.id,
-        existingIntegration ? ORGANIZATION_BILLING_ROLES : undefined
+    if (actor.status === 'web_session') {
+      const scopeMismatch = signedOrganizationScopeMismatchResponse(
+        actor.auth,
+        owner.type === 'org' ? owner.id : undefined
       );
+      if (scopeMismatch) return scopeMismatch;
+    }
+
+    if (owner.type === 'org') {
+      // Fresh authorization check: the organization's stored credential is
+      // shared, so the callback asks for the same governing role set the start
+      // asked for, and refuses before exchanging a code or writing a row when
+      // the caller's role changed in between.
+      await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      await assertOAuthOrganizationSso(ssoContext, owner.id);
     } else if (user.id !== owner.id) {
-      return NextResponse.redirect(new URL('/integrations?error=unauthorized', APP_URL));
+      return NextResponse.redirect(
+        new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)
+      );
     }
 
     if (error) {
@@ -186,6 +211,10 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
 
     if (stored.instanceChanged || stored.accountChanged) {
       await resetCodeReviewConfigForOwner(owner, PLATFORM.GITLAB);
+    } else {
+      // A same-account reconnect retires the connection's binding: bind one again from the
+      // caller's browser session, best-effort, so the connection never stays on the fallback.
+      await repairGitLabForgeGrantEnrollment(owner, user.id);
     }
 
     const successPath = verifiedState.returnTo
@@ -213,7 +242,7 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
     }
 
     const redirectPath = buildGitLabRedirectPath(
-      verifyGitLabOAuthState(state),
+      await verifyGitLabOAuthState(state),
       denialCode ? `error=${denialCode}` : 'error=connection_failed'
     );
     return NextResponse.redirect(new URL(redirectPath, APP_URL));

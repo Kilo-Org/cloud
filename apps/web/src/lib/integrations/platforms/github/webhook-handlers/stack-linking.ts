@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -6,10 +6,12 @@ import {
   cloud_agent_worktrees,
   github_branch_pull_requests,
 } from '@kilocode/db/schema';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 import { GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { parseRepoReference } from '@/lib/integrations/platforms/github/pr-link-identity';
 import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
+import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import type { PullRequestPayload } from '@/lib/integrations/platforms/github/webhook-schemas';
 import type { WebhookInstallationOwner } from './upsert-cli-session-pull-requests';
@@ -89,6 +91,8 @@ type PairArgs = {
   token: string;
   fetchImpl: typeof fetch;
   sleep: (milliseconds: number) => Promise<void>;
+  sessionsByWorktree: Map<string, VerifiedSession[]>;
+  cacheByPrNumber: Map<number, CacheRow>;
 };
 
 function defaultSleep(milliseconds: number): Promise<void> {
@@ -193,12 +197,15 @@ async function callStackApi(args: {
   }
 }
 
-async function readCache(
+async function readCacheByPrNumbers(
   gitUrl: string,
-  prNumber: number,
+  prNumbers: readonly number[],
   owner: WebhookInstallationOwner
-): Promise<CacheRow | null> {
-  const [row] = await db
+): Promise<Map<number, CacheRow>> {
+  const uniquePrNumbers = [...new Set(prNumbers)];
+  const byPrNumber = new Map<number, CacheRow>();
+  if (uniquePrNumbers.length === 0) return byPrNumber;
+  const rows = await db
     .select({
       prNumber: github_branch_pull_requests.pr_number,
       prState: github_branch_pull_requests.pr_state,
@@ -212,20 +219,25 @@ async function readCache(
     .where(
       and(
         eq(github_branch_pull_requests.git_url, gitUrl),
-        eq(github_branch_pull_requests.pr_number, prNumber),
+        inArray(github_branch_pull_requests.pr_number, uniquePrNumbers),
         tenantCachePredicate(owner)
       )
-    )
-    .limit(1);
-  return row ?? null;
+    );
+  for (const row of rows) {
+    if (row.prNumber !== null) byPrNumber.set(row.prNumber, row);
+  }
+  return byPrNumber;
 }
 
-async function readVerifiedSessions(args: {
-  worktreeId: string;
+async function readVerifiedSessionsByWorktrees(args: {
+  worktreeIds: readonly string[];
   gitUrl: string;
   owner: WebhookInstallationOwner;
-}): Promise<VerifiedSession[]> {
-  const rows = await db
+}): Promise<Map<string, VerifiedSession[]>> {
+  const uniqueWorktreeIds = [...new Set(args.worktreeIds)];
+  const byWorktree = new Map<string, VerifiedSession[]>();
+  if (uniqueWorktreeIds.length === 0) return byWorktree;
+  const ranked = db
     .select({
       sessionId: cli_sessions_v2.session_id,
       worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
@@ -234,11 +246,15 @@ async function readVerifiedSessions(args: {
       gitBranch: cli_sessions_v2.git_branch,
       kiloUserId: cli_sessions_v2.kilo_user_id,
       organizationId: cli_sessions_v2.organization_id,
+      updatedAt: cli_sessions_v2.updated_at,
+      rank: sql<number>`row_number() over (partition by ${cli_sessions_v2.cloud_agent_worktree_id} order by ${cli_sessions_v2.updated_at} desc)`.as(
+        'rank'
+      ),
     })
     .from(cli_sessions_v2)
     .where(
       and(
-        eq(cli_sessions_v2.cloud_agent_worktree_id, args.worktreeId),
+        inArray(cli_sessions_v2.cloud_agent_worktree_id, uniqueWorktreeIds),
         eq(cli_sessions_v2.git_url, args.gitUrl),
         isNotNull(cli_sessions_v2.pr_url),
         isNotNull(cli_sessions_v2.pr_number),
@@ -246,23 +262,36 @@ async function readVerifiedSessions(args: {
         tenantSessionPredicate(args.owner)
       )
     )
-    .orderBy(desc(cli_sessions_v2.updated_at))
-    .limit(8);
-  return rows.flatMap(row =>
-    row.worktreeId !== null && row.prNumber !== null
-      ? [
-          {
-            sessionId: row.sessionId,
-            worktreeId: row.worktreeId,
-            prNumber: row.prNumber,
-            prHeadRef: row.prHeadRef,
-            gitBranch: row.gitBranch,
-            kiloUserId: row.kiloUserId,
-            organizationId: row.organizationId,
-          },
-        ]
-      : []
-  );
+    .as('ranked_sessions');
+  const rows = await db
+    .select({
+      sessionId: ranked.sessionId,
+      worktreeId: ranked.worktreeId,
+      prNumber: ranked.prNumber,
+      prHeadRef: ranked.prHeadRef,
+      gitBranch: ranked.gitBranch,
+      kiloUserId: ranked.kiloUserId,
+      organizationId: ranked.organizationId,
+    })
+    .from(ranked)
+    .where(lte(ranked.rank, 8))
+    .orderBy(ranked.worktreeId, desc(ranked.updatedAt));
+  for (const row of rows) {
+    if (row.worktreeId === null || row.prNumber === null) continue;
+    const session: VerifiedSession = {
+      sessionId: row.sessionId,
+      worktreeId: row.worktreeId,
+      prNumber: row.prNumber,
+      prHeadRef: row.prHeadRef,
+      gitBranch: row.gitBranch,
+      kiloUserId: row.kiloUserId,
+      organizationId: row.organizationId,
+    };
+    const sessions = byWorktree.get(row.worktreeId);
+    if (sessions) sessions.push(session);
+    else byWorktree.set(row.worktreeId, [session]);
+  }
+  return byWorktree;
 }
 
 async function readWorktree(
@@ -359,15 +388,11 @@ async function persistStackMembership(args: {
 type PairOutcome = 'linked' | 'skipped' | 'soft';
 
 async function attemptPair(args: PairArgs): Promise<PairOutcome> {
-  const childSessions = await readVerifiedSessions({
-    worktreeId: args.childWorktree.worktreeId,
-    gitUrl: args.gitUrl,
-    owner: args.owner,
-  });
+  const childSessions = args.sessionsByWorktree.get(args.childWorktree.worktreeId) ?? [];
   if (childSessions.length === 0) return 'skipped';
 
   const childSession = childSessions[0];
-  const childCache = await readCache(args.gitUrl, childSession.prNumber, args.owner);
+  const childCache = args.cacheByPrNumber.get(childSession.prNumber) ?? null;
   if (childCache === null) return 'skipped';
   // Already linked: skip regardless of what the parent cache says. A linked
   // child must never be linked twice.
@@ -377,14 +402,10 @@ async function attemptPair(args: PairArgs): Promise<PairOutcome> {
   const childBaseRef = normalizedBranch(childCache.prBaseRef ?? args.childWorktree.baseBranch);
   if (childBaseRef === null) return 'skipped';
 
-  const parentSessions = await readVerifiedSessions({
-    worktreeId: args.parentWorktree.worktreeId,
-    gitUrl: args.gitUrl,
-    owner: args.owner,
-  });
+  const parentSessions = args.sessionsByWorktree.get(args.parentWorktree.worktreeId) ?? [];
   let parent: { session: VerifiedSession; cache: CacheRow } | null = null;
   for (const session of parentSessions) {
-    const cache = await readCache(args.gitUrl, session.prNumber, args.owner);
+    const cache = args.cacheByPrNumber.get(session.prNumber) ?? null;
     if (cache === null || !openOrDraft(cache.prState)) continue;
     // The PR refresh writes the cache branch from the session, so the PR head ref is more exact.
     const parentHeadRef =
@@ -564,13 +585,31 @@ export async function linkStackedPullRequestsFromWebhook(
       sleep,
     };
 
+    let currentSessions: VerifiedSession[] | null = null;
+
     if (currentWorktree.parentWorktreeId !== null) {
       const parentWorktree = await readWorktree(currentWorktree.parentWorktreeId, owner);
       if (parentWorktree !== null) {
+        const worktreeIds = [parentWorktree.worktreeId, currentWorktree.worktreeId];
+        const sessionsByWorktree = await readVerifiedSessionsByWorktrees({
+          worktreeIds,
+          gitUrl: repo.url,
+          owner,
+        });
+        currentSessions = sessionsByWorktree.get(currentWorktree.worktreeId) ?? [];
+        const prNumbers: number[] = [];
+        for (const worktreeId of worktreeIds) {
+          for (const session of sessionsByWorktree.get(worktreeId) ?? []) {
+            prNumbers.push(session.prNumber);
+          }
+        }
+        const cacheByPrNumber = await readCacheByPrNumbers(repo.url, prNumbers, owner);
         await attemptPair({
           ...pairBase,
           parentWorktree,
           childWorktree: currentWorktree,
+          sessionsByWorktree,
+          cacheByPrNumber,
         });
       }
     }
@@ -580,15 +619,54 @@ export async function linkStackedPullRequestsFromWebhook(
     // above this worktree. Bounded by MAX_ELIGIBLE_CHILDREN, and stop after a
     // successful link because the parent is no longer the stack top.
     const children = await eligibleChildren(currentWorktree, owner);
+    if (children.length === 0) return;
+    const childWorktreeIds = children.map(child => child.worktreeId);
+    const worktreeIds =
+      currentSessions === null
+        ? [currentWorktree.worktreeId, ...childWorktreeIds]
+        : childWorktreeIds;
+    const sessionsByWorktree = await readVerifiedSessionsByWorktrees({
+      worktreeIds,
+      gitUrl: repo.url,
+      owner,
+    });
+    if (currentSessions === null) {
+      currentSessions = sessionsByWorktree.get(currentWorktree.worktreeId) ?? [];
+    }
+    sessionsByWorktree.set(currentWorktree.worktreeId, currentSessions);
+    // Read the cache fresh after the parent-link pass: persisting that membership
+    // changes this worktree's stack number/position/size for its own children.
+    const prNumbers: number[] = [];
+    for (const worktreeId of [currentWorktree.worktreeId, ...childWorktreeIds]) {
+      for (const session of sessionsByWorktree.get(worktreeId) ?? []) {
+        prNumbers.push(session.prNumber);
+      }
+    }
+    const cacheByPrNumber = await readCacheByPrNumbers(repo.url, prNumbers, owner);
     for (const childWorktree of children) {
       const outcome = await attemptPair({
         ...pairBase,
         parentWorktree: currentWorktree,
         childWorktree,
+        sessionsByWorktree,
+        cacheByPrNumber,
       });
       if (outcome === 'linked') break;
     }
   } catch (error) {
+    // An installation token is created before any stack request. A GitHub
+    // organization IP allow list refuses that token creation with a 403, so
+    // the link cannot run for that organization. It is a known external
+    // condition, not a defect: log it and keep it out of Sentry.
+    if (isGitHubIpAllowListDenial(error)) {
+      logExceptInTest(
+        JSON.stringify({
+          event: 'github.stack_linking_ip_allow_list_denied',
+          reason: GITHUB_IP_ALLOW_LIST_ERROR,
+        })
+      );
+      return;
+    }
     logExceptInTest('stack link: failed', {
       repo: repo.url,
       pr_number: payload.pull_request.number,

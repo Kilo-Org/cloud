@@ -14,6 +14,15 @@ vi.mock('../../src/session/model-preflight.js', () => ({
   preflightSessionRuntime: vi.fn().mockResolvedValue(undefined),
   preflightExistingPromptModel: vi.fn().mockResolvedValue(undefined),
 }));
+// The facade lists root sessions from Session Sync. This fixture pins the public contract, so the
+// list source is fixed and the response shape stays the subject.
+const hostedRootList = vi.hoisted(() => ({ items: [] as unknown[], calls: [] as unknown[] }));
+vi.mock('../../src/session-sync-root-sessions.js', () => ({
+  listHostedRootSessions: async (_env: unknown, _ctx: unknown, params: unknown) => {
+    hostedRootList.calls.push(params);
+    return { items: hostedRootList.items, nextCursor: null };
+  },
+}));
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
 import type { Env } from '../../src/types.js';
@@ -62,6 +71,7 @@ type Contract = {
     sessionListPage: PageFixture<KiloSdkSessionInfo>;
     messagePage: PageFixture<KiloSdkStoredMessage>;
     liveRuntimeUnavailable: { status: number; body: { error: string; message: string } };
+    workspaceStopRetry: { status: number; body: { error: string; message: string } };
   };
 };
 
@@ -108,8 +118,10 @@ const messages: KiloSdkStoredMessage[] = [
 ];
 const nextCursor = encodeKiloSdkMessagesCursor({ id: 'msg_user_1', time: 110 });
 
-function facadeFixture() {
-  const answer = vi.fn(async () => 'delivered' as const);
+function facadeFixture(options: { workspaceStopRetry?: true } = {}) {
+  hostedRootList.items = [listedSession];
+  hostedRootList.calls = [];
+  const answer = vi.fn(async () => 'sent' as const);
   const listCloudAgentRootSessions = vi.fn(async () => ({
     items: [listedSession],
     nextCursor: 'internal-list-cursor',
@@ -122,6 +134,10 @@ function facadeFixture() {
     history: { messages, nextCursor, omittedItemCount: 0 },
   }));
   const env = {
+    // The facade's hosted list source is mocked below; these non-null bindings only select that
+    // path instead of the retired ingest fallback used by environments without Session Sync.
+    SESSION_SYNC: {} as never,
+    STS: {} as never,
     SESSION_INGEST: {
       listCloudAgentRootSessions,
       getCloudAgentRootSessionMessages,
@@ -135,7 +151,14 @@ function facadeFixture() {
         },
       })),
     },
-    SANDBOX_SESSION: { idFromName: vi.fn(), get: vi.fn(() => ({ answer })) },
+    SANDBOX_SESSION: {
+      idFromName: vi.fn(),
+      get: vi.fn(() => ({
+        answer,
+        getSessionHistorySource: vi.fn(async () => 'v1'),
+        stop: async () => ({ state: 'workspace-stop-retry' as const }),
+      })),
+    },
   } as unknown as Env;
   const deps = {
     resolveRootSessionForKiloSession: vi.fn(async () => ({ cloudAgentSessionId })),
@@ -154,7 +177,9 @@ function facadeFixture() {
       compatibilityDelivery: 'queued',
       messageId: 'msg_user_1',
     })),
-    interruptPrompt: vi.fn(async () => ({ success: true })),
+    ...(options.workspaceStopRetry
+      ? {}
+      : { interruptPrompt: vi.fn(async () => ({ success: true })) }),
     openNativeTail: vi.fn<NonNullable<KiloFacadeRequestDeps['openNativeTail']>>(async () => ({
       kind: 'open',
       tail: { run: async () => undefined, close: () => undefined },
@@ -352,11 +377,7 @@ describe('kilo native contract fixture', () => {
     const response = await fixture.handle(pageRequest(page));
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual(page.response);
-    expect(fixture.listCloudAgentRootSessions).toHaveBeenCalledWith({
-      kiloUserId: userId,
-      limit: 2,
-      start: 200,
-    });
+    expect(hostedRootList.calls).toEqual([{ userId, organizationId: null, limit: 2, start: 200 }]);
     expect(paginationHeaders(contract, response)).toEqual(page.headers);
     expect(page.headers).toEqual({});
     const invalid = await fixture.handle(
@@ -366,7 +387,7 @@ describe('kilo native contract fixture', () => {
     await expect(invalid.json()).resolves.toMatchObject({
       error: 'KILO_SESSION_LIST_SELECTOR_UNSUPPORTED',
     });
-    expect(fixture.listCloudAgentRootSessions).toHaveBeenCalledOnce();
+    expect(hostedRootList.calls).toHaveLength(1);
   });
 
   it('records message pagination headers and follows the before cursor on the message route', async () => {
@@ -409,6 +430,16 @@ describe('kilo native contract fixture', () => {
     );
     expect(response.status).toBe(contract.fixtures.liveRuntimeUnavailable.status);
     await expect(response.json()).resolves.toEqual(contract.fixtures.liveRuntimeUnavailable.body);
+  });
+
+  it('records the native abort retry conflict body', async () => {
+    const { contract } = await loadContract();
+    const fixture = facadeFixture({ workspaceStopRetry: true });
+    const response = await fixture.handle(
+      new Request(`http://worker.test/kilo/session/${kiloSessionId}/abort`, { method: 'POST' })
+    );
+    expect(response.status).toBe(contract.fixtures.workspaceStopRetry.status);
+    await expect(response.json()).resolves.toEqual(contract.fixtures.workspaceStopRetry.body);
   });
 
   it('describes the public directory and base path the facade uses', async () => {

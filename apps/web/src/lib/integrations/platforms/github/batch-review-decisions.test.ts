@@ -1,7 +1,9 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cli_sessions_v2, github_branch_pull_requests } from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
+import { captureException } from '@sentry/nextjs';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   executeBatchReviewDecisionFetch,
   triggerBatchReviewDecisionFetchIfNeeded,
@@ -16,6 +18,12 @@ jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getIntegrationForOwner: jest.fn(),
 }));
 
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/utils.server'),
+  logExceptInTest: jest.fn(),
+}));
+
 import { fetchBatchedReviewDecisions } from '@/lib/integrations/platforms/github/adapter';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 
@@ -28,6 +36,16 @@ const mockGetIntegration = getIntegrationForOwner as jest.MockedFunction<
 
 const REPO = 'acme/batch-test';
 const GIT_URL = `https://github.com/${REPO}`;
+
+function graphQl403() {
+  return Object.assign(
+    new Error('GitHub GraphQL request failed while reading review decisions (403)'),
+    {
+      name: 'GitHubGraphQlError',
+      status: 403,
+    }
+  );
+}
 
 describe('batch-review-decisions', () => {
   let testUserId: string;
@@ -52,7 +70,11 @@ describe('batch-review-decisions', () => {
   async function seedPrRow(
     branch: string,
     prNumber: number,
-    opts: { pending?: boolean; fetchingAt?: string } = {}
+    opts: {
+      pending?: boolean;
+      fetchingAt?: string;
+      reviewDecision?: 'approved' | 'changes_requested' | 'review_required' | null;
+    } = {}
   ) {
     await db.insert(github_branch_pull_requests).values({
       git_url: GIT_URL,
@@ -60,6 +82,7 @@ describe('batch-review-decisions', () => {
       owned_by_user_id: testUserId,
       pr_number: prNumber,
       pr_state: 'open',
+      pr_review_decision: opts.reviewDecision ?? null,
       review_decision_pending: opts.pending ?? true,
       review_decision_fetching_at: opts.fetchingAt ?? null,
     });
@@ -185,6 +208,69 @@ describe('batch-review-decisions', () => {
       expect(row?.review_decision_pending).toBe(false);
     });
 
+    it('keeps the stored decision and pending flag when the batch read fails', async () => {
+      const branch = 'batch/fetch-failure';
+      await seedSession(branch);
+      await seedPrRow(branch, 13, { pending: true, reviewDecision: 'review_required' });
+
+      mockGetIntegration.mockResolvedValue(fakeIntegration());
+      const error = graphQl403();
+      mockFetchBatch.mockRejectedValue(error);
+
+      const before = await readRow(13);
+      await executeBatchReviewDecisionFetch(testOwner);
+
+      expect(mockFetchBatch).toHaveBeenCalledTimes(1);
+      const row = await readRow(13);
+      expect(row?.pr_review_decision).toBe('review_required');
+      expect(row?.review_decision_pending).toBe(true);
+      expect(row?.review_decision_fetching_at).toEqual(expect.any(String));
+      expect(row?.pr_last_synced_at).toEqual(before?.pr_last_synced_at);
+      expect(captureException).toHaveBeenCalledWith(error, {
+        tags: { source: 'batch_review_decision_graphql' },
+      });
+    });
+
+    it.each([
+      {
+        source: 'installation token',
+        prNumber: 70,
+        error: Object.assign(new Error('The organization has an IP allow list enabled.'), {
+          status: 403,
+        }),
+      },
+      {
+        source: 'sanitized GraphQL request',
+        prNumber: 71,
+        error: Object.assign(graphQl403(), { ipAllowListDenied: true }),
+      },
+    ])(
+      'stops polling without reporting an IP allow-list denial from $source',
+      async ({ prNumber, error }) => {
+        await seedPrRow('batch/ip-allow-list', prNumber, { reviewDecision: 'approved' });
+        mockGetIntegration.mockResolvedValue(fakeIntegration());
+        mockFetchBatch.mockRejectedValue(error);
+        const before = await readRow(prNumber);
+
+        await triggerBatchReviewDecisionFetchIfNeeded(true, testOwner);
+
+        expect(await readRow(prNumber)).toMatchObject({
+          pr_review_decision: 'approved',
+          pr_last_synced_at: before?.pr_last_synced_at,
+          review_decision_pending: false,
+          review_decision_fetching_at: null,
+        });
+        expect(logExceptInTest).toHaveBeenCalledWith(
+          JSON.stringify({
+            event: 'github.batch_review_decision_denied',
+            reason: 'github_ip_allow_list',
+            claimedCount: 1,
+          })
+        );
+        expect(captureException).not.toHaveBeenCalled();
+      }
+    );
+
     it('clears pending on rows with no pr_number instead of looping on them forever', async () => {
       const branch = 'batch/no-pr-number';
       await seedSession(branch);
@@ -280,21 +366,12 @@ describe('batch-review-decisions', () => {
   });
 
   describe('triggerBatchReviewDecisionFetchIfNeeded', () => {
-    it('does not call executeBatch when hasPendingRows=false', () => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      mockGetIntegration.mockResolvedValue(null as any);
-      triggerBatchReviewDecisionFetchIfNeeded(false, testOwner);
+    it('does not look up the integration when no rows are pending', async () => {
+      await triggerBatchReviewDecisionFetchIfNeeded(false, testOwner);
       expect(mockGetIntegration).not.toHaveBeenCalled();
     });
 
-    // Flaky in CI due to setTimeout(0)-based wait for fire-and-forget async work.
-    // Recent failures:
-    //   https://github.com/Kilo-Org/cloud/actions/runs/25554038239
-    //   https://github.com/Kilo-Org/cloud/actions/runs/25549351687
-    //   https://github.com/Kilo-Org/cloud/actions/runs/25547782557
-    //   https://github.com/Kilo-Org/cloud/actions/runs/25547122885
-    // eslint-disable-next-line jest/no-disabled-tests
-    it.skip('calls executeBatch when hasPendingRows=true', async () => {
+    it('waits for pending decisions to be stored', async () => {
       const branch = 'batch/trigger-true';
       await seedSession(branch);
       await seedPrRow(branch, 40, { pending: true });
@@ -302,12 +379,12 @@ describe('batch-review-decisions', () => {
       mockGetIntegration.mockResolvedValue(fakeIntegration());
       mockFetchBatch.mockResolvedValue(new Map([['pr0', 'review_required']]));
 
-      triggerBatchReviewDecisionFetchIfNeeded(true, testOwner);
+      await triggerBatchReviewDecisionFetchIfNeeded(true, testOwner);
 
-      // Give it a tick for any resolved promises
-      await new Promise(r => setTimeout(r, 0));
-
-      expect(mockGetIntegration).toHaveBeenCalled();
+      expect(await readRow(40)).toMatchObject({
+        pr_review_decision: 'review_required',
+        review_decision_pending: false,
+      });
     });
   });
 });

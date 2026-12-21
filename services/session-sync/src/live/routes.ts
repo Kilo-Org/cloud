@@ -1,8 +1,16 @@
 import { Hono, type Context } from 'hono';
 import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
+import {
+  isCloudAgentSyncHandle,
+  sessionSyncLiveRoleSchema,
+} from '@kilocode/worker-utils/cloud-agent-session-sync';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { z } from 'zod';
+import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 
-import { authorize, type Principal } from '../auth';
+import { authorizeSyncCredential, type Principal } from '../auth';
+import { clientGeoHashKey } from '../secrets';
+import { authorizeCloudAgentPresenceRunner } from '../cloud-agent-upload';
 import { getSessionSyncDOStub } from '../dos/SessionSyncDO';
 import { getTenantStub } from '../dos/SessionSyncTenantDO';
 import { getPresenceStub } from '../dos/SessionPresenceDO';
@@ -11,9 +19,15 @@ import type { Env } from '../env';
 import { ERROR_STATUS, errorBody, sessionIDSchema } from '../protocol';
 import { rateLimit } from '../rate-limit';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
-import { LIVE_LIMITS, socketTicket } from './protocol';
-import { mintTicket, verifyTicket } from './ticket';
+import { LIVE_LIMITS } from './protocol';
+import {
+  authorizeSocketTicket,
+  issueCommandTicket,
+  mintCloudAgentRunnerTicket,
+  mintTicket,
+} from './ticket';
 import { phase } from '../metrics';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 
 type C = Context<{ Bindings: Env }>;
 export const live = new Hono<{ Bindings: Env }>();
@@ -24,10 +38,10 @@ function json(body: unknown, status = 200): Response {
 function error(code: string, message: string, status = 400): Response {
   return json({ error: { code, message } }, status);
 }
-async function principal(c: C): Promise<Principal | Response> {
-  const auth = await authorize(c.req.raw, c.env);
+async function liveAuth(c: C) {
+  const auth = await authorizeSyncCredential(c.req.raw, c.env, honoExecutionCtx(c));
   if (auth instanceof Response) return auth;
-  return (await rateLimit(c.env.USER_REQUEST_LIMITER, auth.userID)) ?? auth;
+  return (await rateLimit(c.env.USER_REQUEST_LIMITER, auth.principal.userID)) ?? auth;
 }
 async function body(c: C, max: number): Promise<unknown> {
   if (!c.req.raw.body) return error('invalid_request', 'A JSON body is required');
@@ -41,24 +55,32 @@ async function body(c: C, max: number): Promise<unknown> {
     return error('invalid_request', 'The request body is not valid JSON');
   }
 }
-async function sessionAuth(c: C) {
-  const auth = await principal(c);
-  if (auth instanceof Response) return auth;
-  const id = sessionIDSchema.safeParse(c.req.param('id'));
-  if (!id.success) return error('invalid_request', 'Invalid session ID');
+async function authorizeSession(
+  env: Env,
+  auth: Principal,
+  sessionID: string
+): Promise<Response | undefined> {
   const allowed = await phase(
-    c.env,
+    env,
     'authorizeLive',
     'rpc',
     async () =>
-      await getSessionSyncDOStub(c.env, {
-        tenant: auth.tenant,
-        sessionID: id.data,
-      }).authorizeLive({ principal: auth, sessionID: id.data }),
+      await getSessionSyncDOStub(env, { tenant: auth.tenant, sessionID }).authorizeLive({
+        principal: auth,
+        sessionID,
+      }),
     auth.tenant.type
   );
   if (!allowed.ok) return json(errorBody(allowed.error), ERROR_STATUS[allowed.error.code]);
-  return { principal: auth, sessionID: id.data };
+  return undefined;
+}
+async function sessionAuth(c: C) {
+  const auth = await liveAuth(c);
+  if (auth instanceof Response) return auth;
+  const id = sessionIDSchema.safeParse(c.req.param('id'));
+  if (!id.success) return error('invalid_request', 'Invalid session ID');
+  const denied = await authorizeSession(c.env, auth.principal, id.data);
+  return denied ?? { ...auth, sessionID: id.data };
 }
 
 live.post('/sessions/:id/live-ticket', async c => {
@@ -66,9 +88,7 @@ live.post('/sessions/:id/live-ticket', async c => {
   if (auth instanceof Response) return auth;
   const input = await body(c, 1024);
   if (input instanceof Response) return input;
-  const parsed = z
-    .strictObject({ role: z.enum(['viewer', 'controller', 'runner']) })
-    .safeParse(input);
+  const parsed = z.strictObject({ role: sessionSyncLiveRoleSchema }).safeParse(input);
   if (!parsed.success) return error('invalid_request', 'A live role is required');
   return json(
     await mintTicket(
@@ -77,22 +97,39 @@ live.post('/sessions/:id/live-ticket', async c => {
       auth.principal,
       'session-relay',
       parsed.data.role,
-      auth.sessionID
+      auth.sessionID,
+      honoExecutionCtx(c)
     )
   );
 });
 
 live.get('/sessions/:id/live', async c => {
-  const token = socketTicket(c.req.raw);
-  const ticket = token ? await verifyTicket(token, c.env, 'session-relay') : undefined;
-  if (!ticket || !ticket.sessionID || ticket.sessionID !== c.req.param('id'))
-    return error('invalid_ticket', 'A valid session ticket is required', 401);
-  const sessionID = ticket.sessionID;
+  const authorized = await authorizeSocketTicket(c.req.raw, c.env, {
+    audience: 'session-relay',
+    invalidMessage: 'A valid session ticket is required',
+    scope: () => {
+      const id = sessionIDSchema.safeParse(c.req.param('id'));
+      if (!id.success) return error('invalid_request', 'Invalid session ID');
+      const role = sessionSyncLiveRoleSchema.safeParse(c.req.query('role'));
+      if (!role.success) return error('invalid_request', 'A live role is required');
+      return { role: role.data, sessionID: id.data };
+    },
+    legacySessionID: c.req.param('id'),
+    authorize: ticket =>
+      authorizeSession(
+        c.env,
+        { userID: ticket.userID, tenant: ticket.tenant },
+        ticket.sessionID as string
+      ),
+    ctx: honoExecutionCtx(c),
+  });
+  if (authorized instanceof Response) return authorized;
+  const { ticket, request } = authorized;
   return phase(
     c.env,
     'relayConnect',
     'rpc',
-    () => getRelayStub(c.env, ticket.tenant, sessionID).fetch(c.req.raw),
+    () => getRelayStub(c.env, ticket.tenant, ticket.sessionID as string).fetch(request),
     ticket.tenant.type
   );
 });
@@ -102,16 +139,15 @@ live.post('/sessions/:id/commands', async c => {
   if (auth instanceof Response) return auth;
   const command = await body(c, LIVE_LIMITS.messageBytes);
   if (command instanceof Response) return command;
-  const ticket = await mintTicket(
-    c.req.raw,
+  const ticket = await issueCommandTicket(
     c.env,
-    auth.principal,
+    auth,
     'session-relay',
-    'controller',
-    auth.sessionID
+    auth.sessionID,
+    honoExecutionCtx(c)
   );
   return getRelayStub(c.env, auth.principal.tenant, auth.sessionID).command({
-    ticket: ticket.ticket,
+    ticket,
     command,
   });
 });
@@ -121,48 +157,96 @@ live.get('/sessions/:id/commands/:commandID', async c => {
   if (auth instanceof Response) return auth;
   const commandID = z.string().min(1).max(256).safeParse(c.req.param('commandID'));
   if (!commandID.success) return error('invalid_request', 'Invalid command ID');
-  const ticket = await mintTicket(
-    c.req.raw,
+  const ticket = await issueCommandTicket(
     c.env,
-    auth.principal,
+    auth,
     'session-relay',
-    'controller',
-    auth.sessionID
+    auth.sessionID,
+    honoExecutionCtx(c)
   );
   return getRelayStub(c.env, auth.principal.tenant, auth.sessionID).commandStatus({
-    ticket: ticket.ticket,
+    ticket,
     commandID: commandID.data,
   });
 });
 
 live.post('/presence/ticket', async c => {
-  const auth = await principal(c);
-  if (auth instanceof Response) return auth;
+  // Consume the proxied request stream before returning an authorization rejection.
   const input = await body(c, 1024);
+  const parsed = z.strictObject({ role: sessionSyncLiveRoleSchema }).safeParse(input);
+  const token = extractBearerToken(c.req.raw.headers.get('authorization'));
+  if (token && isCloudAgentSyncHandle(token)) {
+    if (input instanceof Response) return input;
+    if (!parsed.success)
+      return error('invalid_request', 'A presence viewer, runner, or controller role is required');
+    const runner = await authorizeCloudAgentPresenceRunner(
+      c.req.raw,
+      c.env,
+      token,
+      parsed.data.role,
+      honoExecutionCtx(c)
+    );
+    if (runner instanceof Response) return runner;
+    const denied = await rateLimit(c.env.USER_REQUEST_LIMITER, runner.principal.userID);
+    if (denied) {
+      // The limiter already decided: schedule the line instead of waiting for a cold bundle.
+      const ctx = honoExecutionCtx(c);
+      const log = (async () => {
+        console.warn({
+          event: 'cloud_agent_presence_runner_denied',
+          code: 'rate_limited',
+          status: 429,
+          ...(await clientGeoContext(c.req.raw, { hashKey: await clientGeoHashKey(c.env) })),
+        });
+      })();
+      if (ctx !== undefined) ctx.waitUntil(log);
+      else void log;
+      return denied;
+    }
+    return json(await mintCloudAgentRunnerTicket(c.env, runner, honoExecutionCtx(c)));
+  }
+  const auth = await liveAuth(c);
+  if (auth instanceof Response) return auth;
   if (input instanceof Response) return input;
-  const parsed = z
-    .strictObject({ role: z.enum(['viewer', 'runner', 'controller']) })
-    .safeParse(input);
   if (!parsed.success)
     return error('invalid_request', 'A presence viewer, runner, or controller role is required');
-  return json(await mintTicket(c.req.raw, c.env, auth, 'session-presence', parsed.data.role));
+  return json(
+    await mintTicket(
+      c.req.raw,
+      c.env,
+      auth.principal,
+      'session-presence',
+      parsed.data.role,
+      undefined,
+      honoExecutionCtx(c)
+    )
+  );
 });
 
 live.get('/presence', async c => {
-  const token = socketTicket(c.req.raw);
-  const ticket = token ? await verifyTicket(token, c.env, 'session-presence') : undefined;
-  if (!ticket) return error('invalid_ticket', 'A valid presence ticket is required', 401);
+  const authorized = await authorizeSocketTicket(c.req.raw, c.env, {
+    audience: 'session-presence',
+    invalidMessage: 'A valid presence ticket is required',
+    scope: () => {
+      const role = sessionSyncLiveRoleSchema.safeParse(c.req.query('role'));
+      if (!role.success) return error('invalid_request', 'A presence role is required');
+      return { role: role.data };
+    },
+    ctx: honoExecutionCtx(c),
+  });
+  if (authorized instanceof Response) return authorized;
+  const { ticket, request } = authorized;
   return phase(
     c.env,
     'presenceConnect',
     'rpc',
-    () => getPresenceStub(c.env, ticket.userID).fetch(c.req.raw),
+    () => getPresenceStub(c.env, ticket.userID).fetch(request),
     ticket.tenant.type
   );
 });
 
 live.post('/presence/instances/:instanceID/commands', async c => {
-  const auth = await principal(c);
+  const auth = await liveAuth(c);
   if (auth instanceof Response) return auth;
   const instanceID = z.string().min(1).max(128).safeParse(c.req.param('instanceID'));
   if (!instanceID.success) return error('invalid_request', 'Invalid instance ID');
@@ -183,10 +267,16 @@ live.post('/presence/instances/:instanceID/commands', async c => {
   ) {
     return error('invalid_request', 'Invalid instance command');
   }
-  const ticket = await mintTicket(c.req.raw, c.env, auth, 'session-presence', 'controller');
+  const ticket = await issueCommandTicket(
+    c.env,
+    auth,
+    'session-presence',
+    undefined,
+    honoExecutionCtx(c)
+  );
   try {
-    return await getPresenceStub(c.env, auth.userID).command({
-      ticket: ticket.ticket,
+    return await getPresenceStub(c.env, auth.principal.userID).command({
+      ticket,
       command: { ...parsed.data, channel: 'commands', instanceID: instanceID.data },
     });
   } catch {
@@ -207,8 +297,9 @@ const cursorSchema = z.strictObject({
   target: z.string().max(2048),
 });
 live.get('/sessions', async c => {
-  const auth = await principal(c);
-  if (auth instanceof Response) return auth;
+  const credential = await liveAuth(c);
+  if (credential instanceof Response) return credential;
+  const auth = credential.principal;
   const limit = z.coerce
     .number()
     .int()

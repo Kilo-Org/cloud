@@ -1,9 +1,11 @@
 import { eq, or, sql } from 'drizzle-orm';
 import { kilocode_users } from '@kilocode/db/schema';
+import type { UserDeletionTaskProgress } from '@kilocode/db/schema-types';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { writeDeletionActivity } from '@/lib/user/deletion-queue/deletion-audit';
+import type { DeletionHandlerOutcome } from '@/lib/user/deletion-queue/deletion-types';
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import {
   deletionEmailsEqual,
@@ -16,6 +18,7 @@ import {
   incrementProcessed,
   isRecord,
   requireTargetEmail,
+  shouldStopStarting,
   type DeletionHandler,
 } from '@/lib/user/deletion-queue/handlers/common';
 import {
@@ -28,6 +31,22 @@ type PylonContact = {
   id: string;
   emails: string[];
 };
+
+export const PYLON_CONTACT_DELETE_CONCURRENCY = 5;
+
+function attachProgress(
+  outcome: DeletionHandlerOutcome,
+  progress: UserDeletionTaskProgress
+): DeletionHandlerOutcome {
+  if (
+    outcome.kind === 'retry' ||
+    outcome.kind === 'rate_limited' ||
+    outcome.kind === 'needs_attention'
+  ) {
+    return { ...outcome, progress };
+  }
+  return outcome;
+}
 
 function collectContactEmails(contact: Record<string, unknown>): string[] {
   const emails = new Set<string>();
@@ -107,7 +126,7 @@ export const handlePylonContact: DeletionHandler = async ({ request, step, conte
   const emailOrOutcome = requireTargetEmail(request);
   if (typeof emailOrOutcome !== 'string') return emailOrOutcome;
 
-  const config = pylonConfig();
+  const config = await pylonConfig();
   if (!('apiKey' in config)) return config;
 
   const cursor = step.progress_json.cursor;
@@ -155,18 +174,20 @@ export const handlePylonContact: DeletionHandler = async ({ request, step, conte
           requestId: request.id,
           stepKey: context.stepKey,
           eventType: 'pylon_contact_extra_email',
-          details: { resource_hmac: hmacDeletionEmail(normalizeDeletionEmail(extra)) },
+          details: { resource_hmac: await hmacDeletionEmail(normalizeDeletionEmail(extra)) },
         });
       });
     }
   }
 
+  const batch = parsed.contacts.slice(0, USER_DELETION_RESOURCE_BATCH_SIZE);
   let progress = step.progress_json;
   let deleted = 0;
-  for (const contact of parsed.contacts.slice(0, USER_DELETION_RESOURCE_BATCH_SIZE)) {
-    const reserve = continueIfLowTime(context, progress);
-    if (reserve) return reserve;
+  let nextIndex = 0;
+  let stopped = false;
+  const failures: Array<{ index: number; outcome: DeletionHandlerOutcome }> = [];
 
+  const deleteContact = async (contact: PylonContact): Promise<DeletionHandlerOutcome | null> => {
     const remove = await pylonRequest(
       context,
       config.apiKey,
@@ -177,10 +198,39 @@ export const handlePylonContact: DeletionHandler = async ({ request, step, conte
     if (!remove.response.ok && remove.response.status !== 404) {
       return classifyResponse(remove.response);
     }
+    return null;
+  };
 
-    deleted += 1;
-    progress = incrementProcessed(progress);
+  const worker = async (): Promise<void> => {
+    while (failures.length === 0 && !stopped) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= batch.length) return;
+      if (shouldStopStarting(context)) {
+        stopped = true;
+        return;
+      }
+
+      const failure = await deleteContact(batch[index]);
+      if (failure) {
+        failures.push({ index, outcome: failure });
+        return;
+      }
+      deleted += 1;
+      progress = incrementProcessed(progress);
+    }
+  };
+
+  const concurrency = Math.min(PYLON_CONTACT_DELETE_CONCURRENCY, batch.length);
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+  if (failures.length > 0) {
+    const firstFailure = failures.reduce((best, failure) =>
+      failure.index < best.index ? failure : best
+    );
+    return deleted > 0 ? attachProgress(firstFailure.outcome, progress) : firstFailure.outcome;
   }
+  if (stopped) return { kind: 'continue', progress };
 
   if (deleted > 0) {
     return {

@@ -1,18 +1,29 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useOpenRouterModelsAndProviders } from '@/lib/hooks/use-openrouter-models';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { ChevronDown, ChevronUp, Settings, Lock } from 'lucide-react';
+import { Settings, Lock } from 'lucide-react';
+import { providerDisplayNames } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/provider-display-names';
 import type { ProviderSelection } from './util';
 
 interface CondensedProviderAndModelsListProps {
-  selections: ProviderSelection[] | null;
+  selections: ProviderSelection[];
   defaultModel?: string;
   onDefaultModelClick: () => void;
   readonly?: boolean;
+}
+
+/**
+ * The gateway snapshot's display names, keyed by the canonical provider slug
+ * that a provider selection carries. The slug rule and the first-name-wins
+ * dedupe live in `providerDisplayNames`.
+ */
+export function displayNamesBySlug(
+  providers: ReadonlyArray<{ slug: string; displayName: string }>
+): Map<string, string> {
+  return new Map(providerDisplayNames({ providers }).map(name => [name.slug, name.displayName]));
 }
 
 export function CondensedProviderAndModelsList({
@@ -21,37 +32,24 @@ export function CondensedProviderAndModelsList({
   onDefaultModelClick,
   readonly = false,
 }: CondensedProviderAndModelsListProps) {
-  const [showAll, setShowAll] = useState(false);
   const { providers, isLoading } = useOpenRouterModelsAndProviders();
 
-  // Create a map of provider slugs to display names for quick lookup
-  const providerDisplayNames = useMemo(() => {
-    const map = new Map<string, string>();
-    providers.forEach(provider => {
-      map.set(provider.slug, provider.displayName);
-    });
-    return map;
-  }, [providers]);
+  const providerNamesBySlug = useMemo(() => displayNamesBySlug(providers), [providers]);
 
   // Filter selections to only include providers with selected models
   const providersWithSelections = useMemo(() => {
-    if (!selections) return [];
-
     return selections
       .filter(selection => selection.models.length > 0)
       .map(selection => ({
         slug: selection.slug,
-        displayName: providerDisplayNames.get(selection.slug) || selection.slug,
+        displayName: providerNamesBySlug.get(selection.slug) || selection.slug,
         modelCount: selection.models.length,
       }))
       .sort((a, b) => a.displayName.localeCompare(b.displayName));
-  }, [selections, providerDisplayNames]);
+  }, [selections, providerNamesBySlug]);
 
-  const maxVisible = 4;
-  const visibleProviders = showAll
-    ? providersWithSelections
-    : providersWithSelections.slice(0, maxVisible);
-  const hasMore = providersWithSelections.length > maxVisible;
+  const visibleProviders = providersWithSelections.slice(0, 4);
+  const remainingCount = providersWithSelections.length - visibleProviders.length;
 
   if (isLoading) {
     return <div className="text-muted-foreground text-sm">Loading providers...</div>;
@@ -119,25 +117,10 @@ export function CondensedProviderAndModelsList({
         </div>
       ))}
 
-      {hasMore && (
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => setShowAll(!showAll)}
-          className="text-muted-foreground hover:text-foreground w-full text-xs"
-        >
-          {showAll ? (
-            <>
-              <ChevronUp className="mr-1 h-3 w-3" />
-              Show less
-            </>
-          ) : (
-            <>
-              <ChevronDown className="mr-1 h-3 w-3" />
-              Show {providersWithSelections.length - maxVisible} more
-            </>
-          )}
-        </Button>
+      {remainingCount > 0 && (
+        <p className="text-muted-foreground px-3 pt-1 text-xs">
+          And {remainingCount} more {remainingCount === 1 ? 'provider' : 'providers'}
+        </p>
       )}
     </div>
   );

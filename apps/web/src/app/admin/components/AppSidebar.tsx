@@ -10,7 +10,6 @@ import {
   Clock,
   Shield,
   ShieldCheck,
-  Ban,
   DatabaseBackup,
   BarChart,
   Bot,
@@ -31,9 +30,7 @@ import {
   Trash2,
   Github,
 } from 'lucide-react';
-import { useSession } from 'next-auth/react';
 import { usePathname } from 'next/navigation';
-import type { Session } from 'next-auth';
 import KiloCrabIcon from '@/components/KiloCrabIcon';
 
 import {
@@ -56,9 +53,9 @@ import { cn } from '@/lib/utils';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 
 type MenuItem = {
-  title: (session: Session | null) => string;
+  title: () => string;
   url: string;
-  icon: (session: Session | null) => React.ReactElement;
+  icon: () => React.ReactElement;
 };
 
 type MenuSection = {
@@ -73,6 +70,11 @@ const userManagementItems: MenuItem[] = [
     title: () => 'Users',
     url: '/admin/users',
     icon: () => <Users />,
+  },
+  {
+    title: () => 'Abuse Prevention',
+    url: '/admin/abuse',
+    icon: () => <Shield />,
   },
   {
     title: () => 'Deletion queue',
@@ -105,19 +107,14 @@ const userManagementItems: MenuItem[] = [
     icon: () => <Clock />,
   },
   {
-    title: () => 'Internal Bot Users',
-    url: '/admin/internal-bot-users',
+    title: () => 'Bot Users',
+    url: '/admin/bot-users',
     icon: () => <Bot />,
   },
   {
-    title: () => 'Bulk Block',
-    url: '/admin/bulk-block',
-    icon: () => <Ban />,
-  },
-  {
-    title: () => 'Blacklisted Domains',
-    url: '/admin/blacklisted-domains',
-    icon: () => <Shield />,
+    title: () => 'Maintenance',
+    url: '/admin/maintenance',
+    icon: () => <Bell />,
   },
   {
     title: () => 'Backfills',
@@ -230,6 +227,21 @@ const productEngineeringItems: MenuItem[] = [
     url: '/admin/coding-plans',
     icon: () => <KeyRound />,
   },
+  {
+    title: () => 'Secrets',
+    url: '/admin/secrets',
+    icon: () => <KeyRound />,
+  },
+  {
+    title: () => 'Read Proxy',
+    url: '/admin/read-proxy',
+    icon: () => <KeyRound />,
+  },
+  {
+    title: () => 'Signing Keys',
+    url: '/admin/signing-keys',
+    icon: () => <KeyRound />,
+  },
 ];
 
 const analyticsObservabilityItems: MenuItem[] = [
@@ -311,21 +323,19 @@ function isAdminMenuItemActive(pathname: string, itemUrl: string) {
 type AppSidebarViewProps = {
   children: React.ReactNode;
   pathname: string;
-  session: Session | null;
   pendingDisputesCount?: number;
   canViewSessions?: boolean;
+  canUseInternalReadProxy?: boolean;
   isSuperadmin?: boolean;
-  supportAccessEnabled?: boolean;
 } & React.ComponentProps<typeof Sidebar>;
 
 export function AppSidebarView({
   children,
   pathname,
-  session,
   pendingDisputesCount = 0,
   canViewSessions = false,
+  canUseInternalReadProxy = false,
   isSuperadmin = false,
-  supportAccessEnabled = false,
   ...props
 }: AppSidebarViewProps) {
   return (
@@ -360,8 +370,9 @@ export function AppSidebarView({
               <SidebarMenu>
                 {section.items
                   .filter(item => item.url !== '/admin/session-traces' || canViewSessions)
+                  .filter(item => item.url !== '/admin/read-proxy' || canUseInternalReadProxy)
                   .filter(item => item.url !== '/admin/action-audit-log' || isSuperadmin)
-                  .filter(item => item.url !== '/admin/support-access' || supportAccessEnabled)
+                  .filter(item => item.url !== '/admin/signing-keys' || isSuperadmin)
                   .map(item => {
                     const isActive = isAdminMenuItemActive(pathname, item.url);
 
@@ -379,8 +390,8 @@ export function AppSidebarView({
                             prefetch={false}
                             aria-current={isActive ? 'page' : undefined}
                           >
-                            {item.icon(session)}
-                            <span>{item.title(session)}</span>
+                            {item.icon()}
+                            <span>{item.title()}</span>
                           </Link>
                         </SidebarMenuButton>
                         {item.url === '/admin/disputes' && pendingDisputesCount > 0 ? (
@@ -406,15 +417,11 @@ export function AppSidebarView({
 
 export function AppSidebar({
   children,
-  supportAccessEnabled,
   ...props
-}: { children: React.ReactNode; supportAccessEnabled: boolean } & React.ComponentProps<
-  typeof Sidebar
->) {
-  const session = useSession();
+}: { children: React.ReactNode } & React.ComponentProps<typeof Sidebar>) {
   const pathname = usePathname();
   const trpc = useTRPC();
-  const { canViewSessions, isSuperadmin } = useAdminPermissions();
+  const { canViewSessions, canUseInternalReadProxy, isSuperadmin } = useAdminPermissions();
   const disputesSummaryQuery = useQuery({
     ...trpc.admin.disputes.summary.queryOptions(),
     staleTime: DISPUTES_SUMMARY_STALE_TIME_MS,
@@ -425,11 +432,10 @@ export function AppSidebar({
     <AppSidebarView
       {...props}
       pathname={pathname}
-      session={session.data}
       pendingDisputesCount={pendingDisputesCount}
       canViewSessions={canViewSessions}
+      canUseInternalReadProxy={canUseInternalReadProxy}
       isSuperadmin={isSuperadmin}
-      supportAccessEnabled={supportAccessEnabled}
     >
       {children}
     </AppSidebarView>

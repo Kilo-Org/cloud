@@ -1,6 +1,6 @@
 import { requireNativeModule } from 'expo';
 
-import type { TerminalSize } from './terminal.types';
+import { type TerminalSize } from './terminal.types';
 
 type Subscription = { remove(): void };
 
@@ -18,4 +18,5 @@ export type NativeTerminalModule = {
   createFeedSource(): NativeFeedSource;
 };
 
+// oxlint-disable-next-line import/no-default-export -- the Expo module idiom: the default export is the native module itself
 export default requireNativeModule<NativeTerminalModule>('ReactNativeSshTerminal');

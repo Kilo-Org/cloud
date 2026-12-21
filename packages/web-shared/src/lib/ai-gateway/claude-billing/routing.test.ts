@@ -1,4 +1,7 @@
-jest.mock('./store', () => ({ getGrantedClaudeBillingConnection: jest.fn() }));
+jest.mock('./store', () => ({
+  ...jest.requireActual('./store'),
+  getGrantedClaudeBillingConnection: jest.fn(),
+}));
 jest.mock('./operator', () => ({
   getClaudeOperatorToken: jest.fn(),
   isClaudeOperatorConfigured: jest.fn(),
@@ -8,19 +11,24 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
     model === '~anthropic/latest' ? 'anthropic/claude-sonnet-4.6' : model
   ),
 }));
-jest.mock('@kilocode/web-shared/lib/auth/claude/feature-flag.server', () => ({
-  isClaudePlatformOAuthEnabled: jest.fn(),
-}));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: jest.fn(),
 }));
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { ClaudeBillingConnectionRow } from '@kilocode/db/schema';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import { getGrantedClaudeBillingConnection } from './store';
+import { getGrantedClaudeBillingConnection, type ClaudeBillingGrantedConnection } from './store';
+import type { ConnectionConnector } from '../connector';
 import { getClaudeOperatorToken, isClaudeOperatorConfigured } from './operator';
-import { buildClaudeBillingProvider, checkClaudeBilling } from './routing';
-import { isClaudePlatformOAuthEnabled } from '@kilocode/web-shared/lib/auth/claude/feature-flag.server';
+import {
+  buildClaudeBillingProvider,
+  checkClaudeBilling,
+  claudeBillingLinkTakesRequests,
+  CLAUDE_BILLING_OPERATOR_UNAVAILABLE_MESSAGE,
+  CLAUDE_BILLING_REQUIRED_MESSAGE,
+} from './routing';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 
 const row: ClaudeBillingConnectionRow = {
@@ -38,28 +46,45 @@ const row: ClaudeBillingConnectionRow = {
   created_by: 'connector',
 };
 
-const SHARED_ORG_ID = '00000000-0000-4000-8000-000000000001';
+const ORGANIZATION_ID = '00000000-0000-4000-8000-000000000001';
 
-const SHARED_ROW: ClaudeBillingConnectionRow = {
+const ORGANIZATION_ROW: ClaudeBillingConnectionRow = {
   ...row,
   kilo_user_id: null,
-  organization_id: SHARED_ORG_ID,
-  user_profile_id: 'uprof_shared',
+  organization_id: ORGANIZATION_ID,
+  user_profile_id: 'uprof_org',
   created_by: 'connector',
 };
 
+/** A stored row whose grant gives it to the same scope, so both views agree. */
+function granted(
+  connectionRow: ClaudeBillingConnectionRow | null,
+  connector?: ConnectionConnector
+): ClaudeBillingGrantedConnection | null {
+  return connectionRow
+    ? {
+        connection: connectionRow,
+        grant: {
+          kilo_user_id: connectionRow.kilo_user_id,
+          organization_id: connectionRow.organization_id,
+          created_by: connectionRow.created_by,
+        },
+        ...(connector ? { connector } : {}),
+      }
+    : null;
+}
+
 beforeEach(() => {
-  jest.mocked(getGrantedClaudeBillingConnection).mockReset().mockResolvedValue(row);
+  jest.mocked(getGrantedClaudeBillingConnection).mockReset().mockResolvedValue(granted(row));
   jest.mocked(getClaudeOperatorToken).mockReset().mockResolvedValue('operator-token');
   jest.mocked(isClaudeOperatorConfigured).mockReset().mockReturnValue(true);
-  jest.mocked(isClaudePlatformOAuthEnabled).mockReset().mockResolvedValue(true);
   jest
     .mocked(findUserById)
     .mockReset()
     .mockResolvedValue({ id: 'connector', google_user_email: 'connector@kilocode.ai' } as never);
 });
 
-function request(kind: 'messages' | 'chat_completions'): GatewayRequest {
+function request(kind: 'messages' | 'chat_completions' = 'messages'): GatewayRequest {
   return {
     kind,
     body: {
@@ -70,20 +95,26 @@ function request(kind: 'messages' | 'chat_completions'): GatewayRequest {
   };
 }
 
-function input(kind: 'messages' | 'chat_completions' = 'messages') {
+function input() {
   return {
-    request: request(kind),
+    request: request(),
     requestedModel: '~anthropic/latest',
     userId: 'user',
-    requesterEmail: 'requester@kilocode.ai',
     organizationId: undefined,
-    botId: undefined,
   };
 }
 
-/** The connection the routing read for the organization's shared services. */
-function sharedOwner() {
-  return { kind: 'shared_services', organizationId: SHARED_ORG_ID } as const;
+/** The connection routing reads for an organization's requests. */
+function organizationOwner() {
+  return { kind: 'organization', organizationId: ORGANIZATION_ID } as const;
+}
+
+function organizationOnly(connector?: ConnectionConnector) {
+  jest
+    .mocked(getGrantedClaudeBillingConnection)
+    .mockImplementation(async owner =>
+      owner.kind === 'organization' ? granted(ORGANIZATION_ROW, connector) : null
+    );
 }
 
 describe('Claude customer-billed routing', () => {
@@ -156,7 +187,9 @@ describe('Claude customer-billed routing', () => {
           ? [{ type: 'text', text: 'Previous answer.' }]
           : [{ type: 'thinking' }, { type: 'redacted_thinking' }, { type: 'text' }],
     });
+    expect(headers['anthropic-version']).toBe('2023-06-01');
     for (const header of ['anthropic-beta', 'x-anthropic-beta']) {
+      expect(headers[header]).toContain('oauth-2025-04-20');
       expect(headers[header].split(',')).toEqual(
         expect.arrayContaining([
           'fine-grained-tool-streaming-2025-05-14',
@@ -168,141 +201,148 @@ describe('Claude customer-billed routing', () => {
     }
   });
 
-  it.each(['messages', 'chat_completions'] as const)(
-    'bills the profile over %s without a Kilo charge',
-    async kind => {
-      const args = input(kind);
-      const result = await checkClaudeBilling(args);
-      if (result?.kind !== 'provider') throw new Error('Expected customer-billed provider');
-      expect(result.provider).toMatchObject({
-        type: 'claude-billing',
-        inferenceProviderId: 'anthropic',
-        apiUrl: 'https://api.anthropic.com/v1',
-      });
-      const headers: Record<string, string> = {};
-      await result.provider.transformRequest({
-        provider: result.provider,
-        model: args.requestedModel,
-        request: args.request,
-        extraHeaders: headers,
-        originalHeaders: {} as never,
-        userByok: null,
-        kilo_user_id: 'user',
-        organization_id: null,
-        session_id: null,
-      });
-      expect(args.request.body).toMatchObject({
-        model: 'claude-sonnet-4-6',
-        billing_policy: { type: 'billing_policy', bill_to: 'user_profile' },
-      });
-      expect(headers['anthropic-user-profile-id']).toBe('uprof_test');
-      expect(headers['anthropic-beta']).toContain('user-profiles-billing-2026-10-01');
-      expect(result.skipBalanceCheck).toBe(true);
-    }
-  );
+  it('reads the Anthropic version and OAuth beta header from the shared request-headers module', async () => {
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock(
+        '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/request-headers',
+        () => ({
+          ANTHROPIC_VERSION: '2099-01-01',
+          ANTHROPIC_OAUTH_BETA: 'oauth-2099-01-01',
+        })
+      );
+      try {
+        const { buildClaudeBillingProvider: build } = await import('./routing');
+        const provider = build(
+          'operator-token',
+          'claude-fable-5-2',
+          { kind: 'personal', kiloUserId: 'user' },
+          'uprof_test'
+        );
+        const headers: Record<string, string> = {};
+        await provider.transformRequest({
+          provider,
+          model: '~anthropic/latest',
+          request: request(),
+          extraHeaders: headers,
+          originalHeaders: {} as never,
+          userByok: null,
+          kilo_user_id: 'user',
+          organization_id: null,
+          session_id: null,
+        });
+        expect(headers['anthropic-version']).toBe('2099-01-01');
+        expect(headers['anthropic-beta']).toContain('oauth-2099-01-01');
+        expect(headers['x-anthropic-beta']).toContain('oauth-2099-01-01');
+      } finally {
+        jest.dontMock('@kilocode/web-shared/lib/ai-gateway/providers/anthropic/request-headers');
+      }
+    });
+  });
 
-  it.each(['messages', 'chat_completions'] as const)(
-    'pauses a connected owner without switching payer when the flag is off (%s)',
-    async kind => {
-      jest.mocked(isClaudePlatformOAuthEnabled).mockResolvedValue(false);
-      expect(await checkClaudeBilling(input(kind))).toMatchObject({
-        kind: 'unavailable',
-        message: expect.stringContaining('not enabled'),
-      });
-      expect(getClaudeOperatorToken).not.toHaveBeenCalled();
-      expect(isClaudePlatformOAuthEnabled).toHaveBeenCalledWith('requester@kilocode.ai');
-      expect(
-        jest.mocked(getGrantedClaudeBillingConnection).mock.invocationCallOrder[0]
-      ).toBeLessThan(jest.mocked(isClaudePlatformOAuthEnabled).mock.invocationCallOrder[0] ?? 0);
-    }
-  );
+  it('bills the profile over the Messages API without a Kilo charge', async () => {
+    const args = input();
+    const result = await checkClaudeBilling(args);
+    if (result?.kind !== 'provider') throw new Error('Expected customer-billed provider');
+    expect(result.provider).toMatchObject({
+      type: 'claude-billing',
+      inferenceProviderId: 'anthropic',
+      apiUrl: 'https://api.anthropic.com/v1',
+      supportedChatApis: ['messages'],
+    });
+    const headers: Record<string, string> = {};
+    await result.provider.transformRequest({
+      provider: result.provider,
+      model: args.requestedModel,
+      request: args.request,
+      extraHeaders: headers,
+      originalHeaders: {} as never,
+      userByok: null,
+      kilo_user_id: 'user',
+      organization_id: null,
+      session_id: null,
+    });
+    expect(args.request.body).toMatchObject({
+      model: 'claude-sonnet-4-6',
+      billing_policy: { type: 'billing_policy', bill_to: 'user_profile' },
+    });
+    expect(headers['anthropic-user-profile-id']).toBe('uprof_test');
+    expect(headers['anthropic-beta']).toContain('user-profiles-billing-2026-10-01');
+    expect(result.skipBalanceCheck).toBe(true);
+    expect(result.provider.claudeBillingHasRefusal).toBe(false);
+  });
 
-  it('preserves normal routing for an owner without a connection when the flag is off', async () => {
-    jest.mocked(isClaudePlatformOAuthEnabled).mockResolvedValue(false);
-    jest.mocked(getGrantedClaudeBillingConnection).mockResolvedValue(null);
-    expect(await checkClaudeBilling(input())).toBeNull();
-    expect(getClaudeOperatorToken).not.toHaveBeenCalled();
-    expect(isClaudePlatformOAuthEnabled).not.toHaveBeenCalled();
+  it('propagates a recorded refusal to the provider', async () => {
+    jest
+      .mocked(getGrantedClaudeBillingConnection)
+      .mockResolvedValue(
+        granted({ ...row, last_refusal_code: 'linked_organization_spend_limit_reached' })
+      );
+    const result = await checkClaudeBilling(input());
+    if (result?.kind !== 'provider') throw new Error('Expected customer-billed provider');
+    expect(result.provider.claudeBillingHasRefusal).toBe(true);
   });
 
   it('does not serve an organization request from a personal connection', async () => {
-    jest.mocked(getGrantedClaudeBillingConnection).mockResolvedValue(null);
-    expect(await checkClaudeBilling({ ...input(), organizationId: 'organization' })).toBeNull();
-    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledWith(
-      { kind: 'member', kiloUserId: 'user', organizationId: 'organization' },
-      expect.anything()
-    );
-  });
-
-  it.each([true, false])('gates the requester of a member connection (%s)', async enabled => {
-    jest
-      .mocked(isClaudePlatformOAuthEnabled)
-      .mockImplementation(async email => enabled && email === 'requester@kilocode.ai');
-    const result = await checkClaudeBilling({ ...input(), organizationId: 'organization' });
-    expect(result?.kind).toBe(enabled ? 'provider' : 'unavailable');
-    expect(isClaudePlatformOAuthEnabled).toHaveBeenCalledWith('requester@kilocode.ai');
-    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledWith(
-      { kind: 'member', kiloUserId: 'user', organizationId: 'organization' },
-      expect.anything()
-    );
-    if (!enabled) expect(getClaudeOperatorToken).not.toHaveBeenCalled();
-  });
-
-  it('serves a service run from the shared-services connection first', async () => {
-    jest.mocked(getGrantedClaudeBillingConnection).mockImplementation(async owner => {
-      if (owner.kind === 'shared_services') return SHARED_ROW;
-      return null;
-    });
-    const result = await checkClaudeBilling({
-      ...input(),
-      organizationId: SHARED_ORG_ID,
-      botId: 'reviewer',
-    });
-    expect(result?.kind).toBe('provider');
-    if (result?.kind !== 'provider') throw new Error('Expected shared-services provider');
-    expect(getGrantedClaudeBillingConnection).toHaveBeenNthCalledWith(
-      1,
-      sharedOwner(),
-      expect.anything()
-    );
-    expect(result.provider.claudeBillingUserProfileId).toBe('uprof_shared');
-  });
-
-  it('gates the shared-services connection on the person who connected it', async () => {
     jest
       .mocked(getGrantedClaudeBillingConnection)
-      .mockImplementation(async owner => (owner.kind === 'shared_services' ? SHARED_ROW : null));
-    const result = await checkClaudeBilling({
-      ...input(),
-      requesterEmail: 'code-review-bot@kilocode.local',
-      organizationId: SHARED_ORG_ID,
-      botId: 'reviewer',
-    });
-    expect(result?.kind).toBe('provider');
-    expect(findUserById).toHaveBeenCalledWith('connector', expect.anything());
-    expect(isClaudePlatformOAuthEnabled).toHaveBeenCalledWith('connector@kilocode.ai');
-  });
-
-  it('fails a shared-services request whose connector is no longer eligible', async () => {
-    jest
-      .mocked(getGrantedClaudeBillingConnection)
-      .mockImplementation(async owner => (owner.kind === 'shared_services' ? SHARED_ROW : null));
-    jest.mocked(isClaudePlatformOAuthEnabled).mockResolvedValue(false);
-    expect(
-      await checkClaudeBilling({
-        ...input(),
-        organizationId: SHARED_ORG_ID,
-        botId: 'reviewer',
-      })
-    ).toMatchObject({ kind: 'unavailable' });
+      .mockImplementation(async owner => (owner.kind === 'personal' ? granted(row) : null));
+    expect(await checkClaudeBilling({ ...input(), organizationId: ORGANIZATION_ID })).toBeNull();
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledWith(
+      organizationOwner(),
+      expect.anything()
+    );
     expect(getClaudeOperatorToken).not.toHaveBeenCalled();
   });
 
-  function sharedOnly() {
-    jest
-      .mocked(getGrantedClaudeBillingConnection)
-      .mockImplementation(async owner => (owner.kind === 'shared_services' ? SHARED_ROW : null));
-  }
+  it('bills the organization connection whatever the requester', async () => {
+    organizationOnly();
+    const result = await checkClaudeBilling({
+      ...input(),
+      organizationId: ORGANIZATION_ID,
+    });
+    expect(result?.kind).toBe('provider');
+    if (result?.kind !== 'provider') throw new Error('Expected organization provider');
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledWith(
+      organizationOwner(),
+      expect.anything()
+    );
+    expect(result.provider.claudeBillingUserProfileId).toBe('uprof_org');
+    expect(result.provider.claudeBillingOwner).toEqual(organizationOwner());
+  });
+
+  it('checks the organization connection connector before serving it', async () => {
+    organizationOnly();
+    const result = await checkClaudeBilling({
+      ...input(),
+      organizationId: ORGANIZATION_ID,
+    });
+    expect(result?.kind).toBe('provider');
+    expect(findUserById).toHaveBeenCalledWith('connector', expect.anything());
+  });
+
+  it('serves an organization connection whose connector status was projected', async () => {
+    organizationOnly({ kind: 'present' });
+    const result = await checkClaudeBilling({
+      ...input(),
+      organizationId: ORGANIZATION_ID,
+    });
+    expect(result?.kind).toBe('provider');
+    expect(findUserById).not.toHaveBeenCalled();
+  });
+
+  it('requires a reconnect for a projected gone connector without a user lookup', async () => {
+    organizationOnly({ kind: 'gone' });
+    const result = await checkClaudeBilling({
+      ...input(),
+      organizationId: ORGANIZATION_ID,
+    });
+    expect(result).toEqual({
+      kind: 'reconnect',
+      message: expect.stringContaining('is no longer available'),
+    });
+    expect(findUserById).not.toHaveBeenCalled();
+  });
 
   it.each([
     [
@@ -323,42 +363,39 @@ describe('Claude customer-billed routing', () => {
     ],
     ['an account with no email', { id: 'connector', google_user_email: '', blocked_reason: null }],
     ['a missing account', undefined],
-  ])('requires a reconnect for the shared connection when the connector is %s', async (_, user) => {
-    sharedOnly();
-    jest.mocked(findUserById).mockResolvedValue(user as never);
+  ])(
+    'requires a reconnect for the organization connection when the connector is %s',
+    async (_, user) => {
+      organizationOnly();
+      jest.mocked(findUserById).mockResolvedValue(user as never);
 
-    const result = await checkClaudeBilling({
-      ...input(),
-      requesterEmail: 'code-review-bot@kilocode.local',
-      organizationId: SHARED_ORG_ID,
-      botId: 'reviewer',
-    });
+      const result = await checkClaudeBilling({
+        ...input(),
+        organizationId: ORGANIZATION_ID,
+      });
 
-    expect(result).toEqual({
-      kind: 'reconnect',
-      message: expect.stringContaining('is no longer available'),
-    });
-    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
-    expect(isClaudePlatformOAuthEnabled).not.toHaveBeenCalled();
-    expect(getClaudeOperatorToken).not.toHaveBeenCalled();
-  });
+      expect(result).toEqual({
+        kind: 'reconnect',
+        message: expect.stringContaining('is no longer available'),
+      });
+      expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
+      expect(getClaudeOperatorToken).not.toHaveBeenCalled();
+    }
+  );
 
-  it('keeps the requester fallback when the row records no connector', async () => {
+  it('keeps serving an organization connection that records no connector', async () => {
     jest
       .mocked(getGrantedClaudeBillingConnection)
       .mockImplementation(async owner =>
-        owner.kind === 'shared_services' ? { ...SHARED_ROW, created_by: null as never } : null
+        owner.kind === 'organization'
+          ? granted({ ...ORGANIZATION_ROW, created_by: null as never }, { kind: 'unrecorded' })
+          : null
       );
 
-    expect(
-      await checkClaudeBilling({
-        ...input(),
-        organizationId: SHARED_ORG_ID,
-        botId: 'reviewer',
-      })
-    ).toMatchObject({ kind: 'provider' });
+    expect(await checkClaudeBilling({ ...input(), organizationId: ORGANIZATION_ID })).toMatchObject(
+      { kind: 'provider' }
+    );
     expect(findUserById).not.toHaveBeenCalled();
-    expect(isClaudePlatformOAuthEnabled).toHaveBeenCalledWith('requester@kilocode.ai');
   });
 
   it('serves a personal connection even when the recorded connector is gone', async () => {
@@ -366,7 +403,7 @@ describe('Claude customer-billed routing', () => {
       id: 'connector',
       blocked_reason: 'soft-deleted at 2026-01-01',
     } as never);
-    jest.mocked(getGrantedClaudeBillingConnection).mockResolvedValue(row);
+    jest.mocked(getGrantedClaudeBillingConnection).mockResolvedValue(granted(row));
 
     const result = await checkClaudeBilling(input());
 
@@ -374,64 +411,28 @@ describe('Claude customer-billed routing', () => {
     expect(findUserById).not.toHaveBeenCalled();
   });
 
-  it('falls back to the caller connection when the organization has no shared one', async () => {
+  it('never falls back to another payer when the organization connection cannot bill', async () => {
     jest
       .mocked(getGrantedClaudeBillingConnection)
       .mockImplementation(async owner =>
-        owner.kind === 'member' ? { ...row, kilo_user_id: 'user' } : null
+        owner.kind === 'organization'
+          ? granted({ ...ORGANIZATION_ROW, status: 'billing_unavailable' })
+          : granted(row)
       );
     const result = await checkClaudeBilling({
       ...input(),
-      organizationId: SHARED_ORG_ID,
-      botId: 'reviewer',
+      organizationId: ORGANIZATION_ID,
     });
-    expect(result?.kind).toBe('provider');
-    expect(getGrantedClaudeBillingConnection).toHaveBeenNthCalledWith(
-      2,
-      {
-        kind: 'member',
-        kiloUserId: 'user',
-        organizationId: SHARED_ORG_ID,
-      },
-      expect.anything()
-    );
-  });
-
-  it('never falls back to the member connection when the shared one cannot bill', async () => {
-    jest.mocked(getGrantedClaudeBillingConnection).mockImplementation(async owner => {
-      if (owner.kind === 'shared_services') return { ...SHARED_ROW, status: 'billing_unavailable' };
-      return row;
+    expect(result).toEqual({
+      kind: 'unavailable',
+      message: CLAUDE_BILLING_REQUIRED_MESSAGE,
     });
-    const result = await checkClaudeBilling({
-      ...input(),
-      organizationId: SHARED_ORG_ID,
-      botId: 'reviewer',
-    });
-    expect(result).toMatchObject({ kind: 'unavailable' });
+    if (result?.kind !== 'unavailable') throw new Error('Expected unavailable');
+    expect(result.retryable).toBeUndefined();
+    expect(result.message.endsWith(`Manage the connection at ${APP_URL}/byok.`)).toBe(true);
     expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
     expect(getClaudeOperatorToken).not.toHaveBeenCalled();
   });
-
-  it('ignores a bot id without an organization', async () => {
-    const result = await checkClaudeBilling({ ...input(), botId: 'reviewer' });
-    expect(result?.kind).toBe('provider');
-    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledWith(
-      { kind: 'personal', kiloUserId: 'user' },
-      expect.anything()
-    );
-  });
-
-  it.each([undefined, 'organization'])(
-    'refuses a connected payer when the authenticated requester email is absent (org=%s)',
-    async organizationId => {
-      expect(
-        await checkClaudeBilling({ ...input(), organizationId, requesterEmail: null })
-      ).toMatchObject({ kind: 'unavailable' });
-      expect(getGrantedClaudeBillingConnection).toHaveBeenCalled();
-      expect(isClaudePlatformOAuthEnabled).not.toHaveBeenCalled();
-      expect(getClaudeOperatorToken).not.toHaveBeenCalled();
-    }
-  );
 
   it('does not authorize an organization request without an authenticated requester', async () => {
     expect(
@@ -441,20 +442,76 @@ describe('Claude customer-billed routing', () => {
         organizationId: 'organization',
       })
     ).toMatchObject({ kind: 'unavailable' });
-    expect(isClaudePlatformOAuthEnabled).not.toHaveBeenCalled();
     expect(getClaudeOperatorToken).not.toHaveBeenCalled();
   });
 
   it.each(['pending', 'removed'] as const)('keeps normal routing for %s owners', async status => {
-    jest.mocked(getGrantedClaudeBillingConnection).mockResolvedValue({ ...row, status });
+    jest.mocked(getGrantedClaudeBillingConnection).mockResolvedValue(granted({ ...row, status }));
     expect(await checkClaudeBilling(input())).toBeNull();
     expect(getClaudeOperatorToken).not.toHaveBeenCalled();
   });
 
   it('never falls back when operator configuration is absent', async () => {
     jest.mocked(isClaudeOperatorConfigured).mockReturnValue(false);
-    expect(await checkClaudeBilling(input())).toMatchObject({ kind: 'unavailable' });
+    const result = await checkClaudeBilling(input());
+    expect(result).toEqual({
+      kind: 'unavailable',
+      message: CLAUDE_BILLING_OPERATOR_UNAVAILABLE_MESSAGE,
+      retryable: true,
+    });
+    if (result?.kind !== 'unavailable') throw new Error('Expected unavailable');
+    expect(result.message).not.toContain('byok');
+    expect(result.message).not.toContain('link it again');
     expect(getClaudeOperatorToken).not.toHaveBeenCalled();
+  });
+
+  it('reports a retryable unavailable instead of throwing when the operator token cannot be fetched', async () => {
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest
+      .mocked(getClaudeOperatorToken)
+      .mockRejectedValue(new Error('federation timed out with secret-detail'));
+
+    try {
+      await expect(checkClaudeBilling(input())).resolves.toEqual({
+        kind: 'unavailable',
+        message: CLAUDE_BILLING_OPERATOR_UNAVAILABLE_MESSAGE,
+        retryable: true,
+      });
+      expect(getClaudeOperatorToken).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith('[claude-billing] operator token unavailable', {
+        errorType: 'Error',
+      });
+      expect(JSON.stringify(error.mock.calls)).not.toContain('secret-detail');
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('serves again once the operator token can be fetched', async () => {
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.mocked(getClaudeOperatorToken).mockRejectedValueOnce(new Error('transient'));
+
+    try {
+      expect((await checkClaudeBilling(input()))?.kind).toBe('unavailable');
+      expect((await checkClaudeBilling(input()))?.kind).toBe('provider');
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('tells the operator cause apart from the connection cause', async () => {
+    jest.mocked(isClaudeOperatorConfigured).mockReturnValue(false);
+    const operatorResult = await checkClaudeBilling(input());
+    jest.mocked(isClaudeOperatorConfigured).mockReturnValue(true);
+    jest
+      .mocked(getGrantedClaudeBillingConnection)
+      .mockResolvedValue(granted({ ...row, status: 'billing_unavailable' }));
+    const connectionResult = await checkClaudeBilling(input());
+    if (operatorResult?.kind !== 'unavailable') throw new Error('Expected unavailable');
+    if (connectionResult?.kind !== 'unavailable') throw new Error('Expected unavailable');
+    expect(operatorResult.message).not.toBe(connectionResult.message);
+    expect(connectionResult.retryable).toBeUndefined();
+    expect(operatorResult.retryable).toBe(true);
   });
 
   it('keeps a failed payer lookup retryable without selecting another payer', async () => {
@@ -491,26 +548,121 @@ describe('Claude customer-billed routing', () => {
   it('fails locally without fetching an operator token after a terminal refusal', async () => {
     jest
       .mocked(getGrantedClaudeBillingConnection)
-      .mockResolvedValue({ ...row, status: 'billing_unavailable' });
+      .mockResolvedValue(granted({ ...row, status: 'billing_unavailable' }));
     expect(await checkClaudeBilling(input())).toMatchObject({ kind: 'unavailable' });
     expect(getClaudeOperatorToken).not.toHaveBeenCalled();
   });
 
-  it('does not switch payer for an unsupported API shape', async () => {
-    expect(
-      await checkClaudeBilling({
-        ...input(),
-        request: {
-          kind: 'responses',
-          body: { model: 'anthropic/claude-sonnet-4.6', input: 'hello' },
-        },
-      })
-    ).toMatchObject({ kind: 'unavailable' });
+  it.each<[string, GatewayRequest]>([
+    [
+      'Responses',
+      { kind: 'responses', body: { model: 'anthropic/claude-sonnet-4.6', input: 'hello' } },
+    ],
+    ['Chat Completions', request('chat_completions')],
+  ])('does not switch payer for the %s API', async (_name, gatewayRequest) => {
+    expect(await checkClaudeBilling({ ...input(), request: gatewayRequest })).toMatchObject({
+      kind: 'unavailable',
+      message: `Use the Messages API with your Claude link. Manage the connection at ${APP_URL}/byok.`,
+    });
     expect(getClaudeOperatorToken).not.toHaveBeenCalled();
   });
 
   it('keeps unrelated models on their existing route', async () => {
     expect(await checkClaudeBilling({ ...input(), requestedModel: 'openai/gpt-model' })).toBeNull();
     expect(getGrantedClaudeBillingConnection).not.toHaveBeenCalled();
+  });
+
+  it('names the manage-connection page on every cause the customer can act on', async () => {
+    const pointer = `Manage the connection at ${APP_URL}/byok.`;
+
+    const noRequester = await checkClaudeBilling({
+      ...input(),
+      userId: null,
+      organizationId: 'organization',
+    });
+    if (noRequester?.kind !== 'unavailable') throw new Error('Expected unavailable');
+    expect(noRequester.message).toContain(pointer);
+
+    jest
+      .mocked(getGrantedClaudeBillingConnection)
+      .mockRejectedValueOnce(new Error('database unavailable'));
+    const readFailure = await checkClaudeBilling(input());
+    if (readFailure?.kind !== 'unavailable') throw new Error('Expected unavailable');
+    expect(readFailure.message).toContain(pointer);
+
+    jest.mocked(isClaudeOperatorConfigured).mockReturnValue(false);
+    const operatorGap = await checkClaudeBilling(input());
+    if (operatorGap?.kind !== 'unavailable') throw new Error('Expected unavailable');
+    expect(operatorGap.message).not.toContain(pointer);
+  });
+});
+
+describe('claudeBillingLinkTakesRequests', () => {
+  it.each(['connected', 'billing_unavailable'] as const)(
+    'is true for a personal link whose status is %s',
+    async status => {
+      jest.mocked(getGrantedClaudeBillingConnection).mockResolvedValue(granted({ ...row, status }));
+
+      await expect(
+        claudeBillingLinkTakesRequests({ userId: 'user', organizationId: undefined })
+      ).resolves.toBe(true);
+      expect(jest.mocked(getGrantedClaudeBillingConnection).mock.calls).toEqual([
+        [{ kind: 'personal', kiloUserId: 'user' }, readDb],
+      ]);
+    }
+  );
+
+  it.each(['pending', 'removed'] as const)(
+    'is false for a link whose status is %s',
+    async status => {
+      jest.mocked(getGrantedClaudeBillingConnection).mockResolvedValue(granted({ ...row, status }));
+
+      await expect(
+        claudeBillingLinkTakesRequests({ userId: 'user', organizationId: undefined })
+      ).resolves.toBe(false);
+    }
+  );
+
+  it('is false without a link', async () => {
+    jest.mocked(getGrantedClaudeBillingConnection).mockResolvedValue(null);
+
+    await expect(
+      claudeBillingLinkTakesRequests({ userId: 'user', organizationId: undefined })
+    ).resolves.toBe(false);
+  });
+
+  it('reads the organization’s link, never the personal one, for an organization request', async () => {
+    organizationOnly();
+
+    await expect(
+      claudeBillingLinkTakesRequests({ userId: 'user', organizationId: ORGANIZATION_ID })
+    ).resolves.toBe(true);
+    expect(jest.mocked(getGrantedClaudeBillingConnection).mock.calls).toEqual([
+      [organizationOwner(), readDb],
+    ]);
+  });
+
+  it('is false for an organization without a link even if the member has a personal one', async () => {
+    jest
+      .mocked(getGrantedClaudeBillingConnection)
+      .mockImplementation(async owner => (owner.kind === 'personal' ? granted(row) : null));
+
+    await expect(
+      claudeBillingLinkTakesRequests({ userId: 'user', organizationId: ORGANIZATION_ID })
+    ).resolves.toBe(false);
+  });
+
+  it('is false without a user, and reads nothing', async () => {
+    await expect(
+      claudeBillingLinkTakesRequests({ userId: null, organizationId: undefined })
+    ).resolves.toBe(false);
+    expect(getGrantedClaudeBillingConnection).not.toHaveBeenCalled();
+  });
+
+  it('reads the replica only, never the operator', async () => {
+    await claudeBillingLinkTakesRequests({ userId: 'user', organizationId: undefined });
+
+    expect(getClaudeOperatorToken).not.toHaveBeenCalled();
+    expect(findUserById).not.toHaveBeenCalled();
   });
 });

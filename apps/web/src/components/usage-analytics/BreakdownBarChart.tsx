@@ -1,5 +1,6 @@
 'use client';
 import { useMemo } from 'react';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   Bar,
@@ -14,7 +15,8 @@ import {
 import { colorForIndex } from './colors';
 import { formatDollarsFromMicrodollars, formatMetric } from './format';
 import { formatLargeNumber } from '@/lib/utils';
-import type { Dimension, UsageBreakdown } from './types';
+import { BreakdownEmptyState } from './BreakdownEmptyState';
+import type { Dimension, PeriodOption, UsageBreakdown } from './types';
 
 type BreakdownBarChartProps = {
   title: string;
@@ -23,6 +25,13 @@ type BreakdownBarChartProps = {
   loading: boolean;
   metric: 'cost' | 'requests' | 'tokens';
   labelFor?: (value: string) => string;
+  period?: PeriodOption;
+  hasActiveFilters?: boolean;
+  onExpandPeriod?: (nextPeriod: PeriodOption) => void;
+  onClearFilters?: () => void;
+  isError?: boolean;
+  /** Only provided for retryable errors; omit to hide the retry action. */
+  onRetry?: () => void;
 };
 
 type BarDatum = {
@@ -34,10 +43,11 @@ type BarDatum = {
 };
 
 /**
- * One body height for every state — loading, empty and loaded. The item count
- * is unknown until the breakdown resolves, so a height derived from it (as it
- * was: `min(420, max(180, items * 36 + 24))`) grew this card the moment the
- * data landed and pushed the summary and every card below it down.
+ * One body height for loading and loaded states. The item count is unknown
+ * until the breakdown resolves, so a height derived from it (as it was:
+ * `min(420, max(180, items * 36 + 24))`) grew this card the moment the data
+ * landed and pushed the summary and every card below it down. Empty and error
+ * states render to their content height instead of reserving this slot.
  *
  * The body reserves the chart's tallest size (the old ceiling, 420px) rather
  * than its floor: a fixed 180px floor held the layout still but squashed a tall
@@ -61,10 +71,17 @@ function formatBarValue(metric: 'cost' | 'requests' | 'tokens', value: number): 
 
 export function BreakdownBarChart({
   title,
+  dimension,
   data,
   loading,
   metric,
   labelFor,
+  period,
+  hasActiveFilters,
+  onExpandPeriod,
+  onClearFilters,
+  isError = false,
+  onRetry,
 }: BreakdownBarChartProps) {
   const items = useMemo<BarDatum[]>(() => {
     const list = data?.breakdown ?? [];
@@ -94,18 +111,31 @@ export function BreakdownBarChart({
         <CardTitle className="text-base">{title}</CardTitle>
       </CardHeader>
       <CardContent className="pt-3">
-        <div style={{ height: CHART_BODY_HEIGHT }} className="w-full">
-          {loading ? (
-            <div className="flex h-full flex-col justify-between py-1">
-              {Array.from({ length: 5 }).map((_, i) => (
-                <div key={i} className="bg-muted/30 h-6 w-full animate-pulse rounded" />
-              ))}
-            </div>
-          ) : items.length === 0 ? (
-            <div className="text-muted-foreground flex h-full items-center justify-center text-sm">
-              No data.
-            </div>
-          ) : (
+        {isError && data === undefined ? (
+          <BreakdownEmptyState kind="error" dimension={dimension} onRetry={onRetry} />
+        ) : loading ? (
+          <div
+            role="status"
+            aria-label={`Loading ${title}`}
+            style={{ height: CHART_BODY_HEIGHT }}
+            className="flex w-full flex-col justify-between py-1"
+          >
+            <span className="sr-only">Loading {title}…</span>
+            {Array.from({ length: 5 }).map((_, i) => (
+              <Skeleton key={i} className="h-6 w-full" />
+            ))}
+          </div>
+        ) : items.length === 0 ? (
+          <BreakdownEmptyState
+            kind="empty"
+            dimension={dimension}
+            period={period}
+            hasActiveFilters={hasActiveFilters}
+            onExpandPeriod={onExpandPeriod}
+            onClearFilters={onClearFilters}
+          />
+        ) : (
+          <div style={{ height: CHART_BODY_HEIGHT }} className="w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
                 data={items}
@@ -152,8 +182,8 @@ export function BreakdownBarChart({
                 </Bar>
               </BarChart>
             </ResponsiveContainer>
-          )}
-        </div>
+          </div>
+        )}
       </CardContent>
     </Card>
   );

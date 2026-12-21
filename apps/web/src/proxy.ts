@@ -1,17 +1,54 @@
-import type { NextRequestWithAuth } from 'next-auth/middleware';
-import { NextResponse } from 'next/server';
+import { type NextRequest, NextResponse } from 'next/server';
+import { withAdminEdgePathGuard } from './middleware/withAdminEdgePathGuard';
 import { withAuthenticatedAdminApiRoutes } from './middleware/withAuthenticatedAdminApiRoutes';
 import { withKiloEditorCookie } from './middleware/withKiloEditorCookie';
+import { getConfiguredContentSecurityPolicyHeader } from '@/lib/security-headers';
 import {
-  buildContentSecurityPolicy,
-  getConfiguredConnectSrcOrigins,
-  getContentSecurityPolicyHeaderName,
-  getContentSecurityPolicyMode,
-} from '@/lib/security-headers';
+  canonicalAdminPath,
+  classifyAdminEdgePath,
+} from '@kilocode/web-shared/lib/admin/admin-network-policy';
 
-function baseProxy(request: NextRequestWithAuth) {
+/**
+ * The self-contained UTS HTML documents (`browserSessionResponse`/`renderUtsHtmlPage` in
+ * `@kilocode/web-shared/lib/uts-bff/browser-session`): each route owns its exact strict CSP on
+ * the wire, so the proxy's generic CSP must not be layered over it (not even in enforce mode).
+ */
+const UTS_SELF_CONTAINED_HTML_PATHS: Record<string, true> = {
+  '/api/auth/uts/start': true,
+  '/api/auth/uts/callback': true,
+  '/api/auth/uts/reset-browser': true,
+  '/api/auth/uts/sso/initiate': true,
+  '/factory-auth': true,
+  '/pages-auth': true,
+};
+
+/** A POST browser navigation (`form_post` callbacks such as Apple), not a fetch/XHR POST. */
+function isBrowserDocumentPost(request: NextRequest): boolean {
+  if (request.method !== 'POST') return false;
+  const mode = request.headers.get('sec-fetch-mode')?.trim().toLowerCase();
+  const dest = request.headers.get('sec-fetch-dest')?.trim().toLowerCase();
+  if (mode === 'navigate' || dest === 'document') return true;
+  const accept = request.headers.get('accept')?.toLowerCase() ?? '';
+  return accept.includes('text/html') && !accept.includes('application/json');
+}
+
+function baseProxy(request: NextRequest) {
   const requestHeaders = new Headers(request.headers);
-  requestHeaders.set('x-pathname', request.nextUrl.pathname);
+  // An admin path is stamped in its canonical spelling, so the route the
+  // privileged inventory matches downstream is the route the edge guard
+  // classified, never a raw spelling that misses the inventory and falls
+  // back to a weaker step-up class. The guard already refused every
+  // spelling whose canonical form differs; this keeps the stamp honest if
+  // the runtime normalizes a path between the guard and here.
+  const reachability = classifyAdminEdgePath(request.nextUrl.pathname);
+  const canonical =
+    reachability.kind === 'plain-admin' || reachability.kind === 'encoded-admin'
+      ? canonicalAdminPath(request.nextUrl.pathname)
+      : null;
+  requestHeaders.set(
+    'x-pathname',
+    canonical?.kind === 'canonical' ? canonical.pathname : request.nextUrl.pathname
+  );
   requestHeaders.set('x-http-method', request.method);
   // The query, kept separate from the pathname: `appendCallbackPath` re-attaches
   // it to the sign-in callback so a resume link does not lose its `?at=` anchor
@@ -24,35 +61,78 @@ function baseProxy(request: NextRequestWithAuth) {
     },
   });
 
-  if (request.nextUrl.pathname === '/auth/verify-magic-link') {
+  let decodedPath = request.nextUrl.pathname;
+  try {
+    decodedPath = decodeURIComponent(decodedPath);
+  } catch {
+    // Keep the raw pathname when percent-encoding is malformed.
+  }
+  const normalizedPath = decodedPath.replace(/\/+$/, '') || '/';
+
+  // Every magic-link privacy header keys on the one normalized path, so a
+  // trailing-slash or percent-encoded spelling of the verification page gets
+  // the same treatment as the canonical one.
+  if (normalizedPath === '/auth/verify-magic-link') {
     response.headers.set('Cache-Control', 'no-store');
     response.headers.set('X-Robots-Tag', 'noindex, noarchive, nofollow');
   }
-
-  const cspHeaderName = getContentSecurityPolicyHeaderName(getContentSecurityPolicyMode());
-  if (cspHeaderName) {
+  const isUtsSelfContained = Boolean(UTS_SELF_CONTAINED_HTML_PATHS[normalizedPath]);
+  const isCallbackPath = /^\/api\/auth\/callback(?:\/|$)/.test(normalizedPath);
+  if (!isUtsSelfContained && !isCallbackPath) {
+    const isDenyFrame = normalizedPath === '/app-shell/handoff/continue';
+    const isNoReferrer =
+      normalizedPath === '/auth/verify-magic-link' ||
+      /^\/api\/factory-auth\/(?:access|exchange|ready)$/.test(normalizedPath) ||
+      /^\/s(?:\/|$)/.test(normalizedPath);
+    response.headers.set('X-Frame-Options', isDenyFrame ? 'DENY' : 'SAMEORIGIN');
     response.headers.set(
-      cspHeaderName,
-      buildContentSecurityPolicy({
-        isDevelopment: process.env.NODE_ENV === 'development',
-        connectSrcUrls: getConfiguredConnectSrcOrigins(),
-      })
+      'Referrer-Policy',
+      normalizedPath === '/factory-workflow-approval'
+        ? 'same-origin'
+        : isNoReferrer
+          ? 'no-referrer'
+          : 'strict-origin-when-cross-origin'
     );
   }
+  const skipGenericCsp =
+    isUtsSelfContained ||
+    (isCallbackPath && (request.method === 'GET' || isBrowserDocumentPost(request)));
+  const csp = skipGenericCsp ? null : getConfiguredContentSecurityPolicyHeader();
+  if (csp) response.headers.set(csp.headerName, csp.headerValue);
 
   return response;
 }
 
-export const proxy = withAuthenticatedAdminApiRoutes(withKiloEditorCookie(baseProxy));
+export const proxy = withAdminEdgePathGuard(
+  withAuthenticatedAdminApiRoutes(withKiloEditorCookie(baseProxy))
+);
 
 export const config = {
   /*
-   * Match all request paths except for the ones starting with:
-   * - api routes that don't need middleware
-   * - _next/static (static files)
-   * - _next/image (image optimization files)
-   * - favicon.ico (favicon file)
-   * - public folder
+   * Every API and admin path runs the proxy, whatever its suffix, so an admin
+   * tRPC batch or an admin page named with an image extension cannot reach a
+   * handler without the request stamps, the admin edge guard and the security
+   * headers. Other paths skip the static asset locations. AI Gateway
+   * `beforeFiles` rewrites and M2M API routes are excluded from both the
+   * `/api` entry and the catch-all: they are non-browser routes that use
+   * none of the proxy's stamps, cookies, guards, or HTML CSP headers, and
+   * Next runs this proxy before rewrites, so matching them would only add
+   * hot-path latency. Exclusions use strict path boundaries so adjacent
+   * routes still run the proxy.
+   *
+   * The array and its entries stay literal: Next's static config extractor
+   * evaluates `config` from the source without executing it, and rejects a
+   * spread or an imported identifier here. `proxy-matcher.test.ts` pins this
+   * array to the runtime `proxyMatcherMatches` definition.
    */
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)'],
+  matcher: [
+    '/api/((?!avatars(?:/[^%]*)?$|gateway(?:/[^%]*)?$|openrouter(?:/[^%]*)?$|organizations/[^/%]+/models(?:/validate)?/?$|internal(?:/[^%]*)?$|cron(?:/[^%]*)?$|webhooks(?:/[^%]*)?$|stripe/webhook/?$|up/?$|chat/webhooks(?:/[^%]*)?$|discord/gateway/?$|kilo-pass/(?:apple|play)/notifications/?$|auth/apple-notifications/?$|code-reviews/up/?$|models/(?:up|live)/?$|cloud-agent/dispatch-health/?$|profile(?:/balance)?/?$|marketplace/(?:agents|mcps|modes|plugins|skills)/?$|defaults/?$|user/?$|kilo-chat/(?:event-)?token/?$|upload-cli-session-blob-v2/?$|models/stats/?$).*)',
+    '/admin/:path*',
+    '/((?!_next/(?:static|image)(?:/[^%]*)?$|favicon\\.ico$|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$|api/avatars(?:/[^%]*)?$|api/gateway(?:/[^%]*)?$|api/openrouter(?:/[^%]*)?$|api/organizations/[^/%]+/models(?:/validate)?/?$|api/internal(?:/[^%]*)?$|api/cron(?:/[^%]*)?$|api/webhooks(?:/[^%]*)?$|api/stripe/webhook/?$|api/up/?$|api/chat/webhooks(?:/[^%]*)?$|api/discord/gateway/?$|api/kilo-pass/(?:apple|play)/notifications/?$|api/auth/apple-notifications/?$|api/code-reviews/up/?$|api/models/(?:up|live)/?$|api/cloud-agent/dispatch-health/?$|discord/webhook/?$|api/profile(?:/balance)?/?$|api/marketplace/(?:agents|mcps|modes|plugins|skills)/?$|api/defaults/?$|api/user/?$|api/kilo-chat/(?:event-)?token/?$|api/upload-cli-session-blob-v2/?$|api/models/stats/?$|site\\.webmanifest$).*)',
+    {
+      source:
+        '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats)/?|site\\.webmanifest)$)',
+      has: [{ type: 'query', key: 'source' }],
+    },
+  ],
 };

@@ -1,0 +1,1 @@
+ALTER TABLE "cloud_agent_code_reviews" ADD COLUMN "gitlab_running_status_attempt_id" uuid;

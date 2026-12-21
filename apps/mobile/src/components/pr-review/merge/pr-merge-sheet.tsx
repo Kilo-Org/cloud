@@ -27,7 +27,10 @@ import {
   MergeSheetFormBody,
   MergeSheetFormSkeleton,
 } from '@/components/pr-review/merge/pr-merge-sheet-parts';
-import { PrMergeProviderBody } from '@/components/pr-review/merge/pr-merge-provider-body';
+import {
+  type PrMergeGate,
+  PrMergeProviderBody,
+} from '@/components/pr-review/merge/pr-merge-provider-body';
 import { usePrMergeDraft } from '@/components/pr-review/merge/use-pr-merge-draft';
 import { usePrMergeSubmit } from '@/components/pr-review/merge/use-pr-merge-submit';
 import { providerPrNounKey } from '@/components/pr-review/pr-review-provider-noun';
@@ -37,6 +40,28 @@ import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 // flexGrow makes the ScrollView's content container at least the viewport
 // tall, so a short arm's spacer can push its footer to the sheet's bottom.
 const SHEET_SCROLL_CONTENT_STYLE = { flexGrow: 1, paddingBottom: 4 };
+
+function mergeGateFor({
+  prRef,
+  mergeState,
+  mode,
+  autoMergeCapability,
+}: Readonly<{
+  prRef: ProviderPrRef | undefined;
+  mergeState: ProviderPrMergeState | null | undefined;
+  mode: 'merge' | 'enable-auto-merge';
+  autoMergeCapability: ProviderReviewCapability | undefined;
+}>): PrMergeGate {
+  if (!prRef) {
+    return { kind: 'github' };
+  }
+  if (!mergeState) {
+    return { kind: 'unknown' };
+  }
+  return mode === 'enable-auto-merge'
+    ? { kind: 'auto-merge', mergeState, capability: autoMergeCapability }
+    : { kind: 'merge', mergeState };
+}
 
 type PrMergeSheetProps = Readonly<{
   owner: string;
@@ -51,10 +76,22 @@ type PrMergeSheetProps = Readonly<{
   initialMethod: PrMergeMethod;
   mode: 'merge' | 'enable-auto-merge';
   sheetTitle: string;
-  eyebrow: string;
+  /** The reference under the title; absent when the route names no request. */
+  eyebrow?: string;
   prRef?: ProviderPrRef;
+  /**
+   * A provider arm normally carries the merge-state read; a missing value
+   * renders the body's unknown terminal, never a confirm control.
+   */
   mergeState?: ProviderPrMergeState | null;
   autoMergeCapability?: ProviderReviewCapability;
+  /**
+   * The caller's merge-state read: `retry` re-reads the state an `unknown`
+   * gate could not produce, `isRetrying` is that read's fetching flag. The
+   * sheet has no fallback of its own — the overview refetch cannot clear a
+   * gate derived from the merge state.
+   */
+  mergeStateRetry: Readonly<{ retry: () => void; isRetrying: boolean }>;
   onRefetch: () => Promise<void>;
   onDismiss: () => void;
 }>;
@@ -77,6 +114,7 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
     prRef,
     mergeState,
     autoMergeCapability,
+    mergeStateRetry,
     onRefetch,
     onDismiss,
   } = props;
@@ -92,47 +130,68 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
       })
     : null;
   const methodOptions = providerMethodOptions ?? mergeMethodOptionsFor(repoSettings);
-  const [method, setMethod] = useState<AllowedMergeMethod>(
-    () =>
-      methodOptions.find(o => o.value === initialMethod)?.value ??
-      (providerMethodOptions
-        ? (providerMethodOptions[0]?.value ?? defaultMergeMethodOptionFor(repoSettings))
-        : defaultMergeMethodOptionFor(repoSettings))
-  );
+  const gate = mergeGateFor({ prRef, mergeState, mode, autoMergeCapability });
+  const fallbackMethod: AllowedMergeMethod =
+    methodOptions.find(o => o.value === initialMethod)?.value ??
+    (providerMethodOptions
+      ? (providerMethodOptions[0]?.value ?? defaultMergeMethodOptionFor(repoSettings))
+      : defaultMergeMethodOptionFor(repoSettings));
   const showDeleteBranchToggle = prRef ? true : !isCrossRepo;
   const [deleteBranch, setDeleteBranch] = useState<boolean>(repoSettings.deleteBranchOnMerge);
   const titleInputRef = useRef<TextInput>(null);
   const messageInputRef = useRef<TextInput>(null);
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const { height: windowHeight } = useWindowDimensions();
-  const { settled, titleRef, messageRef, titleSaveRef, messageSaveRef, clearMergeDraft } =
-    usePrMergeDraft({ owner, repoName, number, title, bodyMarkdown, prRef });
+  const {
+    settled,
+    titleRef,
+    messageRef,
+    titleSaveRef,
+    messageSaveRef,
+    method,
+    selectMethod,
+    clearMergeDraft,
+  } = usePrMergeDraft({
+    owner,
+    repoName,
+    number,
+    title,
+    bodyMarkdown,
+    prRef,
+    allowedMethods: methodOptions.map(o => o.value),
+    fallbackMethod,
+  });
 
   // Half detent (~0.5) vs full: hide delete-branch + tighten message so
   // Merge/Cancel stay above the closed-sheet limit without scrolling.
   const [scrollViewportHeight, setScrollViewportHeight] = useState(0);
   const isHalfDetent = scrollViewportHeight > 0 && scrollViewportHeight < windowHeight * 0.65;
   const noMethodsAllowed = methodOptions.length === 0;
-  const { isMutating, inlineError, inlineErrorKind, handleConfirmPress, dialog } = usePrMergeSubmit(
-    {
-      owner,
-      repoName,
-      number,
-      headSha,
-      prNodeId,
-      mode,
-      prRef,
-      method,
-      noMethodsAllowed,
-      showDeleteBranchToggle,
-      deleteBranch,
-      titleRef,
-      messageRef,
-      clearMergeDraft,
-      onRefetch,
-      onDismiss,
-    }
-  );
+  const {
+    isMutating,
+    inlineError,
+    inlineErrorKind,
+    clearReconnectError,
+    handleConfirmPress,
+    dialog,
+  } = usePrMergeSubmit({
+    owner,
+    repoName,
+    number,
+    headSha,
+    prNodeId,
+    mode,
+    prRef,
+    method,
+    noMethodsAllowed,
+    showDeleteBranchToggle,
+    deleteBranch,
+    titleRef,
+    messageRef,
+    clearMergeDraft,
+    onRefetch,
+    onDismiss,
+  });
 
   useEffect(() => {
     const sub = Keyboard.addListener('keyboardDidShow', () => {
@@ -145,7 +204,7 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
     };
   }, []);
 
-  // Footer Cancel discards; header back passively dismisses and retains the draft.
+  // Footer Discard clears the draft; header back passively dismisses and retains it.
   function handleCancel() {
     clearMergeDraft();
     onDismiss();
@@ -167,20 +226,19 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
       >
         {settled ? (
           <PrMergeProviderBody
-            providerAutoMerge={Boolean(prRef) && mode === 'enable-auto-merge'}
-            autoMergeCapability={autoMergeCapability}
-            mergeState={mergeState}
+            gate={gate}
             term={prRef ? t(providerPrNounKey(prRef.platform)) : ''}
             isMutating={isMutating}
             onConfirm={handleConfirmPress}
             onCancel={handleCancel}
+            mergeStateRetry={mergeStateRetry}
           >
             <MergeSheetFormBody
               noMethodsAllowed={noMethodsAllowed}
               methodOptions={methodOptions}
               method={method}
               isMutating={isMutating}
-              onMethodChange={setMethod}
+              onMethodChange={selectMethod}
               titleRef={titleSaveRef}
               titleInputRef={titleInputRef}
               titlePlaceholder={defaultCommitTitle(title, number)}
@@ -193,6 +251,7 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
               onDeleteBranchChange={setDeleteBranch}
               inlineError={inlineError}
               inlineErrorKind={inlineErrorKind}
+              onConnectionRestored={clearReconnectError}
               submitLabel={
                 mode === 'merge' ? t('prReview.merge.merge') : t('prReview.merge.enableAutoMerge')
               }

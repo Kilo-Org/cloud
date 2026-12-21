@@ -5,9 +5,8 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import {
   recoverMissedReviews,
   RECOVER_MISSED_REVIEWS_LOOKBACK_HOURS,
@@ -20,15 +19,18 @@ export const maxDuration = 300;
 
 export async function GET(request: Request) {
   const authHeader = request.headers.get('authorization');
-  if (!CRON_SECRET || !isCronAuthorizationValid(authHeader, CRON_SECRET)) {
-    sentryLogger(
-      'cron',
-      'warning'
-    )(
-      'Refused recover-code-reviews cron request: ' +
-        (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
-    );
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) {
+    if (refusal.status === 401) {
+      sentryLogger(
+        'cron',
+        'warning'
+      )(
+        'Refused recover-code-reviews cron request: ' +
+          (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
+      );
+    }
+    return refusal;
   }
 
   const run = createScheduledJobRun({
@@ -48,12 +50,14 @@ export async function GET(request: Request) {
         reviews_retried: summary.reviewsRetried,
         retries_exhausted: summary.retriesExhausted,
         skipped_retry_refused: summary.skippedRetryRefused,
+        skipped_retry_spend: summary.skippedRetrySpend,
         skipped_existing: summary.skippedExisting,
         skipped_active_review: summary.skippedActiveReview,
         unaddressable_repositories: summary.unaddressableRepositories,
         skipped_stale: summary.skippedStale,
         skipped_draft: summary.skippedDraft,
         skipped_without_owner: summary.skippedWithoutOwner,
+        blocked_repositories: summary.blockedRepositories,
         skipped_start_limit: summary.skippedStartLimit,
         refused_by_handler: summary.refusedByHandler,
         provider_failures: summary.providerFailures,

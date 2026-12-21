@@ -36,8 +36,8 @@ const SAMPLE_ROUTING_TABLE: RoutingTable = {
   },
 };
 
-// Stateful KV double: `getWithMetadata` is what writeBack reads to recover
-// the union's original expiry, so every double must implement it.
+// Stateful KV double: `getWithMetadata` supplies the union's original expiry
+// to the read-through cache, so every double must implement it.
 function makeKv(initial?: Record<string, string>): {
   kv: KVNamespace;
   store: Map<string, string>;
@@ -124,7 +124,7 @@ describe('getModelCapabilities', () => {
       const env = makeEnv(null);
       const result = await getModelCapabilities(env, { router: requestedRouter });
       expect(result.get(model)?.inputModalities).toEqual(new Set(['image', 'file']));
-      expect(mockGetRoutingTable).toHaveBeenCalledTimes(2);
+      expect(mockGetRoutingTable).toHaveBeenCalledTimes(1);
       expect(
         mockGetRoutingTable.mock.calls.every(
           ([calledEnv, selectedRouter]) => calledEnv === env && selectedRouter === router
@@ -163,8 +163,62 @@ describe('getModelCapabilities', () => {
     const result = await getModelCapabilities(env, { router: 'frontier' });
     expect(result.get('frontier/image-model')?.inputModalities.has('image')).toBe(true);
     expect(result.get('frontier/image-model')?.inputModalities.has('file')).toBe(true);
-    expect(mockGetRoutingTable).toHaveBeenLastCalledWith(env, 'frontier');
+    // No `waitUntil` was passed, so the read carries no invocation context.
+    expect(mockGetRoutingTable).toHaveBeenLastCalledWith(env, 'frontier', undefined);
     expect(dbWhere).toHaveBeenCalledTimes(2);
+  });
+
+  it('reuses a provided routing table without calling getRoutingTable', async () => {
+    dbWhere.mockResolvedValue([
+      { openrouterId: 'a/chat', inputModalities: ['image'], contextLength: 8192 },
+    ]);
+    const env = makeEnv(null);
+
+    const fromValue = await getModelCapabilities(env, { routingTable: SAMPLE_ROUTING_TABLE });
+    expect(fromValue.get('a/chat')?.inputModalities.has('image')).toBe(true);
+    expect(mockGetRoutingTable).not.toHaveBeenCalled();
+
+    clearModelCapabilitiesCache();
+    const fromPromise = await getModelCapabilities(env, {
+      routingTable: Promise.resolve(SAMPLE_ROUTING_TABLE),
+    });
+    expect(fromPromise.get('a/chat')?.inputModalities.has('image')).toBe(true);
+    expect(mockGetRoutingTable).not.toHaveBeenCalled();
+
+    clearModelCapabilitiesCache();
+    const fromNull = await getModelCapabilities(env, { routingTable: null });
+    expect(fromNull.size).toBe(0);
+    expect(mockGetRoutingTable).not.toHaveBeenCalled();
+  });
+
+  it('skips re-scanning routes for an already-verified routing table on warm hits', async () => {
+    const { kv } = makeKv({
+      model_capabilities_v2: JSON.stringify({
+        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
+        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
+      }),
+    });
+    const env = makeEnv(null);
+    env.AUTO_ROUTING_CONFIG = kv;
+    let routeReads = 0;
+    const routes = SAMPLE_ROUTING_TABLE.routes;
+    const table = { ...SAMPLE_ROUTING_TABLE } as RoutingTable;
+    Object.defineProperty(table, 'routes', {
+      enumerable: true,
+      get() {
+        routeReads += 1;
+        return routes;
+      },
+    });
+
+    const first = await getModelCapabilities(env, { routingTable: table });
+    expect(first.size).toBe(2);
+    expect(routeReads).toBe(1);
+
+    const second = await getModelCapabilities(env, { routingTable: table });
+    expect(second).toBe(first);
+    expect(routeReads).toBe(1);
+    expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
   });
 
   it('folds image_url to image in the capability set', async () => {
@@ -238,6 +292,7 @@ describe('getModelCapabilities', () => {
     const env = {
       AUTO_ROUTING_CONFIG: {
         get: vi.fn(async () => null),
+        getWithMetadata: vi.fn(async () => ({ value: null, metadata: null })),
         put,
       } as unknown as KVNamespace,
       HYPERDRIVE: { connectionString: 'postgres://worker' } as Hyperdrive,
@@ -271,6 +326,7 @@ describe('getModelCapabilities', () => {
     const env = {
       AUTO_ROUTING_CONFIG: {
         get: vi.fn(async () => null),
+        getWithMetadata: vi.fn(async () => ({ value: null, metadata: null })),
         put,
       } as unknown as KVNamespace,
       HYPERDRIVE: { connectionString: 'postgres://worker' } as Hyperdrive,
@@ -550,6 +606,10 @@ describe('getModelCapabilities', () => {
       expect(options.expirationTtl).toBe(1800);
       // The original stamp is carried forward, so the next fill shrinks again.
       expect(options.metadata).toEqual({ writtenAt });
+      // The read-through hit supplied writtenAt; write-back must not re-read
+      // the same key solely to recover the metadata.
+      expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
+      expect(kv.get).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -624,10 +684,9 @@ describe('getModelCapabilities', () => {
 
   it('distinguishes an unavailable routing table from a genuinely empty one when caching capabilities', async () => {
     const put = vi.fn(async () => undefined);
-    const get = vi.fn(async () => null);
     const getWithMetadata = vi.fn(async () => ({ value: null, metadata: null }));
     const env = makeEnv(null);
-    env.AUTO_ROUTING_CONFIG = { get, getWithMetadata, put } as unknown as KVNamespace;
+    env.AUTO_ROUTING_CONFIG = { getWithMetadata, put } as unknown as KVNamespace;
 
     // (a) Routing table is unavailable: queryAllIds returns null, so the origin
     // value for kvReadThrough is null and the model_capabilities_v2 key is NOT
@@ -643,7 +702,7 @@ describe('getModelCapabilities', () => {
     clearModelCapabilitiesCache();
     const second = await getModelCapabilities(env, { additionalModelIds: ['byok/private-model'] });
     expect(second.size).toBe(0);
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(getWithMetadata).toHaveBeenCalledTimes(2);
     const capabilityPutsAfter = put.mock.calls.filter(
       (call: unknown[]) => call[0] === 'model_capabilities_v2'
     );
@@ -652,7 +711,7 @@ describe('getModelCapabilities', () => {
     // (b) Routing table resolves successfully but has zero candidates: this is
     // real data, not a failure, so the empty map IS written to KV.
     put.mockClear();
-    get.mockClear();
+    getWithMetadata.mockClear();
     clearModelCapabilitiesCache();
     clearRoutingTableCache();
     mockGetRoutingTable.mockResolvedValue({
@@ -677,6 +736,7 @@ describe('getModelCapabilities', () => {
     const env = {
       AUTO_ROUTING_CONFIG: {
         get: vi.fn(async () => null),
+        getWithMetadata: vi.fn(async () => ({ value: null, metadata: null })),
         put: vi.fn(async () => undefined),
       } as unknown as KVNamespace,
       HYPERDRIVE: { connectionString: 'postgres://worker' } as Hyperdrive,
@@ -746,5 +806,138 @@ describe('getModelCapabilities', () => {
     });
     expect(result.get('pool/extra')?.contextLength).toBe(4096);
     expect(result.get('a/chat')?.isActive).toBe(true);
+  });
+
+  it('reuses the pre-materialized map and frozen rows on warm-cache hits', async () => {
+    const { kv } = makeKv({
+      model_capabilities_v2:
+        '{"a/chat":{"inputModalities":["image_url"],"contextLength":8192,"isActive":true},' +
+        '"b/chat":{"inputModalities":["text"],"contextLength":16384,"isActive":false},' +
+        '"constructor":{"inputModalities":[],"contextLength":null,"isActive":null,"absent":true}}',
+    });
+    const env = makeEnv(null);
+    env.AUTO_ROUTING_CONFIG = kv;
+
+    const first = await getModelCapabilities(env);
+    const firstRow = first.get('a/chat');
+    const firstModalities = firstRow?.inputModalities;
+    expect(firstRow).toBeDefined();
+    expect(first.has('byok/private-model')).toBe(false);
+    expect(first.has('constructor')).toBe(false);
+    expect(Object.isFrozen(firstRow)).toBe(true);
+    expect(Object.isFrozen(firstModalities)).toBe(true);
+
+    const second = await getModelCapabilities(env, {
+      additionalModelIds: ['a/chat', 'constructor'],
+    });
+    expect(second).toBe(first);
+    expect(second.get('a/chat')).toBe(firstRow);
+    expect(second.get('a/chat')?.inputModalities).toBe(firstModalities);
+    expect(dbWhere).not.toHaveBeenCalled();
+    expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
+  });
+
+  it('shallow-copies a partial miss without mutating the cached map or row references', async () => {
+    const { kv } = makeKv({
+      model_capabilities_v2: JSON.stringify({
+        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
+        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
+      }),
+    });
+    dbWhere.mockImplementation(() =>
+      Promise.resolve([
+        {
+          openrouterId: 'pool/vision',
+          inputModalities: ['image'],
+          contextLength: 65536,
+          isActive: true,
+        },
+      ])
+    );
+    const env = makeEnv(null);
+    env.AUTO_ROUTING_CONFIG = kv;
+
+    const warm = await getModelCapabilities(env);
+    const warmRow = warm.get('a/chat');
+    const result = await getModelCapabilities(env, { additionalModelIds: ['pool/vision'] });
+    expect(result).not.toBe(warm);
+    expect(result.get('a/chat')).toBe(warmRow);
+    expect(result.get('pool/vision')?.inputModalities.has('image')).toBe(true);
+    expect(Object.isFrozen(result.get('pool/vision'))).toBe(true);
+    expect(warm.size).toBe(2);
+    expect(warm.has('pool/vision')).toBe(false);
+  });
+
+  it('returns the cached map directly when a miss resolves to no rows and still writes the tombstone', async () => {
+    dbWhere.mockImplementation(() => Promise.resolve([]));
+    const { kv, store } = makeKv({
+      model_capabilities_v2: JSON.stringify({
+        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
+        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
+      }),
+    });
+    const env = makeEnv(null);
+    env.AUTO_ROUTING_CONFIG = kv;
+
+    const warm = await getModelCapabilities(env);
+    const result = await getModelCapabilities(env, { additionalModelIds: ['byok/private-model'] });
+    expect(result).toBe(warm);
+    expect(result.has('byok/private-model')).toBe(false);
+    expect(dbWhere).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(store.get('model_capabilities_v2') as string)).toMatchObject({
+      'byok/private-model': { absent: true },
+    });
+  });
+
+  it('rebuilds the materialized map after clearModelCapabilitiesCache', async () => {
+    const { kv } = makeKv({
+      model_capabilities_v2: JSON.stringify({
+        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
+        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
+      }),
+    });
+    const env = makeEnv(null);
+    env.AUTO_ROUTING_CONFIG = kv;
+
+    const first = await getModelCapabilities(env);
+    clearModelCapabilitiesCache();
+    const second = await getModelCapabilities(env);
+    expect(second).not.toBe(first);
+    expect(second.get('a/chat')).not.toBe(first.get('a/chat'));
+    expect(second.get('a/chat')?.contextLength).toBe(8192);
+  });
+
+  it('hands capability cache-miss writes to waitUntil and resolves before the put settles', async () => {
+    let resolvePut!: () => void;
+    const putPromise = new Promise<void>(resolve => {
+      resolvePut = resolve;
+    });
+    const put = vi.fn(() => putPromise);
+    const env = makeEnv(null);
+    env.AUTO_ROUTING_CONFIG.put = put as unknown as KVNamespace['put'];
+    const until: Promise<unknown>[] = [];
+
+    let settled = false;
+    const pending = getModelCapabilities(env, {
+      waitUntil: promise => until.push(promise),
+    });
+    void pending.then(() => {
+      settled = true;
+    });
+
+    for (let i = 0; i < 100; i++) await Promise.resolve();
+    expect(settled).toBe(true);
+    expect(until).toHaveLength(1);
+    expect(put).toHaveBeenCalledWith(
+      'model_capabilities_v2',
+      expect.any(String),
+      expect.objectContaining({
+        expirationTtl: 3600,
+        metadata: { writtenAt: expect.any(Number) },
+      })
+    );
+
+    resolvePut();
+    await until[0];
   });
 });

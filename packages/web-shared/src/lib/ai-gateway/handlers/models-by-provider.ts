@@ -1,17 +1,23 @@
-import { connection, NextResponse } from 'next/server';
+import { connection } from 'next/server';
 import { MODELS_BY_PROVIDER_ADMIN_URL } from '@kilocode/db/schema';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getGatewayCatalogAuth, resolveGatewayBearer } from './gateway-bearer';
 import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import {
+  catalogJsonResponse,
+  hasNonAnonymousAuthorization,
+  withoutHeadBody,
+  type CatalogCacheScope,
+} from '@kilocode/web-shared/lib/ai-gateway/handlers/catalog-cache-headers';
 import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
 import {
   isModelAllowedForProviderKey,
   isModelRouteAllowed,
+  resolveOrganizationDefaultModelPolicy,
   resolveOrganizationMemberModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 
-export async function handleModelsByProviderRequest() {
+export async function handleModelsByProviderRequest(request: Request) {
   await connection();
 
   // Served from the shared snapshot cache: one database read per TTL, not one
@@ -24,21 +30,23 @@ export async function handleModelsByProviderRequest() {
     );
   }
 
-  const auth = await getUserFromAuth({
-    adminOnly: false,
-    expectedAudience: KILO_GATEWAY_AUDIENCE,
-  }).catch(() => null);
+  const bearer = await resolveGatewayBearer(request.headers);
+  const auth = await getGatewayCatalogAuth(request.headers, bearer ?? undefined);
+  if (auth?.authFailedResponse) return withoutHeadBody(request, auth.authFailedResponse);
   if (auth?.organizationId && auth.user) {
     // Filter to the caller's own member-effective access so the catalog agrees
     // with what the gateway (`llm-proxy.ts`) will actually allow. Owners
     // and billing managers see their own access too; the policy editor uses the
     // dedicated `organizations.groups.getPolicyEditorData` endpoint for the full
     // catalog + ceiling instead of this one.
-    const policy = await resolveOrganizationMemberModelPolicy({
-      organizationId: auth.organizationId,
-      kiloUserId: auth.user.id,
-      fromDb: readDb,
-    });
+    const policy =
+      bearer?.kind === 'uts-org-bot' && bearer.botUserId === undefined
+        ? await resolveOrganizationDefaultModelPolicy({ organizationId: auth.organizationId })
+        : await resolveOrganizationMemberModelPolicy({
+            organizationId: auth.organizationId,
+            kiloUserId: auth.user.id,
+            fromDb: readDb,
+          });
     const providers = [];
     for (const provider of snapshot.providers) {
       const models = [];
@@ -57,21 +65,25 @@ export async function handleModelsByProviderRequest() {
       if (models.length > 0) providers.push({ ...provider, models });
     }
     // Per-caller body: must never populate a shared cache entry.
-    return NextResponse.json(
+    return catalogJsonResponse(
+      request,
       {
         ...snapshot,
         providers,
         total_providers: providers.length,
         total_models: providers.reduce((total, provider) => total + provider.models.length, 0),
       },
-      { headers: { 'Cache-Control': 'private, no-store' } }
+      { cacheScope: 'perCaller' }
     );
   }
 
-  // The response now varies by authenticated organization, so a shared-cache
-  // entry could otherwise be served to an org member and bypass filtering.
-  // Keep this catalog per-client rather than shared (`s-maxage`).
-  return NextResponse.json(snapshot, {
-    headers: { 'Cache-Control': 'private, max-age=0, must-revalidate' },
+  // Organization members receive a filtered body from this route, and any
+  // authenticated caller or credential-bearing request must never share a
+  // cache entry with the public catalog.
+  const cacheScope: CatalogCacheScope =
+    auth?.user || hasNonAnonymousAuthorization(request.headers) ? 'perCaller' : 'shared';
+  return catalogJsonResponse(request, snapshot, {
+    cacheScope,
+    cacheRoute: 'models-by-provider',
   });
 }

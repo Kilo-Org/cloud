@@ -5,28 +5,64 @@ import { fileURLToPath } from 'node:url';
 // Generate isolated variants from the real implementation, not a parallel benchmark copy.
 const root = fileURLToPath(new URL('..', import.meta.url));
 const directory = `${root}/test/metrics-profile`;
-const source = readFileSync(`${root}/src/metrics.ts`, 'utf8').replace(
-  "from './env'",
-  "from '../../src/env'"
-);
-const variants = {
-  on: source,
-  off: source.replace('if (!env.SESSION_SYNC_METRICS)', 'if (true)'),
-  noRequestCounting: source.replace(/request\.body\s*&&\s*requestBytes === undefined/, 'false'),
-  noResponseWrapping: source.replace(
-    'if (!response.body || declaredResponseBytes !== undefined)',
-    'if (true)'
-  ),
-  noErrorClone: source.replace('response.status >= 400 &&', 'false &&'),
-  noWriteDataPoint: source.replace('env.SESSION_SYNC_METRICS?.writeDataPoint({', 'void ({'),
-};
-mkdirSync(directory);
-try {
-  for (const [name, text] of Object.entries(variants))
-    writeFileSync(`${directory}/${name}.ts`, text);
-  writeFileSync(
-    `${directory}/profile.test.ts`,
-    `
+
+export function rewriteImports(source) {
+  return source.replace(
+    /(from\s+|import\s+|import\(\s*)(['"])(\.\/[^'"]+)\2/g,
+    (_, prefix, quote, specifier) => `${prefix}${quote}../../src/${specifier.slice(2)}${quote}`
+  );
+}
+
+function applyReplacement(source, search, replacement, name) {
+  const matched = typeof search === 'string' ? source.includes(search) : search.test(source);
+  const next = matched ? source.replace(search, replacement) : source;
+  if (!matched || next === source)
+    throw new Error(`profile-metrics: variant ${name} anchor did not match`);
+  return next;
+}
+
+export function createVariants(source) {
+  const rewritten = rewriteImports(source);
+  return {
+    on: rewritten,
+    off: applyReplacement(rewritten, 'if (!env.SESSION_SYNC_METRICS)', 'if (true)', 'off'),
+    noRequestCounting: applyReplacement(
+      rewritten,
+      /request\.body\s*&&\s*requestBytes === undefined/,
+      'false',
+      'noRequestCounting'
+    ),
+    noResponseWrapping: applyReplacement(
+      rewritten,
+      "if (request.method === 'HEAD' || !original.body || declaredResponseBytes !== undefined)",
+      'if (true)',
+      'noResponseWrapping'
+    ),
+    noErrorClone: applyReplacement(
+      rewritten,
+      'response.status >= 400 &&',
+      'false &&',
+      'noErrorClone'
+    ),
+    noWriteDataPoint: applyReplacement(
+      rewritten,
+      'env.SESSION_SYNC_METRICS?.writeDataPoint({',
+      'void ({',
+      'noWriteDataPoint'
+    ),
+  };
+}
+
+function run() {
+  const source = readFileSync(`${root}/src/metrics.ts`, 'utf8');
+  const variants = createVariants(source);
+  mkdirSync(directory);
+  try {
+    for (const [name, text] of Object.entries(variants))
+      writeFileSync(`${directory}/${name}.ts`, text);
+    writeFileSync(
+      `${directory}/profile.test.ts`,
+      `
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { it } from 'vitest';
 import { testEnv } from '../helpers';
@@ -73,13 +109,16 @@ it('profiles the same batch/state/error/blob mix', async () => {
   console.log('METRICS_PROFILE points', points);
 }, 120000);
 `
-  );
-  const result = spawnSync(
-    `${root}/node_modules/.bin/vitest`,
-    ['run', 'test/metrics-profile/profile.test.ts'],
-    { cwd: root, stdio: 'inherit' }
-  );
-  process.exitCode = result.status ?? 1;
-} finally {
-  rmSync(directory, { recursive: true, force: true });
+    );
+    const result = spawnSync(
+      `${root}/node_modules/.bin/vitest`,
+      ['run', 'test/metrics-profile/profile.test.ts'],
+      { cwd: root, stdio: 'inherit' }
+    );
+    process.exitCode = result.status ?? 1;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) run();

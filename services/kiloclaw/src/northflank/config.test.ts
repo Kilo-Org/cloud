@@ -10,8 +10,8 @@ const baseEnv = {
 };
 
 describe('getNorthflankConfig', () => {
-  it('reads required Northflank env and applies defaults', () => {
-    expect(getNorthflankConfig(baseEnv as never)).toEqual({
+  it('reads required Northflank env and applies defaults', async () => {
+    expect(await getNorthflankConfig(baseEnv as never)).toEqual({
       apiToken: 'nf-token',
       apiBase: NORTHFLANK_API_BASE,
       teamId: null,
@@ -33,9 +33,9 @@ describe('getNorthflankConfig', () => {
     });
   });
 
-  it('accepts optional Northflank overrides', () => {
+  it('accepts optional Northflank overrides', async () => {
     expect(
-      getNorthflankConfig({
+      await getNorthflankConfig({
         ...baseEnv,
         NF_API_BASE: 'https://northflank.test/v1',
         NF_TEAM_ID: 'team-1',
@@ -68,26 +68,28 @@ describe('getNorthflankConfig', () => {
     });
   });
 
-  it('rejects missing required Northflank env', () => {
-    expect(() => getNorthflankConfig({ ...baseEnv, NF_API_TOKEN: '' } as never)).toThrow(
+  it('rejects missing required Northflank env', async () => {
+    await expect(getNorthflankConfig({ ...baseEnv, NF_API_TOKEN: '' } as never)).rejects.toThrow(
       'NF_API_TOKEN is not configured'
     );
   });
 
-  it('rejects invalid numeric overrides', () => {
-    expect(() => getNorthflankConfig({ ...baseEnv, NF_VOLUME_SIZE_MB: 'ten' } as never)).toThrow(
-      'NF_VOLUME_SIZE_MB must be a positive integer'
-    );
+  it('rejects invalid numeric overrides', async () => {
+    await expect(
+      getNorthflankConfig({ ...baseEnv, NF_VOLUME_SIZE_MB: 'ten' } as never)
+    ).rejects.toThrow('NF_VOLUME_SIZE_MB must be a positive integer');
   });
 
-  it('accepts explicit per-tier deployment plan overrides', () => {
+  it('accepts explicit per-tier deployment plan overrides', async () => {
     expect(
-      getNorthflankConfig({
-        ...baseEnv,
-        NF_DEPLOYMENT_PLAN_PERF_1_3: 'custom-1-3',
-        NF_DEPLOYMENT_PLAN_PERF_4_8: 'custom-4-8',
-        NF_DEPLOYMENT_PLAN_PERF_4_16: 'custom-4-16',
-      } as never).deploymentPlans
+      (
+        await getNorthflankConfig({
+          ...baseEnv,
+          NF_DEPLOYMENT_PLAN_PERF_1_3: 'custom-1-3',
+          NF_DEPLOYMENT_PLAN_PERF_4_8: 'custom-4-8',
+          NF_DEPLOYMENT_PLAN_PERF_4_16: 'custom-4-16',
+        } as never)
+      ).deploymentPlans
     ).toEqual({
       'perf-1-3': 'custom-1-3',
       'perf-4-8': 'custom-4-8',
@@ -97,9 +99,9 @@ describe('getNorthflankConfig', () => {
 });
 
 describe('northflankClientConfig', () => {
-  it('redacts the ingress edge header value from every Northflank client', () => {
-    expect(northflankClientConfig(baseEnv as never)).toEqual({
-      ...getNorthflankConfig(baseEnv as never),
+  it('redacts the ingress edge header value from every Northflank client', async () => {
+    expect(await northflankClientConfig(baseEnv as never)).toEqual({
+      ...(await getNorthflankConfig(baseEnv as never)),
       redactValues: ['edge-secret'],
     });
   });

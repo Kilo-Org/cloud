@@ -1,9 +1,11 @@
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { model_eval_ingestions } from '@kilocode/db/schema';
 import { desc, sql } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
 import * as z from 'zod';
+import { ModelEvalRepullRequestSchema } from '@kilocode/sts-contracts';
 import { syncModelEvalPromotions } from '@/lib/model-eval-ingest-client';
 
 const ModelEvalIngestListSchema = z.object({
@@ -51,14 +53,23 @@ export const adminModelEvalIngestRouter = createTRPCRouter({
     };
   }),
 
-  syncNow: adminProcedure.mutation(async () => {
-    const result = await syncModelEvalPromotions();
-    revalidateModelStatsRoutes();
-    return result;
-  }),
+  syncNow: adminProcedure
+    .meta({ adminAudit: { kind: 'declarative', action: 'model_eval.promotions.sync' } })
+    .mutation(async () => {
+      const result = await syncModelEvalPromotions();
+      revalidateModelStatsRoutes();
+      return result;
+    }),
 
   repullPromotion: adminProcedure
-    .input(z.object({ promotionName: z.string().min(1) }))
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'model_eval.promotion.repull',
+        target: inputFieldTarget('other', 'promotionName'),
+      },
+    })
+    .input(ModelEvalRepullRequestSchema)
     .mutation(async ({ input }) => {
       const result = await syncModelEvalPromotions({ promotionName: input.promotionName });
       revalidateModelStatsRoutes();

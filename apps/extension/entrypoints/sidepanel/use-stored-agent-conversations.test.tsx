@@ -1,0 +1,978 @@
+/* eslint-disable import/first, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, max-lines, no-non-null-assertion, promise/avoid-new, react/globals, require-await, unicorn/no-useless-undefined, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-called-once, vitest/prefer-called-with, vitest/prefer-import-in-mock -- test fixture constraints */
+// @vitest-environment jsdom
+
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, render, waitFor } from '@testing-library/react';
+import { getDefaultStore } from 'jotai';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+interface StoredItem {
+  readonly key: string;
+  readonly value: unknown;
+}
+
+const storageMocks = vi.hoisted(() => ({
+  getItem: vi.fn<(key: string) => Promise<unknown>>(),
+  getItems: vi.fn<(keys: readonly string[]) => Promise<readonly StoredItem[]>>(),
+  removeItem: vi.fn<(key: string) => Promise<void>>(),
+  removeItems: vi.fn<(keys: readonly string[]) => Promise<void>>(),
+  setItem: vi.fn<(key: string, value: unknown) => Promise<void>>(),
+  setItems: vi.fn<(items: readonly StoredItem[]) => Promise<void>>(),
+}));
+
+vi.mock('#imports', () => ({ storage: storageMocks }));
+
+import { conversationStoreAtom } from './agent-chat-atoms';
+import { activeConversationIdAtom, conversationModeAtom } from './settings-dialog-state';
+import { setAccountScope } from '@/src/shared/account-scope';
+import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
+import { storedConversationIndexSchema } from './agent-conversation-schemas';
+import {
+  MAX_STORED_EVENTS_PER_CONVERSATION,
+  createNextStoredConversation,
+  deleteStoredConversation,
+  updateStoredConversationEvents,
+  updateStoredConversationSettings,
+  useStoredAgentConversations,
+} from './agent-conversation-storage';
+
+const mockGetItem = storageMocks.getItem;
+const mockGetItems = storageMocks.getItems;
+const mockRemoveItem = storageMocks.removeItem;
+const mockRemoveItems = storageMocks.removeItems;
+const mockSetItem = storageMocks.setItem;
+const mockSetItems = storageMocks.setItems;
+
+const conversationKey = 'local:kiloAgentConversations';
+const legacyKey = 'local:kiloAgentConversation';
+const itemKey = (id: string, account: string | null = null): string =>
+  account === null
+    ? `local:kiloAgentConversationItem::${encodeURIComponent(id)}`
+    : `local:kiloAgentConversationItem:${encodeURIComponent(account)}::${encodeURIComponent(id)}`;
+
+let storedValues = new Map<string, unknown>();
+
+const storedConversationStore: StoredAgentConversationStore = {
+  activeConversationId: 'stored',
+  conversations: [
+    {
+      events: [{ id: 'event-1', role: 'user', text: 'hi', type: 'message' }],
+      id: 'stored',
+      title: 'Stored',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ],
+  openConversationIds: ['stored'],
+};
+
+const streamingConversationStore = {
+  activeConversationId: 'stored',
+  conversations: [
+    {
+      events: [{ id: 'assistant-1', role: 'assistant', text: '', type: 'message' }],
+      id: 'stored',
+      title: 'Stored',
+    },
+  ],
+  openConversationIds: ['stored'],
+};
+
+const seedPartitionedStore = (
+  store: StoredAgentConversationStore,
+  account: string | null = null
+): void => {
+  storedValues.set(account === null ? conversationKey : `${conversationKey}:${account}`, {
+    activeConversationId: store.activeConversationId,
+    conversations: store.conversations.map(conversation => ({
+      id: conversation.id,
+      ...(conversation.mode === undefined ? {} : { mode: conversation.mode }),
+      ...(conversation.model === undefined ? {} : { model: conversation.model }),
+      ...(conversation.selectedTabId === undefined
+        ? {}
+        : { selectedTabId: conversation.selectedTabId }),
+      ...(conversation.thinkingEffort === undefined
+        ? {}
+        : { thinkingEffort: conversation.thinkingEffort }),
+      title: conversation.title,
+      updatedAt: conversation.updatedAt,
+    })),
+    openConversationIds: store.openConversationIds,
+    version: 2,
+  });
+  for (const conversation of store.conversations) {
+    storedValues.set(itemKey(conversation.id, account), { events: conversation.events });
+  }
+};
+
+const setAssistantText = (store: StoredAgentConversationStore, text: string) =>
+  updateStoredConversationEvents(store, 'stored', events =>
+    events.map(event =>
+      event.id === 'assistant-1' && event.type === 'message' ? { ...event, text } : event
+    )
+  );
+
+const setConversationText = (
+  store: StoredAgentConversationStore,
+  conversationId: string,
+  text: string
+) =>
+  updateStoredConversationEvents(store, conversationId, events =>
+    events.map(event =>
+      event.type === 'message' && event.role === 'user' ? { ...event, text } : event
+    )
+  );
+
+const writtenItems = (callIndex = -1): readonly StoredItem[] =>
+  mockSetItems.mock.calls.at(callIndex)?.[0] ?? [];
+
+const writtenKeys = (callIndex = -1): string[] => writtenItems(callIndex).map(item => item.key);
+
+const removedKeys = (callIndex = -1): readonly string[] =>
+  mockRemoveItems.mock.calls.at(callIndex)?.[0] ?? [];
+
+let hook: ReturnType<typeof useStoredAgentConversations> | undefined;
+
+const Harness = (): null => {
+  hook = useStoredAgentConversations();
+  return null;
+};
+
+const renderHook = () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: 0, retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <Harness />
+    </QueryClientProvider>
+  );
+};
+
+const waitForInitialSync = async (legacyCleanupKey = legacyKey): Promise<void> => {
+  await waitFor(() => {
+    expect(hook?.[2]).toBe(true);
+  });
+  await waitFor(() => {
+    expect(mockRemoveItem).toHaveBeenCalledWith(legacyCleanupKey);
+  });
+  await new Promise(resolve => {
+    setTimeout(resolve, 0);
+  });
+};
+
+const clearWrites = (): void => {
+  mockSetItem.mockClear();
+  mockSetItems.mockClear();
+  mockRemoveItem.mockClear();
+  mockRemoveItems.mockClear();
+};
+
+describe('useStoredAgentConversations persistence', () => {
+  beforeEach(() => {
+    setAccountScope(null);
+    hook = undefined;
+    storedValues = new Map();
+    mockGetItem.mockReset();
+    mockGetItems.mockReset();
+    mockRemoveItem.mockReset();
+    mockRemoveItems.mockReset();
+    mockSetItem.mockReset();
+    mockSetItems.mockReset();
+
+    mockGetItem.mockImplementation(async (key: string) => storedValues.get(key) ?? null);
+    mockGetItems.mockImplementation(async (keys: readonly string[]) =>
+      keys.map(key => ({ key, value: storedValues.get(key) ?? null }))
+    );
+    mockSetItem.mockImplementation(async (key: string, value: unknown) => {
+      storedValues.set(key, value);
+    });
+    mockSetItems.mockImplementation(
+      async (items: readonly { readonly key: string; readonly value: unknown }[]) => {
+        for (const { key, value } of items) {
+          storedValues.set(key, value);
+        }
+      }
+    );
+    mockRemoveItem.mockImplementation(async (key: string) => {
+      storedValues.delete(key);
+    });
+    mockRemoveItems.mockImplementation(async (keys: readonly string[]) => {
+      for (const key of keys) {
+        storedValues.delete(key);
+      }
+    });
+  });
+
+  it('catches storage write rejections', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    mockSetItems.mockRejectedValue(new Error('write failed'));
+
+    try {
+      renderHook();
+      await waitFor(() => {
+        expect(mockSetItems).toHaveBeenCalled();
+      });
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+      expect(unhandled).toStrictEqual([]);
+      expect(mockRemoveItem).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('catches storage remove rejections', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    storedValues.set(legacyKey, [{ id: 'legacy', role: 'user', text: 'hi', type: 'message' }]);
+    mockRemoveItem.mockRejectedValue(new Error('remove failed'));
+
+    try {
+      renderHook();
+      await waitFor(() => {
+        expect(mockRemoveItem).toHaveBeenCalledWith(legacyKey);
+      });
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+      expect(unhandled).toStrictEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('removes the legacy key once after a migrated store persists', async () => {
+    storedValues.set(legacyKey, []);
+
+    renderHook();
+    await waitForInitialSync();
+    expect(writtenKeys()).toContain(conversationKey);
+    expect(mockRemoveItem).toHaveBeenCalledTimes(1);
+
+    clearWrites();
+    await act(async () => {
+      hook![1](previous => ({ ...previous }));
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(mockSetItems).not.toHaveBeenCalled();
+    expect(mockRemoveItem).not.toHaveBeenCalled();
+  });
+
+  it('skips reading the legacy key when a persisted conversation store exists', async () => {
+    storedValues.set(conversationKey, storedConversationStore);
+
+    renderHook();
+    await waitForInitialSync();
+
+    const storedIndex = storedConversationIndexSchema.parse(storedValues.get(conversationKey));
+    expect({
+      getItemCalls: mockGetItem.mock.calls,
+      item: storedValues.get(itemKey('stored')),
+      removeItemCalls: mockRemoveItem.mock.calls,
+      storedIndex: {
+        conversations: storedIndex.conversations.map(({ id, title }) => ({ id, title })),
+        version: storedIndex.version,
+      },
+      writtenKeys: writtenKeys(),
+    }).toStrictEqual({
+      getItemCalls: [[conversationKey]],
+      item: {
+        events: [{ id: 'event-1', role: 'user', text: 'hi', type: 'message' }],
+      },
+      removeItemCalls: [[legacyKey]],
+      storedIndex: {
+        conversations: [{ id: 'stored', title: 'Stored' }],
+        version: 2,
+      },
+      writtenKeys: [itemKey('stored'), conversationKey],
+    });
+    expect(storedIndex.conversations[0]).not.toHaveProperty('events');
+
+    clearWrites();
+    await act(async () => {
+      hook![1](previous => ({ ...previous }));
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect([mockSetItems.mock.calls.length, mockRemoveItem.mock.calls.length]).toStrictEqual([
+      0, 0,
+    ]);
+  });
+
+  it('retries lingering legacy cleanup for a persisted store when removal fails', async () => {
+    storedValues.set(conversationKey, storedConversationStore);
+    mockRemoveItem.mockRejectedValueOnce(new Error('remove failed'));
+
+    renderHook();
+    await waitFor(() => {
+      expect(mockRemoveItem).toHaveBeenCalledWith(legacyKey);
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    await act(async () => {
+      hook![1](previous => ({ ...previous }));
+    });
+    await waitFor(() => {
+      expect(mockRemoveItem).toHaveBeenCalledTimes(2);
+    });
+    expect(mockGetItem).not.toHaveBeenCalledWith(legacyKey);
+  });
+
+  it('never removes a legacy key that did not exist', async () => {
+    renderHook();
+    await waitFor(() => {
+      expect(hook?.[2]).toBe(true);
+    });
+    await waitFor(() => {
+      expect(mockSetItems).toHaveBeenCalledTimes(1);
+    });
+    await act(async () => {
+      hook![1](previous => ({ ...previous }));
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(mockRemoveItem).not.toHaveBeenCalled();
+  });
+
+  it('skips legacy cleanup when the account scope changes during a write', async () => {
+    let resolveSet: (() => void) | undefined;
+    const accountAKey = `${conversationKey}:account-a`;
+    const accountALegacyKey = `${legacyKey}:account-a`;
+    setAccountScope('account-a');
+    storedValues.set(accountALegacyKey, []);
+    mockSetItems.mockReturnValue(
+      new Promise<void>(resolve => {
+        resolveSet = resolve;
+      })
+    );
+
+    renderHook();
+    await waitFor(() => {
+      expect(writtenKeys()).toContain(accountAKey);
+    });
+    setAccountScope('account-b');
+    resolveSet?.();
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(mockSetItems).toHaveBeenCalledTimes(1);
+    expect(mockRemoveItem).not.toHaveBeenCalled();
+  });
+
+  it('refuses to flush a loaded store under another scope after an account switch', async () => {
+    const accountAKey = `${conversationKey}:account-a`;
+    const accountALegacyKey = `${legacyKey}:account-a`;
+    setAccountScope('account-a');
+    storedValues.set(accountAKey, streamingConversationStore);
+
+    const rendered = renderHook();
+    await waitForInitialSync(accountALegacyKey);
+    clearWrites();
+
+    await act(async () => {
+      hook![4](current => setAssistantText(current, 'before sign-out'));
+    });
+    setAccountScope(null);
+    rendered.unmount();
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(mockSetItems).not.toHaveBeenCalled();
+    expect(mockRemoveItems).not.toHaveBeenCalled();
+    expect(mockRemoveItem).not.toHaveBeenCalled();
+  });
+
+  it('retries legacy cleanup on the next store update after removeItem rejects', async () => {
+    storedValues.set(legacyKey, []);
+    mockRemoveItem.mockRejectedValueOnce(new Error('remove failed'));
+
+    renderHook();
+    await waitFor(() => {
+      expect(mockRemoveItem).toHaveBeenCalledWith(legacyKey);
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    await act(async () => {
+      hook![1](previous => ({ ...previous }));
+    });
+    await waitFor(() => {
+      expect(mockRemoveItem).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('serializes writes so a newer snapshot persists after an in-flight write', async () => {
+    let resolveFirstWrite: (() => void) | undefined;
+    let setCalls = 0;
+    mockSetItems.mockImplementation(
+      async (items: readonly { readonly key: string; readonly value: unknown }[]) => {
+        setCalls += 1;
+        if (setCalls === 1) {
+          await new Promise<void>(resolve => {
+            resolveFirstWrite = resolve;
+          });
+        }
+        for (const { key, value } of items) {
+          storedValues.set(key, value);
+        }
+      }
+    );
+
+    renderHook();
+    await waitFor(() => {
+      expect(mockSetItems).toHaveBeenCalledTimes(1);
+    });
+    await act(async () => {
+      hook![1](previous => ({ ...previous, activeConversationId: 'newer' }));
+    });
+    expect(mockSetItems).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveFirstWrite?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(mockSetItems).toHaveBeenCalledTimes(2);
+    });
+    expect(writtenItems().find(item => item.key === conversationKey)?.value).toMatchObject({
+      activeConversationId: 'newer',
+    });
+  });
+
+  it('keeps streaming deltas in memory until an explicit flush writes once', async () => {
+    storedValues.set(conversationKey, streamingConversationStore);
+
+    renderHook();
+    await waitForInitialSync();
+    clearWrites();
+
+    await act(async () => {
+      hook![4](current => setAssistantText(current, 'partial'));
+      hook![4](current => setAssistantText(current, 'partial final'));
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(mockSetItems).not.toHaveBeenCalled();
+    expect(hook![0].conversations[0]!.events[0]).toStrictEqual({
+      id: 'assistant-1',
+      role: 'assistant',
+      text: 'partial final',
+      type: 'message',
+    });
+
+    await act(async () => {
+      hook![5]();
+    });
+    await waitFor(() => {
+      expect(mockSetItems).toHaveBeenCalledTimes(1);
+    });
+    expect(storedValues.get(itemKey('stored'))).toStrictEqual({
+      events: [
+        {
+          id: 'assistant-1',
+          role: 'assistant',
+          text: 'partial final',
+          type: 'message',
+        },
+      ],
+    });
+  });
+
+  it('does not write on a clean flush and absorbs transient deltas into durable writes', async () => {
+    storedValues.set(conversationKey, streamingConversationStore);
+
+    renderHook();
+    await waitForInitialSync();
+    clearWrites();
+
+    await act(async () => {
+      hook![5]();
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(mockSetItems).not.toHaveBeenCalled();
+
+    await act(async () => {
+      hook![4](current => setAssistantText(current, 'streamed'));
+    });
+    await act(async () => {
+      hook![1](current => ({ ...current, activeConversationId: 'stored' }));
+    });
+    await waitFor(() => {
+      expect(mockSetItems).toHaveBeenCalledTimes(1);
+    });
+    expect(storedValues.get(itemKey('stored'))).toStrictEqual({
+      events: [
+        {
+          id: 'assistant-1',
+          role: 'assistant',
+          text: 'streamed',
+          type: 'message',
+        },
+      ],
+    });
+  });
+
+  it('flushes transient deltas on pagehide and unmount', async () => {
+    storedValues.set(conversationKey, streamingConversationStore);
+
+    const rendered = renderHook();
+    await waitForInitialSync();
+    clearWrites();
+
+    await act(async () => {
+      hook![4](current => setAssistantText(current, 'before pagehide'));
+    });
+    await act(async () => {
+      globalThis.dispatchEvent(new Event('pagehide'));
+    });
+    await waitFor(() => {
+      expect(mockSetItems).toHaveBeenCalledTimes(1);
+    });
+    expect(storedValues.get(itemKey('stored'))).toStrictEqual({
+      events: [expect.objectContaining({ text: 'before pagehide' })],
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    clearWrites();
+    await act(async () => {
+      hook![4](current => setAssistantText(current, 'before unmount'));
+    });
+    rendered.unmount();
+    expect(mockSetItems).toHaveBeenCalledTimes(1);
+    expect(storedValues.get(itemKey('stored'))).toStrictEqual({
+      events: [expect.objectContaining({ text: 'before unmount' })],
+    });
+  });
+
+  it('coalesces intermediate streaming updates while a write is in flight', async () => {
+    let resolveFirstWrite: (() => void) | undefined;
+    let setCalls = 0;
+    mockSetItems.mockImplementation(
+      async (items: readonly { readonly key: string; readonly value: unknown }[]) => {
+        setCalls += 1;
+        if (setCalls === 1) {
+          await new Promise<void>(resolve => {
+            resolveFirstWrite = resolve;
+          });
+        }
+        for (const { key, value } of items) {
+          storedValues.set(key, value);
+        }
+      }
+    );
+
+    renderHook();
+    await waitFor(() => {
+      expect(mockSetItems).toHaveBeenCalledTimes(1);
+    });
+    await act(async () => {
+      hook![1](previous => ({ ...previous, activeConversationId: 'intermediate-1' }));
+    });
+    expect(mockSetItems).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      hook![1](previous => ({ ...previous, activeConversationId: 'intermediate-2' }));
+    });
+    expect(mockSetItems).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      hook![1](previous => ({ ...previous, activeConversationId: 'latest' }));
+    });
+    expect(mockSetItems).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveFirstWrite?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(mockSetItems).toHaveBeenCalledTimes(2);
+    });
+    expect(writtenItems().find(item => item.key === conversationKey)?.value).toMatchObject({
+      activeConversationId: 'latest',
+    });
+  });
+
+  it('hydrates partitioned items in one batched read and skips the legacy key', async () => {
+    const partitionedStore: StoredAgentConversationStore = {
+      activeConversationId: 'a',
+      conversations: [
+        {
+          events: [{ id: 'a-1', role: 'user', text: 'first', type: 'message' }],
+          id: 'a',
+          title: 'A',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+        {
+          events: [{ id: 'b-1', role: 'user', text: 'second', type: 'message' }],
+          id: 'b',
+          title: 'B',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['a', 'b'],
+    };
+    seedPartitionedStore(partitionedStore);
+
+    renderHook();
+    await waitForInitialSync();
+
+    expect([
+      mockGetItem.mock.calls,
+      mockGetItems.mock.calls,
+      hook?.[0].conversations.map(conversation => conversation.id),
+      mockSetItems.mock.calls,
+    ]).toStrictEqual([[[conversationKey]], [[[itemKey('a'), itemKey('b')]]], ['a', 'b'], []]);
+  });
+
+  it('writes only dirty conversation items and changed index metadata', async () => {
+    const partitionedStore: StoredAgentConversationStore = {
+      activeConversationId: 'a',
+      conversations: [
+        {
+          events: [{ id: 'a-1', role: 'user', text: 'first', type: 'message' }],
+          id: 'a',
+          title: 'A',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+        {
+          events: [{ id: 'b-1', role: 'user', text: 'second', type: 'message' }],
+          id: 'b',
+          title: 'B',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['a', 'b'],
+    };
+    seedPartitionedStore(partitionedStore);
+
+    renderHook();
+    await waitForInitialSync();
+    clearWrites();
+
+    await act(async () => {
+      hook![1](current => setConversationText(current, 'a', 'updated first'));
+    });
+    await waitFor(() => {
+      expect(mockSetItems).toHaveBeenCalledTimes(1);
+    });
+    const eventChangeKeys = writtenKeys();
+    expect(eventChangeKeys).toStrictEqual([itemKey('a'), conversationKey]);
+    expect(eventChangeKeys).not.toContain(itemKey('b'));
+
+    clearWrites();
+    await act(async () => {
+      hook![1](current => updateStoredConversationSettings(current, 'a', { model: 'model-b' }));
+    });
+    await waitFor(() => {
+      expect(mockSetItems).toHaveBeenCalledTimes(1);
+    });
+    expect(writtenKeys()).toStrictEqual([conversationKey]);
+  });
+
+  it('removes the per-conversation key when a conversation is deleted', async () => {
+    const partitionedStore: StoredAgentConversationStore = {
+      activeConversationId: 'a',
+      conversations: [
+        {
+          events: [{ id: 'a-1', role: 'user', text: 'first', type: 'message' }],
+          id: 'a',
+          title: 'A',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+        {
+          events: [{ id: 'b-1', role: 'user', text: 'second', type: 'message' }],
+          id: 'b',
+          title: 'B',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['a', 'b'],
+    };
+    seedPartitionedStore(partitionedStore);
+
+    renderHook();
+    await waitForInitialSync();
+    clearWrites();
+
+    await act(async () => {
+      hook![1](current => deleteStoredConversation(current, 'b'));
+    });
+    await waitFor(() => {
+      expect(mockRemoveItems).toHaveBeenCalledTimes(1);
+    });
+    expect(removedKeys()).toStrictEqual([itemKey('b')]);
+    expect(storedValues.has(itemKey('b'))).toBe(false);
+  });
+
+  it('does not rewrite a trimmed conversation when its events are unchanged', async () => {
+    const events = Array.from(
+      { length: MAX_STORED_EVENTS_PER_CONVERSATION + 10 },
+      (_value, index) => ({
+        id: index === 0 ? 'user-1' : `assistant-${index}`,
+        role: index === 0 ? ('user' as const) : ('assistant' as const),
+        text: 'message',
+        type: 'message' as const,
+      })
+    );
+    storedValues.set(conversationKey, {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events,
+          id: 'conversation-1',
+          title: 'Long conversation',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    });
+
+    renderHook();
+    await waitForInitialSync();
+    clearWrites();
+
+    await act(async () => {
+      hook![1](previous => ({ ...previous }));
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(mockSetItems).not.toHaveBeenCalled();
+  });
+
+  it('keeps unloaded conversation metadata and its item key when an item fails to load', async () => {
+    const partitionedStore: StoredAgentConversationStore = {
+      activeConversationId: 'a',
+      conversations: [
+        {
+          events: [{ id: 'a-1', role: 'user', text: 'first', type: 'message' }],
+          id: 'a',
+          title: 'A',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+        {
+          events: [{ id: 'b-1', role: 'user', text: 'second', type: 'message' }],
+          id: 'b',
+          title: 'B',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['a', 'b'],
+    };
+    seedPartitionedStore(partitionedStore);
+    const brokenItem = { events: 'not-an-array' };
+    storedValues.set(itemKey('b'), brokenItem);
+
+    renderHook();
+    await waitForInitialSync();
+
+    expect(mockRemoveItems).not.toHaveBeenCalled();
+    expect(storedValues.get(itemKey('b'))).toBe(brokenItem);
+    const storedIndex = storedConversationIndexSchema.parse(storedValues.get(conversationKey));
+    expect(storedIndex.conversations.map(conversation => conversation.id)).toContain('b');
+  });
+
+  it('does not reuse a skipped conversation id for a fallback conversation', async () => {
+    const partitionedStore: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-2',
+      conversations: [
+        {
+          events: [{ id: 'a-1', role: 'user', text: 'first', type: 'message' }],
+          id: 'conversation-1',
+          title: 'A',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+        {
+          events: [{ id: 'b-1', role: 'user', text: 'second', type: 'message' }],
+          id: 'conversation-2',
+          title: 'B',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-2'],
+    };
+    seedPartitionedStore(partitionedStore);
+    const brokenItem = { events: 'not-an-array' };
+    storedValues.set(itemKey('conversation-2'), brokenItem);
+
+    renderHook();
+    await waitForInitialSync();
+
+    expect(hook![0].activeConversationId).toBe('conversation-3');
+    expect(hook![0].openConversationIds).toStrictEqual(['conversation-3']);
+    expect(storedValues.get(itemKey('conversation-2'))).toBe(brokenItem);
+    expect(writtenKeys()).not.toContain(itemKey('conversation-2'));
+    const storedIndex = storedConversationIndexSchema.parse(storedValues.get(conversationKey));
+    expect(storedIndex.conversations.map(conversation => conversation.id).toSorted()).toStrictEqual(
+      ['conversation-1', 'conversation-2', 'conversation-3']
+    );
+  });
+
+  it('does not reuse a skipped conversation id for a new conversation', async () => {
+    const partitionedStore: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [{ id: 'a-1', role: 'user', text: 'first', type: 'message' }],
+          id: 'conversation-1',
+          title: 'A',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+        {
+          events: [{ id: 'b-1', role: 'user', text: 'second', type: 'message' }],
+          id: 'conversation-2',
+          title: 'B',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+    seedPartitionedStore(partitionedStore);
+    const brokenItem = { events: 'not-an-array' };
+    storedValues.set(itemKey('conversation-2'), brokenItem);
+
+    renderHook();
+    await waitForInitialSync();
+    clearWrites();
+
+    await act(async () => {
+      hook![1](current => createNextStoredConversation(current));
+    });
+    await waitFor(() => {
+      expect(mockSetItems).toHaveBeenCalledTimes(1);
+    });
+
+    expect(hook![0].activeConversationId).toBe('conversation-3');
+    expect(storedValues.get(itemKey('conversation-2'))).toBe(brokenItem);
+    expect(writtenKeys()).not.toContain(itemKey('conversation-2'));
+  });
+
+  it('removes the per-conversation key for an evicted conversation', async () => {
+    const conversations = Array.from({ length: 50 }, (_value, index) => ({
+      events: [
+        {
+          id: `event-${index + 1}`,
+          role: 'user' as const,
+          text: `message ${index + 1}`,
+          type: 'message' as const,
+        },
+      ],
+      id: `conversation-${index + 1}`,
+      title: `Conversation ${index + 1}`,
+      updatedAt: new Date(Date.UTC(2026, 0, index + 1)).toISOString(),
+    }));
+    const partitionedStore: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations,
+      openConversationIds: ['conversation-1'],
+    };
+    seedPartitionedStore(partitionedStore);
+
+    renderHook();
+    await waitForInitialSync();
+    clearWrites();
+
+    await act(async () => {
+      hook![1](current => ({
+        ...current,
+        conversations: [
+          ...current.conversations,
+          {
+            events: [{ id: 'event-new', role: 'user', text: 'newest', type: 'message' }],
+            id: 'conversation-51',
+            title: 'Conversation 51',
+            updatedAt: new Date(Date.UTC(2026, 1, 1)).toISOString(),
+          },
+        ],
+      }));
+    });
+    await waitFor(() => {
+      expect(mockRemoveItems).toHaveBeenCalledTimes(1);
+    });
+    expect(removedKeys()).toContain(itemKey('conversation-2'));
+    expect(storedValues.has(itemKey('conversation-2'))).toBe(false);
+    expect(storedValues.has(itemKey('conversation-51'))).toBe(true);
+  });
+
+  it('publishes the canonical store atom and clears it on unmount', async () => {
+    seedPartitionedStore(storedConversationStore);
+    const atomStore = getDefaultStore();
+
+    const view = renderHook();
+    await waitForInitialSync();
+
+    expect(atomStore.get(conversationStoreAtom)).toStrictEqual(hook![0]);
+    view.unmount();
+    expect(atomStore.get(conversationStoreAtom)).toBeUndefined();
+  });
+
+  it('updates the canonical and derived atoms synchronously on conversation and mode switches', async () => {
+    seedPartitionedStore({
+      activeConversationId: 'first',
+      conversations: [
+        {
+          events: [],
+          id: 'first',
+          mode: 'dangerous',
+          title: 'First',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          events: [],
+          id: 'second',
+          mode: 'safe',
+          title: 'Second',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['first', 'second'],
+    });
+    const atomStore = getDefaultStore();
+
+    renderHook();
+    await waitForInitialSync();
+
+    expect({
+      id: atomStore.get(activeConversationIdAtom),
+      mode: atomStore.get(conversationModeAtom),
+    }).toStrictEqual({ id: 'first', mode: 'dangerous' });
+
+    act(() => {
+      hook![1](previous => ({ ...previous, activeConversationId: 'second' }));
+    });
+
+    expect(atomStore.get(conversationStoreAtom)?.activeConversationId).toBe('second');
+    expect({
+      id: atomStore.get(activeConversationIdAtom),
+      mode: atomStore.get(conversationModeAtom),
+    }).toStrictEqual({ id: 'second', mode: 'safe' });
+
+    act(() => {
+      hook![1](previous =>
+        updateStoredConversationSettings(previous, 'second', { mode: 'dangerous' })
+      );
+    });
+
+    expect(atomStore.get(conversationModeAtom)).toBe('dangerous');
+  });
+});

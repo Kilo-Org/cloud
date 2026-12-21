@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { CLOUD_AGENT_SELF_TARGET_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import type * as CloudAgentAuthorityModule from '@kilocode/worker-utils/cloud-agent-authority';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +9,7 @@ import {
   assertCloudAgentManagementRequest,
   listCloudAgentChildSessions,
 } from './cloud-agent-child-management.js';
+import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from './cloud-agent-authority.js';
 
 const {
   cloudAgentAuthorityProceduresMock,
@@ -15,12 +17,14 @@ const {
   validateCloudAgentAuthorityRequestMock,
   getSandboxSessionStubMock,
   requireCurrentSessionAccessMock,
+  resolveCurrentSessionsAccessMock,
 } = vi.hoisted(() => ({
   cloudAgentAuthorityProceduresMock: vi.fn(),
   cloudAgentAuthorityProcedureKindMock: vi.fn(),
   validateCloudAgentAuthorityRequestMock: vi.fn(),
   getSandboxSessionStubMock: vi.fn(),
   requireCurrentSessionAccessMock: vi.fn(),
+  resolveCurrentSessionsAccessMock: vi.fn(),
 }));
 
 vi.mock('@kilocode/worker-utils/cloud-agent-authority', async importOriginal => ({
@@ -34,13 +38,14 @@ vi.mock('./sandbox-session/session-stub.js', () => ({
   getSandboxSessionStub: getSandboxSessionStubMock,
 }));
 
-vi.mock('./session-access.js', () => ({
-  requireCurrentSessionAccess: requireCurrentSessionAccessMock,
+// The workspace and its chats share one fake namespace keyed by session id.
+vi.mock('./control-plane/workspace/workspace-stub.js', () => ({
+  getWorkspaceStub: getSandboxSessionStubMock,
 }));
 
-vi.mock('./utils/do-retry.js', () => ({
-  withDORetry: async (getStub: () => unknown, operation: (stub: unknown) => unknown) =>
-    operation(getStub()),
+vi.mock('./session-access.js', () => ({
+  requireCurrentSessionAccess: requireCurrentSessionAccessMock,
+  resolveCurrentSessionsAccess: resolveCurrentSessionsAccessMock,
 }));
 
 const USER_ID = 'user_1';
@@ -48,6 +53,8 @@ const ORG_ID = '11111111-1111-4111-8111-111111111111';
 const PARENT_ID = 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const CHILD_ID = 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const WORKTREE_ID = 'worktree_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const SETUP_RUN_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const SETUP_ENVIRONMENT_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
 
 function authority(overrides: Partial<CloudAgentAuthority> = {}): CloudAgentAuthority {
   return {
@@ -75,16 +82,18 @@ function managementRequest(
 }
 
 type Stub = {
-  assertCloudAgentManagementAuthority: ReturnType<typeof vi.fn>;
+  assertAuthority: ReturnType<typeof vi.fn>;
+  assertStackTarget: ReturnType<typeof vi.fn>;
   getMetadata: ReturnType<typeof vi.fn>;
-  listCloudAgentChildSessions: ReturnType<typeof vi.fn>;
+  listChildren: ReturnType<typeof vi.fn>;
 };
 
 function stub(overrides: Partial<Stub> = {}): Stub {
   return {
-    assertCloudAgentManagementAuthority: vi.fn().mockResolvedValue(undefined),
+    assertAuthority: vi.fn().mockResolvedValue(undefined),
+    assertStackTarget: vi.fn().mockResolvedValue(undefined),
     getMetadata: vi.fn().mockResolvedValue(null),
-    listCloudAgentChildSessions: vi.fn().mockResolvedValue({ sessions: [] }),
+    listChildren: vi.fn().mockResolvedValue({ sessions: [] }),
     ...overrides,
   };
 }
@@ -119,23 +128,25 @@ beforeEach(() => {
   getSandboxSessionStubMock.mockReset();
   requireCurrentSessionAccessMock.mockReset();
   requireCurrentSessionAccessMock.mockResolvedValue({});
-  cloudAgentAuthorityProceduresMock.mockImplementation((scoped: CloudAgentAuthority) =>
-    scoped.organizationId === null
-      ? [
-          'cloudAgentNext.listChildSessions',
-          'cloudAgentNext.getSession',
-          'cloudAgentNext.getMessageResult',
-          'cloudAgentNext.interruptSession',
-          'cloudAgentNext.sendMessage',
-        ]
-      : [
-          'organizations.cloudAgentNext.listChildSessions',
-          'organizations.cloudAgentNext.getSession',
-          'organizations.cloudAgentNext.getMessageResult',
-          'organizations.cloudAgentNext.interruptSession',
-          'organizations.cloudAgentNext.sendMessage',
-        ]
+  resolveCurrentSessionsAccessMock.mockReset();
+  resolveCurrentSessionsAccessMock.mockImplementation(
+    async ({ cloudAgentSessionIds }: { cloudAgentSessionIds: readonly string[] }) =>
+      new Map(
+        cloudAgentSessionIds.map(id => [id, { kiloSessionId: `kilo_${id}`, organizationId: null }])
+      )
   );
+  cloudAgentAuthorityProceduresMock.mockImplementation((scoped: CloudAgentAuthority) => {
+    const prefix =
+      scoped.organizationId === null ? 'cloudAgentNext' : 'organizations.cloudAgentNext';
+    return [
+      `${prefix}.listChildSessions`,
+      `${prefix}.getSession`,
+      `${prefix}.getMessageResult`,
+      `${prefix}.interruptSession`,
+      `${prefix}.sendMessage`,
+      ...(scoped.environmentSetup === undefined ? [] : [`${prefix}.getEgressAudit`]),
+    ];
+  });
   cloudAgentAuthorityProcedureKindMock.mockImplementation(
     (procedure: string): 'query' | 'mutation' =>
       procedure.endsWith('.sendMessage') || procedure.endsWith('.interruptSession')
@@ -145,6 +156,61 @@ beforeEach(() => {
 });
 
 describe('assertCloudAgentManagementRequest', () => {
+  it.each([null, ORG_ID])(
+    'permits the setup parent audit in organization %s',
+    async organizationId => {
+      const shared = await vi.importActual<typeof CloudAgentAuthorityModule>(
+        '@kilocode/worker-utils/cloud-agent-authority'
+      );
+      cloudAgentAuthorityProceduresMock.mockImplementation(shared.cloudAgentAuthorityProcedures);
+      cloudAgentAuthorityProcedureKindMock.mockImplementation(
+        shared.cloudAgentAuthorityProcedureKind
+      );
+      validateCloudAgentAuthorityRequestMock.mockImplementation(
+        shared.validateCloudAgentAuthorityRequest
+      );
+      const scoped = authority({
+        organizationId,
+        environmentSetup: { runId: SETUP_RUN_ID, environmentId: SETUP_ENVIRONMENT_ID },
+      });
+      const parent = stub();
+      getSandboxSessionStubMock.mockReturnValue(parent);
+      await expect(
+        managementRequest({
+          env: {} as never,
+          authority: scoped,
+          path: 'getEgressAudit',
+          rawInput: {
+            cloudAgentSessionId: PARENT_ID,
+            ...(organizationId === null ? {} : { organizationId }),
+          },
+        })
+      ).resolves.toBeUndefined();
+      expect(parent.assertAuthority).toHaveBeenCalledWith(scoped);
+      expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it('rejects a revoked setup parent audit before allowing self access', async () => {
+    getSandboxSessionStubMock.mockReturnValue(
+      stub({
+        assertAuthority: vi
+          .fn()
+          .mockRejectedValue(new Error('Cloud Agent parent authority denied')),
+      })
+    );
+    await expectForbidden(
+      managementRequest({
+        env: {} as never,
+        authority: authority({
+          environmentSetup: { runId: SETUP_RUN_ID, environmentId: SETUP_ENVIRONMENT_ID },
+        }),
+        path: 'getEgressAudit',
+        rawInput: { cloudAgentSessionId: PARENT_ID },
+      })
+    );
+  });
+
   it('rejects a context user that does not match the authority owner', async () => {
     await expectForbidden(
       managementRequest({
@@ -225,7 +291,7 @@ describe('assertCloudAgentManagementRequest', () => {
     ['expired', () => Promise.reject(new Error('Cloud Agent parent authority denied'))],
     ['replaced', () => Promise.reject(new Error('Cloud Agent parent authority denied'))],
   ])('rejects a %s parent authority', async (_name, reject) => {
-    const parent = stub({ assertCloudAgentManagementAuthority: vi.fn(reject) });
+    const parent = stub({ assertAuthority: vi.fn(reject) });
     mockDirectChild();
     getSandboxSessionStubMock.mockImplementation((_env, _owner, sessionId) =>
       sessionId === PARENT_ID
@@ -244,7 +310,7 @@ describe('assertCloudAgentManagementRequest', () => {
 
   it('maps a transient parent lookup failure to SERVICE_UNAVAILABLE', async () => {
     const parent = stub({
-      assertCloudAgentManagementAuthority: vi.fn().mockRejectedValue(new Error('network down')),
+      assertAuthority: vi.fn().mockRejectedValue(new Error('network down')),
     });
     getSandboxSessionStubMock.mockImplementation((_env, _owner, sessionId) =>
       sessionId === PARENT_ID ? parent : stub()
@@ -261,14 +327,18 @@ describe('assertCloudAgentManagementRequest', () => {
 
   it('rejects the parent session as its own target', async () => {
     mockDirectChild();
-    await expectForbidden(
+    await expect(
       managementRequest({
         env: {} as never,
         authority: authority(),
         path: 'getSession',
         rawInput: { cloudAgentSessionId: PARENT_ID },
       })
-    );
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Cloud Agent target cannot be the parent session',
+      cause: { error: CLOUD_AGENT_SELF_TARGET_ERROR_CODE, retryable: false },
+    });
     expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
   });
 
@@ -346,7 +416,11 @@ describe('assertCloudAgentManagementRequest', () => {
           organizationId: ORG_ID,
         },
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({
+      kiloUserId: USER_ID,
+      cloudAgentSessionId: CHILD_ID,
+      organizationId: ORG_ID,
+    });
     expect(validateCloudAgentAuthorityRequestMock).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: ORG_ID }),
       'organizations.cloudAgentNext.sendMessage',
@@ -368,12 +442,207 @@ describe('assertCloudAgentManagementRequest', () => {
     ).resolves.toMatchObject({ parentCloudAgentSessionId: PARENT_ID });
     expect(getSandboxSessionStubMock).toHaveBeenCalledWith(expect.anything(), USER_ID, CHILD_ID);
   });
+
+  it('permits the egress audit for a direct child under a setup claim', async () => {
+    mockDirectChild();
+    await expect(
+      managementRequest({
+        env: {} as never,
+        authority: authority({
+          environmentSetup: { runId: SETUP_RUN_ID, environmentId: SETUP_ENVIRONMENT_ID },
+        }),
+        path: 'getEgressAudit',
+        rawInput: { cloudAgentSessionId: CHILD_ID },
+      })
+    ).resolves.toMatchObject({ kiloUserId: USER_ID, cloudAgentSessionId: CHILD_ID });
+    expect(validateCloudAgentAuthorityRequestMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environmentSetup: { runId: SETUP_RUN_ID, environmentId: SETUP_ENVIRONMENT_ID },
+      }),
+      'cloudAgentNext.getEgressAudit',
+      expect.objectContaining({ cloudAgentSessionId: CHILD_ID })
+    );
+  });
+
+  it('rejects the egress audit without a setup claim', async () => {
+    mockDirectChild();
+    await expectForbidden(
+      managementRequest({
+        env: {} as never,
+        authority: authority(),
+        path: 'getEgressAudit',
+        rawInput: { cloudAgentSessionId: CHILD_ID },
+      })
+    );
+    expect(getSandboxSessionStubMock).not.toHaveBeenCalled();
+  });
+
+  it('starts parent authority, session access, and child metadata reads concurrently', async () => {
+    const parentAuthority = Promise.withResolvers<void>();
+    const sessionAccess = Promise.withResolvers<Record<string, unknown>>();
+    const childMetadata = Promise.withResolvers<unknown>();
+    const parent = stub({ assertAuthority: vi.fn(() => parentAuthority.promise) });
+    const child = stub({ getMetadata: vi.fn(() => childMetadata.promise) });
+    getSandboxSessionStubMock.mockImplementation((_env, _owner, sessionId) =>
+      sessionId === PARENT_ID ? parent : child
+    );
+    requireCurrentSessionAccessMock.mockImplementation(() => sessionAccess.promise);
+
+    const request = managementRequest({
+      env: {} as never,
+      authority: authority(),
+      path: 'getSession',
+      rawInput: { cloudAgentSessionId: CHILD_ID },
+    });
+    await Promise.resolve();
+    expect(parent.assertAuthority).toHaveBeenCalledTimes(1);
+    expect(requireCurrentSessionAccessMock).toHaveBeenCalledTimes(1);
+    expect(child.getMetadata).toHaveBeenCalledTimes(1);
+
+    parentAuthority.resolve();
+    sessionAccess.resolve({ kiloSessionId: 'kilo_child', organizationId: null });
+    childMetadata.resolve(metadata());
+    await expect(request).resolves.toEqual({
+      kiloSessionId: 'kilo_child',
+      organizationId: null,
+      kiloUserId: USER_ID,
+      cloudAgentSessionId: CHILD_ID,
+      sessionMetadata: metadata(),
+    });
+  });
+
+  it('preserves parent authority error precedence over session access and metadata errors', async () => {
+    const parent = stub({
+      assertAuthority: vi.fn().mockRejectedValue(new Error('network down')),
+    });
+    const child = stub({
+      getMetadata: vi.fn().mockRejectedValue(new Error('Durable Object unavailable')),
+    });
+    getSandboxSessionStubMock.mockImplementation((_env, _owner, sessionId) =>
+      sessionId === PARENT_ID ? parent : child
+    );
+    requireCurrentSessionAccessMock.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'No access' })
+    );
+    await expect(
+      managementRequest({
+        env: {} as never,
+        authority: authority(),
+        path: 'getSession',
+        rawInput: { cloudAgentSessionId: CHILD_ID },
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  });
+
+  it('preserves session access error precedence over child metadata errors', async () => {
+    mockDirectChild();
+    requireCurrentSessionAccessMock.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'No access' })
+    );
+    const child = stub({
+      getMetadata: vi.fn().mockRejectedValue(new Error('Durable Object unavailable')),
+    });
+    getSandboxSessionStubMock.mockImplementation((_env, _owner, sessionId) =>
+      sessionId === PARENT_ID ? stub() : child
+    );
+    await expect(
+      managementRequest({
+        env: {} as never,
+        authority: authority(),
+        path: 'getSession',
+        rawInput: { cloudAgentSessionId: CHILD_ID },
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'No access' });
+  });
+
+  it('runs stack target authority once without a duplicate parent assertAuthority RPC', async () => {
+    const workspace = stub();
+    const child = stub({ getMetadata: vi.fn().mockResolvedValue(metadata()) });
+    getSandboxSessionStubMock.mockImplementation((_env, _owner, sessionId) =>
+      sessionId === PARENT_ID ? workspace : child
+    );
+    await expect(
+      managementRequest({
+        env: {} as never,
+        authority: authority(),
+        path: 'getSession',
+        rawInput: {
+          cloudAgentSessionId: CHILD_ID,
+          stackOnWorktreeId: WORKTREE_ID,
+        },
+      })
+    ).resolves.toMatchObject({ kiloUserId: USER_ID, cloudAgentSessionId: CHILD_ID });
+    expect(workspace.assertAuthority).not.toHaveBeenCalled();
+    expect(workspace.assertStackTarget).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ parentSessionId: PARENT_ID }),
+      WORKTREE_ID
+    );
+  });
+
+  it('maps a transient stack target failure to SERVICE_UNAVAILABLE', async () => {
+    const workspace = stub({
+      assertStackTarget: vi.fn().mockRejectedValue(new Error('Durable Object unavailable')),
+    });
+    const child = stub({ getMetadata: vi.fn().mockResolvedValue(metadata()) });
+    getSandboxSessionStubMock.mockImplementation((_env, _owner, sessionId) =>
+      sessionId === PARENT_ID ? workspace : child
+    );
+    await expect(
+      managementRequest({
+        env: {} as never,
+        authority: authority(),
+        path: 'getSession',
+        rawInput: {
+          cloudAgentSessionId: CHILD_ID,
+          stackOnWorktreeId: WORKTREE_ID,
+        },
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  });
+
+  it('rejects a revoked parent authority on a stack target with FORBIDDEN', async () => {
+    const workspace = stub({
+      assertStackTarget: vi.fn().mockRejectedValue(new Error(CLOUD_AGENT_PARENT_AUTHORITY_DENIED)),
+    });
+    const child = stub({ getMetadata: vi.fn().mockResolvedValue(metadata()) });
+    getSandboxSessionStubMock.mockImplementation((_env, _owner, sessionId) =>
+      sessionId === PARENT_ID ? workspace : child
+    );
+    await expect(
+      managementRequest({
+        env: {} as never,
+        authority: authority(),
+        path: 'getSession',
+        rawInput: {
+          cloudAgentSessionId: CHILD_ID,
+          stackOnWorktreeId: WORKTREE_ID,
+        },
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: CLOUD_AGENT_PARENT_AUTHORITY_DENIED,
+    });
+  });
+
+  it('rejects the egress audit for a session that is not a direct child', async () => {
+    mockDirectChild(metadata({ parentCloudAgentSessionId: undefined }));
+    await expectForbidden(
+      managementRequest({
+        env: {} as never,
+        authority: authority({
+          environmentSetup: { runId: SETUP_RUN_ID, environmentId: SETUP_ENVIRONMENT_ID },
+        }),
+        path: 'getEgressAudit',
+        rawInput: { cloudAgentSessionId: CHILD_ID },
+      })
+    );
+  });
 });
 
 describe('listCloudAgentChildSessions', () => {
   it('pages a registry hint but filters entries that no longer authorize', async () => {
     const parent = stub({
-      listCloudAgentChildSessions: vi.fn().mockResolvedValue({
+      listChildren: vi.fn().mockResolvedValue({
         sessions: [
           { cloudAgentSessionId: CHILD_ID },
           { cloudAgentSessionId: 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddddd' },
@@ -411,19 +680,205 @@ describe('listCloudAgentChildSessions', () => {
       ],
       nextCursor: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
     });
-    expect(parent.listCloudAgentChildSessions).toHaveBeenCalledWith({ limit: 20 });
+    expect(parent.listChildren).toHaveBeenCalledWith({ limit: 20 });
   });
 
   it('propagates a database service outage instead of returning an empty page', async () => {
     const parent = stub({
-      listCloudAgentChildSessions: vi.fn().mockResolvedValue({
+      listChildren: vi.fn().mockResolvedValue({
         sessions: [{ cloudAgentSessionId: CHILD_ID }],
       }),
     });
     getSandboxSessionStubMock.mockImplementation((_env, _owner, sessionId) =>
       sessionId === PARENT_ID ? parent : stub()
     );
-    requireCurrentSessionAccessMock.mockRejectedValue(
+    resolveCurrentSessionsAccessMock.mockRejectedValue(
+      new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Database unavailable' })
+    );
+    await expect(
+      listCloudAgentChildSessions({
+        env: {} as never,
+        authority: authority(),
+        limit: 20,
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  });
+
+  it('batches session access and starts every child metadata read concurrently', async () => {
+    const secondChildId = 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const secondWorktreeId = 'worktree_dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const access =
+      Promise.withResolvers<Map<string, { kiloSessionId: string; organizationId: null }>>();
+    const firstMetadata = Promise.withResolvers<unknown>();
+    const secondMetadata = Promise.withResolvers<unknown>();
+    const parent = stub({
+      listChildren: vi.fn().mockResolvedValue({
+        sessions: [
+          { cloudAgentSessionId: CHILD_ID },
+          { cloudAgentSessionId: secondChildId },
+          { cloudAgentSessionId: CHILD_ID },
+        ],
+      }),
+    });
+    const metadataPromises = new Map([
+      [CHILD_ID, firstMetadata],
+      [secondChildId, secondMetadata],
+    ]);
+    getSandboxSessionStubMock.mockImplementation((_env, _owner, sessionId) =>
+      sessionId === PARENT_ID
+        ? parent
+        : stub({
+            getMetadata: vi.fn(() => {
+              const pending = metadataPromises.get(sessionId);
+              if (pending === undefined) throw new Error('unexpected metadata read');
+              return pending.promise;
+            }),
+          })
+    );
+    resolveCurrentSessionsAccessMock.mockImplementation(() => access.promise);
+
+    const request = listCloudAgentChildSessions({
+      env: {} as never,
+      authority: authority(),
+      limit: 20,
+    });
+    await Promise.resolve();
+
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledTimes(1);
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kiloUserId: USER_ID,
+        cloudAgentSessionIds: [CHILD_ID, secondChildId],
+        expectedOrganizationId: null,
+      })
+    );
+    expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
+    expect(getSandboxSessionStubMock).toHaveBeenCalledWith(expect.anything(), USER_ID, CHILD_ID);
+    expect(getSandboxSessionStubMock).toHaveBeenCalledWith(
+      expect.anything(),
+      USER_ID,
+      secondChildId
+    );
+    expect(getSandboxSessionStubMock).toHaveBeenCalledTimes(3);
+
+    access.resolve(
+      new Map([
+        [CHILD_ID, { kiloSessionId: `kilo_${CHILD_ID}`, organizationId: null }],
+        [secondChildId, { kiloSessionId: `kilo_${secondChildId}`, organizationId: null }],
+      ])
+    );
+    firstMetadata.resolve(metadata());
+    secondMetadata.resolve(
+      metadata({
+        identity: { sessionId: secondChildId, userId: USER_ID, orgId: null },
+        initialMessage: undefined,
+        workspace: { worktreeId: secondWorktreeId },
+      })
+    );
+    await expect(request).resolves.toEqual({
+      sessions: [
+        {
+          cloudAgentSessionId: CHILD_ID,
+          initialMessageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+          worktreeId: WORKTREE_ID,
+        },
+        {
+          cloudAgentSessionId: secondChildId,
+          worktreeId: secondWorktreeId,
+        },
+        {
+          cloudAgentSessionId: CHILD_ID,
+          initialMessageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+          worktreeId: WORKTREE_ID,
+        },
+      ],
+    });
+  });
+
+  it('short-circuits an empty page and parent self-target entries without access or metadata calls', async () => {
+    const emptyParent = stub({
+      listChildren: vi.fn().mockResolvedValue({ sessions: [], nextCursor: 'cursor_1' }),
+    });
+    getSandboxSessionStubMock.mockReturnValue(emptyParent);
+    await expect(
+      listCloudAgentChildSessions({
+        env: {} as never,
+        authority: authority(),
+        limit: 20,
+      })
+    ).resolves.toEqual({ sessions: [], nextCursor: 'cursor_1' });
+    expect(resolveCurrentSessionsAccessMock).not.toHaveBeenCalled();
+    expect(emptyParent.getMetadata).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    resolveCurrentSessionsAccessMock.mockResolvedValue(new Map());
+    const selfParent = stub({
+      listChildren: vi.fn().mockResolvedValue({ sessions: [{ cloudAgentSessionId: PARENT_ID }] }),
+    });
+    getSandboxSessionStubMock.mockReturnValue(selfParent);
+    await expect(
+      listCloudAgentChildSessions({
+        env: {} as never,
+        authority: authority(),
+        limit: 20,
+      })
+    ).resolves.toEqual({ sessions: [] });
+    expect(resolveCurrentSessionsAccessMock).not.toHaveBeenCalled();
+    expect(getSandboxSessionStubMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('filters inaccessible children even when their metadata RPC rejects', async () => {
+    const inaccessibleId = 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const parent = stub({
+      listChildren: vi.fn().mockResolvedValue({
+        sessions: [{ cloudAgentSessionId: CHILD_ID }, { cloudAgentSessionId: inaccessibleId }],
+      }),
+    });
+    getSandboxSessionStubMock.mockImplementation((_env, _owner, sessionId) =>
+      sessionId === PARENT_ID
+        ? parent
+        : stub({
+            getMetadata: vi.fn().mockImplementation(async () => {
+              if (sessionId === inaccessibleId) throw new Error('Durable Object unavailable');
+              return metadata();
+            }),
+          })
+    );
+    resolveCurrentSessionsAccessMock.mockResolvedValue(
+      new Map([[CHILD_ID, { kiloSessionId: `kilo_${CHILD_ID}`, organizationId: null }]])
+    );
+
+    await expect(
+      listCloudAgentChildSessions({
+        env: {} as never,
+        authority: authority(),
+        limit: 20,
+      })
+    ).resolves.toEqual({
+      sessions: [
+        {
+          cloudAgentSessionId: CHILD_ID,
+          initialMessageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+          worktreeId: WORKTREE_ID,
+        },
+      ],
+    });
+  });
+
+  it('preserves session access error precedence over child metadata failures', async () => {
+    const parent = stub({
+      listChildren: vi.fn().mockResolvedValue({
+        sessions: [{ cloudAgentSessionId: CHILD_ID }],
+      }),
+    });
+    getSandboxSessionStubMock.mockImplementation((_env, _owner, sessionId) =>
+      sessionId === PARENT_ID
+        ? parent
+        : stub({
+            getMetadata: vi.fn().mockRejectedValue(new Error('Durable Object unavailable')),
+          })
+    );
+    resolveCurrentSessionsAccessMock.mockRejectedValue(
       new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Database unavailable' })
     );
     await expect(
@@ -437,7 +892,7 @@ describe('listCloudAgentChildSessions', () => {
 
   it('propagates a child metadata outage instead of returning an empty page', async () => {
     const parent = stub({
-      listCloudAgentChildSessions: vi.fn().mockResolvedValue({
+      listChildren: vi.fn().mockResolvedValue({
         sessions: [{ cloudAgentSessionId: CHILD_ID }],
       }),
     });

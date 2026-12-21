@@ -1,9 +1,31 @@
 import { type PlatformIdentity } from '@/lib/bot-identity';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { eq, and, isNull, or, sql } from 'drizzle-orm';
-import { platform_integrations, type PlatformIntegration } from '@kilocode/db';
-import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
+import {
+  kilocode_users,
+  platform_integrations,
+  type OrganizationRole,
+  type PlatformIntegration,
+  type User,
+} from '@kilocode/db';
+import { findOrganizationMemberRole } from '@kilocode/worker-utils/account-access';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
+
+export const BOT_ACCESS_ORGANIZATION_ROLES: readonly OrganizationRole[] = [
+  'owner',
+  'admin',
+  'member',
+];
+
+type BotUserAvailability = Pick<
+  User,
+  'blocked_at' | 'blocked_reason' | 'personal_account_disabled'
+>;
+
+export function isBotUserAccountAvailable(user: BotUserAvailability): boolean {
+  return !isBlockedAccount(user) && !user.personal_account_disabled;
+}
 
 function isAvailableForBot(integration: PlatformIntegration): boolean {
   if (!isPlatformIntegrationHealthy(integration)) {
@@ -58,19 +80,54 @@ export async function getPlatformIntegration(identity: PlatformIdentity) {
   return integration && isAvailableForBot(integration) ? integration : null;
 }
 
-export async function canKiloUserAccessPlatformIntegration(
+export function startBotAccessOrganizationRoleLookup(
   integration: PlatformIntegration,
   kiloUserId: string
+): Promise<OrganizationRole | null> | undefined {
+  if (!integration.owned_by_organization_id) {
+    return undefined;
+  }
+  return findOrganizationMemberRole(db, integration.owned_by_organization_id, kiloUserId);
+}
+
+export async function canKiloUserAccessPlatformIntegration(
+  integration: PlatformIntegration,
+  kiloUserId: string,
+  user?: BotUserAvailability,
+  organizationRoleLookup?: Promise<OrganizationRole | null>
 ): Promise<boolean> {
+  if (!integration.owned_by_organization_id && !integration.owned_by_user_id) {
+    return false;
+  }
+
+  if (user) {
+    if (!isBotUserAccountAvailable(user)) {
+      return false;
+    }
+  } else {
+    const [account] = await db
+      .select({
+        blocked_at: kilocode_users.blocked_at,
+        blocked_reason: kilocode_users.blocked_reason,
+        personal_account_disabled: kilocode_users.personal_account_disabled,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, kiloUserId))
+      .limit(1);
+    if (!account || !isBotUserAccountAvailable(account)) {
+      return false;
+    }
+  }
+
   if (integration.owned_by_organization_id) {
-    return await isOrganizationMember(db, integration.owned_by_organization_id, kiloUserId);
+    const roleLookup =
+      organizationRoleLookup ??
+      findOrganizationMemberRole(db, integration.owned_by_organization_id, kiloUserId);
+    const role = await roleLookup;
+    return role !== null && BOT_ACCESS_ORGANIZATION_ROLES.includes(role);
   }
 
-  if (integration.owned_by_user_id) {
-    return integration.owned_by_user_id === kiloUserId;
-  }
-
-  return false;
+  return integration.owned_by_user_id === kiloUserId;
 }
 
 export async function getPlatformIntegrationById(platformIntegrationId: string) {

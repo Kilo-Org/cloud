@@ -77,6 +77,12 @@ export function getCodeReviewActionRequiredCopy(
   };
 }
 
+export function getGitLabIntegrationHref(organizationId?: string): string {
+  return organizationId
+    ? `/organizations/${organizationId}/integrations/gitlab`
+    : '/integrations/gitlab';
+}
+
 export function getCodeReviewActionRequiredRecoveryHref(
   reason: CodeReviewActionRequiredReason,
   organizationId?: string,
@@ -97,9 +103,7 @@ export function getCodeReviewActionRequiredRecoveryHref(
   }
 
   if (reason === 'gitlab_project_access_required') {
-    return organizationId
-      ? `/organizations/${organizationId}/integrations/gitlab`
-      : '/integrations/gitlab';
+    return getGitLabIntegrationHref(organizationId);
   }
 
   if (reason === 'selected_model_unavailable') {

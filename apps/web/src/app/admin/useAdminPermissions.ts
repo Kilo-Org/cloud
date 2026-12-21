@@ -1,14 +1,11 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
+import type { inferRouterOutputs } from '@trpc/server';
 import { useTRPC } from '@/lib/trpc/utils';
+import type { RootRouter } from '@/routers/root-router';
 
-type AdminPermissionData = {
-  isSuperadmin: boolean;
-  canViewSessions: boolean;
-  canManageCredits: boolean;
-  canExportApiRequestLogs: boolean;
-};
+type AdminPermissionData = inferRouterOutputs<RootRouter>['admin']['getPermissions'];
 
 export function deriveAdminPermissions(
   enabled: boolean,
@@ -21,15 +18,14 @@ export function deriveAdminPermissions(
       canViewSessions: false,
       canManageCredits: false,
       canExportApiRequestLogs: false,
+      canUseInternalReadProxy: false,
+      canAccessFactory: false,
     };
   }
 
   return {
     isPermissionResolved: true,
-    isSuperadmin: query.data.isSuperadmin,
-    canViewSessions: query.data.canViewSessions,
-    canManageCredits: query.data.canManageCredits,
-    canExportApiRequestLogs: query.data.canExportApiRequestLogs,
+    ...query.data,
   };
 }
 

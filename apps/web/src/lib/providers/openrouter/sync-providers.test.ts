@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
+import { OpenRouterModel } from '@kilocode/db/schema-types';
 import { db, readDb, sql } from '@kilocode/web-shared/lib/drizzle';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
   gatewayModelEndpointsSource,
   gatewayModelsSource,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
-import { fetchGatewayModels } from './sync-providers';
+import { fetchGatewayModels, withDisplayPricing } from './sync-providers';
 
 const gateway = {
   type: 'vercel',
@@ -169,7 +170,7 @@ describe('fetchGatewayModels', () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
 
     await expect(fetchGatewayModels(gateway, modelsSource)).rejects.toThrow(
-      'Suspicious: total number of vercel models is 98 < 100'
+      'Suspicious: only 98 vercel models have usable endpoints, fewer than 100; excluded: test/model-0-batch, test/model-1, test/model-2'
     );
   });
 
@@ -277,8 +278,72 @@ describe('fetchGatewayModels', () => {
     ]);
 
     await expect(fetchGatewayModels(gateway, modelsSource)).rejects.toThrow(
-      'Suspicious: total number of vercel models is 98 < 100'
+      'Suspicious: only 98 vercel models have usable endpoints, fewer than 100; excluded: test/model-0-batch, test/model-1, test/model-2'
     );
     expect(fetchedUrls(fetchSpy)).toEqual([]);
+  });
+});
+
+describe('withDisplayPricing', () => {
+  it('preserves the transcription unit through provider card and snapshot parsing', () => {
+    const model = OpenRouterModel.parse({
+      slug: 'test/transcribe',
+      name: 'Transcription',
+      author: 'test',
+      description: '',
+      context_length: 0,
+      input_modalities: ['audio'],
+      output_modalities: ['transcription'],
+      group: 'Other',
+      updated_at: null,
+      endpoint: {
+        provider_display_name: 'Test',
+        is_free: false,
+        pricing: {
+          prompt: '0.05',
+          completion: '0',
+          discount: 0.5,
+          display_pricing: [
+            { kind: 'unit', unitLabel: '/hour', displayMultiplier: 1, price: '0.05' },
+          ],
+        },
+      },
+    });
+    expect(OpenRouterModel.parse(withDisplayPricing(model)).endpoint?.pricing).toEqual({
+      prompt: '0.100000000000',
+      completion: '0.000000000000',
+      display_pricing: [{ kind: 'unit', unitLabel: '/hour', displayMultiplier: 1 }],
+    });
+  });
+
+  it('stores the undiscounted peak price of a listing', () => {
+    const model = {
+      slug: 'test/model',
+      name: 'Test model',
+      author: 'test',
+      description: '',
+      context_length: 1000,
+      input_modalities: ['text'],
+      output_modalities: ['text'],
+      group: 'Other',
+      updated_at: '2026-01-01T00:00:00.000Z',
+      endpoint: {
+        provider_display_name: 'Test',
+        is_free: false,
+        pricing: {
+          prompt: '0.00000005',
+          completion: '0.0000001',
+          discount: 0.5,
+          overrides: [
+            { utc_start: 0, utc_end: 1400, prompt: '0.0000001', completion: '0.0000002' },
+          ],
+        },
+      },
+    };
+
+    expect(withDisplayPricing(model).endpoint?.pricing).toEqual({
+      prompt: '0.000000200000',
+      completion: '0.000000400000',
+    });
   });
 });

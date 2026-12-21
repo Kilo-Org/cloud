@@ -4,6 +4,7 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { emailDomainSuffixes, findBlacklistedDomains } from '@kilocode/worker-utils/account-access';
 import type { UsersApiResponse, SortableField, UserTableProps } from '@/types/admin';
 import { sortableFields } from '@/types/admin';
+import { toClientUser } from '@/lib/user/client-user';
 import {
   describePaymentMethods,
   getPaymentStatusByUserIds,
@@ -86,19 +87,20 @@ export async function GET(
     }
 
     if (notesSearchTerm) {
-      const usersWithMatchingNotes = await db
-        .selectDistinct({ kilo_user_id: user_admin_notes.kilo_user_id })
-        .from(user_admin_notes)
-        .where(ilike(user_admin_notes.note_content, `%${notesSearchTerm}%`));
-
-      const userIdsWithMatchingNotes = usersWithMatchingNotes.map(row => row.kilo_user_id);
-
       conditions.push(
         or(
           ilike(kilocode_users.blocked_reason, `%${notesSearchTerm}%`),
-          ...(userIdsWithMatchingNotes.length > 0
-            ? [inArray(kilocode_users.id, userIdsWithMatchingNotes)]
-            : [])
+          exists(
+            db
+              .select({ one: sql`1` })
+              .from(user_admin_notes)
+              .where(
+                and(
+                  eq(user_admin_notes.kilo_user_id, kilocode_users.id),
+                  ilike(user_admin_notes.note_content, `%${notesSearchTerm}%`)
+                )
+              )
+          )
         )
       );
     }
@@ -206,7 +208,7 @@ export async function GET(
     ]);
 
     const usersWithPaymentStatus: UserTableProps[] = users.map(user => ({
-      ...user,
+      ...toClientUser(user),
       paymentMethodStatus: describePaymentMethods(
         paymentMethodsByUserId[user.id] || [],
         user,

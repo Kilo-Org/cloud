@@ -93,7 +93,8 @@ async function sendAppleStoreConsumptionInformation(
   transactionId: string,
   request: ConsumptionRequest
 ): Promise<void> {
-  await createAppleStoreServerApiClient().sendConsumptionInformation(transactionId, request);
+  const client = await createAppleStoreServerApiClient();
+  await client.sendConsumptionInformation(transactionId, request);
 }
 
 /**

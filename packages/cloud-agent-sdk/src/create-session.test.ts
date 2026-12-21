@@ -1,11 +1,54 @@
 import {
   createRemoteSessionOnConnection,
   createSessionResponseV1Schema,
+  executeCreateSessionCommand,
   parseCreateSessionResponse,
 } from './create-session';
 import { CommandDeliveredError, UserWebCommandError } from './user-web-connection';
 
 const VALID_SESSION_ID = 'ses_12345678901234567890123456';
+
+describe('executeCreateSessionCommand', () => {
+  it('never bare-retries an invalid create_session command when a clone id is present', async () => {
+    const send = jest
+      .fn()
+      .mockRejectedValue(new CommandDeliveredError('invalid create_session command'));
+
+    await expect(
+      executeCreateSessionCommand(send, {
+        cloneFromKiloSessionId: 'ses_clone_123456789012345678901',
+        agent: 'code',
+        mutationId: 'clone-key',
+      })
+    ).rejects.toBeInstanceOf(CommandDeliveredError);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(
+      {
+        protocolVersion: 1,
+        agent: 'code',
+        cloneFromKiloSessionId: 'ses_clone_123456789012345678901',
+      },
+      'clone-key:ext'
+    );
+  });
+
+  it('retries extended non-clone creates once with the bare identity', async () => {
+    const send = jest
+      .fn()
+      .mockRejectedValueOnce(new CommandDeliveredError('invalid create_session command'))
+      .mockResolvedValueOnce({ protocolVersion: 1, sessionID: VALID_SESSION_ID });
+
+    await executeCreateSessionCommand(send, { agent: 'code', mutationId: 'intent-key' });
+
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenNthCalledWith(
+      1,
+      { protocolVersion: 1, agent: 'code' },
+      'intent-key:ext'
+    );
+    expect(send).toHaveBeenNthCalledWith(2, { protocolVersion: 1 }, 'intent-key:bare');
+  });
+});
 
 describe('createSessionResponseV1Schema', () => {
   it('accepts a minimal valid v1 envelope', () => {

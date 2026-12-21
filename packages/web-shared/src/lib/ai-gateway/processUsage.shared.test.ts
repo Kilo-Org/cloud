@@ -1,10 +1,13 @@
 import { captureException, captureMessage } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import {
+  computeUsageQuote,
   drainSseStream,
   parseUsageWithRecovery,
+  processSseUsageStream,
   readResponseText,
   selectUsageCostFields,
+  vercelUsageQuote,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import type {
   MicrodollarUsageContext,
@@ -12,7 +15,10 @@ import type {
   VercelProviderMetaData,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { createControlledClock } from '@kilocode/web-shared/tests/helpers/timed-body.helper';
+
+jest.mock('@kilocode/web-shared/lib/getRootSpan', () => ({ sentryRootSpan: jest.fn() }));
 
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<object>('@sentry/nextjs'),
@@ -34,23 +40,29 @@ afterEach(() => {
 });
 
 describe('drainSseStream', () => {
-  test('times SSE events and ignores keep-alive comments', async () => {
+  test('times from the first generated output until the final event', async () => {
     const events: string[] = [];
 
     const result = await drainSseStream(
       bodyArrivingAt([
         [100, ': OPENROUTER PROCESSING\n\n'],
+        [150, 'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'],
         [250, 'data: {"choices":[{"delta":{"content":"Hel'],
         [300, 'lo"}}]}\n\n'],
         [800, 'data: {"choices":[],"usage":{}}\n\n'],
         [900, 'data: [DONE]\n\n'],
       ]),
-      event => events.push(event.data),
+      event => {
+        events.push(event.data);
+        return event.data.includes('Hello');
+      },
       span,
-      20
+      20,
+      'test.time_to_first_token_ms'
     );
 
     expect(events).toEqual([
+      '{"choices":[{"delta":{"role":"assistant"}}]}',
       '{"choices":[{"delta":{"content":"Hello"}}]}',
       '{"choices":[],"usage":{}}',
       '[DONE]',
@@ -62,19 +74,35 @@ describe('drainSseStream', () => {
     });
   });
 
-  test('times a body without SSE events by its chunks', async () => {
+  test('reports no timing without generated output', async () => {
+    const result = await drainSseStream(
+      bodyArrivingAt([
+        [100, 'data: {"type":"response.created"}\n\n'],
+        [400, 'data: {"type":"response.completed"}\n\n'],
+      ]),
+      () => false,
+      span,
+      0,
+      'test.time_to_first_token_ms'
+    );
+
+    expect(result.timing).toEqual({ latency: null, generation_time: null });
+  });
+
+  test('reports no timing for a body without SSE events', async () => {
     const result = await drainSseStream(
       bodyArrivingAt([
         [100, '\n'],
         [400, '{"error":{"code":502,'],
         [450, '"message":"Bad gateway"}}'],
       ]),
-      () => {},
+      () => true,
       span,
-      0
+      0,
+      'test.time_to_first_token_ms'
     );
 
-    expect(result.timing).toEqual({ latency: 400, generation_time: 50 });
+    expect(result.timing).toEqual({ latency: null, generation_time: null });
   });
 
   test('reports no latency without a request start', async () => {
@@ -83,12 +111,32 @@ describe('drainSseStream', () => {
         [100, 'data: {}\n\n'],
         [150, 'data: [DONE]\n\n'],
       ]),
-      () => {},
+      () => true,
       span,
-      undefined
+      undefined,
+      'test.time_to_first_token_ms'
     );
 
     expect(result.timing).toEqual({ latency: null, generation_time: 50 });
+  });
+
+  test('reports time to first token on the root span from the request start', async () => {
+    const setAttribute = jest.fn();
+    jest.mocked(sentryRootSpan).mockReturnValueOnce({ setAttribute } as unknown as Span);
+
+    await drainSseStream(
+      bodyArrivingAt([
+        [100, 'data: lifecycle\n\n'],
+        [700, 'data: token\n\n'],
+        [800, 'data: token\n\n'],
+      ]),
+      event => event.data === 'token',
+      span,
+      50,
+      'test.time_to_first_token_ms'
+    );
+
+    expect(setAttribute.mock.calls).toEqual([['test.time_to_first_token_ms', 650]]);
   });
 
   test('counts callback failures, parses later events, and reports only ids', async () => {
@@ -111,13 +159,19 @@ describe('drainSseStream', () => {
       event => {
         if (event.data !== 'valid event') throw new Error(`Invalid event: ${event.data}`);
         events.push(event.data);
+        return true;
       },
       { end: endSpan } as Span,
       0,
+      'test.time_to_first_token_ms',
       () => ({ usageId: 'usage-id', messageId: 'message-id' })
     );
 
-    expect(result).toMatchObject({ wasAborted: false, malformedEventCount: 2 });
+    expect(result).toEqual({
+      wasAborted: false,
+      malformedEventCount: 2,
+      timing: { latency: 300, generation_time: 0 },
+    });
     expect(events).toEqual(['valid event']);
     expect(cancel).not.toHaveBeenCalled();
     expect(releaseLock).toHaveBeenCalledTimes(1);
@@ -158,13 +212,14 @@ describe('drainSseStream', () => {
       },
       { end: endSpan } as Span,
       0,
+      'test.time_to_first_token_ms',
       () => ({ usageId: 'usage-id', messageId: 'message-id' })
     );
 
     expect(result).toEqual({
       wasAborted: true,
       malformedEventCount: 1,
-      timing: { latency: 100, generation_time: 0 },
+      timing: { latency: null, generation_time: null },
     });
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(releaseLock).toHaveBeenCalledTimes(1);
@@ -199,15 +254,131 @@ describe('drainSseStream', () => {
 
       const result = await drainSseStream(
         bodyArrivingAt([[100, 'data: {}\n\n']], error),
-        () => undefined,
+        () => true,
         { end: jest.fn() } as unknown as Span,
-        0
+        0,
+        'test.time_to_first_token_ms'
       );
 
       expect(result.wasAborted).toBe(true);
       expect(captureException).not.toHaveBeenCalled();
     }
   );
+});
+
+describe('processSseUsageStream', () => {
+  const state = {
+    messageId: null as string | null,
+    model: null as string | null,
+    responseContent: '',
+    reportedError: false,
+    inference_provider: null as string | null,
+    finish_reason: null as unknown,
+    hasUsage: false,
+  };
+  const streamContext = {
+    kiloUserId: 'user-id',
+    provider: 'openrouter' as const,
+    statusCode: 200,
+    requestStartedAt: undefined,
+  };
+
+  beforeEach(() => {
+    Object.assign(state, {
+      messageId: null,
+      model: null,
+      responseContent: '',
+      reportedError: false,
+      inference_provider: null,
+      finish_reason: null,
+      hasUsage: false,
+    });
+    jest.mocked(captureMessage).mockClear();
+  });
+
+  test('warns when the stream carries no usage and returns common core props', async () => {
+    const requestSpan = { end: jest.fn() } as unknown as Span;
+    state.messageId = 'msg-1';
+    state.model = 'test/model';
+
+    const result = await processSseUsageStream(
+      'generate_content',
+      bodyArrivingAt([[100, 'data: {"text":"Hi"}\n\n']]),
+      event => {
+        state.responseContent += (JSON.parse(event.data) as { text: string }).text;
+        return true;
+      },
+      requestSpan,
+      streamContext,
+      state
+    );
+
+    expect(requestSpan.end).toHaveBeenCalled();
+    expect(captureMessage).toHaveBeenCalledWith(
+      'SUSPICIOUS: No usage in Generate Content API stream',
+      {
+        level: 'warning',
+        tags: { source: 'generate_content_usage_processing' },
+        extra: {
+          kiloUserId: 'user-id',
+          provider: 'openrouter',
+          messageId: 'msg-1',
+          model: 'test/model',
+        },
+      }
+    );
+    expect(result).toMatchObject({
+      messageId: 'msg-1',
+      model: 'test/model',
+      responseContent: 'Hi',
+      streamed: true,
+      status_code: 200,
+      hasError: false,
+    });
+  });
+
+  test('flags malformed events as errors even without a reported error', async () => {
+    state.finish_reason = 'stop';
+
+    const result = await processSseUsageStream(
+      'generate_content',
+      bodyArrivingAt([[100, 'data: not-json\n\n']]),
+      () => {
+        throw new Error('malformed event');
+      },
+      undefined,
+      streamContext,
+      state
+    );
+
+    expect(result.hasError).toBe(true);
+    expect(captureMessage).toHaveBeenCalledWith(
+      'Malformed upstream usage SSE events',
+      expect.objectContaining({
+        level: 'error',
+        extra: expect.objectContaining({ malformedEventCount: 1 }),
+      })
+    );
+  });
+
+  test('skips the missing-usage warning when the stream reported an error', async () => {
+    state.reportedError = true;
+
+    const result = await processSseUsageStream(
+      'generate_content',
+      bodyArrivingAt([[100, 'data: {}\n\n']]),
+      () => true,
+      undefined,
+      streamContext,
+      state
+    );
+
+    expect(result.hasError).toBe(true);
+    expect(captureMessage).not.toHaveBeenCalledWith(
+      'SUSPICIOUS: No usage in Generate Content API stream',
+      expect.anything()
+    );
+  });
 });
 
 describe('parseUsageWithRecovery', () => {
@@ -229,10 +400,8 @@ describe('parseUsageWithRecovery', () => {
       responseContent: 'test response',
       hasError: false,
       inference_provider: 'test-provider',
-      upstream_id: 'upstream-id',
       finish_reason: 'stop',
       latency: 12,
-      moderation_latency: 3,
       generation_time: 45,
       streamed: false,
       cancelled: false,
@@ -283,10 +452,8 @@ describe('parseUsageWithRecovery', () => {
       responseContent: '',
       hasError: true,
       inference_provider: null,
-      upstream_id: null,
       finish_reason: null,
       latency: null,
-      moderation_latency: null,
       generation_time: null,
       streamed: false,
       cancelled: null,
@@ -358,10 +525,8 @@ describe('selectUsageCostFields', () => {
     responseContent: 'test-response',
     hasError: false,
     inference_provider: 'Provider',
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: null,
     cancelled: null,
@@ -390,6 +555,13 @@ describe('selectUsageCostFields', () => {
     };
   }
 
+  test('preserves sub-microdollar Vercel quotes separately from rounded gateway extras', () => {
+    const { gateway } = vercelGateway({ marketCost: '0.0000004', cost: '0.002' }, 'byok');
+    const quote = computeUsageQuote({}, 'direct-byok', vercelUsageQuote(gateway));
+    expect(quote.upstreamInferenceCost_USD).toBe(0.0000004);
+    expect(quote.costs.market_cost).toBe(2000);
+  });
+
   type Case = {
     name: string;
     usage: Parameters<typeof selectUsageCostFields>[0];
@@ -400,6 +572,12 @@ describe('selectUsageCostFields', () => {
   };
 
   const cases: Case[] = [
+    ...(['partner', 'custom', 'custom-public', 'vercel'] as const).map(provider => ({
+      name: `${provider} keeps the full gateway charge without an OpenRouter fee`,
+      provider,
+      usage: { cost: 0.002, is_byok: true, cost_details: { upstream_inference_cost: 0.02 } },
+      expected: { cost_mUsd: 22000, nonInferenceCost_mUsd: 2000, is_byok: true },
+    })),
     {
       name: 'OpenRouter non-BYOK uses usage.cost',
       usage: { cost: 0.001, is_byok: false, cost_details: { upstream_inference_cost: 0.7 } },
@@ -441,10 +619,90 @@ describe('selectUsageCostFields', () => {
       warns: true,
     },
     {
+      name: 'a direct router charge takes precedence over the undiscounted price',
+      usage: {
+        cost: 0.01,
+        is_byok: false,
+        opencode: { list_cost: 0.03 },
+        cost_details: { upstream_inference_cost: 0.02 },
+      },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 10000, market_cost: 10000, is_byok: false },
+    },
+    {
+      name: 'OpenCode Go reports zero even if the subscription debit is omitted',
+      usage: { opencode: { billing_source: 'go', list_cost: 0.00001215 } },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 0, market_cost: 0, is_byok: null },
+    },
+    {
+      name: 'a real charge still takes precedence over an OpenCode Go list cost',
+      usage: { cost: 0.00002, opencode: { billing_source: 'go', list_cost: 0.00001215 } },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 20, market_cost: 20, is_byok: null },
+    },
+    {
+      name: 'a list price remains a fallback without the OpenCode Go subscription marker',
+      usage: { cost: 0, opencode: { list_cost: 0.00001215 } },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 12, market_cost: 12, is_byok: null },
+    },
+    {
+      name: 'direct BYOK upstream inference without a gateway cost is authoritative',
+      usage: { cost_details: { upstream_inference_cost: 0.0025 } },
+      providerMetadata: vercelGateway({ marketCost: '0.5' }),
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 2500, market_cost: 2500, is_byok: null },
+    },
+    {
+      name: 'a private gateway BYOK charge without marketCost is extras only',
+      usage: {},
+      providerMetadata: vercelGateway({ cost: '0.002' }, 'byok'),
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 2000, nonInferenceCost_mUsd: 2000, is_byok: true },
+    },
+    {
+      name: 'a malformed private gateway quote is not a reported zero',
+      usage: {},
+      providerMetadata: vercelGateway({ marketCost: 'not-a-number' }, 'system'),
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 0, is_byok: false },
+    },
+    {
+      name: 'a private gateway reporting zero market cost suppresses estimation',
+      usage: {},
+      providerMetadata: vercelGateway({ marketCost: '0' }, 'system'),
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 0, market_cost: 0, is_byok: false },
+    },
+    {
+      name: 'direct BYOK preserves an explicit zero upstream inference cost',
+      usage: { cost_details: { upstream_inference_cost: 0 }, is_byok: true },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 0, market_cost: 0, nonInferenceCost_mUsd: 0, is_byok: true },
+    },
+    {
+      name: 'direct BYOK keeps gateway extras without deducting an assumed OpenRouter fee',
+      usage: { cost: 0.025, cost_details: { upstream_inference_cost: 0.041388 }, is_byok: true },
+      provider: 'direct-byok',
+      expected: {
+        cost_mUsd: 66388,
+        market_cost: 66388,
+        nonInferenceCost_mUsd: 25000,
+        is_byok: true,
+      },
+    },
+    {
+      name: 'a reported sub-microdollar direct cost is not an absent estimate',
+      usage: { cost: 0.0000001 },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 0, market_cost: 0, is_byok: null },
+    },
+    {
       name: 'missing is_byok with non-zero cost does not warn for providers that never report it',
       usage: { cost: 0.001 },
       provider: 'direct-byok',
-      expected: { cost_mUsd: 1000, is_byok: null },
+      expected: { cost_mUsd: 1000, market_cost: 1000, is_byok: null },
     },
     {
       name: 'BYOK cost below the 5% fee warns',

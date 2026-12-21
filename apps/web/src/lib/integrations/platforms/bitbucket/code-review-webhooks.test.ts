@@ -13,10 +13,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL() {
     return mockWebhookBaseUrl;
   },
-  BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS: JSON.stringify({
-    active: Buffer.alloc(32, 7).toString('base64'),
-    previous: Buffer.alloc(32, 8).toString('base64'),
-  }),
 }));
 
 jest.mock('./token-service-client', () => ({
@@ -52,14 +48,10 @@ const workspace = {
 };
 const callbackUrl = `https://app.kilo.ai/api/webhooks/bitbucket/${workspace.integrationId}`;
 
-function signingKeyring() {
-  return parseBitbucketWebhookSigningKeyring(
-    JSON.stringify({
-      active: Buffer.alloc(32, 7).toString('base64'),
-      previous: Buffer.alloc(32, 8).toString('base64'),
-    })
-  );
-}
+const serializedSigningKeyring = JSON.stringify({
+  active: Buffer.alloc(32, 7).toString('base64'),
+  previous: Buffer.alloc(32, 8).toString('base64'),
+});
 
 async function withNodeEnv<T>(nodeEnv: string, callback: () => Promise<T>): Promise<T> {
   const descriptor = Object.getOwnPropertyDescriptor(process.env, 'NODE_ENV');
@@ -79,6 +71,10 @@ async function withNodeEnv<T>(nodeEnv: string, callback: () => Promise<T>): Prom
 describe('stateless Bitbucket Code Reviewer workspace webhook caller', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS: serializedSigningKeyring,
+    });
     mockAppUrl = 'https://app.kilo.ai';
     mockWebhookBaseUrl = '';
     mockEnsureBitbucketWorkspaceWebhookFromTokenService.mockResolvedValue({
@@ -92,6 +88,10 @@ describe('stateless Bitbucket Code Reviewer workspace webhook caller', () => {
       },
     });
     mockDeleteBitbucketWorkspaceWebhooksFromTokenService.mockResolvedValue({ success: true });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   it('ensures one integration callback using typed workspace identity and the organization bot user', async () => {
@@ -114,10 +114,10 @@ describe('stateless Bitbucket Code Reviewer workspace webhook caller', () => {
       organizationId,
       workspace,
       callbackUrl,
-      secret: deriveBitbucketWebhookSecret(signingKeyring().active, {
-        integrationId: workspace.integrationId,
-        workspaceUuid: workspace.workspaceUuid,
-      }),
+      secret: deriveBitbucketWebhookSecret(
+        parseBitbucketWebhookSigningKeyring(serializedSigningKeyring).active,
+        { integrationId: workspace.integrationId, workspaceUuid: workspace.workspaceUuid }
+      ),
     });
     expect(
       JSON.stringify(mockEnsureBitbucketWorkspaceWebhookFromTokenService.mock.calls)

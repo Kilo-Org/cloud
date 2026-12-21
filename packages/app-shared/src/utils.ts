@@ -53,6 +53,17 @@ export function timestampMs(value: string | null | undefined): number | null {
 }
 
 /**
+ * ISO 8601 form of one epoch-millisecond instant.
+ *
+ * The one conversion from a stored instant already read as milliseconds (for
+ * example a `timestampMs` result) to the ISO string the payloads carry, so the
+ * precision and format of every published time come from one place.
+ */
+export function epochMsToIso(at: number): string {
+  return new Date(at).toISOString();
+}
+
+/**
  * ISO 8601 form of one backend time, or null when it is missing or does not
  * parse.
  *
@@ -62,10 +73,9 @@ export function timestampMs(value: string | null | undefined): number | null {
  */
 export function timestampToIso(value: string | null | undefined): string | null {
   const at = timestampMs(value);
-  return at === null ? null : new Date(at).toISOString();
+  return at === null ? null : epochMsToIso(at);
 }
 
-/** Returns the first non-empty string, or '' when none is set. */
 export function firstNonEmpty(...values: (string | null | undefined)[]): string {
   for (const value of values) {
     if (value) {
@@ -75,22 +85,47 @@ export function firstNonEmpty(...values: (string | null | undefined)[]): string 
   return '';
 }
 
+export const MICRODOLLARS_PER_DOLLAR = 1_000_000;
+
+export function toMicrodollars(amount: number): number {
+  return Math.round(amount * MICRODOLLARS_PER_DOLLAR);
+}
+
 export function fromMicrodollars(microdollars: number): number {
-  return microdollars / 1000000;
+  return microdollars / MICRODOLLARS_PER_DOLLAR;
+}
+
+// Every currency, USD included, is memoized by its uppercase code, so one
+// construction site owns the en-US currency presentation. Construction is
+// deferred to the first call: mobile bundles import this module before their
+// Intl polyfill warm-up, and the native Intl that exists at import time must
+// not own the cached formatter.
+const currencyNumberFormats = new Map<string, Intl.NumberFormat>();
+
+function currencyNumberFormat(currency: string): Intl.NumberFormat {
+  const code = currency.toUpperCase();
+  const cached = currencyNumberFormats.get(code);
+  if (cached) {
+    return cached;
+  }
+  const format = new Intl.NumberFormat('en-US', { style: 'currency', currency: code });
+  currencyNumberFormats.set(code, format);
+  return format;
 }
 
 export function formatDollars(amount: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(amount);
+  // One owner of the en-US USD presentation: Intl derives USD's 2 minor-unit
+  // digits by default, so cents in, dollars out, same string.
+  return formatCents(amount * 100);
 }
 
 export function formatCents(amount: number, currency: string = 'USD') {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: currency.toUpperCase(),
-  }).format(amount / 100);
+  return currencyNumberFormat(currency).format(amount / 100);
 }
+
+export {
+  normalizeRemoteMcpUrl,
+  RemoteMcpUrlError,
+  sameRemoteMcpEndpoint,
+  type RemoteMcpUrlProblem,
+} from './remote-mcp-url';

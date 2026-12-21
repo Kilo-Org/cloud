@@ -98,23 +98,26 @@ additionally require one ok action exchange — a state-changing
 harness action paths. Task batches gate on the turn total
 (`TASK_SPEED_LIMIT_SECONDS`, 120 s) instead of save timing.
 
-The deep-content scenarios exist because the page snapshot text is a
-bounded window (24000 chars). `summarize-article` and `qa-deep-fact` fail
-on any harness that cannot read or search past that window; they hold the
-fix honest (snapshot `textStart` paging plus full-page `kilo_browser_find`).
+The deep-content scenarios exist because an aria snapshot is bounded at
+2,000 lines and a single browser tool result at 60,000 characters. Those
+bounds keep one page from flooding the model's context, so
+`summarize-article` and `qa-deep-fact` keep the deep-read path honest:
+reaching a fact deep in a long page requires narrowing the snapshot with
+`kilo_browser_snapshot`'s `target` or `depth` option, or locating it with
+`kilo_browser_find`, rather than printing the whole page at once.
 
 ## A/B results on the tools the failing scenarios use
 
 Two levers were measured with the protocol above, one variable per step.
 
-**Snapshot text window, 8000 to 24000 characters — KEPT.** Three attempts
-per cell on `summarize-article`, weak models plus `kilo-auto/efficient` as
-the cost control: passes went 7/12 to 9/12 and median LLM requests roughly
-halved (10 to 4, 14 to 6, 9 to 6). Total snapshot bytes went *down*
-(113k to 82k): reading a long article in three calls instead of nine
-avoids re-sending a growing conversation eight times. Under-reading was
-never stubbornness — nine sequential round-trips give a weak model nine
-chances to stop early.
+**Larger snapshot budget — KEPT.** Three attempts per cell on
+`summarize-article`, weak models plus `kilo-auto/efficient` as the cost
+control: passes went 7/12 to 9/12 and median LLM requests roughly halved
+(10 to 4, 14 to 6, 9 to 6). Total snapshot bytes went *down* (113k to
+82k): reading a long article in fewer calls instead of nine avoids
+re-sending a growing conversation eight times. Under-reading was never
+stubbornness — nine sequential round-trips give a weak model nine chances
+to stop early.
 
 **Evaluate navigation recovery — REJECTED.** A click that loads a page
 destroys the JS execution context, and weak models spent 23-60 requests
@@ -127,10 +130,20 @@ change was reverted; the error text stays.
 ## Prerequisites
 
 - Repository dependencies installed (`pnpm install` at the repo root).
-- A valid production Kilo CLI token in `~/.local/share/kilo/auth.json`. The
-  driver validates it against `https://app.kilo.ai/api/user` before any
-  attempt. The token lives only inside the throwaway browser profile, which is
-  deleted and verified after each attempt.
+- A browser profile already signed in to Kilo with UTS. The driver never
+  seeds a credential into the profile: the side panel signs in with UTS, so a
+  launched profile without a signed-in session stops the batch as an `auth`
+  blocker. By default each attempt launches a fresh throwaway profile, which
+  is deleted and its absence verified after the attempt, in a destruction step
+  that has its own deadline and never inherits the browser-close deadline.
+  Set `EXTENSION_BENCH_PROFILE_DIR` to reuse a signed-in profile instead; that
+  profile is left in place for the next run. When a throwaway profile's
+  cleanup cannot confirm the directory is gone, the run exits `2` with a
+  blocker that leads with the operator action and names the directory: delete
+  it and revoke the Kilo session the run used. When the browser did not close,
+  the blocker leads with the same action, verifies the directory absent, and
+  names it as the location to check again: delete it if it reappeared, and
+  revoke the Kilo session the run used.
 - Network access to `app.kilo.ai` and the scenario sites.
 - A display for headed Chromium. If the headed launch fails, the driver
   retries headless automatically and records which mode each attempt used.
@@ -184,7 +197,19 @@ The driver writes into `--out`:
   `speedGatePassed`, `mixedModes`, medians, and `maxCreateToSavedSeconds`.
 - `blocker.json` — written and exit code `2` when the batch aborts on a
   blocker (build, auth, setup, non-production gateway URL, org hash
-  mismatch, or cleanup failure).
+  mismatch, or cleanup failure). A cleanup blocker's `reason` starts with the
+  operator action `delete the throwaway profile and revoke the Kilo session
+  this run used`, and the record also carries `profilePath` with the
+  absolute profile directory of that run whenever cleanup cannot certify the
+  directory is gone for good: either removal was not verified, or the browser
+  never settled and can write the directory again after the absence check.
+  The accompanying `outcome` says which: `profile-unverified` leaves the
+  directory present, so it must be deleted; `browser-unsettled` passed the
+  absence check, so the directory is the location to re-check and delete if it
+  reappeared.
+  The reason is capped at 120 characters; the same command prints the full
+  path and the action to stderr, and that line distinguishes an unverified
+  removal from a browser that did not stop.
 
 Exit codes: `0` every attempt passed the correctness check; `1` at least one
 attempt failed; `2` usage error or blocker.

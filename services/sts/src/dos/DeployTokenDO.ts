@@ -1,0 +1,2803 @@
+import {
+  CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS,
+  CloudflareDeployScriptSchema,
+  CloudflareTokenIdSchema,
+  StsEnvironmentSchema,
+  type AuditEvent,
+  type DeployTokenLimitedReason,
+} from '@kilocode/sts-contracts';
+import { DurableObject } from 'cloudflare:workers';
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
+import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
+import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { z } from 'zod';
+import migrations from '../../drizzle.deploy-token/migrations';
+import {
+  deployTokenMintFailedEvent,
+  deployTokenMintedEvent,
+  deployTokenReapedEvent,
+  deployTokenRevokedEvent,
+  deployTokenScriptCheckFailedEvent,
+  deployTokenUnexpectedDomainEvent,
+  deployTokenUnexpectedRouteEvent,
+  deployTokenUnexpectedScriptEvent,
+  type DeployTokenAuditCaller,
+  type DeployTokenDeleteCause,
+  type DeployTokenDeletionResult,
+} from '../audit/events';
+import { AlarmTracker, AuditLog } from '../audit/log';
+import {
+  CloudflareTokens,
+  cloudflareTime,
+  type CloudflareTokenPolicy,
+  type ListedCustomDomain,
+  type ListedRoute,
+  type ListedScript,
+  type ListedToken,
+  type ReturnedTokenPolicy,
+} from '../cloudflare/client';
+import {
+  ACCOUNT_WIDE_SCRIPTS_WORKLOADS,
+  CLOUDFLARE_DEPLOY_PINS,
+  CLOUDFLARE_MINTING_TOKEN_SECRET,
+  DEPLOY_TOKEN_ACCOUNT_LIMIT_RETRY_AFTER_SECONDS,
+  DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING,
+  DEPLOY_TOKEN_CREATE_MAX_RETRIES,
+  DEPLOY_TOKEN_CREATE_RETRY_DELAY_MS,
+  DEPLOY_TOKEN_CREATE_RETRY_MIN_BUDGET_MS,
+  DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_CAP_MS,
+  DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_MS,
+  DEPLOY_TOKEN_DELETES_PER_ALARM,
+  DEPLOY_TOKEN_DELETE_RETRY_CAP_MS,
+  DEPLOY_TOKEN_DELETE_RETRY_MS,
+  DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS,
+  DEPLOY_TOKEN_MINT_BUDGET_MS,
+  DEPLOY_TOKEN_PRUNE_INTERVAL_MS,
+  DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
+  DEPLOY_TOKEN_REVOKE_CHECK_MS,
+  DEPLOY_TOKEN_ROUTE_ZONES_PER_CHECK,
+  DEPLOY_TOKEN_ROW_RETENTION_MS,
+  DEPLOY_TOKEN_SWEEP_INTERVAL_MS,
+  DEPLOY_TOKEN_SWEEP_PAGES_PER_ALARM,
+  DEPLOY_TOKEN_SWEEP_PAGE_SIZE,
+  DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK,
+  DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK,
+  DEPLOY_TOKEN_WINDOW_CHECK_ATTEMPTS,
+  DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS,
+  MINTING_FOLDER,
+  RELAY_DELAY_MS,
+  RELAY_RETRY_MS,
+  type CloudflareDeployPins,
+} from '../constants';
+import * as schema from '../db/deploy-token-schema';
+import { sha256Base64Url } from '../crypto/hash';
+import { deployGrantCoverageSource } from '../deploy-tokens/grant-coverage';
+import { selectDeployTokenScriptTags } from '../deploy-tokens/script-selection';
+import { readConfig, type Env, type StsConfig } from '../env';
+import { InfisicalClient } from '../infisical/client';
+import { MintingSecretCache } from '../infisical/minting-secret-cache';
+import { signManagerAssertion } from '../infisical/sign-manager-assertion';
+import { policyIndex } from '../policy';
+import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
+import {
+  CloudflareDeployGrantSchema,
+  cloudflareDeployGrant,
+  type CloudflareDeployGrant,
+} from '../policy/schema';
+import {
+  ensureSchemaVersion,
+  GithubHttpCallerSchema,
+  errorName,
+  retryAfterSeconds,
+  runKey,
+} from './common';
+import { doCapabilityRefused } from './capability-auth';
+
+export { deployGrantCoverageSource };
+
+type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
+type DeployTokenRow = typeof schema.deployToken.$inferSelect;
+
+const HOUR_MS = 60 * 60 * 1000;
+
+/** What STS asks the deploy-token object for, after its policy check allowed the grant. */
+export type DeployTokenMintRequest = {
+  environment: string;
+  policyIdentityDigest?: string;
+  caller: DeployTokenAuditCaller;
+  /** The policy's `cloudflare-deploy` entry, as loaded. */
+  grant: CloudflareDeployGrant;
+  /** The one Worker this job deploys, when it asks for a per-Worker scoped token. */
+  script?: string;
+  /** When STS called this object (epoch milliseconds): the creation budget runs from here. */
+  requestedAt: number;
+};
+
+const DeployTokenMintRequestSchema = z.strictObject({
+  environment: StsEnvironmentSchema,
+  policyIdentityDigest: z.string().length(43).optional(),
+  caller: GithubHttpCallerSchema,
+  grant: CloudflareDeployGrantSchema,
+  script: CloudflareDeployScriptSchema.optional(),
+  requestedAt: z.number().int().positive(),
+});
+
+export type DeployTokenMintResult =
+  /** Handed to the caller; its `deploy_token.minted` row is committed. */
+  | { status: 'minted'; token: string; tokenId: string; expiresAt: number; ttlSeconds: number }
+  | { status: 'limited'; reason: DeployTokenLimitedReason; retryAfterSeconds: number }
+  /**
+   * Not retryable: this STS's setup is incomplete (setup step 3 did not pin the forbidden ids),
+   * the workload holds no compiled deploy grant in this object's own policy index, or the
+   * request names a Worker its grant does not map to a script tag.
+   */
+  | { status: 'refused'; reason: 'not_configured' | 'grant_not_allowed' | 'script_not_allowed' }
+  | { status: 'unavailable'; retryAfterSeconds: number };
+
+export type DeployTokenRevokeRequest = {
+  environment: string;
+  caller: DeployTokenAuditCaller;
+  tokenId: string;
+};
+
+const DeployTokenRevokeRequestSchema = z.strictObject({
+  environment: StsEnvironmentSchema,
+  caller: GithubHttpCallerSchema,
+  tokenId: CloudflareTokenIdSchema,
+});
+
+export type DeployTokenRevokeOutcome =
+  | { status: 'revoked' }
+  /** The caller hears `not_found` in every case; the reason is for its denial row. */
+  | { status: 'not_found'; reason: 'not_owner' | 'other_run' | 'unknown_token' }
+  | { status: 'unavailable'; retryAfterSeconds: number };
+
+/** Why one deletion attempt could not reach Cloudflare, or Cloudflare refused it. */
+type FailedAttempt = { detail: string; credentialRefused: boolean; retryAfterMs: number | null };
+
+/** One zone's route diff for a window check, computed once for both the audit and persistence. */
+type ZoneRouteDiff = {
+  zone: string;
+  since: number | undefined;
+  existing: Map<string, typeof schema.deployTokenRoute.$inferSelect>;
+  /** Added or changed routes, in listed order: what persistence upserts and the audit reports. */
+  changed: ListedRoute[];
+  removed: string[];
+};
+
+const UNAVAILABLE = {
+  status: 'unavailable',
+  retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
+} as const;
+
+/** Every token STS mints in `environment` carries this name prefix; the sweep matches on it. */
+export function deployTokenNamePrefix(environment: string): string {
+  return `sts-${environment}-`;
+}
+
+/**
+ * The alarm time for row-expiry pruning: the earliest due time rounded up to the prune
+ * cadence, so rows ending seconds apart share one prune alarm instead of one each.
+ */
+export function coalescedRowPruneAt(earliest: number): number {
+  return Math.ceil(earliest / DEPLOY_TOKEN_PRUNE_INTERVAL_MS) * DEPLOY_TOKEN_PRUNE_INTERVAL_MS;
+}
+
+/**
+ * The policies a token of `grant` carries: the account-scoped groups on the account, the
+ * zone-scoped groups on each listed zone (https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/).
+ * With `scriptTags`, Individual Workers Editor applies only to the selected nested resources,
+ * and the account policy omits Workers Scripts Write.
+ */
+export function deployTokenPolicies(
+  accountId: string,
+  grant: CloudflareDeployGrant,
+  options: { scriptTags?: readonly string[]; pins: CloudflareDeployPins; script?: string }
+): CloudflareTokenPolicy[] {
+  const { scriptTags, pins, script } = options;
+  // Per-script narrowing: a mint naming a script the grant narrows carries only the base
+  // groups that script lists; every other mint (no script, unlisted script, no narrowing
+  // map) keeps the base set unchanged.
+  const narrowed =
+    script !== undefined &&
+    grant.permissionGroupsByScript !== undefined &&
+    Object.hasOwn(grant.permissionGroupsByScript, script)
+      ? grant.permissionGroupsByScript[script]
+      : undefined;
+  const effectiveGroups =
+    narrowed === undefined
+      ? grant.permissionGroups
+      : grant.permissionGroups.filter(group => narrowed.includes(group.id));
+  const policies: CloudflareTokenPolicy[] = [];
+  const account = effectiveGroups.filter(
+    group =>
+      group.scope === 'account' &&
+      (scriptTags === undefined || group.id !== pins.scriptsWriteGroupId)
+  );
+  if (account.length > 0) {
+    policies.push({
+      effect: 'allow',
+      permission_groups: account.map(group => ({ id: group.id })),
+      resources: { [`com.cloudflare.api.account.${accountId}`]: '*' },
+    });
+  }
+  if (scriptTags !== undefined) {
+    policies.push({
+      effect: 'allow',
+      permission_groups: [{ id: pins.perWorkerScriptsGroup.id }],
+      resources: {
+        [`com.cloudflare.api.account.${accountId}`]: Object.fromEntries<'*'>(
+          scriptTags.map(tag => [`com.cloudflare.edge.worker.script.${tag}`, '*'])
+        ),
+      },
+    });
+  }
+  const zone = effectiveGroups.filter(group => group.scope === 'zone');
+  if (zone.length > 0) {
+    policies.push({
+      effect: 'allow',
+      permission_groups: zone.map(group => ({ id: group.id })),
+      resources: Object.fromEntries(
+        grant.zones.map(id => [`com.cloudflare.api.account.zone.${id}`, '*' as const])
+      ),
+    });
+  }
+  return policies;
+}
+
+/**
+ * Canonical text of one token policy for equality and fingerprinting: effect, sorted permission
+ * group ids and resources sorted by full key with nested per-Worker resources sorted key by key.
+ * The legacy mode preserves the pre-consolidation first-character resource-key order so a token
+ * fingerprinted by an instance before this deploy keeps matching during rollout.
+ */
+function canonicalTokenPolicy(
+  effect: string,
+  ids: readonly string[],
+  resources: Record<string, string | Record<string, string>>,
+  options?: { legacyResourceKeyOrder?: boolean }
+): string {
+  return JSON.stringify([
+    effect,
+    [...ids].sort(),
+    Object.entries(resources)
+      .map(([name, value]) => [
+        name,
+        typeof value === 'string'
+          ? value
+          : Object.entries(value).sort(([left], [right]) => left.localeCompare(right)),
+      ])
+      .sort(
+        options?.legacyResourceKeyOrder
+          ? ([left], [right]) => String(left[0]).localeCompare(String(right[0]))
+          : ([left], [right]) => String(left).localeCompare(String(right))
+      ),
+  ]);
+}
+
+/**
+ * Why the policies Cloudflare returns for a created token are not exactly the ones STS sent, or
+ * null when they are: the same policies with the same effect, permission-group ids and resources
+ * (a nested per-Worker resource is canonicalized key by key, so a widened account-wide `*`
+ * differs), and every returned group named exactly as `named` declares its id (a name Cloudflare
+ * leaves out makes the list unreadable, `null`). `named` is the grant's groups plus the per-Worker
+ * group of a scoped mint. The loader refuses a declared name that administers tokens or members
+ * and `mint` refuses a pinned forbidden id before the call, so an exact match holds neither. Never
+ * includes a token value.
+ */
+export function returnedGrantProblem(
+  returned: ReturnedTokenPolicy[] | null,
+  sent: CloudflareTokenPolicy[],
+  named: readonly { id: string; name: string }[]
+): string | null {
+  if (returned === null) return 'the returned policies are unreadable or name no group';
+  const asked = sent
+    .map(policy =>
+      canonicalTokenPolicy(
+        policy.effect,
+        policy.permission_groups.map(group => group.id),
+        policy.resources
+      )
+    )
+    .sort();
+  const got = returned
+    .map(policy =>
+      canonicalTokenPolicy(
+        policy.effect,
+        policy.permissionGroups.map(group => group.id),
+        policy.resources
+      )
+    )
+    .sort();
+  if (asked.length !== got.length || asked.some((entry, index) => entry !== got[index])) {
+    return 'the returned effect, groups or resources differ from the ones sent';
+  }
+  const declared = new Map(named.map(group => [group.id, group.name]));
+  for (const policy of returned) {
+    for (const group of policy.permissionGroups) {
+      if (declared.get(group.id) !== group.name) {
+        return `group ${group.id} is not named as the policy declares it`;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * A row the alarm may delete once it ended a day ago: no deletion owed, not a live token, and a
+ * handed-over token only after its window check ended.
+ */
+const prunable = and(
+  isNull(schema.deployToken.deleteCause),
+  ne(schema.deployToken.state, 'active'),
+  ne(schema.deployToken.state, 'pending'),
+  or(ne(schema.deployToken.state, 'deleted'), isNotNull(schema.deployToken.windowCheck))
+);
+
+/** A handed-over token's live window, widened by the clock tolerance on each side. */
+type LiveWindow = {
+  row: DeployTokenRow;
+  from: number;
+  to: number;
+  intended: string[];
+  /** The zone route patterns the token's grant intends (`intendedRoutes`). */
+  routes: string[];
+  /**
+   * The token's `(script, pattern)` route tuples (`intendedRoutesByScript`), or null for a grant
+   * without them. A Map, so a Worker named `constructor` or `__proto__` reads no inherited member.
+   */
+  routesByScript: ReadonlyMap<string, readonly string[]> | null;
+  zones: string[];
+};
+
+/** The account's Worker script names at the previous complete window check, and when. */
+const WINDOW_CHECK_SCRIPT_BASELINE_KEY = 'window_check_script_baseline';
+/** The account's Custom Domains (`[hostname, service]` pairs) at the previous check, and when. */
+const WINDOW_CHECK_CUSTOM_DOMAINS_KEY = 'window_check_custom_domains';
+/**
+ * Legacy KV sidecar keys: rows minted before the SQLite columns existed read these when their
+ * column is NULL, and mint still dual-writes them so a rollback to the previous DO version keeps
+ * revoking narrowed grants and checking per-script routes instead of failing open. The grant
+ * fingerprint sidecar holds the legacy resource-key order hash the previous version recomputes.
+ * Prune/release deletes them with the row.
+ */
+const SLOT_ROUTES_BY_SCRIPT_PREFIX = 'slot_routes_by_script:';
+const SLOT_GRANT_FINGERPRINT_PREFIX = 'slot_grant_fingerprint:';
+const SLOT_POLICY_IDENTITY_DIGEST_PREFIX = 'slot_identity_digest:';
+
+/**
+ * The selected script tags a stored row's intended scripts resolve to under the current grant:
+ * none without `scriptTags`, every tag for an allow-all mint over the grant's scripts, else the
+ * one tag of the minted script. A row whose script the grant no longer maps falls back to every
+ * tag, which cannot match the minted-policy fingerprint and so revokes it.
+ */
+function selectedTagsForRow(
+  grant: CloudflareDeployGrant,
+  intendedScripts: readonly string[]
+): readonly string[] | undefined {
+  if (grant.scriptTags === undefined) return undefined;
+  const everyTag = Object.values(grant.scriptTags);
+  const grantScripts = [...intendedScripts].sort();
+  const allGrantScripts =
+    grantScripts.length === grant.intendedScripts.length &&
+    grantScripts.every((script, index) => script === [...grant.intendedScripts].sort()[index]);
+  if (grant.allowAllScripts === true && allGrantScripts) return everyTag;
+  if (intendedScripts.length === 1) {
+    const [onlyScript] = intendedScripts;
+    const tag = onlyScript === undefined ? undefined : grant.scriptTags[onlyScript];
+    if (tag !== undefined) return [tag];
+  }
+  return everyTag;
+}
+
+/**
+ * The script name a selected tag maps under, when it is reserved for another workload or name,
+ * or `*` when the grant would mint account-wide Workers Scripts Write outside the sole
+ * exceptions: `deployTokenPolicies` puts `scriptsWriteGroupId` on resource `*` exactly when no
+ * tags are selected, which can deploy every reserved Worker. That path is allowed only for
+ * `ACCOUNT_WIDE_SCRIPTS_WORKLOADS` (`ci-deploy-o11y` and `ci-deploy-kilo-bench`, until T6-A1/A2
+ * tags their Workers) with no `scriptTags` at all; with `scriptTags` declared but none selected
+ * it fails closed for every workload. A grant without that group cannot write scripts
+ * account-wide, so an unscoped mint of its other groups is no reserved-tag violation.
+ */
+function reservedScriptTagViolation(
+  pins: CloudflareDeployPins,
+  workload: string,
+  grant: Pick<CloudflareDeployGrant, 'permissionGroups' | 'scriptTags'>,
+  selectedTags: readonly string[] | undefined
+): string | undefined {
+  const { scriptTags } = grant;
+  const hasAccountWideScripts = grant.permissionGroups.some(
+    group => group.id === pins.scriptsWriteGroupId && group.scope === 'account'
+  );
+  if (hasAccountWideScripts && selectedTags === undefined) {
+    if (scriptTags === undefined && ACCOUNT_WIDE_SCRIPTS_WORKLOADS.includes(workload)) {
+      return undefined;
+    }
+    return '*';
+  }
+  if (scriptTags === undefined || selectedTags === undefined) return undefined;
+  for (const [name, tag] of Object.entries(scriptTags)) {
+    if (!selectedTags.includes(tag)) continue;
+    const reserved = Object.hasOwn(pins.reservedScriptTags, tag)
+      ? pins.reservedScriptTags[tag]
+      : undefined;
+    if (
+      reserved !== undefined &&
+      (reserved.ownerWorkload !== workload || name !== reserved.script)
+    ) {
+      return name;
+    }
+    for (const [reservedTag, reservedScript] of Object.entries(pins.reservedScriptTags)) {
+      if (reservedScript.script !== name) continue;
+      if (reservedScript.ownerWorkload !== workload || tag !== reservedTag) return name;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Canonical source of a minted token's full privilege fingerprint: the shared grant coverage plus
+ * the account, the resolved script-tag selection and the canonical `deployTokenPolicies` output
+ * for that scope (which carries the pinned `perWorkerScriptsGroup` id and the
+ * `scriptsWriteGroupId` account-group exclusion). Re-pinning either group to narrower
+ * privileges changes this source for the tokens scoped to it, and only those.
+ */
+export function deployGrantFingerprintSource(
+  grant: CloudflareDeployGrant,
+  accountId: string | null,
+  pins: CloudflareDeployPins,
+  selectedTags: readonly string[] | undefined,
+  /** The minted script, when the mint named one: its narrowed groups enter the policies. */
+  script?: string,
+  /** Opt-in to the pre-consolidation first-character resource-key order, for rollouts. */
+  options?: { legacyResourceKeyOrder?: boolean }
+): string {
+  const policies = deployTokenPolicies(accountId ?? '', grant, {
+    scriptTags: selectedTags,
+    pins,
+    script,
+  })
+    .map(policy =>
+      canonicalTokenPolicy(
+        policy.effect,
+        policy.permission_groups.map(group => group.id),
+        policy.resources,
+        options
+      )
+    )
+    .sort();
+  return JSON.stringify([
+    deployGrantCoverageSource(grant),
+    accountId,
+    selectedTags === undefined ? null : [...selectedTags].sort(),
+    policies,
+  ]);
+}
+
+const StringListSchema = z.array(z.string());
+const RoutesByScriptSchema = z.record(z.string(), z.array(z.string()));
+const ScriptBaselineSchema = z.object({ names: z.array(z.string()), listedAt: z.number() });
+const ROUTE_EVIDENCE_CURSOR_KEY = 'window_check_route_evidence_cursor';
+const RouteEvidenceCursorSchema = z.object({
+  signature: z.string(),
+  offset: z.number().int().nonnegative(),
+  /** Signature-mismatch restarts while paging this evidence; bounded by the window-check attempts. */
+  resets: z.number().int().nonnegative().default(0),
+});
+const DomainSnapshotSchema = z.object({
+  domains: z.array(z.tuple([z.string(), z.string()])),
+  listedAt: z.number(),
+});
+
+/** Who a window-check row names: every token live at the change, with their owners and intents. */
+function liveTokens(live: LiveWindow[]) {
+  return {
+    tokenIds: live.flatMap(window => (window.row.tokenId === null ? [] : [window.row.tokenId])),
+    workloads: [...new Set(live.map(window => window.row.workload))],
+    runIds: [...new Set(live.map(window => window.row.runId))],
+    intendedScripts: [...new Set(live.flatMap(window => window.intended))],
+  };
+}
+
+/** Why one window check failed; it counts against each checked window's attempts. */
+class WindowCheckFailure extends Error {
+  constructor(readonly detail: string) {
+    super(detail);
+    this.name = 'WindowCheckFailure';
+  }
+}
+
+/**
+ * Route evidence continues on the next check: paging progress, not a failure. It must not count
+ * against a window's attempts or earn the exponential failure backoff, or a window with more
+ * paged rows than attempts × page size would be marked failed mid-evidence.
+ */
+class RouteEvidencePageIncomplete extends Error {
+  constructor() {
+    super('unexpected route evidence continues on the next check');
+    this.name = 'RouteEvidencePageIncomplete';
+  }
+}
+
+/**
+ * One object per environment (design 6.1 job 3, 4.4): it mints Cloudflare account API tokens for
+ * GitHub deploy jobs with the minting credential from `MINTING_FOLDER`, read as its own `minting`
+ * manager identity (README "Cloudflare deploy tokens"), keeps one row per token
+ * with its owner (never the token or the credential), enforces each workload's active and hourly
+ * limits, deletes tokens on revoke and at expiry, and owns the `sts:<environment>:deploy-tokens`
+ * audit stream. A token is returned only with its `deploy_token.minted` row committed; one STS
+ * cannot hand over is deleted at once. A deletion Cloudflare cannot take is audited and retried by
+ * the alarm until it succeeds, because an expired token still counts against the account's
+ * 500-token cap. The minting credential lives in memory only. Deploys are a few hundred a day
+ * (Kilo-Org/cloud's Worker deploys mint one token per job), so one
+ * object serves the environment. A stub can call every prototype method, so everything but `mint`,
+ * `revoke` and `alarm` is ECMAScript-private: no caller reaches the minting credential or creates a
+ * token past `mint`'s limits.
+ */
+export class DeployTokenDO extends DurableObject<Env> {
+  /** The Cloudflare pins every mint is checked against; a test sets its own. */
+  static cloudflareDeployPins: CloudflareDeployPins = CLOUDFLARE_DEPLOY_PINS;
+  /** Test-only policy index for synthetic workloads; production reads the compiled index. */
+  static policyIndexOverride: PolicyIndex | null = null;
+
+  readonly #config: StsConfig;
+  readonly #db: DeployTokenDatabase;
+  readonly #audit: AuditLog;
+  readonly #alarm: AlarmTracker;
+  readonly #stream: string;
+  /** The `/ci/minting` read's client, logged in as the minting identity. */
+  readonly #manager: InfisicalClient;
+  /** Deletions in flight, by token id: concurrent ones (callers and the alarm) share one call. */
+  readonly #deleting = new Map<string, Promise<DeployTokenDeletionResult>>();
+  /** The slots of the creations this instance is running; a `pending` row outside it was cut off. */
+  readonly #creating = new Set<number>();
+  /** The minting credential, read through the manager at most once per cache period. */
+  readonly #credential = new MintingSecretCache<string>(async () => {
+    const read = await this.#manager.readMintingSecret(CLOUDFLARE_MINTING_TOKEN_SECRET);
+    if (read.status === 'ok') return { status: 'ok', value: read.value };
+    if (read.status === 'missing') {
+      return {
+        status: 'missing',
+        detail: `${CLOUDFLARE_MINTING_TOKEN_SECRET} is missing in ${MINTING_FOLDER}`,
+      };
+    }
+    return { status: 'unavailable', detail: read.detail };
+  });
+  /** No Cloudflare call before this time: Cloudflare answered 429 with `Retry-After`. */
+  #cloudflareHoldUntil = 0;
+  /** No Cloudflare token create before this time: a create answered 503 with `Retry-After`. */
+  #cloudflareCreateHoldUntil = 0;
+  /**
+   * The stored credential hold (`deploy_token_credential_hold`): after Cloudflare refused the
+   * minting credential, the alarm makes no Cloudflare call and reads no credential before `until`.
+   */
+  #credentialHold = { until: 0, holdMs: 0 };
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const config = readConfig(env);
+    this.#config = config;
+    this.#db = drizzle(ctx.storage, { schema });
+    this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
+    this.#alarm = new AlarmTracker(ctx.storage);
+    this.#stream = `sts:${config.environment}:deploy-tokens`;
+    this.#manager = new InfisicalClient(config.minting, () =>
+      signManagerAssertion(env, config, 'minting')
+    );
+    void ctx.blockConcurrencyWhile(async () => {
+      await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
+        migrate(this.#db, migrations)
+      );
+      const hold = this.#db
+        .select()
+        .from(schema.deployTokenCredentialHold)
+        .where(eq(schema.deployTokenCredentialHold.id, 1))
+        .get();
+      if (hold !== undefined) this.#credentialHold = { until: hold.until, holdMs: hold.holdMs };
+    });
+  }
+
+  /**
+   * Mints one token. The budget runs from when STS called this object. The pending row taken
+   * before the Cloudflare call holds the workload's slot, so concurrent requests cannot pass the
+   * limits together. A Cloudflare HTTP 5xx, timeout, or transport error is retried at most once in
+   * a fresh slot while the failed slot stays recorded as `outcomeUnknown` (counted against limits
+   * and swept); unreadable 200 and 3xx answers are never retried.
+   */
+  async mint(raw: DeployTokenMintRequest, capability?: string): Promise<DeployTokenMintResult> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'DeployTokenDO',
+        'mint',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return UNAVAILABLE;
+    }
+    const input = DeployTokenMintRequestSchema.parse(raw);
+    if (input.environment !== this.#config.environment) return UNAVAILABLE;
+    const accountId = this.#config.cloudflareDeployAccountId;
+    if (accountId === null) {
+      console.warn('sts: deploy token refused: CF_DEPLOY_ACCOUNT_ID is empty in this environment');
+      return UNAVAILABLE;
+    }
+    const pins = (this.constructor as typeof DeployTokenDO).cloudflareDeployPins;
+    if (
+      pins.forbiddenGroupIds.length === 0 ||
+      pins.allowedGroups.length === 0 ||
+      Object.keys(pins.reservedScriptTags).length === 0
+    ) {
+      // Setup step 5 set the account before step 3 pinned the groups.
+      console.error(
+        'sts: deploy token refused: CF_DEPLOY_ACCOUNT_ID is set but CLOUDFLARE_DEPLOY_PINS has no forbidden or allowed groups, or no reserved script tags'
+      );
+      return { status: 'refused', reason: 'not_configured' };
+    }
+    const { caller } = input;
+    // This object's own compiled policy is the only grant source: a version-skewed HTTP isolate
+    // (or a direct stub caller) can never widen it with a stale permission set, a Worker since
+    // removed from `intendedScripts`, or a grant for a workload this deployment no longer knows.
+    // There is no fallback to the caller-supplied grant.
+    const index = (this.constructor as typeof DeployTokenDO).policyIndexOverride ?? policyIndex;
+    const bundledPolicy = index.get(input.environment, caller.workload);
+    const grant = bundledPolicy === null ? undefined : cloudflareDeployGrant(bundledPolicy);
+    if (grant === undefined) {
+      console.error('sts: deploy token refused: no compiled deploy grant for this workload', {
+        workload: caller.workload,
+      });
+      return { status: 'refused', reason: 'grant_not_allowed' };
+    }
+    if (bundledPolicy === null) return UNAVAILABLE;
+    const computedPolicyIdentityDigest = await policyIdentityDigest(bundledPolicy);
+    if (
+      input.policyIdentityDigest !== undefined &&
+      input.policyIdentityDigest !== computedPolicyIdentityDigest
+    ) {
+      return UNAVAILABLE;
+    }
+    const { script } = input;
+    const selection = selectDeployTokenScriptTags(grant, script);
+    if (!selection.ok) {
+      console.error('sts: deploy token: script not allowed', { workload: caller.workload, script });
+      return { status: 'refused', reason: selection.reason };
+    }
+    const { selectedTags } = selection;
+    // Defense in depth past the loader: a reserved tag may only be minted by its dedicated
+    // workload under its own script name, and account-wide Scripts Write only by the sole
+    // allowlisted exceptions, whatever a (stale or direct) grant maps. This runs before any
+    // manager or Cloudflare call.
+    const reservedViolation = reservedScriptTagViolation(
+      pins,
+      caller.workload,
+      grant,
+      selectedTags
+    );
+    if (reservedViolation !== undefined) {
+      console.error('sts: deploy token refused: a reserved script tag outside its owner', {
+        workload: caller.workload,
+        script: reservedViolation,
+      });
+      return { status: 'refused', reason: 'script_not_allowed' };
+    }
+    const callStartedAt = Date.now();
+    // A Worker clock ahead of this one must not lengthen the budget.
+    const deadline = Math.min(input.requestedAt, callStartedAt) + DEPLOY_TOKEN_MINT_BUDGET_MS;
+    if (callStartedAt >= deadline) {
+      console.error('sts: deploy token request reached the object after its budget; none is made', {
+        workload: caller.workload,
+      });
+      return UNAVAILABLE;
+    }
+    const entryHoldUntil = this.#createHoldUntil();
+    if (callStartedAt < entryHoldUntil) {
+      return {
+        status: 'unavailable',
+        retryAfterSeconds: retryAfterSeconds(entryHoldUntil - callStartedAt),
+      };
+    }
+    const forbidden = grant.permissionGroups
+      .map(group => group.id)
+      .filter(id => pins.forbiddenGroupIds.includes(id));
+    const outside = [
+      ...grant.permissionGroups
+        .filter(
+          group =>
+            !pins.allowedGroups.some(
+              allowed =>
+                allowed.id === group.id &&
+                allowed.scope === group.scope &&
+                allowed.name === group.name
+            )
+        )
+        .map(group => group.id),
+      ...grant.zones.filter(zone => !pins.allowedZones[this.#config.environment].includes(zone)),
+    ];
+    if (forbidden.length > 0 || outside.length > 0) {
+      // The loader refuses such a grant; this holds even for a grant that did not pass it.
+      console.error('sts: deploy token refused: a group or zone outside the pins', {
+        workload: caller.workload,
+        forbidden,
+        outside,
+      });
+      return UNAVAILABLE;
+    }
+    const routesByScript = (() => {
+      const tuples = grant.intendedRoutesByScript;
+      if (tuples === undefined) return null;
+      return script === undefined
+        ? tuples
+        : Object.hasOwn(tuples, script)
+          ? { [script]: tuples[script] }
+          : {};
+    })();
+    const fingerprintSource = deployGrantFingerprintSource(
+      grant,
+      accountId,
+      pins,
+      selectedTags,
+      script
+    );
+    const grantFingerprint = await sha256Base64Url(fingerprintSource);
+    const legacyFingerprintSource = deployGrantFingerprintSource(
+      grant,
+      accountId,
+      pins,
+      selectedTags,
+      script,
+      { legacyResourceKeyOrder: true }
+    );
+    const legacyGrantFingerprint =
+      legacyFingerprintSource === fingerprintSource
+        ? grantFingerprint
+        : await sha256Base64Url(legacyFingerprintSource);
+    let lastResult: DeployTokenMintResult = UNAVAILABLE;
+    for (let attempt = 0; attempt <= DEPLOY_TOKEN_CREATE_MAX_RETRIES; attempt += 1) {
+      const attemptStartedAt = Date.now();
+      if (attempt > 0) {
+        if (deadline - attemptStartedAt < DEPLOY_TOKEN_CREATE_RETRY_MIN_BUDGET_MS) {
+          return lastResult;
+        }
+        const retryHoldUntil = this.#createHoldUntil();
+        if (attemptStartedAt < retryHoldUntil) {
+          return {
+            status: 'unavailable',
+            retryAfterSeconds: retryAfterSeconds(retryHoldUntil - attemptStartedAt),
+          };
+        }
+      }
+      const limited =
+        this.#accountLimit(attemptStartedAt) ??
+        (grant.maxPerRun === undefined
+          ? this.#limitFor(caller.workload, grant, attemptStartedAt)
+          : this.#runLimitFor(caller, grant.maxPerRun, grant, attemptStartedAt));
+      if (limited !== null) {
+        return attempt === 0 ? limited : lastResult;
+      }
+      const { slot } = this.#db
+        .insert(schema.deployToken)
+        .values({
+          workload: caller.workload,
+          caller: JSON.stringify(caller),
+          runId: caller.run.runId,
+          permissionSet: grant.permissionSet,
+          state: 'pending',
+          createdAt: attemptStartedAt,
+          expiresAt: deadline,
+          intendedScripts: JSON.stringify(script === undefined ? grant.intendedScripts : [script]),
+          intendedRoutes: JSON.stringify(grant.intendedRoutes),
+          intendedRoutesByScript: routesByScript === null ? null : JSON.stringify(routesByScript),
+          grantFingerprint,
+          policyIdentityDigest: computedPolicyIdentityDigest,
+          zones: JSON.stringify(grant.zones),
+        })
+        .returning({ slot: schema.deployToken.slot })
+        .get();
+      // Dual-write the legacy KV sidecars while rollback to the previous DO version is possible:
+      // that version reads only these, so a row minted here would otherwise fail open on it.
+      // The previous version recomputes the legacy resource-key order fingerprint with no
+      // canonical fallback, so the sidecar carries that hash while the SQLite column keeps the
+      // canonical one.
+      const routesByScriptKey = `${SLOT_ROUTES_BY_SCRIPT_PREFIX}${slot}`;
+      if (routesByScript === null) {
+        // A slot left over from an earlier row never lends that row's tuples to this one.
+        this.ctx.storage.kv.delete(routesByScriptKey);
+      } else {
+        this.ctx.storage.kv.put(routesByScriptKey, routesByScript);
+      }
+      this.ctx.storage.kv.put(`${SLOT_GRANT_FINGERPRINT_PREFIX}${slot}`, legacyGrantFingerprint);
+      this.ctx.storage.kv.put(
+        `${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${slot}`,
+        computedPolicyIdentityDigest
+      );
+      this.#creating.add(slot);
+      let outcome: { result: DeployTokenMintResult; retryDelayMs: number | null };
+      try {
+        this.#ensureSweepScheduled(attemptStartedAt);
+        // Should this instance stop during the creation, the alarm finds the row past its budget.
+        await this.#alarm.scheduleAt(deadline);
+        outcome = await this.#create(
+          slot,
+          caller,
+          grant,
+          { script, selectedTags },
+          accountId,
+          deadline
+        );
+      } finally {
+        this.#creating.delete(slot);
+      }
+      lastResult = outcome.result;
+      if (outcome.retryDelayMs === null || attempt >= DEPLOY_TOKEN_CREATE_MAX_RETRIES) {
+        return outcome.result;
+      }
+      const wakeAt = Math.max(Date.now() + outcome.retryDelayMs, this.#createHoldUntil());
+      if (deadline - wakeAt < DEPLOY_TOKEN_CREATE_RETRY_MIN_BUDGET_MS) {
+        return outcome.result;
+      }
+      while (Date.now() < wakeAt) {
+        const wait = Promise.withResolvers<void>();
+        setTimeout(() => wait.resolve(), Math.max(1, wakeAt - Date.now()));
+        await wait.promise;
+      }
+    }
+    return UNAVAILABLE;
+  }
+
+  /** The creation behind `mint`, for the slot it took. */
+  async #create(
+    slot: number,
+    caller: DeployTokenAuditCaller,
+    grant: CloudflareDeployGrant,
+    scope: { script?: string; selectedTags?: readonly string[] },
+    accountId: string,
+    deadline: number
+  ): Promise<{ result: DeployTokenMintResult; retryDelayMs: number | null }> {
+    const credential = await this.#credential.get();
+    if (credential.status !== 'ok') {
+      console.error('sts: deploy token refused: no minting credential', {
+        workload: caller.workload,
+        detail: credential.detail,
+      });
+      // No Cloudflare call was made: this is not a creation, so it must not hold the slot the
+      // caller's run limit counts. A transient manager or signer error must not spend the last one.
+      return { result: await this.#releaseCreation(slot), retryDelayMs: null };
+    }
+    const pins = (this.constructor as typeof DeployTokenDO).cloudflareDeployPins;
+    const name = this.#tokenName(caller.workload, caller.run.runId, slot);
+    const policies = deployTokenPolicies(accountId, grant, {
+      scriptTags: scope.selectedTags,
+      pins,
+      script: scope.script,
+    });
+    const notBefore = Date.now();
+    const requestedExpiry = Date.parse(cloudflareTime(notBefore + grant.ttlSeconds * 1000));
+    if (Date.now() >= deadline) {
+      // The credential read may have spent the budget: make no token, and give the slot back.
+      console.error('sts: deploy token budget ran out before the token was created', {
+        workload: caller.workload,
+      });
+      return { result: await this.#releaseCreation(slot), retryDelayMs: null };
+    }
+    const holdUntil = this.#createHoldUntil();
+    if (Date.now() < holdUntil) {
+      return {
+        result: await this.#releaseCreation(slot, holdUntil - Date.now()),
+        retryDelayMs: null,
+      };
+    }
+    const created = await new CloudflareTokens(accountId).create(credential.value, {
+      name,
+      policies,
+      notBefore,
+      expiresAt: requestedExpiry,
+    });
+    const finishedAt = Date.now();
+    if (created.status === 'refused') {
+      console.error('sts: Cloudflare refused the deploy token', {
+        workload: caller.workload,
+        status: created.httpStatus,
+      });
+      this.#noteFailure(created);
+      await this.#auditMintFailed(caller, grant.permissionSet, slot, 'refused', created.httpStatus);
+      return {
+        result: await this.#failCreation(slot, created.retryAfterMs),
+        retryDelayMs: null,
+      };
+    }
+    if (created.status === 'unknown') {
+      // A token may exist that nobody received: the sweep deletes it once it expired.
+      console.error('sts: deploy token creation outcome unknown; the sweep checks for it', {
+        workload: caller.workload,
+        detail: created.detail,
+      });
+      this.#requestSweep(requestedExpiry + DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS);
+      this.#db
+        .update(schema.deployToken)
+        .set({ outcomeUnknown: true })
+        .where(eq(schema.deployToken.slot, slot))
+        .run();
+      if (created.retryAfterMs !== null) {
+        this.#cloudflareCreateHoldUntil = Math.max(
+          this.#cloudflareCreateHoldUntil,
+          Date.now() + created.retryAfterMs
+        );
+      }
+      await this.#auditMintFailed(caller, grant.permissionSet, slot, 'unknown', null);
+      const retryDelayMs = created.retryable
+        ? Math.max(DEPLOY_TOKEN_CREATE_RETRY_DELAY_MS, created.retryAfterMs ?? 0)
+        : null;
+
+      return {
+        result: await this.#failCreation(slot, created.retryAfterMs),
+        retryDelayMs,
+      };
+    }
+    if (created.status === 'unverified') {
+      // Cloudflare made a token STS cannot check: delete it at once, as a grant it cannot verify.
+      console.error('sts: deploy token answer names a token but cannot be read; it is deleted', {
+        workload: caller.workload,
+      });
+      this.#endCredentialHold();
+      return {
+        result: await this.#deleteUnhanded(
+          slot,
+          created.tokenId,
+          requestedExpiry,
+          'grant_mismatch'
+        ),
+        retryDelayMs: null,
+      };
+    }
+    this.#endCredentialHold();
+
+    const { token } = created;
+    let cause: DeployTokenDeleteCause | null = null;
+    if (finishedAt > deadline) {
+      cause = 'late';
+    } else if (
+      // Never later than asked: the job is told the requested lifetime.
+      token.expiresAt > requestedExpiry ||
+      requestedExpiry - token.expiresAt > DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS
+    ) {
+      cause = 'expiry_mismatch';
+    } else {
+      const problem = returnedGrantProblem(
+        token.policies,
+        policies,
+        scope.selectedTags === undefined
+          ? grant.permissionGroups
+          : [...grant.permissionGroups, pins.perWorkerScriptsGroup]
+      );
+      if (problem !== null) {
+        console.error('sts: Cloudflare returned another grant than the one asked for', {
+          workload: caller.workload,
+          problem,
+        });
+        cause = 'grant_mismatch';
+      }
+    }
+    if (cause === null) {
+      try {
+        await this.#audit.append(
+          this.#stream,
+          deployTokenMintedEvent({
+            environment: this.#config.environment,
+            caller,
+            permissionSet: grant.permissionSet,
+            tokenId: token.id,
+            tokenName: name,
+            ttlSeconds: grant.ttlSeconds,
+            expiresAt: token.expiresAt,
+            // An unscoped mint keeps the YAML declaration order, so legacy audit rows stay
+            // byte-compatible; a scoped one reports the groups its token carries.
+            permissionGroups:
+              scope.selectedTags === undefined
+                ? grant.permissionGroups.map(group => group.id)
+                : policies.flatMap(policy => policy.permission_groups.map(group => group.id)),
+            zones: grant.zones,
+            intendedScripts: grant.intendedScripts,
+            ...(scope.script === undefined ? {} : { script: scope.script }),
+          })
+        );
+        // The row is written; the token still goes back only while STS is waiting for it.
+        if (Date.now() > deadline) cause = 'late';
+      } catch (error) {
+        console.error('sts: deploy token audit append failed; the token is deleted', {
+          workload: caller.workload,
+          reason: errorName(error),
+        });
+        cause = 'audit_failed';
+      }
+    }
+    if (cause !== null) {
+      console.error('sts: deploy token not handed over; it is deleted', {
+        workload: caller.workload,
+        cause,
+      });
+      return {
+        result: await this.#deleteUnhanded(slot, token.id, token.expiresAt, cause),
+        retryDelayMs: null,
+      };
+    }
+    // In the same output gate as the audit row.
+    this.#db
+      .update(schema.deployToken)
+      .set({ tokenId: token.id, state: 'active', expiresAt: token.expiresAt })
+      .where(eq(schema.deployToken.slot, slot))
+      .run();
+    // The token is handed back now; the full alarm scan runs in `alarm()`, so this only
+    // brings the alarm to the sooner of its expiry and the audit relay's delay.
+    await this.#alarm.scheduleAt(Math.min(token.expiresAt, Date.now() + RELAY_DELAY_MS));
+    return {
+      result: {
+        status: 'minted',
+        token: token.value,
+        tokenId: token.id,
+        expiresAt: token.expiresAt,
+        ttlSeconds: grant.ttlSeconds,
+      },
+      retryDelayMs: null,
+    };
+  }
+
+  /**
+   * Deletes a token Cloudflare made that STS does not hand over, and answers `unavailable`; the
+   * deletion stays owed on the row until Cloudflare takes it, and the alarm retries it.
+   */
+  async #deleteUnhanded(
+    slot: number,
+    tokenId: string,
+    expiresAt: number,
+    cause: DeployTokenDeleteCause
+  ): Promise<DeployTokenMintResult> {
+    this.#db
+      .update(schema.deployToken)
+      .set({ tokenId, state: 'failed', expiresAt, deleteCause: cause })
+      .where(eq(schema.deployToken.slot, slot))
+      .run();
+    await this.#deleteOnce(tokenId);
+    await this.#scheduleAlarm(Date.now(), false);
+    return UNAVAILABLE;
+  }
+
+  /** The name of the token a creation asks Cloudflare for. */
+  #tokenName(workload: string, runId: string, slot: number): string {
+    return `${deployTokenNamePrefix(this.#config.environment)}${workload}-${runId}-${slot}`;
+  }
+
+  /** Writes `deploy_token.mint_failed`; a failed append is logged only, the creation has ended. */
+  async #auditMintFailed(
+    caller: DeployTokenAuditCaller,
+    permissionSet: string,
+    slot: number,
+    outcome: 'unknown' | 'refused',
+    httpStatus: number | null
+  ): Promise<void> {
+    try {
+      await this.#audit.append(
+        this.#stream,
+        deployTokenMintFailedEvent({
+          environment: this.#config.environment,
+          caller,
+          permissionSet,
+          slot,
+          tokenName: this.#tokenName(caller.workload, caller.run.runId, slot),
+          outcome,
+          httpStatus,
+        })
+      );
+    } catch (error) {
+      console.error('sts: deploy token mint_failed audit append failed', {
+        workload: caller.workload,
+        reason: errorName(error),
+      });
+    }
+  }
+
+  /**
+   * Deletes one of the caller's own tokens. A token id STS never handed to this workload is
+   * `not_found`, whoever holds it, and so is a token asked for by another run of the same workload.
+   * A token of the caller's that is already deleted answers `revoked` without a Cloudflare call. A
+   * revoke during a deletion of the token already in flight (the alarm's) joins it and answers
+   * from its outcome. A deletion that failed is tried again no sooner than its row's retry time,
+   * by the caller as by the alarm: until then the caller hears `unavailable` with the time left,
+   * and no call is made.
+   */
+  async revoke(
+    raw: DeployTokenRevokeRequest,
+    capability?: string
+  ): Promise<DeployTokenRevokeOutcome> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'DeployTokenDO',
+        'revoke',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return UNAVAILABLE;
+    }
+    const input = DeployTokenRevokeRequestSchema.parse(raw);
+    if (input.environment !== this.#config.environment) return UNAVAILABLE;
+    let row = this.#rowFor(input.tokenId);
+    if (row === undefined || row.state === 'failed' || row.state === 'pending') {
+      return { status: 'not_found', reason: 'unknown_token' };
+    }
+    if (row.workload !== input.caller.workload) return { status: 'not_found', reason: 'not_owner' };
+    if (row.runId !== input.caller.run.runId) return { status: 'not_found', reason: 'other_run' };
+    const inFlight = this.#deleting.get(input.tokenId);
+    if (inFlight !== undefined) {
+      // That attempt set the retry time before its call; its outcome is this revoke's.
+      await inFlight;
+      row = this.#rowFor(input.tokenId) ?? row;
+    }
+    if (row.state === 'deleted') return { status: 'revoked' };
+    const now = Date.now();
+    if (row.deleteRetryAt !== null && row.deleteRetryAt > now) {
+      return {
+        status: 'unavailable',
+        retryAfterSeconds: retryAfterSeconds(row.deleteRetryAt - now),
+      };
+    }
+
+    if (row.deleteCause === null) {
+      // Owed from now on: the alarm retries it if Cloudflare cannot take it.
+      this.#db
+        .update(schema.deployToken)
+        .set({ deleteCause: 'caller' })
+        .where(eq(schema.deployToken.slot, row.slot))
+        .run();
+    }
+    const result = await this.#deleteOnce(input.tokenId);
+    await this.#scheduleAlarm(Date.now(), false);
+    return result === 'delete_failed' ? UNAVAILABLE : { status: 'revoked' };
+  }
+
+  /**
+   * Relays audit rows, marks expired tokens owed, ends creations an earlier instance of this object
+   * left `pending`, runs the window check of tokens whose live window closed, retries owed
+   * deletions (at most `DEPLOY_TOKEN_DELETES_PER_ALARM`, least recently tried first), then the
+   * sweep's failed deletions that are due, runs the sweep when due with what is left of that
+   * budget, and prunes ended rows. The window check runs before the deletions, so a hold the
+   * deletions keep renewing cannot starve it. While the credential hold runs (Cloudflare answered
+   * 401 to the minting credential, or 401 or 403 to a list), the alarm makes no Cloudflare call
+   * and reads no credential.
+   */
+  async alarm(): Promise<void> {
+    this.#alarm.clear();
+    let failed = false;
+    try {
+      await this.#audit.relay(this.#stream);
+    } catch (error) {
+      failed = true;
+      console.warn('sts: deploy-token audit relay failed; rows stay for the next alarm', {
+        reason: errorName(error),
+      });
+    }
+    let now = Date.now();
+    this.#db
+      .update(schema.deployToken)
+      .set({ deleteCause: 'expired' })
+      .where(
+        and(
+          eq(schema.deployToken.state, 'active'),
+          isNull(schema.deployToken.deleteCause),
+          lte(schema.deployToken.expiresAt, now)
+        )
+      )
+      .run();
+    await this.#markWithdrawnGrants();
+    await this.#endInterruptedCreations(now);
+    await this.#checkWindowsIfDue(now);
+    // Owed deletions run concurrently: at most `DEPLOY_TOKEN_DELETES_PER_ALARM` distinct
+    // token ids, each deduplicated by `#deleting` in `#deleteOnce` and acting on its own
+    // row. The batch starts only when no credential hold and no Cloudflare 429 wait
+    // forbids a call; a 401 or 429 any deletion earns sets that wait, and the sweep
+    // work below then makes no Cloudflare call this alarm, as before.
+    const owed = this.#owedDeletions(Date.now(), DEPLOY_TOKEN_DELETES_PER_ALARM);
+    const owedIds = owed.flatMap(row => (row.tokenId === null ? [] : [row.tokenId]));
+    if (
+      owedIds.length > 0 &&
+      !this.#credentialHeld(Date.now()) &&
+      Date.now() >= this.#cloudflareResumeAt()
+    ) {
+      await Promise.all(owedIds.map(tokenId => this.#deleteOnce(tokenId)));
+    }
+    // The sweep retries and the sweep itself also gate on `#cloudflareResumeAt()`, so a
+    // hold any deletion just earned stops sweep work here too, with the sweep deferred
+    // to the resume time by `#sweepIfDue` as before.
+    const retried = await this.#retrySweepDeletions(DEPLOY_TOKEN_DELETES_PER_ALARM - owed.length);
+    await this.#sweepIfDue(Date.now(), DEPLOY_TOKEN_DELETES_PER_ALARM - owed.length - retried);
+    now = Date.now();
+    this.#audit.pruneIfDue(now);
+    const pruned = this.#db
+      .delete(schema.deployToken)
+      .where(
+        and(
+          prunable,
+          lt(
+            sql`coalesce(${schema.deployToken.endedAt}, ${schema.deployToken.expiresAt})`,
+            now - DEPLOY_TOKEN_ROW_RETENTION_MS
+          )
+        )
+      )
+      .returning({ slot: schema.deployToken.slot })
+      .all();
+    for (const { slot } of pruned) this.#forgetRouteTuples(slot);
+    await this.#scheduleAlarm(Date.now(), failed, true);
+  }
+
+  /**
+   * Marks every still-live token whose workload's compiled grant is gone — or whose stored
+   * permission set no longer matches the grant's, or whose grant's compiled privilege coverage
+   * (groups, zones, script tags, …) no longer matches the fingerprint stored at mint — owed
+   * for deletion. Withdrawing or narrowing a grant stops new mints in `mint`; this closes the
+   * outstanding-token window on the next alarm instead of at each token's expiry. A row minted
+   * before fingerprints existed holds none and is judged on the permission-set name alone.
+   */
+  async #markWithdrawnGrants(): Promise<void> {
+    const rows = this.#db
+      .select({
+        slot: schema.deployToken.slot,
+        workload: schema.deployToken.workload,
+        permissionSet: schema.deployToken.permissionSet,
+        intendedScripts: schema.deployToken.intendedScripts,
+        grantFingerprint: schema.deployToken.grantFingerprint,
+        policyIdentityDigest: schema.deployToken.policyIdentityDigest,
+      })
+      .from(schema.deployToken)
+      .where(and(eq(schema.deployToken.state, 'active'), isNull(schema.deployToken.deleteCause)))
+      .all();
+    if (rows.length === 0) return;
+    const index = (this.constructor as typeof DeployTokenDO).policyIndexOverride ?? policyIndex;
+    const pins = (this.constructor as typeof DeployTokenDO).cloudflareDeployPins;
+    const grants = new Map<
+      string,
+      {
+        permissionSet: string | null;
+        grant: CloudflareDeployGrant | undefined;
+        policy: ReturnType<PolicyIndex['get']>;
+      }
+    >();
+    for (const row of rows) {
+      let live = grants.get(row.workload);
+      if (live === undefined) {
+        const policy = index.get(this.#config.environment, row.workload);
+        const grant = policy === null ? undefined : cloudflareDeployGrant(policy);
+        live = { permissionSet: grant?.permissionSet ?? null, grant, policy };
+        grants.set(row.workload, live);
+      }
+      const storedIdentityDigest =
+        row.policyIdentityDigest ??
+        this.ctx.storage.kv.get<string>(`${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${row.slot}`);
+      // A row minted before identity digests were stored holds none and is grandfathered
+      // until natural expiry, like a pre-fingerprint row.
+      const identityMatches =
+        storedIdentityDigest === undefined ||
+        live.policy === null ||
+        storedIdentityDigest === (await policyIdentityDigest(live.policy));
+      const stored =
+        row.grantFingerprint ??
+        this.ctx.storage.kv.get<string>(`${SLOT_GRANT_FINGERPRINT_PREFIX}${row.slot}`);
+      let fingerprintMatches = stored === undefined;
+      if (!fingerprintMatches && live.grant !== undefined) {
+        const intended = StringListSchema.safeParse(JSON.parse(row.intendedScripts));
+        const intendedScripts = intended.success ? intended.data : [];
+        const selectedTags = selectedTagsForRow(live.grant, intendedScripts);
+        // A scoped mint stored its one script; only it narrows the fingerprint's policies.
+        const rowScript =
+          selectedTags !== undefined && intendedScripts.length === 1
+            ? intendedScripts[0]
+            : undefined;
+        const fingerprint = await sha256Base64Url(
+          deployGrantFingerprintSource(
+            live.grant,
+            this.#config.cloudflareDeployAccountId,
+            pins,
+            selectedTags,
+            rowScript
+          )
+        );
+        if (stored === fingerprint) {
+          fingerprintMatches = true;
+        } else {
+          // A token minted by an instance before the resource-key sort fix holds the legacy
+          // first-character-order fingerprint: accepting it grandfathers the in-flight token
+          // across rollout, while newly minted rows are judged on the canonical fingerprint.
+          const legacyFingerprint = await sha256Base64Url(
+            deployGrantFingerprintSource(
+              live.grant,
+              this.#config.cloudflareDeployAccountId,
+              pins,
+              selectedTags,
+              rowScript,
+              { legacyResourceKeyOrder: true }
+            )
+          );
+          // Rows minted before policies entered the fingerprint hold its coverage-only hash;
+          // accepting it grandfathers them until expiry instead of revoking every live token
+          // on this deploy, while newly minted rows are judged on the full fingerprint.
+          const coverageOnly = await sha256Base64Url(deployGrantCoverageSource(live.grant));
+          fingerprintMatches = stored === legacyFingerprint || stored === coverageOnly;
+        }
+      }
+      // A live token minted before a tag was reserved (or under a grant the loader would now
+      // refuse) is withdrawn, not left to run to expiry.
+      let reservedViolation: string | undefined;
+      if (
+        live.grant !== undefined &&
+        live.permissionSet === row.permissionSet &&
+        fingerprintMatches
+      ) {
+        const intended = StringListSchema.safeParse(JSON.parse(row.intendedScripts));
+        const rowScripts = intended.success ? intended.data : [];
+        reservedViolation = reservedScriptTagViolation(
+          pins,
+          row.workload,
+          live.grant,
+          selectedTagsForRow(live.grant, rowScripts)
+        );
+      }
+      if (
+        live.permissionSet === row.permissionSet &&
+        fingerprintMatches &&
+        identityMatches &&
+        reservedViolation === undefined
+      ) {
+        continue;
+      }
+      console.warn('sts: deploy token owed for deletion; its grant was withdrawn or narrowed', {
+        workload: row.workload,
+      });
+      this.#db
+        .update(schema.deployToken)
+        .set({ deleteCause: 'grant_withdrawn' })
+        .where(eq(schema.deployToken.slot, row.slot))
+        .run();
+    }
+  }
+
+  /**
+   * A `pending` row past its creation budget that no creation of this instance holds was left by
+   * an instance that stopped while Cloudflare was creating its token: the creation's outcome is
+   * unknown. Ends it, writes `deploy_token.mint_failed` (`unknown`), and brings the sweep forward
+   * to when such a token has expired: its expiry is at most `CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS`
+   * after the budget ended, plus Cloudflare's tolerance.
+   */
+  async #endInterruptedCreations(now: number): Promise<void> {
+    const interrupted = this.#db
+      .select()
+      .from(schema.deployToken)
+      .where(and(eq(schema.deployToken.state, 'pending'), lt(schema.deployToken.expiresAt, now)))
+      .all()
+      .filter(row => !this.#creating.has(row.slot));
+    for (const row of interrupted) {
+      console.error('sts: a deploy token creation was interrupted; the sweep checks for it', {
+        workload: row.workload,
+      });
+      this.#requestSweep(
+        row.expiresAt + CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS * 1000 + DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS
+      );
+      this.#db
+        .update(schema.deployToken)
+        .set({ state: 'failed', endedAt: now, outcomeUnknown: true })
+        .where(eq(schema.deployToken.slot, row.slot))
+        .run();
+      await this.#auditMintFailed(
+        GithubHttpCallerSchema.parse(JSON.parse(row.caller)),
+        row.permissionSet,
+        row.slot,
+        'unknown',
+        null
+      );
+    }
+  }
+
+  /**
+   * The refusal while this environment holds `DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING` tokens that
+   * may exist at Cloudflare and count against the account's 500-token cap: creations in progress,
+   * handed-over tokens until deleted, tokens whose deletion is owed, creations whose outcome is
+   * unknown recently enough that a lost token may still exist (its expiry plus the sweep's delay),
+   * and tokens the sweep found but could not delete yet.
+   */
+  #accountLimit(now: number): DeployTokenMintResult | null {
+    const lostSince =
+      now -
+      DEPLOY_TOKEN_MINT_BUDGET_MS -
+      CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS * 1000 -
+      2 * DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS;
+    const row = this.#db
+      .select({ outstanding: sql<number>`count(*)` })
+      .from(schema.deployToken)
+      .where(
+        or(
+          inArray(schema.deployToken.state, ['pending', 'active']),
+          isNotNull(schema.deployToken.deleteCause),
+          and(
+            eq(schema.deployToken.state, 'failed'),
+            isNull(schema.deployToken.tokenId),
+            eq(schema.deployToken.outcomeUnknown, true),
+            gt(schema.deployToken.createdAt, lostSince)
+          )
+        )
+      )
+      .get();
+    const stuck = this.#db
+      .select({ count: sql<number>`count(*)` })
+      .from(schema.deployTokenSweepRetry)
+      .get();
+    const outstanding = (row?.outstanding ?? 0) + (stuck?.count ?? 0);
+    if (outstanding < DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING) return null;
+    console.error('sts: deploy token refused: this environment holds its share of account tokens', {
+      outstanding,
+    });
+    return {
+      status: 'limited',
+      reason: 'account_limit',
+      retryAfterSeconds: DEPLOY_TOKEN_ACCOUNT_LIMIT_RETRY_AFTER_SECONDS,
+    };
+  }
+
+  /**
+   * The refusal for a workload at its limits: its unexpired tokens (a creation in progress
+   * counts), then its creations in the last hour, whatever their outcome.
+   */
+  #limitFor(
+    workload: string,
+    grant: CloudflareDeployGrant,
+    now: number
+  ): DeployTokenMintResult | null {
+    const active = this.#db
+      .select({ expiresAt: schema.deployToken.expiresAt })
+      .from(schema.deployToken)
+      .where(
+        and(
+          eq(schema.deployToken.workload, workload),
+          inArray(schema.deployToken.state, ['pending', 'active']),
+          gt(schema.deployToken.expiresAt, now)
+        )
+      )
+      .all();
+    if (active.length >= grant.maxActive) {
+      const soonest = Math.min(...active.map(row => row.expiresAt));
+      return {
+        status: 'limited',
+        reason: 'too_many_active',
+        retryAfterSeconds: retryAfterSeconds(soonest - now),
+      };
+    }
+    const recent = this.#db
+      .select({ createdAt: schema.deployToken.createdAt })
+      .from(schema.deployToken)
+      .where(
+        and(
+          eq(schema.deployToken.workload, workload),
+          gt(schema.deployToken.createdAt, now - HOUR_MS)
+        )
+      )
+      .orderBy(asc(schema.deployToken.createdAt))
+      .all();
+    if (recent.length >= grant.maxPerHour) {
+      // A slot opens when enough creations leave the hour to bring the count below the cap; a
+      // lowered cap can leave more than `maxPerHour` in it.
+      const freeing = recent[recent.length - grant.maxPerHour];
+      return {
+        status: 'limited',
+        reason: 'rate_limited',
+        retryAfterSeconds: retryAfterSeconds(freeing.createdAt + HOUR_MS - now),
+      };
+    }
+    return null;
+  }
+
+  /**
+   * The refusal for a workload at its limits under `maxPerRun`: `maxActive` and `maxPerHour`
+   * count GitHub run attempts (run id and attempt), not tokens, so the parallel jobs of one run
+   * each get their own token. The caller's own run attempt never counts against those two; it may
+   * make `maxPerRun` creations in the last hour, whatever their outcome (`run_limit` beyond).
+   */
+  #runLimitFor(
+    caller: DeployTokenAuditCaller,
+    maxPerRun: number,
+    grant: CloudflareDeployGrant,
+    now: number
+  ): DeployTokenMintResult | null {
+    const ownKey = runKey(caller.run.runId, caller.run.runAttempt);
+    const rows = this.#db
+      .select({
+        runId: schema.deployToken.runId,
+        runAttempt: sql<
+          string | null
+        >`json_extract(${schema.deployToken.caller}, '$.run.runAttempt')`,
+        state: schema.deployToken.state,
+        createdAt: schema.deployToken.createdAt,
+        expiresAt: schema.deployToken.expiresAt,
+      })
+      .from(schema.deployToken)
+      .where(
+        and(
+          eq(schema.deployToken.workload, caller.workload),
+          or(
+            gt(schema.deployToken.createdAt, now - HOUR_MS),
+            and(
+              inArray(schema.deployToken.state, ['pending', 'active']),
+              gt(schema.deployToken.expiresAt, now)
+            )
+          )
+        )
+      )
+      .orderBy(asc(schema.deployToken.createdAt))
+      .all();
+    const own = rows.filter(
+      row => runKey(row.runId, row.runAttempt) === ownKey && row.createdAt > now - HOUR_MS
+    );
+    if (own.length >= maxPerRun) {
+      const freeing = own[own.length - maxPerRun];
+      return {
+        status: 'limited',
+        reason: 'run_limit',
+        retryAfterSeconds: retryAfterSeconds(freeing.createdAt + HOUR_MS - now),
+      };
+    }
+    // Each other run attempt: when its last unexpired token expires, and its last creation.
+    const activeUntil = new Map<string, number>();
+    const lastCreated = new Map<string, number>();
+    let ownActive = false;
+    for (const row of rows) {
+      const key = runKey(row.runId, row.runAttempt);
+      const active = (row.state === 'pending' || row.state === 'active') && row.expiresAt > now;
+      if (key === ownKey) {
+        ownActive ||= active;
+        continue;
+      }
+      if (active) {
+        activeUntil.set(key, Math.max(activeUntil.get(key) ?? 0, row.expiresAt));
+      }
+      if (row.createdAt > now - HOUR_MS) lastCreated.set(key, row.createdAt);
+    }
+    // Only a run already holding a live token occupies one of the reserved active slots.
+    if (!ownActive && activeUntil.size >= grant.maxActive) {
+      const soonest = Math.min(...activeUntil.values());
+      return {
+        status: 'limited',
+        reason: 'too_many_active',
+        retryAfterSeconds: retryAfterSeconds(soonest - now),
+      };
+    }
+    if (own.length === 0 && lastCreated.size >= grant.maxPerHour) {
+      // A run attempt leaves the hour with its last creation; a slot opens when enough have left.
+      const leaving = [...lastCreated.values()].sort((left, right) => left - right);
+      const freeing = leaving[leaving.length - grant.maxPerHour];
+      return {
+        status: 'limited',
+        reason: 'rate_limited',
+        retryAfterSeconds: retryAfterSeconds(freeing + HOUR_MS - now),
+      };
+    }
+    return null;
+  }
+
+  /**
+   * Gives back the slot of a creation that stopped before any Cloudflare call. The row is removed
+   * so the attempt does not count against the workload's limits and another job can take the slot;
+   * no token exists at Cloudflare for it, so no deletion is owed.
+   */
+  async #releaseCreation(
+    slot: number,
+    retryAfterMs: number | null = null
+  ): Promise<DeployTokenMintResult> {
+    this.#db.delete(schema.deployToken).where(eq(schema.deployToken.slot, slot)).run();
+    this.#forgetRouteTuples(slot);
+    return {
+      status: 'unavailable',
+      retryAfterSeconds:
+        retryAfterMs === null ? DEPLOY_TOKEN_RETRY_AFTER_SECONDS : retryAfterSeconds(retryAfterMs),
+    };
+  }
+
+  /** Removes a slot's route tuples and grant fingerprint with its row, so KV holds none for a row that is gone. */
+  #forgetRouteTuples(slot: number): void {
+    this.ctx.storage.kv.delete(`${SLOT_ROUTES_BY_SCRIPT_PREFIX}${slot}`);
+    this.ctx.storage.kv.delete(`${SLOT_GRANT_FINGERPRINT_PREFIX}${slot}`);
+    this.ctx.storage.kv.delete(`${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${slot}`);
+  }
+
+  /** Earliest time token creation may call Cloudflare again (429 hold or create-only 503 hold). */
+  #createHoldUntil(): number {
+    return Math.max(this.#cloudflareHoldUntil, this.#cloudflareCreateHoldUntil);
+  }
+
+  /** Ends a creation that gave nothing to the caller and made no known token. */
+  async #failCreation(
+    slot: number,
+    retryAfterMs: number | null = null
+  ): Promise<DeployTokenMintResult> {
+    const now = Date.now();
+    this.#db
+      .update(schema.deployToken)
+      .set({ state: 'failed', endedAt: now })
+      .where(eq(schema.deployToken.slot, slot))
+      .run();
+    await this.#scheduleAlarm(now, false);
+    return {
+      status: 'unavailable',
+      retryAfterSeconds:
+        retryAfterMs === null ? DEPLOY_TOKEN_RETRY_AFTER_SECONDS : retryAfterSeconds(retryAfterMs),
+    };
+  }
+
+  #rowFor(tokenId: string): DeployTokenRow | undefined {
+    return this.#db
+      .select()
+      .from(schema.deployToken)
+      .where(eq(schema.deployToken.tokenId, tokenId))
+      .get();
+  }
+
+  /**
+   * Drops a refused credential and starts or doubles the stored credential hold, so the alarm
+   * reads no new credential and calls Cloudflare no more before it ends; honours a `Retry-After`.
+   * Logs nothing of the credential.
+   */
+  #noteFailure(failure: { credentialRefused: boolean; retryAfterMs: number | null }): void {
+    if (failure.credentialRefused) {
+      this.#credential.invalidate();
+      // One refusal episode doubles the hold once: concurrent deletions refused in the
+      // same alarm all note the same episode, and must not multiply the backoff per row.
+      // A refusal after the hold expired starts the next doubling from the stored hold.
+      const alreadyHeld = Date.now() < this.#credentialHold.until;
+      const holdMs = alreadyHeld
+        ? this.#credentialHold.holdMs
+        : this.#credentialHold.holdMs === 0
+          ? DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_MS
+          : Math.min(DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_CAP_MS, this.#credentialHold.holdMs * 2);
+      this.#credentialHold = { until: Date.now() + holdMs, holdMs };
+      this.#db
+        .insert(schema.deployTokenCredentialHold)
+        .values({ id: 1, ...this.#credentialHold })
+        .onConflictDoUpdate({
+          target: schema.deployTokenCredentialHold.id,
+          set: this.#credentialHold,
+        })
+        .run();
+    }
+    if (failure.retryAfterMs !== null) {
+      this.#cloudflareHoldUntil = Math.max(
+        this.#cloudflareHoldUntil,
+        Date.now() + failure.retryAfterMs
+      );
+    }
+  }
+
+  /** Cloudflare accepted the minting credential: the next refusal starts a fresh hold. */
+  #endCredentialHold(): void {
+    if (this.#credentialHold.holdMs === 0) return;
+    this.#credentialHold = { until: 0, holdMs: 0 };
+    this.#db.delete(schema.deployTokenCredentialHold).run();
+  }
+
+  /** The alarm makes no Cloudflare call now: the credential hold runs. */
+  #credentialHeld(now: number): boolean {
+    return now < this.#credentialHold.until;
+  }
+
+  /** The earliest time the alarm may call Cloudflare again: after a 429's wait and the hold. */
+  #cloudflareResumeAt(): number {
+    return Math.max(this.#cloudflareHoldUntil, this.#credentialHold.until);
+  }
+
+  /** One deletion attempt of an owed token, shared with any attempt already in flight. */
+  async #deleteOnce(tokenId: string): Promise<DeployTokenDeletionResult> {
+    const inFlight = this.#deleting.get(tokenId);
+    if (inFlight !== undefined) return await inFlight;
+    const pending = this.#attemptDeletion(tokenId).finally(() => {
+      this.#deleting.delete(tokenId);
+    });
+    this.#deleting.set(tokenId, pending);
+    return await pending;
+  }
+
+  /**
+   * Asks Cloudflare to delete an owed token (its row carries `deleteCause`) and sets when the alarm
+   * may try it next. On success it writes `deploy_token.revoked` (or `deploy_token.reaped` for an
+   * expired one) and ends the row. On failure, the first failure whose row is written marks the
+   * row, so later failures write none, and an append that failed is tried again on the next
+   * failure. A failed append after a success also leaves it owed: the retry finds the token gone
+   * and writes the row then.
+   */
+  async #attemptDeletion(tokenId: string): Promise<DeployTokenDeletionResult> {
+    const row = this.#rowFor(tokenId);
+    if (row === undefined || row.deleteCause === null) return 'gone';
+    const cause = row.deleteCause;
+    const caller: DeployTokenAuditCaller = GithubHttpCallerSchema.parse(JSON.parse(row.caller));
+    const now = Date.now();
+    const backoff = Math.min(
+      DEPLOY_TOKEN_DELETE_RETRY_CAP_MS,
+      DEPLOY_TOKEN_DELETE_RETRY_MS * 2 ** row.deleteAttempts
+    );
+    this.#db
+      .update(schema.deployToken)
+      .set({ deleteRetryAt: now + backoff, deleteAttempts: row.deleteAttempts + 1 })
+      .where(eq(schema.deployToken.slot, row.slot))
+      .run();
+
+    const failure = await this.#deleteAtCloudflare(tokenId);
+    const deletion: DeployTokenDeletionResult =
+      failure === null ? 'deleted' : failure === 'gone' ? 'gone' : 'delete_failed';
+    if (failure !== null && failure !== 'gone') {
+      console.error('sts: deploy token deletion failed; the object retries it', {
+        workload: row.workload,
+        cause,
+        detail: failure.detail,
+      });
+      this.#noteFailure(failure);
+      if (failure.retryAfterMs !== null && failure.retryAfterMs > backoff) {
+        this.#db
+          .update(schema.deployToken)
+          .set({ deleteRetryAt: Date.now() + failure.retryAfterMs })
+          .where(eq(schema.deployToken.slot, row.slot))
+          .run();
+      }
+      if (row.deleteFailureAudited) return deletion;
+    }
+    try {
+      await this.#audit.append(
+        this.#stream,
+        cause === 'expired'
+          ? deployTokenReapedEvent({
+              environment: this.#config.environment,
+              source: 'ledger',
+              caller,
+              permissionSet: row.permissionSet,
+              tokenId,
+              tokenName: null,
+              expiresAt: row.expiresAt,
+              result: deletion,
+            })
+          : deployTokenRevokedEvent({
+              environment: this.#config.environment,
+              caller,
+              permissionSet: row.permissionSet,
+              tokenId,
+              cause,
+              result: deletion,
+            })
+      );
+    } catch (error) {
+      console.error('sts: deploy token deletion audit append failed', {
+        workload: row.workload,
+        reason: errorName(error),
+      });
+      return 'delete_failed';
+    }
+    this.#db
+      .update(schema.deployToken)
+      .set(
+        deletion === 'delete_failed'
+          ? { deleteFailureAudited: true }
+          : {
+              state: row.state === 'active' ? 'deleted' : 'failed',
+              endedAt: Date.now(),
+              deleteCause: null,
+              deleteRetryAt: null,
+            }
+      )
+      .where(eq(schema.deployToken.slot, row.slot))
+      .run();
+    return deletion;
+  }
+
+  /** One Cloudflare delete: null when deleted, `gone` on 404, otherwise why it failed. */
+  async #deleteAtCloudflare(tokenId: string): Promise<null | 'gone' | FailedAttempt> {
+    const accountId = this.#config.cloudflareDeployAccountId;
+    if (accountId === null) {
+      return {
+        detail: 'CF_DEPLOY_ACCOUNT_ID is empty',
+        credentialRefused: false,
+        retryAfterMs: null,
+      };
+    }
+    if (Date.now() < this.#cloudflareHoldUntil) {
+      return {
+        detail: 'cloudflare asked to wait (429)',
+        credentialRefused: false,
+        retryAfterMs: this.#cloudflareHoldUntil - Date.now(),
+      };
+    }
+    const credential = await this.#credential.get();
+    if (credential.status !== 'ok') {
+      return { detail: credential.detail, credentialRefused: false, retryAfterMs: null };
+    }
+    const deletion = await new CloudflareTokens(accountId).delete(credential.value, tokenId);
+    if (deletion.status === 'unreachable') return deletion;
+    this.#endCredentialHold();
+    return deletion.status === 'deleted' ? null : 'gone';
+  }
+
+  /**
+   * The owed deletions due by `dueBy`, least recently tried first. Expired ones stay owed: an
+   * expired Cloudflare token still counts against the account's cap until it is deleted.
+   */
+  #owedDeletions(dueBy: number, limit: number): DeployTokenRow[] {
+    if (limit <= 0) return [];
+    return this.#db
+      .select()
+      .from(schema.deployToken)
+      .where(
+        and(
+          isNotNull(schema.deployToken.deleteCause),
+          isNotNull(schema.deployToken.tokenId),
+          inArray(schema.deployToken.state, ['active', 'failed']),
+          or(isNull(schema.deployToken.deleteRetryAt), lte(schema.deployToken.deleteRetryAt, dueBy))
+        )
+      )
+      .orderBy(sql`coalesce(${schema.deployToken.deleteRetryAt}, 0)`, asc(schema.deployToken.slot))
+      .limit(limit)
+      .all();
+  }
+
+  /** The first mint starts the daily sweep. */
+  #ensureSweepScheduled(now: number): void {
+    this.#db
+      .insert(schema.deployTokenSweep)
+      .values({ id: 1, nextSweepAt: now + DEPLOY_TOKEN_SWEEP_INTERVAL_MS, page: null })
+      .onConflictDoNothing()
+      .run();
+  }
+
+  /** Brings the next sweep forward to `at` when it is later. */
+  #requestSweep(at: number): void {
+    this.#db
+      .insert(schema.deployTokenSweep)
+      .values({ id: 1, nextSweepAt: at, page: null })
+      .onConflictDoUpdate({
+        target: schema.deployTokenSweep.id,
+        set: { nextSweepAt: sql`min(${schema.deployTokenSweep.nextSweepAt}, ${at})` },
+      })
+      .run();
+  }
+
+  #setSweep(nextSweepAt: number, page: number | null): void {
+    this.#db
+      .update(schema.deployTokenSweep)
+      .set({ nextSweepAt, page })
+      .where(eq(schema.deployTokenSweep.id, 1))
+      .run();
+  }
+
+  /**
+   * Reads up to `DEPLOY_TOKEN_SWEEP_PAGES_PER_ALARM` pages of the account's token list and deletes,
+   * within `budget`, every expired token named for this environment that STS holds no row for. A
+   * page where it deleted something is read again (the list shifted); a page shorter than the page
+   * size ends the sweep, and the next one runs a day later. A token whose deletion failed is
+   * passed over, so it holds up neither its page nor the later ones: `retrySweepDeletions` tries
+   * it again by id. While a 429's wait or the credential hold runs, the sweep waits until both
+   * ended.
+   */
+  async #sweepIfDue(now: number, budget: number): Promise<void> {
+    const state = this.#db
+      .select()
+      .from(schema.deployTokenSweep)
+      .where(eq(schema.deployTokenSweep.id, 1))
+      .get();
+    const accountId = this.#config.cloudflareDeployAccountId;
+    if (state === undefined || state.nextSweepAt > now || accountId === null) return;
+    const soon = now + DEPLOY_TOKEN_DELETE_RETRY_MS;
+    if (now < this.#cloudflareResumeAt()) {
+      this.#setSweep(this.#cloudflareResumeAt(), state.page);
+      return;
+    }
+    const credential = await this.#credential.get();
+    if (credential.status !== 'ok') {
+      console.error('sts: deploy token sweep has no minting credential', {
+        detail: credential.detail,
+      });
+      this.#setSweep(now + RELAY_RETRY_MS, state.page);
+      return;
+    }
+    const tokens = new CloudflareTokens(accountId);
+    const prefix = deployTokenNamePrefix(this.#config.environment);
+    let page = state.page ?? 1;
+    let left = budget;
+    for (let read = 0; read < DEPLOY_TOKEN_SWEEP_PAGES_PER_ALARM; read += 1) {
+      if (Date.now() < this.#cloudflareResumeAt()) {
+        this.#setSweep(Math.max(soon, this.#cloudflareResumeAt()), page);
+        return;
+      }
+      const listed = await tokens.list(credential.value, page, DEPLOY_TOKEN_SWEEP_PAGE_SIZE);
+      if (listed.status !== 'ok') {
+        console.error('sts: deploy token sweep could not list tokens', { detail: listed.detail });
+        this.#noteFailure(listed);
+        this.#setSweep(Math.max(now + RELAY_RETRY_MS, this.#cloudflareResumeAt()), page);
+        return;
+      }
+      this.#endCredentialHold();
+      // STS always sets an expiry, so a token of its prefix without one is not one it handed over.
+      const orphans = listed.tokens.filter(
+        token =>
+          token.name.startsWith(prefix) &&
+          (token.expiresAt === null || token.expiresAt <= now) &&
+          this.#rowFor(token.id) === undefined &&
+          !this.#sweepRetryPending(token.id)
+      );
+      let deleted = 0;
+      for (const orphan of orphans) {
+        if (left <= 0 || Date.now() < this.#cloudflareResumeAt()) {
+          // Out of budget, or the credential hold or a 429's wait began: this page again later.
+          this.#setSweep(Math.max(soon, this.#cloudflareResumeAt()), page);
+          return;
+        }
+        left -= 1;
+        if ((await this.#sweepDelete(orphan)) !== 'delete_failed') deleted += 1;
+      }
+      if (deleted === 0) {
+        if (listed.tokens.length < DEPLOY_TOKEN_SWEEP_PAGE_SIZE) {
+          this.#setSweep(now + DEPLOY_TOKEN_SWEEP_INTERVAL_MS, null);
+          return;
+        }
+        page += 1;
+      }
+    }
+    this.#setSweep(soon, page);
+  }
+
+  /** Every handed-over token's live window, oldest first. */
+  #liveWindows(): LiveWindow[] {
+    return this.#db
+      .select()
+      .from(schema.deployToken)
+      .where(inArray(schema.deployToken.state, ['active', 'deleted']))
+      .orderBy(asc(schema.deployToken.slot))
+      .all()
+      .map(row => ({
+        row,
+        // The slack covers the clock difference between this object and Cloudflare.
+        from: row.createdAt - DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS,
+        to:
+          Math.min(row.endedAt ?? row.expiresAt, row.expiresAt) + DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS,
+        intended: StringListSchema.parse(JSON.parse(row.intendedScripts)),
+        routes: StringListSchema.parse(JSON.parse(row.intendedRoutes)),
+        routesByScript: this.#routeTuples(row),
+        zones: StringListSchema.parse(JSON.parse(row.zones)),
+      }));
+  }
+
+  /**
+   * A slot's stored route tuples. A value that does not parse fails closed: an empty map expects
+   * no route of that token.
+   */
+  #routeTuples(row: DeployTokenRow): ReadonlyMap<string, readonly string[]> | null {
+    const stored: unknown =
+      row.intendedRoutesByScript ??
+      this.ctx.storage.kv.get(`${SLOT_ROUTES_BY_SCRIPT_PREFIX}${row.slot}`);
+    if (stored === null || stored === undefined) return null;
+    let value: unknown = stored;
+    if (typeof stored === 'string') {
+      try {
+        value = JSON.parse(stored);
+      } catch {
+        return new Map();
+      }
+    }
+    const parsed = RoutesByScriptSchema.safeParse(value);
+    return new Map(parsed.success ? Object.entries(parsed.data) : []);
+  }
+
+  /**
+   * The detective check behind design Q65, run by the alarm once a handed-over token's live window
+   * closed: its deletion or expiry plus the 2-minute tolerance. A deploy token can change any
+   * Worker of the account and any route of its zones, so one call lists the account's Worker
+   * scripts and one call per zone lists its Workers routes (at most
+   * `DEPLOY_TOKEN_ROUTE_ZONES_PER_CHECK` zones; windows with further zones wait for the next
+   * alarm). It writes `deploy_token.unexpected_script` for each script whose `modified_on` falls
+   * in a checked window, not in a window checked before, and that no token live at that moment
+   * intends, and for each script of the previous complete list that is gone; and
+   * `deploy_token.unexpected_route` for each route added or changed since the zone's previous list
+   * that points at a script no token with that zone live since then intends. Last, it lists the
+   * account's Workers Custom Domains and writes `deploy_token.unexpected_domain` for each one
+   * added, repointed or removed since the previous list; a refused domain list only warns. Then,
+   * in one write, it marks the windows checked and stores the lists for the next check. A
+   * failure counts against each window's attempts (`windowCheckFailed`).
+   */
+  async #checkWindowsIfDue(now: number): Promise<void> {
+    const accountId = this.#config.cloudflareDeployAccountId;
+    if (accountId === null || now < this.#cloudflareResumeAt()) return;
+    // A narrow existence query first: most alarms owe no check, and loading every retained
+    // window (with its JSON intents and KV route tuples) for them is pure waste.
+    const { endedAt, expiresAt, windowCheckRetryAt } = schema.deployToken;
+    const dueRow = this.#db
+      .select({ slot: schema.deployToken.slot })
+      .from(schema.deployToken)
+      .where(
+        and(
+          inArray(schema.deployToken.state, ['active', 'deleted']),
+          isNull(schema.deployToken.windowCheck),
+          sql`min(coalesce(${endedAt}, ${expiresAt}), ${expiresAt}) + ${DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS} <= ${now}`,
+          sql`coalesce(${windowCheckRetryAt}, 0) <= ${now}`
+        )
+      )
+      .limit(1)
+      .get();
+    if (dueRow === undefined) return;
+    const windows = this.#liveWindows();
+    const due = windows.filter(
+      window =>
+        window.row.windowCheck === null &&
+        window.to <= now &&
+        (window.row.windowCheckRetryAt ?? 0) <= now
+    );
+    const batch: LiveWindow[] = [];
+    const zones = new Set<string>();
+    for (const window of due) {
+      const added = window.zones.filter(zone => !zones.has(zone));
+      if (batch.length > 0 && zones.size + added.length > DEPLOY_TOKEN_ROUTE_ZONES_PER_CHECK) break;
+      for (const zone of added) zones.add(zone);
+      batch.push(window);
+    }
+    if (batch.length === 0) return;
+    try {
+      const credential = await this.#credential.get();
+      if (credential.status !== 'ok') throw new WindowCheckFailure(credential.detail);
+      const client = new CloudflareTokens(accountId);
+      const scripts = await client.listScripts(credential.value);
+      if (scripts.status !== 'ok') {
+        this.#noteFailure(scripts);
+        throw new WindowCheckFailure(scripts.detail);
+      }
+      this.#endCredentialHold();
+      if (scripts.dropped > 0) {
+        // An incomplete script list is no check at all: the windows stay unchecked and the
+        // baseline unmoved, so the next complete list still compares against them.
+        throw new WindowCheckFailure(
+          `cloudflare script list dropped ${scripts.dropped} unreadable scripts`
+        );
+      }
+      // Custom Domains overlap the zone reads: started here, awaited after the route audits.
+      // It never fails the check (below), and the guard keeps a route failure, which throws
+      // before the await, from leaving an unhandled rejection.
+      const domainsPromise = client.listCustomDomains(credential.value);
+      domainsPromise.catch(() => undefined);
+      const routes = new Map<string, ListedRoute[]>();
+      // Four zones at a time; a failed wave starts no new wave, so a refused credential or
+      // a 429 stops the zone reads instead of spending them all against the refusal.
+      let routeFailure: {
+        detail: string;
+        credentialRefused: boolean;
+        retryAfterMs: number | null;
+      } | null = null;
+      const zoneList = [...zones];
+      for (let start = 0; start < zoneList.length && routeFailure === null; start += 4) {
+        const wave = zoneList.slice(start, start + 4);
+        const results = await Promise.all(
+          wave.map(async zone => ({
+            zone,
+            listed: await client.listRoutes(credential.value, zone),
+          }))
+        );
+        for (const { zone, listed } of results) {
+          if (listed.status === 'ok') routes.set(zone, listed.routes);
+          else if (routeFailure === null) routeFailure = listed;
+          else {
+            routeFailure.credentialRefused ||= listed.credentialRefused;
+            if (listed.retryAfterMs !== null) {
+              routeFailure.retryAfterMs =
+                routeFailure.retryAfterMs === null
+                  ? listed.retryAfterMs
+                  : Math.max(routeFailure.retryAfterMs, listed.retryAfterMs);
+            }
+          }
+        }
+      }
+      if (routeFailure !== null) {
+        this.#noteFailure(routeFailure);
+        throw new WindowCheckFailure(routeFailure.detail);
+      }
+      await this.#auditUnexpectedScripts(scripts.scripts, scripts.dropped, batch, windows, now);
+      // One read per zone: the audit and the persistence below share this diff.
+      const routeDiffs = new Map<string, ZoneRouteDiff>();
+      for (const [zone, listed] of routes) {
+        const since = this.#db
+          .select({ listedAt: schema.deployTokenRouteZone.listedAt })
+          .from(schema.deployTokenRouteZone)
+          .where(eq(schema.deployTokenRouteZone.zone, zone))
+          .get()?.listedAt;
+        const existing = new Map(
+          this.#db
+            .select()
+            .from(schema.deployTokenRoute)
+            .where(eq(schema.deployTokenRoute.zone, zone))
+            .all()
+            .map(route => [route.routeId, route])
+        );
+        const changed = listed.filter(route => {
+          const before = existing.get(route.id);
+          return (
+            before === undefined ||
+            before.pattern !== route.pattern ||
+            before.script !== route.script
+          );
+        });
+        const incoming = new Set(listed.map(route => route.id));
+        const removed = [...existing.keys()].filter(routeId => !incoming.has(routeId));
+        routeDiffs.set(zone, { zone, since, existing, changed, removed });
+      }
+      await this.#auditUnexpectedRoutes(routeDiffs, windows);
+      // Custom Domains never fail the check: a credential without Custom Domains Read (or an
+      // outage of that one list) degrades to a warning, not a lost script and route check,
+      // and starts no credential hold.
+      const domains = await domainsPromise;
+      let domainSnapshot: z.infer<typeof DomainSnapshotSchema> | null = null;
+      if (domains.status === 'ok') {
+        await this.#auditUnexpectedDomains(domains.domains, windows);
+        domainSnapshot = {
+          domains: domains.domains.map(domain => [domain.hostname, domain.service]),
+          listedAt: now,
+        };
+      } else {
+        console.warn('sts: deploy token window check skipped Custom Domains', {
+          detail: domains.detail,
+        });
+      }
+      // No await from here on: one transaction commits the baselines, the checked marks,
+      // and only the route diffs (added, changed, removed; the zone timestamp always moves).
+      this.ctx.storage.transactionSync(() => {
+        // A list that dropped unreadable scripts is no baseline: a dropped name would read as
+        // deleted at the next check, and a real deletion of it would go unseen.
+        if (scripts.dropped === 0) {
+          this.ctx.storage.kv.put(WINDOW_CHECK_SCRIPT_BASELINE_KEY, {
+            names: scripts.scripts.map(script => script.name).sort(),
+            listedAt: now,
+          } satisfies z.infer<typeof ScriptBaselineSchema>);
+        }
+        if (domainSnapshot !== null) {
+          this.ctx.storage.kv.put(WINDOW_CHECK_CUSTOM_DOMAINS_KEY, domainSnapshot);
+        }
+        for (const window of batch) {
+          this.#db
+            .update(schema.deployToken)
+            .set({ windowCheck: 'checked', windowCheckRetryAt: null })
+            .where(eq(schema.deployToken.slot, window.row.slot))
+            .run();
+        }
+        for (const { zone, changed, removed } of routeDiffs.values()) {
+          for (let start = 0; start < removed.length; start += 90) {
+            this.#db
+              .delete(schema.deployTokenRoute)
+              .where(
+                and(
+                  eq(schema.deployTokenRoute.zone, zone),
+                  inArray(schema.deployTokenRoute.routeId, removed.slice(start, start + 90))
+                )
+              )
+              .run();
+          }
+          // 20 rows × 4 columns = 80 bound parameters, inside SQLite's limit.
+          for (let start = 0; start < changed.length; start += 20) {
+            const chunk = changed.slice(start, start + 20);
+            const placeholders = chunk.map(() => '(?, ?, ?, ?)').join(', ');
+            this.ctx.storage.sql.exec(
+              `INSERT INTO deploy_token_route (zone, route_id, pattern, script) VALUES ${placeholders}
+               ON CONFLICT (zone, route_id) DO UPDATE SET pattern = excluded.pattern, script = excluded.script`,
+              ...chunk.flatMap(route => [zone, route.id, route.pattern, route.script])
+            );
+          }
+          this.#db
+            .insert(schema.deployTokenRouteZone)
+            .values({ zone, listedAt: now })
+            .onConflictDoUpdate({
+              target: schema.deployTokenRouteZone.zone,
+              set: { listedAt: now },
+            })
+            .run();
+        }
+      });
+    } catch (error) {
+      if (error instanceof RouteEvidencePageIncomplete) {
+        // Paging progress, not a failure: the windows stay unchecked, the cursor already
+        // names the next page, and the prompt retry below re-runs the same diff. No attempt
+        // is counted and no failure backoff starts.
+        for (const { row } of batch) {
+          this.#db
+            .update(schema.deployToken)
+            .set({ windowCheckRetryAt: now + 1_000 })
+            .where(eq(schema.deployToken.slot, row.slot))
+            .run();
+        }
+        return;
+      }
+      if (!(error instanceof WindowCheckFailure)) {
+        // An unexpected error must not leave a paging cursor naming a diff this failed
+        // check never finished: the next check starts from its own recomputed diff.
+        this.ctx.storage.kv.delete(ROUTE_EVIDENCE_CURSOR_KEY);
+        throw error;
+      }
+      await this.#windowCheckFailed(batch, now, error.detail);
+    }
+  }
+
+  /**
+   * The `deploy_token.unexpected_script` rows of one check; throws `WindowCheckFailure`. Besides
+   * the scripts changed inside a checked window, a script in the previous complete list that is
+   * gone now counts when no token live since that list intended it. A list that dropped
+   * unreadable scripts reports no deletion: a dropped name is not a deleted Worker.
+   */
+  async #auditUnexpectedScripts(
+    scripts: ListedScript[],
+    dropped: number,
+    batch: LiveWindow[],
+    windows: LiveWindow[],
+    now: number
+  ): Promise<void> {
+    const inside = (window: LiveWindow, at: number) => at >= window.from && at <= window.to;
+    // A change inside a window checked before was compared then, against every token live then.
+    const checked = windows.filter(window => window.row.windowCheck === 'checked');
+    const unexpected = scripts
+      .filter(
+        script =>
+          batch.some(window => inside(window, script.modifiedAt)) &&
+          !checked.some(window => inside(window, script.modifiedAt))
+      )
+      .map(script => ({
+        script,
+        live: windows.filter(window => inside(window, script.modifiedAt)),
+      }))
+      .filter(({ script, live }) => !live.some(window => window.intended.includes(script.name)))
+      .sort((left, right) => left.script.modifiedAt - right.script.modifiedAt);
+
+    const baseline = ScriptBaselineSchema.safeParse(
+      this.ctx.storage.kv.get(WINDOW_CHECK_SCRIPT_BASELINE_KEY)
+    );
+    if (dropped === 0 && baseline.success) {
+      const { names, listedAt } = baseline.data;
+      const sinceBaseline = windows.filter(window => window.to >= listedAt);
+      const currentNames = new Set(scripts.map(script => script.name));
+      for (const removed of names) {
+        if (currentNames.has(removed)) continue;
+        if (sinceBaseline.some(window => window.intended.includes(removed))) continue;
+        unexpected.push({ script: { name: removed, modifiedAt: now }, live: sinceBaseline });
+      }
+    }
+
+    if (unexpected.length === 0) return;
+    console.error('sts: deploy token window check: unexpected Worker scripts', {
+      count: unexpected.length,
+    });
+    for (const { script, live } of unexpected.slice(
+      0,
+      DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK
+    )) {
+      await this.#appendCheckRow(
+        deployTokenUnexpectedScriptEvent({
+          environment: this.#config.environment,
+          script: script.name,
+          modifiedAt: script.modifiedAt,
+          ...liveTokens(live),
+          unexpectedInCheck: unexpected.length,
+        })
+      );
+    }
+  }
+
+  /**
+   * The `deploy_token.unexpected_domain` rows of one check; throws `WindowCheckFailure`. A domain
+   * list has no time, so a domain counts when it was added, repointed or removed since the
+   * previous list (every domain of a first list). One token live since that list must intend
+   * both Workers for a move, or the one Worker for an addition or removal.
+   */
+  async #auditUnexpectedDomains(
+    domains: ListedCustomDomain[],
+    windows: LiveWindow[]
+  ): Promise<void> {
+    const snapshot = DomainSnapshotSchema.safeParse(
+      this.ctx.storage.kv.get(WINDOW_CHECK_CUSTOM_DOMAINS_KEY)
+    );
+    const firstListOfDomains = !snapshot.success;
+    const previous = new Map(snapshot.success ? snapshot.data.domains : []);
+    const live = snapshot.success
+      ? windows.filter(window => window.to >= snapshot.data.listedAt)
+      : windows;
+    const intended = (service: string) => live.some(window => window.intended.includes(service));
+    const unexpected: {
+      hostname: string;
+      service: string | null;
+      previousService: string | null;
+    }[] = [];
+    const current = new Set<string>();
+    for (const domain of domains) {
+      current.add(domain.hostname);
+      const previousService = previous.get(domain.hostname) ?? null;
+      if (previousService === domain.service) continue;
+      if (
+        previousService === null
+          ? intended(domain.service)
+          : live.some(
+              window =>
+                window.intended.includes(domain.service) &&
+                window.intended.includes(previousService)
+            )
+      ) {
+        continue;
+      }
+      unexpected.push({ hostname: domain.hostname, service: domain.service, previousService });
+    }
+    for (const [hostname, previousService] of previous) {
+      if (current.has(hostname) || intended(previousService)) continue;
+      unexpected.push({ hostname, service: null, previousService });
+    }
+    if (unexpected.length === 0) return;
+    console.error('sts: deploy token window check: unexpected Custom Domains', {
+      count: unexpected.length,
+    });
+    for (const entry of unexpected.slice(0, DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK)) {
+      await this.#appendCheckRow(
+        deployTokenUnexpectedDomainEvent({
+          environment: this.#config.environment,
+          hostname: entry.hostname,
+          service: entry.service,
+          previousService: entry.previousService,
+          firstListOfDomains,
+          ...liveTokens(live),
+          unexpectedInCheck: unexpected.length,
+        })
+      );
+    }
+  }
+
+  /**
+   * The `deploy_token.unexpected_route` rows of one check; throws `WindowCheckFailure`. A route
+   * list has no time, so a route counts when it differs from the zone's previous list (every route
+   * of a zone never listed before), and the tokens it names are every token with that zone live
+   * since that list. Such a route is expected only when one live token intends both its Worker
+   * (`intendedScripts`) and its pattern (`intendedRoutes`), so a new or changed pattern that sends
+   * traffic to an intended Worker counts too, and so does one token's pattern pointed at another
+   * token's Worker. A changed existing route is expected only when the same live token also
+   * intended its previous (script, pattern), so taking over another service's route or a scriptless
+   * route counts even to an intended (script, pattern). A removed route, or one changed to run no
+   * Worker at its previous pattern, counts unless one live token intended its previous
+   * (pattern, script) — a teardown of a token's own route.
+   */
+  async #auditUnexpectedRoutes(
+    routeDiffs: Map<string, ZoneRouteDiff>,
+    windows: LiveWindow[]
+  ): Promise<void> {
+    const unexpected: {
+      zone: string;
+      route: { id: string; pattern: string; script: string | null };
+      removed: boolean;
+      previousScript: string | null;
+      firstListOfZone: boolean;
+      since: number | undefined;
+      live: LiveWindow[];
+    }[] = [];
+    const windowIntends = (window: LiveWindow, script: string | null, pattern: string): boolean =>
+      script !== null &&
+      (window.routesByScript !== null
+        ? (window.routesByScript.get(script)?.includes(pattern) ?? false)
+        : window.intended.includes(script) && window.routes.includes(pattern));
+    const intends = (live: LiveWindow[], script: string | null, pattern: string): boolean =>
+      live.some(window => windowIntends(window, script, pattern));
+    for (const { zone, since, existing, changed, removed } of routeDiffs.values()) {
+      const live = windows.filter(
+        window => window.zones.includes(zone) && (since === undefined || window.to >= since)
+      );
+      for (const route of changed) {
+        const before = existing.get(route.id);
+        const { script } = route;
+        if (script !== null) {
+          if (
+            before === undefined
+              ? intends(live, script, route.pattern)
+              : live.some(
+                  window =>
+                    windowIntends(window, before.script, before.pattern) &&
+                    windowIntends(window, script, route.pattern)
+                )
+          ) {
+            continue;
+          }
+        } else if (
+          before !== undefined &&
+          route.pattern === before.pattern &&
+          intends(live, before.script, before.pattern)
+        ) {
+          continue;
+        }
+        unexpected.push({
+          zone,
+          route: { id: route.id, pattern: route.pattern, script },
+          removed: false,
+          previousScript: before?.script ?? null,
+          firstListOfZone: since === undefined,
+          since,
+          live,
+        });
+      }
+      for (const routeId of removed) {
+        const before = existing.get(routeId);
+        if (before === undefined) continue;
+        if (intends(live, before.script, before.pattern)) continue;
+        unexpected.push({
+          zone,
+          route: { id: routeId, pattern: before.pattern, script: null },
+          removed: true,
+          previousScript: before.script,
+          firstListOfZone: since === undefined,
+          since,
+          live,
+        });
+      }
+    }
+    if (unexpected.length === 0) return;
+    unexpected.sort(
+      (left, right) =>
+        left.zone.localeCompare(right.zone) ||
+        left.route.id.localeCompare(right.route.id) ||
+        Number(left.removed) - Number(right.removed)
+    );
+    console.error('sts: deploy token window check: unexpected Workers routes', {
+      count: unexpected.length,
+    });
+    // Evidence past one check's row cap is paged across retries, never dropped: the cursor
+    // names this exact diff, and the page-incomplete signal keeps the windows unchecked and
+    // the zone baselines unmoved without counting a failure, so the prompt retry recomputes
+    // the same diff and continues where this check stopped. The cursor holds only a
+    // fixed-length SHA-256 of the full canonical tuples (zone, route, kind, pattern, script,
+    // previous script, first-list flag, since and live-token attribution), never the raw
+    // joined list, so KV stays far under its value limit however large the diff is.
+    const tuples = unexpected.map(entry => {
+      const live = liveTokens(entry.live);
+      return [
+        entry.zone,
+        entry.route.id,
+        entry.removed ? 'removed' : 'changed',
+        entry.route.pattern,
+        entry.route.script,
+        entry.previousScript,
+        entry.firstListOfZone,
+        entry.since ?? null,
+        [...live.tokenIds].sort(),
+        [...live.workloads].sort(),
+        [...live.runIds].sort(),
+        [...live.intendedScripts].sort(),
+      ];
+    });
+    tuples.sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+    const signature = await sha256Base64Url(JSON.stringify(tuples));
+    const cursor = RouteEvidenceCursorSchema.safeParse(
+      this.ctx.storage.kv.get(ROUTE_EVIDENCE_CURSOR_KEY)
+    );
+    let start = 0;
+    let resets = 0;
+    if (cursor.success) {
+      if (cursor.data.signature === signature) {
+        start = cursor.data.offset;
+        resets = cursor.data.resets;
+      } else if (cursor.data.offset > 0) {
+        // The diff moved mid-paging: restarting at page one on every 1s retry would
+        // livelock the oldest due batch while routes churn. Count the restart and, at the
+        // window-check attempt bound, fail the check instead (which clears the cursor).
+        resets = cursor.data.resets + 1;
+        if (resets >= DEPLOY_TOKEN_WINDOW_CHECK_ATTEMPTS) {
+          this.ctx.storage.kv.delete(ROUTE_EVIDENCE_CURSOR_KEY);
+          throw new WindowCheckFailure('unexpected route evidence kept changing while paging');
+        }
+      }
+    }
+    for (const entry of unexpected.slice(
+      start,
+      start + DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK
+    )) {
+      await this.#appendCheckRow(
+        deployTokenUnexpectedRouteEvent({
+          environment: this.#config.environment,
+          zone: entry.zone,
+          routeId: entry.route.id,
+          pattern: entry.route.pattern,
+          script: entry.route.script,
+          removed: entry.removed,
+          previousScript: entry.previousScript,
+          firstListOfZone: entry.firstListOfZone,
+          ...liveTokens(entry.live),
+          unexpectedInCheck: unexpected.length,
+        })
+      );
+    }
+    const next = start + DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK;
+    if (next < unexpected.length) {
+      this.ctx.storage.kv.put(ROUTE_EVIDENCE_CURSOR_KEY, { signature, offset: next, resets });
+      throw new RouteEvidencePageIncomplete();
+    }
+    this.ctx.storage.kv.delete(ROUTE_EVIDENCE_CURSOR_KEY);
+  }
+
+  /** Appends one row of a window check; a failed append fails the check, which is retried. */
+  async #appendCheckRow(event: AuditEvent): Promise<void> {
+    try {
+      await this.#audit.append(this.#stream, event);
+    } catch (error) {
+      throw new WindowCheckFailure(`audit append failed: ${errorName(error)}`);
+    }
+  }
+
+  /**
+   * One failed check of `batch`: each window is tried again later, after
+   * `DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS` doubling per failure, and after
+   * `DEPLOY_TOKEN_WINDOW_CHECK_ATTEMPTS` failures it gets a `deploy_token.script_check_failed` row
+   * and is no longer held (a window whose row cannot be written is tried again).
+   */
+  async #windowCheckFailed(batch: LiveWindow[], now: number, detail: string): Promise<void> {
+    // A failed check abandons its paging diff: no cursor may leak into a later check.
+    this.ctx.storage.kv.delete(ROUTE_EVIDENCE_CURSOR_KEY);
+    console.error('sts: deploy token window check failed', { detail, windows: batch.length });
+    for (const { row } of batch) {
+      const attempts = row.windowCheckAttempts + 1;
+      const retry = {
+        windowCheckAttempts: attempts,
+        windowCheckRetryAt: now + DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS * 2 ** (attempts - 1),
+      };
+      let done = false;
+      if (attempts >= DEPLOY_TOKEN_WINDOW_CHECK_ATTEMPTS && row.tokenId !== null) {
+        try {
+          await this.#audit.append(
+            this.#stream,
+            deployTokenScriptCheckFailedEvent({
+              environment: this.#config.environment,
+              caller: GithubHttpCallerSchema.parse(JSON.parse(row.caller)),
+              permissionSet: row.permissionSet,
+              tokenId: row.tokenId,
+              attempts,
+              reason: detail,
+            })
+          );
+          done = true;
+        } catch (error) {
+          console.error('sts: deploy token script_check_failed audit append failed', {
+            reason: errorName(error),
+          });
+        }
+      }
+      this.#db
+        .update(schema.deployToken)
+        .set(done ? { ...retry, windowCheck: 'failed', windowCheckRetryAt: null } : retry)
+        .where(eq(schema.deployToken.slot, row.slot))
+        .run();
+    }
+  }
+
+  /**
+   * Deletes one expired token the sweep found, or one whose deletion failed before, and audits the
+   * attempt. A failure keeps the token in `deploy_token_sweep_retry`, which the sweep passes over
+   * from then on. A failure of the token's own (a 403, a 5xx, no answer, no credential) doubles its
+   * wait up to the sweep's interval; a 401 or a 429 adds none, as the credential hold or
+   * Cloudflare's wait already delays every call. Its `delete_failed` row is written once, until
+   * Cloudflare deleted the token or no longer has it.
+   */
+  async #sweepDelete(orphan: ListedToken): Promise<DeployTokenDeletionResult> {
+    const failure = await this.#deleteAtCloudflare(orphan.id);
+    const retry = this.#db
+      .select()
+      .from(schema.deployTokenSweepRetry)
+      .where(eq(schema.deployTokenSweepRetry.tokenId, orphan.id))
+      .get();
+    const result: DeployTokenDeletionResult =
+      failure === null ? 'deleted' : failure === 'gone' ? 'gone' : 'delete_failed';
+    if (failure === null || failure === 'gone') {
+      this.#db
+        .delete(schema.deployTokenSweepRetry)
+        .where(eq(schema.deployTokenSweepRetry.tokenId, orphan.id))
+        .run();
+    } else {
+      console.error('sts: deploy token sweep deletion failed; it is tried again later', {
+        detail: failure.detail,
+      });
+      this.#noteFailure(failure);
+      const own = !failure.credentialRefused && failure.retryAfterMs === null;
+      const attempts = (retry?.attempts ?? 0) + (own ? 1 : 0);
+      const now = Date.now();
+      const retryAt = own
+        ? now +
+          Math.min(
+            DEPLOY_TOKEN_SWEEP_INTERVAL_MS,
+            DEPLOY_TOKEN_DELETE_RETRY_MS * 2 ** (attempts - 1)
+          )
+        : now;
+      this.#db
+        .insert(schema.deployTokenSweepRetry)
+        .values({
+          tokenId: orphan.id,
+          tokenName: orphan.name,
+          expiresAt: orphan.expiresAt,
+          retryAt,
+          attempts,
+        })
+        .onConflictDoUpdate({
+          target: schema.deployTokenSweepRetry.tokenId,
+          set: { retryAt, attempts },
+        })
+        .run();
+      if (retry?.failureAudited === true) return result;
+    }
+    try {
+      await this.#audit.append(
+        this.#stream,
+        deployTokenReapedEvent({
+          environment: this.#config.environment,
+          source: 'sweep',
+          caller: null,
+          permissionSet: null,
+          tokenId: orphan.id,
+          tokenName: orphan.name,
+          expiresAt: orphan.expiresAt,
+          result,
+        })
+      );
+    } catch (error) {
+      console.error('sts: deploy token sweep audit append failed', { reason: errorName(error) });
+      return result;
+    }
+    if (result === 'delete_failed') {
+      this.#db
+        .update(schema.deployTokenSweepRetry)
+        .set({ failureAudited: true })
+        .where(eq(schema.deployTokenSweepRetry.tokenId, orphan.id))
+        .run();
+    }
+    return result;
+  }
+
+  /** The sweep passes over a token whose failed deletion `retrySweepDeletions` owns. */
+  #sweepRetryPending(tokenId: string): boolean {
+    return (
+      this.#db
+        .select({ tokenId: schema.deployTokenSweepRetry.tokenId })
+        .from(schema.deployTokenSweepRetry)
+        .where(eq(schema.deployTokenSweepRetry.tokenId, tokenId))
+        .get() !== undefined
+    );
+  }
+
+  /**
+   * Tries again, by id, the sweep's failed deletions that are due, at most `budget`, the longest
+   * due first, and returns how many it tried. Stops while the credential hold or a 429's wait runs.
+   */
+  async #retrySweepDeletions(budget: number): Promise<number> {
+    if (budget <= 0 || this.#config.cloudflareDeployAccountId === null) return 0;
+    const due = this.#db
+      .select()
+      .from(schema.deployTokenSweepRetry)
+      .where(lte(schema.deployTokenSweepRetry.retryAt, Date.now()))
+      .orderBy(asc(schema.deployTokenSweepRetry.retryAt))
+      .limit(budget)
+      .all();
+    let tried = 0;
+    for (const retry of due) {
+      if (Date.now() < this.#cloudflareResumeAt()) break;
+      tried += 1;
+      await this.#sweepDelete({
+        id: retry.tokenId,
+        name: retry.tokenName,
+        expiresAt: retry.expiresAt,
+      });
+    }
+    return tried;
+  }
+
+  /** The earliest time a row is due for deletion, or null for none. */
+  #nextRowPruneAt(): number | null {
+    const row = this.#db
+      .select({
+        end: sql<
+          number | null
+        >`min(coalesce(${schema.deployToken.endedAt}, ${schema.deployToken.expiresAt}))`,
+      })
+      .from(schema.deployToken)
+      .where(prunable)
+      .get();
+    if (row === undefined || row.end === null) return null;
+    // Coalesce onto the prune cadence: a wave of rows ending seconds apart is pruned by
+    // the one alarm at the next cadence boundary instead of a 1 Hz alarm per row. An
+    // overdue boundary is already past, and `#scheduleAlarm`'s floor fires it at once.
+    return coalescedRowPruneAt(row.end + DEPLOY_TOKEN_ROW_RETENTION_MS);
+  }
+
+  /** The earliest budget end of a `pending` row no creation of this instance holds, or null. */
+  #nextInterruptedCreation(): number | null {
+    const deadlines = this.#db
+      .select({ slot: schema.deployToken.slot, deadline: schema.deployToken.expiresAt })
+      .from(schema.deployToken)
+      .where(eq(schema.deployToken.state, 'pending'))
+      .all()
+      .filter(row => !this.#creating.has(row.slot))
+      .map(row => row.deadline);
+    return deadlines.length === 0 ? null : Math.min(...deadlines);
+  }
+
+  /** The earliest expiry of a handed-over token not yet owed for deletion, or null. */
+  #nextExpiry(): number | null {
+    const row = this.#db
+      .select({ at: sql<number | null>`min(${schema.deployToken.expiresAt})` })
+      .from(schema.deployToken)
+      .where(and(eq(schema.deployToken.state, 'active'), isNull(schema.deployToken.deleteCause)))
+      .get();
+    return row?.at ?? null;
+  }
+
+  /**
+   * When the next window check is owed: the earliest window end plus tolerance, or its retry time,
+   * of a handed-over token whose check has not ended; null for none.
+   */
+  #nextWindowCheck(): number | null {
+    const { endedAt, expiresAt, windowCheckRetryAt } = schema.deployToken;
+    const row = this.#db
+      .select({
+        at: sql<
+          number | null
+        >`min(max(min(coalesce(${endedAt}, ${expiresAt}), ${expiresAt}) + ${DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS}, coalesce(${windowCheckRetryAt}, 0)))`,
+      })
+      .from(schema.deployToken)
+      .where(
+        and(
+          inArray(schema.deployToken.state, ['active', 'deleted']),
+          isNull(schema.deployToken.windowCheck)
+        )
+      )
+      .get();
+    return row?.at ?? null;
+  }
+
+  /**
+   * Sets the alarm to the earliest of the audit work, the next owed deletion, the next expiry, the
+   * next window check, an interrupted creation, the next retry of a failed sweep deletion, the
+   * sweep and the row prune. After an alarm (`afterAlarm`), owed deletions and sweep retries wait
+   * at least `DEPLOY_TOKEN_DELETE_RETRY_MS`, so retries make at most
+   * `DEPLOY_TOKEN_DELETES_PER_ALARM` Cloudflare deletes per 30 seconds whatever the number of
+   * owed tokens. Deletions and the window check wait out the credential hold.
+   */
+  async #scheduleAlarm(now: number, failed: boolean, afterAlarm = false): Promise<void> {
+    let target = this.#audit.nextAlarmAt(now, failed) ?? Number.POSITIVE_INFINITY;
+    const [nextDeletion] = this.#owedDeletions(Number.MAX_SAFE_INTEGER, 1);
+    if (nextDeletion !== undefined) {
+      const due = Math.max(nextDeletion.deleteRetryAt ?? now, this.#cloudflareResumeAt());
+      target = Math.min(
+        target,
+        afterAlarm ? Math.max(due, now + DEPLOY_TOKEN_DELETE_RETRY_MS) : due
+      );
+    }
+    const windowCheck = this.#nextWindowCheck();
+    if (windowCheck !== null && this.#config.cloudflareDeployAccountId !== null) {
+      target = Math.min(target, Math.max(windowCheck, this.#cloudflareResumeAt()));
+    }
+    const expiry = this.#nextExpiry();
+    if (expiry !== null) target = Math.min(target, expiry, now + DEPLOY_TOKEN_REVOKE_CHECK_MS);
+    const interrupted = this.#nextInterruptedCreation();
+    if (interrupted !== null) target = Math.min(target, interrupted);
+    const sweepRetry =
+      this.#db
+        .select({ at: sql<number | null>`min(${schema.deployTokenSweepRetry.retryAt})` })
+        .from(schema.deployTokenSweepRetry)
+        .get()?.at ?? null;
+    if (sweepRetry !== null && this.#config.cloudflareDeployAccountId !== null) {
+      const due = Math.max(sweepRetry, this.#cloudflareResumeAt());
+      target = Math.min(
+        target,
+        afterAlarm ? Math.max(due, now + DEPLOY_TOKEN_DELETE_RETRY_MS) : due
+      );
+    }
+    const sweep = this.#db
+      .select({ at: schema.deployTokenSweep.nextSweepAt })
+      .from(schema.deployTokenSweep)
+      .where(eq(schema.deployTokenSweep.id, 1))
+      .get();
+    if (sweep !== undefined && this.#config.cloudflareDeployAccountId !== null) {
+      target = Math.min(target, sweep.at);
+    }
+    const rowPrune = this.#nextRowPruneAt();
+    if (rowPrune !== null) target = Math.min(target, rowPrune);
+    if (target === Number.POSITIVE_INFINITY) return;
+    await this.#alarm.scheduleAt(Math.max(target, now + 1_000));
+  }
+}

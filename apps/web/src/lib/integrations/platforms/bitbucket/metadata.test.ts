@@ -1,6 +1,7 @@
 import {
   BitbucketIntegrationMetadataSchema,
   BitbucketWorkspaceAccessTokenMetadataSchema,
+  parseBitbucketWorkspaceWorkflowGrantMetadata,
 } from './metadata';
 
 describe('BitbucketWorkspaceAccessTokenMetadataSchema', () => {
@@ -20,6 +21,28 @@ describe('BitbucketWorkspaceAccessTokenMetadataSchema', () => {
         accessToken: 'must-not-be-stored',
       }).success
     ).toBe(false);
+  });
+
+  it('shares the canonical grant metadata parsing contract', () => {
+    const grantId = '7d4a0f8e-2c3b-4f6a-9b1d-5e8c7a6b4d21';
+    expect(
+      BitbucketWorkspaceAccessTokenMetadataSchema.safeParse({
+        displayName: 'Kilo Workspace',
+        workflowGrantId: grantId,
+        workflowGrantSubjectId: ' member-1',
+      }).success
+    ).toBe(false);
+    expect(
+      parseBitbucketWorkspaceWorkflowGrantMetadata({
+        displayName: 'Kilo Workspace',
+        workflowGrantId: grantId,
+        workflowGrantSubjectId: null,
+      })
+    ).toEqual({
+      workflowGrantId: null,
+      workflowGrantSubjectId: null,
+      hasWorkflowGrantMetadata: true,
+    });
   });
 });
 

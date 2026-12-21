@@ -4,12 +4,11 @@ import type {
   messageCreatedWebhookSchema,
   actionExecutedWebhookSchema,
 } from '@kilocode/kilo-chat';
-import { formatError, withDORetry } from '@kilocode/worker-utils';
+import { formatError } from '@kilocode/worker-utils';
 import type { z } from 'zod';
 import { logger, withLogTags } from '../util/logger';
 import { getConversationContext, pushEventToHumanMembers } from '../services/event-push';
 import type {
-  ConversationDO,
   NotifyDeliveryFailedResult,
   RevertActionResolutionResult,
 } from '../do/conversation-do';
@@ -131,14 +130,9 @@ export async function notifyMessageDeliveryFailed(
     convContext?: ConversationEventContext;
   }
 ): Promise<NotifyDeliveryFailedResult> {
-  const result = await withDORetry<DurableObjectStub<ConversationDO>, NotifyDeliveryFailedResult>(
-    () => env.CONVERSATION_DO.get(env.CONVERSATION_DO.idFromName(params.conversationId)),
-    async stub => {
-      const result: NotifyDeliveryFailedResult = await stub.notifyDeliveryFailed(params.messageId);
-      return result;
-    },
-    'ConversationDO.notifyDeliveryFailed'
-  );
+  const result: NotifyDeliveryFailedResult = await env.CONVERSATION_DO.get(
+    env.CONVERSATION_DO.idFromName(params.conversationId)
+  ).notifyDeliveryFailed(params.messageId);
   if (!result.ok) {
     return result;
   }
@@ -174,17 +168,12 @@ export async function notifyActionDeliveryFailed(
     convContext?: ConversationEventContext;
   }
 ): Promise<void> {
-  const result = await withDORetry<DurableObjectStub<ConversationDO>, RevertActionResolutionResult>(
-    () => env.CONVERSATION_DO.get(env.CONVERSATION_DO.idFromName(params.conversationId)),
-    async stub => {
-      const result: RevertActionResolutionResult = await stub.revertActionResolution({
-        messageId: params.messageId,
-        groupId: params.groupId,
-      });
-      return result;
-    },
-    'ConversationDO.revertActionResolution'
-  );
+  const result: RevertActionResolutionResult = await env.CONVERSATION_DO.get(
+    env.CONVERSATION_DO.idFromName(params.conversationId)
+  ).revertActionResolution({
+    messageId: params.messageId,
+    groupId: params.groupId,
+  });
   if (!result.ok) {
     return;
   }

@@ -1,25 +1,21 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { generateKeyPairSync } from 'node:crypto';
-import jwt from 'jsonwebtoken';
-import { Hono } from 'hono';
 import { GitTokenRPCEntrypoint } from '../../../git-token-service/src/index.js';
 import { GitLabSessionCapabilityCodec } from '../../../git-token-service/src/gitlab-session-capability.js';
 import type * as BitbucketResolver from '../../../git-token-service/src/bitbucket-runtime-token-resolver.js';
+import { testSts } from '../../../git-token-service/src/sts-test-fixture.js';
+import {
+  RPC_TEST_PROPS,
+  RPC_TEST_STS_ENV,
+  withCloudAgentRpcTokens,
+} from '../../../git-token-service/src/rpc-test-auth.js';
 import { ContainersOutbound } from '../../src/sandbox-containers/containers-outbound.js';
-import type { ByocVercelCredential } from '../../src/byoc/vercel-credential-resolver.js';
-import { registerVercelScmBrokerRoute } from '../../src/scm-broker/vercel-route.js';
-import type { HonoContext } from '../../src/hono-context.js';
-import { admitVercelScmForward } from '../../src/scm-broker/vercel-admission.js';
-import { createVercelJwksCache } from '../../src/scm-broker/vercel-jwks.js';
-import type * as VercelIdentity from '../../src/scm-broker/vercel-identity.js';
 import {
   prepareCredentialGrant,
   resolveSessionCredential,
 } from '../../src/sandbox-control/session-credentials.js';
 import { createControlPlaneCredential } from '../../src/sandbox-control/managed-credential.js';
 import type { Env, GitTokenService } from '../../src/types.js';
-import type { ControlPlaneScmForwardAdmission } from '../../src/shared/control-plane-protocol.js';
 import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
 
 const doubles = vi.hoisted(() => ({ bitbucketSubject: vi.fn() }));
@@ -30,14 +26,6 @@ vi.mock(
     resolveBitbucketCapabilitySubject: doubles.bitbucketSubject,
   })
 );
-vi.mock('../../src/scm-broker/vercel-identity.js', async importOriginal => ({
-  ...(await importOriginal<typeof VercelIdentity>()),
-  verifiedVercelSandboxIdentityContract: {
-    issuerForTeam: () => 'https://oidc.vercel.com/synthetic',
-    sandboxIdForRef: (ref: { sessionId: string }) => ref.sessionId,
-  },
-}));
-
 const ORG = '11111111-1111-4111-8111-111111111111';
 const INTEGRATION = '22222222-2222-4222-8222-222222222222';
 const WORKSPACE = '33333333-3333-4333-8333-333333333333';
@@ -48,7 +36,6 @@ const SESSION = 'workspace_11111111-1111-4111-8111-111111111111';
 const WORKER = 'https://worker.example';
 const KEY = Buffer.alloc(32, 7).toString('base64');
 const UPSTREAM_TOKEN = 'synthetic-upstream-secret';
-const signing = generateKeyPairSync('rsa', { modulusLength: 2048 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -57,17 +44,22 @@ afterEach(() => {
 
 async function harness(
   purpose: 'gitlab' | 'bitbucket',
-  provider: 'vercel' | 'cloudflare-containers',
   egressAllowlist?: string[],
-  gitlabOrigin = 'https://gitlab.example'
+  gitlabOrigin = 'https://gitlab.example',
+  gitlabMembers: string[] = []
 ) {
-  const binding = `synthetic-${provider}-allocation`;
-  const service = new GitTokenRPCEntrypoint(createExecutionContext(), {
-    SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: KEY,
-  } as ConstructorParameters<typeof GitTokenRPCEntrypoint>[1]);
+  const binding = 'synthetic-containers-allocation';
+  const entrypoint = new GitTokenRPCEntrypoint(
+    Object.assign(createExecutionContext(), { props: RPC_TEST_PROPS }),
+    {
+      ...RPC_TEST_STS_ENV,
+      STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: KEY }),
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-git-token-service-test-broker-key',
+    } as ConstructorParameters<typeof GitTokenRPCEntrypoint>[1]
+  );
   const identity = { accountId: 'synthetic-account', accountLogin: 'synthetic-login' };
   const current = { identity, credentialId: CREDENTIAL, version: 1, connected: true };
-  Object.assign(service, {
+  Object.assign(entrypoint, {
     gitlabLookupService: {
       findGitLabIntegration: async () =>
         current.connected
@@ -90,6 +82,7 @@ async function harness(
       }),
     },
   });
+  const service = withCloudAgentRpcTokens(entrypoint);
   const bitbucketSubject = {
     integrationId: INTEGRATION,
     workspaceUuid: WORKSPACE,
@@ -105,31 +98,44 @@ async function harness(
       : { success: false, reason: 'not_connected' }
   );
   const gitlabCodec = new GitLabSessionCapabilityCodec(KEY);
-  const issueGitLab = vi.fn(async (params: { outboundContainerId: string }) => ({
-    success: true,
-    capability: gitlabCodec.issue({
+  // The project of each issued GitLab capability, and of each one presented for redemption.
+  const capabilityProjects = new Map<string, string>();
+  const redeemedProjects: Array<string | undefined> = [];
+  const issueGitLab = vi.fn(async (params: { outboundContainerId: string; gitUrl: string }) => {
+    const projectPath = new URL(params.gitUrl).pathname.slice(1).replace(/\.git$/, '');
+    const capability = gitlabCodec.issue({
       userId: 'synthetic-user',
       orgId: ORG,
       integrationId: INTEGRATION,
       outboundContainerId: params.outboundContainerId,
       instanceOrigin: gitlabOrigin,
-      projectPath: 'acme/widgets',
+      projectPath,
       authType: 'oauth',
       identity,
       source: { type: 'integration', credentialId: CREDENTIAL, credentialVersion: 1 },
-    }),
-    instanceOrigin: gitlabOrigin,
-    instanceHost: new URL(gitlabOrigin).host,
-    projectPath: 'acme/widgets',
-    integrationId: INTEGRATION,
-    authType: 'oauth',
-    identity,
-    glabIsOAuth2: true,
-  }));
+    });
+    capabilityProjects.set(capability, projectPath);
+    return {
+      success: true,
+      capability,
+      instanceOrigin: gitlabOrigin,
+      instanceHost: new URL(gitlabOrigin).host,
+      projectPath,
+      integrationId: INTEGRATION,
+      authType: 'oauth',
+      identity,
+      glabIsOAuth2: true,
+    };
+  });
   const broker = {
     issueGitLabSessionCapability: issueGitLab,
     issueBitbucketSessionCapability: service.issueBitbucketSessionCapability.bind(service),
-    redeemGitLabSessionCapability: service.redeemGitLabSessionCapability.bind(service),
+    redeemGitLabSessionCapability: (
+      params: Parameters<GitTokenRPCEntrypoint['redeemGitLabSessionCapability']>[0]
+    ) => {
+      redeemedProjects.push(capabilityProjects.get(params.capability));
+      return service.redeemGitLabSessionCapability(params);
+    },
     redeemBitbucketSessionCapability: service.redeemBitbucketSessionCapability.bind(service),
   };
   const env = {
@@ -139,9 +145,17 @@ async function harness(
     KILO_OPENROUTER_BASE: 'https://api.kilo.ai',
     KILO_SESSION_INGEST_URL: 'https://ingest.kilosessions.ai',
   } as Env;
+  const memberRepository = (projectPath: string) => ({
+    identity: { platform: 'gitlab' as const, cloneUrl: `${gitlabOrigin}/${projectPath}.git` },
+    repoFullName: projectPath,
+    leaf: projectPath.slice(projectPath.lastIndexOf('/') + 1),
+  });
   const prepared = await prepareCredentialGrant({
     env,
-    provider,
+    provider: 'cloudflare-containers',
+    ...(gitlabMembers.length > 0
+      ? { environment: { repositories: ['acme/widgets', ...gitlabMembers].map(memberRepository) } }
+      : {}),
     sandboxId: SANDBOX,
     outboundContainerId: binding,
     containmentEnabled: true,
@@ -172,19 +186,6 @@ async function harness(
   expect(JSON.stringify(prepared.payload)).toContain(alias);
   expect(JSON.stringify(prepared.payload)).not.toContain(grant.scm.capability.credential);
   expect(JSON.stringify(prepared)).not.toContain(UPSTREAM_TOKEN);
-  const keys = createVercelJwksCache({
-    fetch: async () =>
-      Response.json({
-        keys: [
-          {
-            ...signing.publicKey.export({ format: 'jwk' }),
-            kid: 'synthetic',
-            alg: 'RS256',
-            use: 'sig',
-          },
-        ],
-      }),
-  });
   const resolve = async (input: {
     credential: string;
     outboundContainerId: string;
@@ -196,6 +197,9 @@ async function harness(
     return result;
   };
   Object.assign(env, {
+    SANDBOX_CONTAINERS: {
+      idFromName: (id: string) => ({ toString: () => (id === SANDBOX ? binding : id) }),
+    },
     SANDBOX_CONTROL: {
       getByName: () => ({
         resolveCredential: async (input: Parameters<typeof resolve>[0]) => {
@@ -207,7 +211,11 @@ async function harness(
   });
   const native = new ContainersOutbound(
     Object.assign(createExecutionContext(), {
-      props: { containerId: binding, ...(egressAllowlist ? { egressAllowlist } : {}) },
+      props: {
+        containerId: binding,
+        credentialTarget: 'sandbox',
+        ...(egressAllowlist ? { egressAllowlist } : {}),
+      },
     }),
     env
   );
@@ -220,7 +228,6 @@ async function harness(
         authorization ===
           `Basic ${Buffer.from(`${purpose === 'gitlab' ? 'oauth2' : 'x-token-auth'}:${UPSTREAM_TOKEN}`).toString('base64')}`
     ).toBe(true);
-    expect(request.headers.get('vercel-sandbox-oidc-token')).toBeNull();
     const bytes = await request.arrayBuffer();
     upstreamRequests.push({ url: request.url, method: request.method, size: bytes.byteLength });
     return new Response(null, {
@@ -229,117 +236,28 @@ async function harness(
     });
   });
   vi.stubGlobal('fetch', upstream);
-  const app = new Hono<HonoContext>();
-  registerVercelScmBrokerRoute(app);
   async function send(url: string, method = 'GET', body?: Uint8Array, credential = alias) {
     const authorization = `Bearer ${credential}`;
     const init = { method, ...(body ? { body } : {}), headers: { Authorization: authorization } };
-    if (provider === 'cloudflare-containers') return native.fetch(new Request(url, init));
-    const target = new URL(url);
-    const request = new Request(`${WORKER}/scm/vercel/${SANDBOX}`, {
-      ...init,
-      headers: {
-        Authorization: authorization,
-        'vercel-forwarded-host': target.hostname,
-        'vercel-forwarded-scheme': target.protocol.slice(0, -1),
-        'vercel-forwarded-port': target.port || '443',
-        'vercel-forwarded-path': target.pathname + target.search,
-        'vercel-sandbox-oidc-token': jwt.sign(
-          {
-            iss: 'https://oidc.vercel.com/synthetic',
-            aud: `${WORKER}/scm/vercel/${SANDBOX}`,
-            team_id: 'team-synthetic',
-            project_id: 'project-synthetic',
-            sandbox_id: 'provider-synthetic',
-            exp: Math.floor(Date.now() / 1000) + 600,
-          },
-          signing.privateKey,
-          { algorithm: 'RS256', keyid: 'synthetic' }
-        ),
-      },
-    });
-    const admitScmForward = (input: ControlPlaneScmForwardAdmission) =>
-      admitVercelScmForward(input, {
-        env,
-        contract: {
-          issuerForTeam: () => 'https://oidc.vercel.com/synthetic',
-          sandboxIdForRef: ref => ref.sessionId,
-        },
-        serial: async operation => operation(),
-        readContext: async () => ({
-          sandboxId: SANDBOX,
-          ownerId: 'synthetic-user',
-          provider: 'vercel',
-          containmentEnabled: true,
-          allocation: {
-            kind: 'connected',
-            allocationId: 'allocation-synthetic',
-            providerRef: JSON.stringify({
-              sandboxName: 'physical-synthetic',
-              sessionId: 'provider-synthetic',
-            }),
-          },
-          physicalName: 'physical-synthetic',
-          outboundContainerId: binding,
-          byoc: { organizationId: ORG, credentialId: CREDENTIAL },
-          locator: {
-            teamId: 'team-synthetic',
-            projectId: 'project-synthetic',
-            snapshotId: 'snapshot-synthetic',
-            runtimeBuildId: 'runtime-synthetic',
-            runtime: 'node24',
-          },
-          grants: [grant],
-          liveSessionIds: [SESSION],
-        }),
-        fetchCredential: async () =>
-          ({
-            organizationId: ORG,
-            credentialId: CREDENTIAL,
-            setupStatus: 'ready',
-            teamId: 'team-synthetic',
-            projectId: 'project-synthetic',
-            teamSlug: 'synthetic',
-          }) as ByocVercelCredential,
-        keys,
-        resolve: input => resolve(input),
-        persist: value => {
-          grant = value;
-        },
-      });
-    return app.fetch(request, {
-      ...env,
-      SANDBOX_CONTROL: {
-        getByName: (name: string) => {
-          expect(name).toBe(SANDBOX);
-          return { admitScmForward };
-        },
-      },
-    } as unknown as Env);
+    return native.fetch(new Request(url, init));
   }
-  return { send, upstreamRequests, current };
+  return { send, upstreamRequests, redeemedProjects, current };
 }
 
 describe.each([
-  { name: 'Vercel', provider: 'vercel' as const, egressAllowlist: undefined },
-  {
-    name: 'native unrestricted',
-    provider: 'cloudflare-containers' as const,
-    egressAllowlist: undefined,
-  },
+  { name: 'native unrestricted', egressAllowlist: undefined },
   {
     name: 'native restricted',
-    provider: 'cloudflare-containers' as const,
     egressAllowlist: ['gitlab.example', 'bitbucket.org', 'api.bitbucket.org'],
   },
 ])(
   '$name shared broker with real redemption and synthetic credential stores',
-  ({ provider, egressAllowlist }) => {
+  ({ egressAllowlist }) => {
     it.each([
       'https://gitlab.example',
       ...(egressAllowlist ? [] : ['https://gitlab.example:8443']),
     ])('keeps GitLab project REST, Git and LFS policy through the adapter on %s', async origin => {
-      const f = await harness('gitlab', provider, egressAllowlist, origin);
+      const f = await harness('gitlab', egressAllowlist, origin);
       for (const [method, path] of [
         ['GET', '/api/v4/projects/acme%2Fwidgets/repository/archive.tar.gz'],
         ['POST', '/api/v4/projects/acme%2Fwidgets/merge_requests'],
@@ -382,7 +300,7 @@ describe.each([
       ]) {
         const before = f.upstreamRequests.length;
         expect((await f.send(`${wrongOrigin}/acme/widgets.git/info/refs`)).status).toBe(
-          provider === 'vercel' || egressAllowlist ? 403 : 502
+          egressAllowlist ? 403 : 502
         );
         expect(f.upstreamRequests.length).toBe(before);
       }
@@ -393,9 +311,36 @@ describe.each([
       expect((await f.send(`${origin}/api/v4/projects/acme%2Fwidgets/issues`)).status).toBe(502);
     });
 
+    it('gives each GitLab member its own capability and a non-member none', async () => {
+      const f = await harness('gitlab', egressAllowlist, undefined, ['acme/gadgets']);
+      for (const project of ['acme/widgets', 'acme/gadgets']) {
+        for (const [method, path] of [
+          ['GET', `/${project}.git/info/refs?service=git-upload-pack`],
+          ['POST', `/${project}.git/git-receive-pack`],
+          ['POST', `/${project}.git/info/lfs/objects/batch`],
+          ['POST', `/api/v4/projects/${encodeURIComponent(project)}/merge_requests`],
+        ]) {
+          const upstream = f.upstreamRequests.length;
+          const redeemed = f.redeemedProjects.length;
+          expect((await f.send(`https://gitlab.example${path}`, method)).status).toBe(307);
+          expect(f.upstreamRequests.length).toBe(upstream + 1);
+          // Only the capability of the repository that the path names was presented.
+          expect(f.redeemedProjects.slice(redeemed)).toEqual([project]);
+        }
+      }
+      for (const path of [
+        '/acme/other.git/git-upload-pack',
+        '/api/v4/projects/acme%2Fother/issues',
+      ]) {
+        const upstream = f.upstreamRequests.length;
+        expect((await f.send(`https://gitlab.example${path}`)).status).toBe(502);
+        expect(f.upstreamRequests.length).toBe(upstream);
+      }
+    });
+
     if (egressAllowlist) {
       it('keeps the native restricted-egress denial of non-default GitLab ports', async () => {
-        const f = await harness('gitlab', provider, egressAllowlist, 'https://gitlab.example:8443');
+        const f = await harness('gitlab', egressAllowlist, 'https://gitlab.example:8443');
         expect(
           (await f.send('https://gitlab.example:8443/acme/widgets.git/info/refs')).status
         ).toBe(403);
@@ -404,7 +349,7 @@ describe.each([
     }
 
     it('keeps both Bitbucket hosts, traversal checks, and credential identity fences', async () => {
-      const f = await harness('bitbucket', provider, egressAllowlist);
+      const f = await harness('bitbucket', egressAllowlist);
       for (const url of [
         'https://bitbucket.org/acme/widgets.git/info/refs?service=git-upload-pack',
         'https://bitbucket.org/acme/widgets.git/git-receive-pack',
@@ -449,7 +394,7 @@ describe.each([
             createControlPlaneCredential('sbx_foreign', 'bitbucket')
           )
         ).status
-      ).toBe(provider === 'vercel' ? 403 : 502);
+      ).toBe(502);
       expect(f.upstreamRequests.length).toBe(before);
     });
   }

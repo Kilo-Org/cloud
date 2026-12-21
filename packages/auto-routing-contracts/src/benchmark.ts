@@ -7,20 +7,24 @@ import {
   poolEntryKey,
   benchmarkPairKey,
   RoutingTableSchema,
-  ProductionTokenProfileSchema,
 } from './routing-table';
-import { ReasoningEffortSchema } from './reasoning';
+import { ReasoningEffortSchema, refineVariantExclusivity, VariantSchema } from './reasoning';
+import { addDuplicateKeyIssues } from './duplicate-keys';
 import { TaxonomyRouteKeySchema } from './taxonomy';
 import { AutoRouterSchema, DEFAULT_AUTO_ROUTER, type AutoRouter } from './router';
-import { OwnerTypeSchema } from './owner';
+import { OwnerIdentityShape } from './owner';
 import {
+  POLICY_SETTING_VALUE_DEFAULTS,
+  POLICY_SETTING_VALUE_SCHEMAS,
   PolicySettingComputedMapSchema,
   PolicySettingOverridesSchema,
   PolicySettingsStateSchema,
 } from './policy-settings';
-
-export { ReasoningEffortSchema } from './reasoning';
-export type { ReasoningEffort } from './reasoning';
+import {
+  DEFAULT_BENCHMARK_ORG_ID,
+  DEFAULT_BENCHMARK_USER_ID,
+  INTERNAL_BOT_USER_ID_PREFIX,
+} from '../../uts-contracts/src/bot-identities';
 
 export const BenchmarkKindSchema = z.enum(['classifier', 'decider']);
 export type BenchmarkKind = z.infer<typeof BenchmarkKindSchema>;
@@ -33,12 +37,14 @@ export type BenchmarkKind = z.infer<typeof BenchmarkKindSchema>;
  * independently; both draw on the shared container budget. Classifier runs
  * are always 'platform'.
  */
-export const BenchmarkRunPurposeSchema = z.enum(['platform', 'user']);
-export type BenchmarkRunPurpose = z.infer<typeof BenchmarkRunPurposeSchema>;
+export const BENCHMARK_RUN_PURPOSES = ['platform', 'user'] as const;
+export const BenchmarkRunPurposeSchema = z.enum(BENCHMARK_RUN_PURPOSES);
+export type BenchmarkRunPurpose = (typeof BENCHMARK_RUN_PURPOSES)[number];
 
 /** Queue selector for a manual decider run. 'both' starts one run per queue. */
-export const BenchmarkQueueSelectorSchema = z.enum(['platform', 'user', 'both']);
-export type BenchmarkQueueSelector = z.infer<typeof BenchmarkQueueSelectorSchema>;
+export const BENCHMARK_QUEUE_SELECTORS = [...BENCHMARK_RUN_PURPOSES, 'both'] as const;
+export const BenchmarkQueueSelectorSchema = z.enum(BENCHMARK_QUEUE_SELECTORS);
+export type BenchmarkQueueSelector = (typeof BENCHMARK_QUEUE_SELECTORS)[number];
 
 /**
  * Total live decider containers the benchmark runner may hold, shared by every
@@ -50,14 +56,8 @@ export type BenchmarkQueueSelector = z.infer<typeof BenchmarkQueueSelectorSchema
 export const BENCHMARK_CONTAINER_BUDGET = 250;
 
 /** Scheduler limits an admin can override at runtime, without a deploy. */
-export const BENCHMARK_SCHEDULER_SETTING_KEYS = [
-  'slots',
-  'modelConcurrency',
-  'providerConcurrency',
-  'unknownProviderConcurrency',
-] as const;
-export const BenchmarkSchedulerSettingKeySchema = z.enum(BENCHMARK_SCHEDULER_SETTING_KEYS);
-export type BenchmarkSchedulerSettingKey = z.infer<typeof BenchmarkSchedulerSettingKeySchema>;
+export const BENCHMARK_SCHEDULER_SETTING_KEYS = ['slots', 'modelConcurrency'] as const;
+export type BenchmarkSchedulerSettingKey = (typeof BENCHMARK_SCHEDULER_SETTING_KEYS)[number];
 
 export const BenchmarkSchedulerLimitSchema = z
   .number()
@@ -69,12 +69,17 @@ export const BenchmarkSchedulerLimitSchema = z
  * Admin scheduler overrides. PUT replaces the whole set: a null or missing limit
  * falls back to the worker's `BENCHMARK_SCHEDULER_CONFIG`, then its default.
  */
-export const BenchmarkSchedulerOverridesSchema = z.strictObject({
-  slots: BenchmarkSchedulerLimitSchema.nullable().default(null),
-  modelConcurrency: BenchmarkSchedulerLimitSchema.nullable().default(null),
-  providerConcurrency: BenchmarkSchedulerLimitSchema.nullable().default(null),
-  unknownProviderConcurrency: BenchmarkSchedulerLimitSchema.nullable().default(null),
-});
+export const BenchmarkSchedulerOverridesSchema = z.strictObject(
+  Object.fromEntries(
+    BENCHMARK_SCHEDULER_SETTING_KEYS.map(key => [
+      key,
+      BenchmarkSchedulerLimitSchema.nullable().default(null),
+    ])
+  ) as Record<
+    BenchmarkSchedulerSettingKey,
+    z.ZodDefault<z.ZodNullable<typeof BenchmarkSchedulerLimitSchema>>
+  >
+);
 export type BenchmarkSchedulerOverrides = z.infer<typeof BenchmarkSchedulerOverridesSchema>;
 
 export const BenchmarkSchedulerSettingSourceSchema = z.enum(['admin', 'env', 'default']);
@@ -89,8 +94,15 @@ export const BenchmarkSchedulerSettingSchema = z.object({
 });
 export type BenchmarkSchedulerSetting = z.infer<typeof BenchmarkSchedulerSettingSchema>;
 
+/**
+ * Unknown setting keys are stripped, so a client parses a worker that still serves
+ * a retired setting.
+ */
 export const BenchmarkSchedulerConfigResponseSchema = z.object({
-  settings: z.record(BenchmarkSchedulerSettingKeySchema, BenchmarkSchedulerSettingSchema),
+  settings: z.object({
+    slots: BenchmarkSchedulerSettingSchema,
+    modelConcurrency: BenchmarkSchedulerSettingSchema,
+  } satisfies Record<BenchmarkSchedulerSettingKey, typeof BenchmarkSchedulerSettingSchema>),
   updatedAt: z.string().nullable(),
   updatedBy: z.string().nullable(),
 });
@@ -103,19 +115,11 @@ export const BenchmarkDeciderModelSchema = z
   .object({
     id: z.string().trim().min(1),
     // Canonical catalog variant key. Legacy run snapshots may omit it.
-    variant: z.string().trim().min(1).nullable().optional(),
+    variant: VariantSchema.optional(),
     // Legacy snapshot identity; new benchmark writers emit variant only.
     reasoningEffort: ReasoningEffortSchema.nullable().default(null),
   })
-  .superRefine((model, ctx) => {
-    if (model.variant != null && model.reasoningEffort != null) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['variant'],
-        message: 'Decider model must not set both variant and reasoningEffort; emit variant only',
-      });
-    }
-  });
+  .superRefine((model, ctx) => refineVariantExclusivity(model, ctx, 'Decider model'));
 export type BenchmarkDeciderModel = z.infer<typeof BenchmarkDeciderModelSchema>;
 
 /** Platform selectors choose models; the current catalog supplies every effort. */
@@ -129,71 +133,42 @@ export const DEFAULT_BENCHMARK_DECIDER_MODEL_IDS: Record<AutoRouter, string> = {
   frontier: '~openai/gpt-sol-latest',
 };
 
-// Decider runs mint their CLI token from apps/web's internal bot-token
-// endpoint, which only issues for `bot-internal-*` bot users in an org.
-export const INTERNAL_BOT_USER_ID_PREFIX = 'bot-internal-';
-export const DEFAULT_BENCHMARK_USER_ID = 'bot-internal-benchmark';
-export const DEFAULT_BENCHMARK_ORG_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
-
-// Flags each list entry whose (trimmed) id already appeared earlier in the
-// array. Model ids are the D1 primary keys for config_classifier_models /
-// config_decider_models, so duplicates would otherwise reach the DB as an
-// opaque constraint violation (HTTP 500) instead of an actionable 400.
-function addDuplicateModelIssues(ids: string[], path: string, ctx: z.RefinementCtx): void {
-  const seen = new Set<string>();
-  ids.forEach((id, index) => {
-    if (seen.has(id)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: [path, index],
-        message: `Duplicate model id: ${id}`,
-      });
-    }
-    seen.add(id);
-  });
-}
+// Decider runs mint short-lived CLI tokens directly at UTS over the Worker's
+// `uts:bot-token.mint` STS token, bound to the default benchmark identity.
+export { DEFAULT_BENCHMARK_ORG_ID, DEFAULT_BENCHMARK_USER_ID, INTERNAL_BOT_USER_ID_PREFIX };
 
 // Retired per-config concurrency knobs (maxConcurrency, userMaxConcurrency) are
 // gone from the contract: container lanes come from the shared budget in
 // BENCHMARK_CONTAINER_BUDGET. Zod strips the stale keys from payloads a
 // previous admin UI or a stored config still sends.
+const { minAccuracy, accuracyNoiseBand, productionTokenProfile, switchHorizonTurns } =
+  POLICY_SETTING_VALUE_SCHEMAS;
+
 export const BenchmarkConfigSchema = z
   .object({
     router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
     classifierModels: z.array(z.string().trim().min(1)).min(1),
     deciderModels: z.array(BenchmarkPlatformModelSchema).min(1).optional(),
+    // The editable policy fields, derived from the shared declarations in
+    // policy-settings.ts. The fixed policy settings have no config field left,
+    // so a stored config or old admin payload carrying one parses with that key
+    // stripped, like the retired concurrency knobs above.
     // Accuracy threshold for "gets the job done" (per taxonomy route).
-    minAccuracy: z.number().min(0).max(1),
-    accuracyNoiseBand: z.number().min(0).max(1).default(0.05),
-    frontierMinAccuracyDelta: z.number().min(0).max(1).default(0),
-    // Optional override for the Kilo user whose identity/billing the decider
-    // CLI runs execute under. Null means the worker uses DEFAULT_BENCHMARK_USER_ID.
-    // The effective user must be an internal bot (`bot-internal-*`).
-    benchmarkUserId: z.string().trim().min(1).nullable(),
-    // Optional override for the organization context. Null means the worker
-    // uses DEFAULT_BENCHMARK_ORG_ID.
+    minAccuracy,
+    accuracyNoiseBand: accuracyNoiseBand.default(POLICY_SETTING_VALUE_DEFAULTS.accuracyNoiseBand),
+    // Saved identity override field. Absent or null means the worker uses
+    // DEFAULT_BENCHMARK_USER_ID. The token mint refuses any identity other
+    // than the fixed default pair, so non-default overrides are rejected.
+    benchmarkUserId: z.string().trim().min(1).nullable().default(null),
+    // Saved organization override field. Null means the worker uses
+    // DEFAULT_BENCHMARK_ORG_ID; minting accepts only that default org.
     benchmarkOrgId: z.string().trim().min(1).nullable().default(null),
-    // Session stickiness knob carried into published routing tables: a session
-    // stays on its incumbent model while it meets the route's accuracy
-    // threshold, unless the fresh pick is cheaper by more than this factor.
-    // Model switches discard provider prompt caches (cache reads are far
-    // cheaper than fresh input tokens), so switching only pays off when the
-    // recurring savings clearly outweigh the cache-rebuild penalty.
-    switchCostFactor: z.number().min(1).max(100),
-    productionTokenProfile: ProductionTokenProfileSchema.nullable().default(null),
-    switchHorizonTurns: z.number().int().positive().nullable().default(null),
-    lowConfidenceThreshold: z.number().min(0).max(1).nullable().default(null),
-    // Absolute accuracy delta required before best-accuracy mode switches away
-    // from a session incumbent that still meets the route threshold.
-    bestAccuracySwitchThreshold: z.number().min(0).max(1).default(0.05),
-    // How many times to repeat each case for classifier / decider benchmarks.
-    // Repeated runs reduce variance; the default of 1 preserves the current
-    // single-pass behaviour.
-    classifierRepetitions: z.number().int().min(1).max(5).default(1),
-    deciderRepetitions: z.number().int().min(1).max(5).default(1),
-    // Maximum acceptable p95 latency for the classifier winner; null means no
-    // constraint (cost-only selection).
-    classifierMaxP95LatencyMs: z.number().int().positive().nullable().default(1000),
+    productionTokenProfile: productionTokenProfile
+      .nullable()
+      .default(POLICY_SETTING_VALUE_DEFAULTS.productionTokenProfile),
+    switchHorizonTurns: switchHorizonTurns
+      .nullable()
+      .default(POLICY_SETTING_VALUE_DEFAULTS.switchHorizonTurns),
     // Admin overrides for system-optimal policy settings. Null/absent entries
     // mean "use the computed value". Server-owned: the computed map is never
     // written through this schema.
@@ -208,15 +183,44 @@ export const BenchmarkConfigSchema = z
       { id: DEFAULT_BENCHMARK_DECIDER_MODEL_IDS[config.router] },
     ],
   }))
+  // Flags each list entry whose (trimmed) id already appeared earlier in the
+  // array. Model ids are the D1 primary keys for config_classifier_models /
+  // config_decider_models, so duplicates would otherwise reach the DB as an
+  // opaque constraint violation (HTTP 500) instead of an actionable 400.
   .superRefine((config, ctx) => {
-    addDuplicateModelIssues(config.classifierModels, 'classifierModels', ctx);
-    addDuplicateModelIssues(
-      config.deciderModels.map(m => m.id),
-      'deciderModels',
-      ctx
-    );
+    addDuplicateKeyIssues(config.classifierModels, ctx, id => id, {
+      pathPrefix: ['classifierModels'],
+      message: id => `Duplicate model id: ${id}`,
+    });
+    addDuplicateKeyIssues(config.deciderModels, ctx, model => model.id, {
+      pathPrefix: ['deciderModels'],
+      message: id => `Duplicate model id: ${id}`,
+    });
   });
 export type BenchmarkConfig = z.infer<typeof BenchmarkConfigSchema>;
+
+/**
+ * Fixed policy fields the previous web release still requires in the admin
+ * config response. Production deploys this worker before the web promotion
+ * (ADR 0003 invariant 7), so the response keeps them, projected from the
+ * resolved policy, until that release is promoted. Remove this schema with the
+ * projection in the worker's admin routes.
+ */
+export const BenchmarkConfigAdminLegacyFieldsSchema = z.object({
+  frontierMinAccuracyDelta: POLICY_SETTING_VALUE_SCHEMAS.frontierMinAccuracyDelta,
+  switchCostFactor: POLICY_SETTING_VALUE_SCHEMAS.switchCostFactor,
+  bestAccuracySwitchThreshold: POLICY_SETTING_VALUE_SCHEMAS.bestAccuracySwitchThreshold,
+  lowConfidenceThreshold: POLICY_SETTING_VALUE_SCHEMAS.lowConfidenceThreshold.nullable(),
+  classifierRepetitions: POLICY_SETTING_VALUE_SCHEMAS.classifierRepetitions,
+  deciderRepetitions: POLICY_SETTING_VALUE_SCHEMAS.deciderRepetitions,
+  classifierMaxP95LatencyMs: POLICY_SETTING_VALUE_SCHEMAS.classifierMaxP95LatencyMs.nullable(),
+});
+export type BenchmarkConfigAdminLegacyFields = z.infer<
+  typeof BenchmarkConfigAdminLegacyFieldsSchema
+>;
+
+/** Admin config response body: the editable config plus the transitional fields. */
+export type BenchmarkConfigAdminResponseConfig = BenchmarkConfig & BenchmarkConfigAdminLegacyFields;
 
 export type BenchmarkIdentity = { benchmarkUserId: string; benchmarkOrgId: string };
 export type BenchmarkIdentityOverrides = Pick<
@@ -253,7 +257,7 @@ export const BenchmarkModelSummarySchema = z.object({
   model: z.string(),
   // Exact-pair identity for summary rows. Optional so already-persisted run
   // payloads and old admin-UI responses still parse. Null = default/no variant.
-  variant: z.string().trim().min(1).nullable().optional(),
+  variant: VariantSchema.optional(),
   // '*' for classifier runs, otherwise "<taskType>/<subtaskType>".
   routeKey: z.union([TaxonomyRouteKeySchema, z.literal('*')]),
   accuracy: z.number(),
@@ -263,6 +267,11 @@ export const BenchmarkModelSummarySchema = z.object({
   p50TtftMs: z.number().nonnegative().nullable().optional(),
   p95LatencyMs: z.number().nullable(),
   cases: z.number().int(),
+  // Cases that reported a cost: the denominator of `avgCostUsd` for the route.
+  // Absent or null on a summary from a worker that predates it and on rows
+  // written before it was stored, so a reader must treat it as unknown rather
+  // than assume every case was priced.
+  costedCases: z.number().int().nonnegative().nullable().optional(),
   errors: z.number().int(),
   timeouts: z.number().int().default(0),
   // Classifier runs only: share of cases whose predicted taskType/subtaskType
@@ -271,10 +280,10 @@ export const BenchmarkModelSummarySchema = z.object({
   routeAccuracy: z.number().min(0).max(1).nullable().default(null),
   // Mean tokens per graded case, as the CLI reports them on `step_finish`: input excludes cache
   // reads, output excludes reasoning. Null for summaries recorded before token capture.
-  avgInputTokens: z.number().nonnegative().nullable().optional(),
-  avgCachedInputTokens: z.number().nonnegative().nullable().optional(),
-  avgOutputTokens: z.number().nonnegative().nullable().optional(),
-  avgReasoningTokens: z.number().nonnegative().nullable().optional(),
+  avgInputTokens: z.number().nonnegative().nullable().default(null),
+  avgCachedInputTokens: z.number().nonnegative().nullable().default(null),
+  avgOutputTokens: z.number().nonnegative().nullable().default(null),
+  avgReasoningTokens: z.number().nonnegative().nullable().default(null),
 });
 export type BenchmarkModelSummary = z.infer<typeof BenchmarkModelSummarySchema>;
 
@@ -288,6 +297,18 @@ export const BenchmarkRunProgressSchema = z.object({
 });
 export type BenchmarkRunProgress = z.infer<typeof BenchmarkRunProgressSchema>;
 
+/**
+ * Cost and case tallies over one run's graded cases. `totalCostUsd` is the sum of
+ * the cases whose provider reported a cost, and null when none did — a run can
+ * measure cases without anyone knowing what they cost.
+ */
+export const BenchmarkRunTotalsSchema = z.object({
+  totalCostUsd: z.number().nullable(),
+  measuredCases: z.number().int().nonnegative(),
+  erroredCases: z.number().int().nonnegative(),
+});
+export type BenchmarkRunTotals = z.infer<typeof BenchmarkRunTotalsSchema>;
+
 export const BenchmarkRunSchema = z.object({
   id: z.string(),
   router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
@@ -299,13 +320,101 @@ export const BenchmarkRunSchema = z.object({
   completedAt: z.string().nullable(),
   error: z.string().nullable(),
   // Optional so run payloads persisted before the field existed still parse.
-  // Omitted for terminal runs, whose counts are already final in `summaries`.
+  // Omitted for terminal runs, whose counts are already final in their summaries.
   progress: BenchmarkRunProgressSchema.optional(),
-  summaries: z.array(BenchmarkModelSummarySchema),
+  // Admin run list only, and optional for the same reason: the list computes
+  // them from case_results, a stored run row has none.
+  totals: BenchmarkRunTotalsSchema.optional(),
+  // Model ids the run enqueued, so the admin can find a model's run by name
+  // without loading any run's summaries. Optional: only the list serves it.
+  models: z.array(z.string()).optional(),
 });
 export type BenchmarkRun = z.infer<typeof BenchmarkRunSchema>;
 
-export const BenchmarkRunsResponseSchema = z.object({ runs: z.array(BenchmarkRunSchema) });
+/**
+ * Field the previous web release still requires on each run of the admin run
+ * list. Production deploys this worker before the web promotion (ADR 0003
+ * invariant 7), so the list keeps an empty `summaries` array per run until that
+ * release is promoted; the per-run summaries route serves the rows. Remove this
+ * schema with the projection in the worker's admin routes.
+ */
+export const BenchmarkRunAdminLegacyFieldsSchema = z.object({ summaries: z.tuple([]) });
+export type BenchmarkRunAdminLegacyFields = z.infer<typeof BenchmarkRunAdminLegacyFieldsSchema>;
+
+/** Admin run list entry: the run plus the transitional fields. */
+export type BenchmarkRunAdminResponseRun = BenchmarkRun & BenchmarkRunAdminLegacyFields;
+
+export const BenchmarkRunsResponseSchema = z.object({
+  runs: z.array(BenchmarkRunSchema),
+  // Ids of every running run of the requested router, whatever the list filter,
+  // so one request per poll both lists runs and tells which runs are still
+  // going. Absent from workers that predate it; readers then fall back to the
+  // listed runs.
+  runningRunIds: z.array(z.string()).optional(),
+});
+export type BenchmarkRunsResponse = z.infer<typeof BenchmarkRunsResponseSchema>;
+/**
+ * One measured (model, variant) pair summed over every route of a run: the
+ * answer to "what did this model score and cost" without reading the routes.
+ * `accuracy` is the mean case score; `costPerCaseUsd` is the mean over the cases
+ * that reported a cost, so both cost fields are null when none did.
+ */
+export const BenchmarkModelTotalsSchema = z.object({
+  model: z.string(),
+  variant: VariantSchema.optional(),
+  accuracy: z.number(),
+  // Classifier runs only, as on BenchmarkModelSummarySchema.
+  routeAccuracy: z.number().min(0).max(1).nullable(),
+  costPerCaseUsd: z.number().nullable(),
+  totalCostUsd: z.number().nullable(),
+  cases: z.number().int().nonnegative(),
+  // Cases that reported no cost. They are outside the mean and the total, which
+  // only cover the cases that did, and the console states them apart.
+  uncostedCases: z.number().int().nonnegative().default(0),
+  errors: z.number().int().nonnegative(),
+  timeouts: z.number().int().nonnegative(),
+});
+export type BenchmarkModelTotals = z.infer<typeof BenchmarkModelTotalsSchema>;
+
+export const BenchmarkRunSummariesResponseSchema = z.object({
+  summaries: z.array(BenchmarkModelSummarySchema),
+  // Optional: absent from workers that predate it, and the route rows still
+  // serve the run's detail.
+  modelTotals: z.array(BenchmarkModelTotalsSchema).optional(),
+});
+export type BenchmarkRunSummariesResponse = z.infer<typeof BenchmarkRunSummariesResponseSchema>;
+// A config save persists the config first, then syncs the platform registry and
+// republishes the routing table. Either step can fail after the save; the save
+// still succeeds and reports what did not happen.
+export const BenchmarkConfigSaveWarningSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('registry_sync_failed'), message: z.string() }),
+  z.object({ kind: z.literal('routing_table_publish_failed'), message: z.string() }),
+]);
+export type BenchmarkConfigSaveWarning = z.infer<typeof BenchmarkConfigSaveWarningSchema>;
+// Outcome of the platform-queue drain a save runs after its registry sync and
+// publish. A separate field rather than a `warnings` kind: `warnings` is a
+// discriminated union, so an older web release would reject a kind it does not
+// know and show the whole save as failed. An unknown top-level key is stripped
+// by that release instead, so this only ever adds information.
+export const BenchmarkConfigSaveDrainSchema = z.object({
+  // The run the save started, or null when nothing was pending (every pair
+  // already measured or in flight) or the queue's run slot was occupied.
+  runId: z.string().nullable(),
+  entryCount: z.number().int(),
+  // Set when the drain did not start a run in this request: `active_run` when
+  // the queue already had one, `nothing_pending` when the queue had nothing to
+  // claim (an owner run in flight, or every pair already measured), `timeout`
+  // when the bounded drain exceeded its deadline, `failed` when it threw. The
+  // per-minute scheduler picks the work up either way.
+  //
+  // This field is new in the release that added drain-on-save, so no released
+  // web parses it. When adding a member, remember a released web parses this
+  // object with its own enum: an unknown value fails its whole save, so a new
+  // member has to reach the web before the worker emits it.
+  skipped: z.enum(['active_run', 'nothing_pending', 'timeout', 'failed']).nullable(),
+});
+export type BenchmarkConfigSaveDrain = z.infer<typeof BenchmarkConfigSaveDrainSchema>;
+
 // config is null until an admin saves one — the worker never fabricates a
 // default config, and runs cannot start without a saved one.
 export const BenchmarkConfigResponseSchema = z.object({
@@ -313,6 +422,11 @@ export const BenchmarkConfigResponseSchema = z.object({
   // Per-setting effective/computed/override resolution. Null when no config is
   // saved; optional so PUT responses from an older worker still parse.
   policySettings: PolicySettingsStateSchema.nullable().optional(),
+  // PUT only. Optional so GET responses and older workers still parse.
+  warnings: z.array(BenchmarkConfigSaveWarningSchema).optional(),
+  // PUT only. Optional so a GET, or a response from a worker that predates the
+  // drain-on-save, still parses.
+  drain: BenchmarkConfigSaveDrainSchema.optional(),
 });
 export const StartBenchmarkRunRequestSchema = z.object({
   router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
@@ -345,9 +459,65 @@ export const StartBenchmarkRunResponseSchema = z.object({
 /**
  * Wire status for a Benchmark profile. Presentation maps pending/running to
  * "Benchmarking"; "Unavailable" is a web-derived state and never a wire status.
+ * A permanently failed profile is reported as `failed` with a `permanent` failure.
  */
 export const BenchmarkProfileStatusSchema = z.enum(['pending', 'running', 'ready', 'failed']);
 export type BenchmarkProfileStatus = z.infer<typeof BenchmarkProfileStatusSchema>;
+
+/** Bounded failure text stored on failed profile rows. */
+export const BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH = 500;
+
+export const BenchmarkProfileFailureClassSchema = z.enum([
+  'catalog_absent',
+  'context_too_small',
+  'model_not_found',
+  'unsupported',
+  'provider_unavailable',
+  'model_resolution',
+  'ambiguous_execution',
+  'container_capacity',
+  'catalog_load',
+  'grader',
+  'run_timed_out',
+  'orphaned_claim',
+  'run_init_failed',
+  'unknown',
+]);
+export type BenchmarkProfileFailureClass = z.infer<typeof BenchmarkProfileFailureClassSchema>;
+
+const BenchmarkProfileFailureShape = {
+  failureClass: BenchmarkProfileFailureClassSchema,
+  reason: z.string().max(BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH).nullable(),
+  /** Consecutive failed runs since the last ready measurement. */
+  attempts: z.number().int().nonnegative(),
+  firstFailedAt: z.string(),
+  lastFailedAt: z.string(),
+};
+
+export const BenchmarkProfileFailureSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('retryable'),
+    ...BenchmarkProfileFailureShape,
+    /** Earliest time a bulk requeue re-admits this profile. */
+    retryAfter: z.string(),
+  }),
+  z.object({
+    kind: z.literal('permanent'),
+    ...BenchmarkProfileFailureShape,
+    cause: z.enum(['terminal_class', 'model_budget_exhausted', 'infrastructure_budget_exhausted']),
+  }),
+]);
+export type BenchmarkProfileFailure = z.infer<typeof BenchmarkProfileFailureSchema>;
+
+export const BenchmarkRegistryFailedEntrySchema = z.object({
+  model: z.string().trim().min(1),
+  variant: VariantSchema,
+  queues: z.array(BenchmarkRunPurposeSchema).min(1),
+  runId: z.string().nullable(),
+  failure: BenchmarkProfileFailureSchema,
+});
+export type BenchmarkRegistryFailedEntry = z.infer<typeof BenchmarkRegistryFailedEntrySchema>;
+
 /** Registry row counts for one queue, under the live engine identity. */
 export const BenchmarkRegistryQueueSchema = z.object({
   pending: z.number().int(),
@@ -356,6 +526,13 @@ export const BenchmarkRegistryQueueSchema = z.object({
   failed: z.number().int(),
 });
 export type BenchmarkRegistryQueue = z.infer<typeof BenchmarkRegistryQueueSchema>;
+
+// One row-count schema per queue purpose: a new purpose is a compile error here, and the
+// response below spreads this shape so it cannot be served without it.
+const BenchmarkRegistryQueueCountsShape = {
+  platform: BenchmarkRegistryQueueSchema,
+  user: BenchmarkRegistryQueueSchema,
+} satisfies Record<BenchmarkRunPurpose, typeof BenchmarkRegistryQueueSchema>;
 
 /**
  * Snapshot of the global decider registry. A pair wanted by both the platform
@@ -366,31 +543,54 @@ export const BenchmarkRegistryResponseSchema = z.object({
   engineIdentity: z.string(),
   router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
   repetitions: z.number().int(),
-  platform: BenchmarkRegistryQueueSchema,
-  user: BenchmarkRegistryQueueSchema,
+  ...BenchmarkRegistryQueueCountsShape,
   platformEntries: z
     .array(
       z.object({
         model: z.string().trim().min(1),
-        variant: z.string().trim().min(1).nullable(),
+        variant: VariantSchema,
         status: BenchmarkProfileStatusSchema,
       })
     )
     .optional(),
+  /** Failed rows of the live identity that a queue still wants, retryable and permanent. */
+  failedEntries: z.array(BenchmarkRegistryFailedEntrySchema).optional(),
+  /**
+   * Retryable failed platform pairs a bulk requeue can move now, with no live chunk.
+   * Optional so a response from a worker that predates it still parses.
+   */
+  requeueablePlatformFailed: z.number().int().min(0).optional(),
 });
 export type BenchmarkRegistryResponse = z.infer<typeof BenchmarkRegistryResponseSchema>;
 
 export const RequeueBenchmarkRegistryRequestSchema = z.object({
   router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
   scope: BenchmarkQueueSelectorSchema,
+  /**
+   * Requeue every retryable failed row now, including one still inside its
+   * `2^(attempts-1)` hour retry window. Permanent failures stay excluded.
+   */
+  ignoreBackoff: z.boolean().default(false),
 });
 export const RequeueBenchmarkRegistryResponseSchema = z.object({
   requeued: z.number().int(),
 });
 
+/** Admin re-admit of one failed registry pair; clears its failure history. */
+export const ReadmitBenchmarkProfileRequestSchema = z.object({
+  router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
+  entry: BenchmarkPairSchema,
+});
+
 export const RefreshBenchmarkProfilesRequestSchema = z.object({
   router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
-  mode: z.enum(['refresh', 'repair_unavailable']),
+  mode: z.enum(['refresh', 'repair_unavailable', 'readmit']),
+  /**
+   * Set by the console's readmit fallback: a generic refresh must run the
+   * failed/unavailable-only transition, so a fallback that straddles a deploy
+   * boundary and lands on a newer Worker never refreshes a live row.
+   */
+  failedOnly: z.boolean().optional(),
   entries: z
     .array(
       BenchmarkPairSchema.refine(entry => !entry.model.startsWith('~'), {
@@ -400,13 +600,8 @@ export const RefreshBenchmarkProfilesRequestSchema = z.object({
     .min(1)
     .max(100)
     .superRefine((entries, ctx) => {
-      const seen = new Set<string>();
-      entries.forEach((entry, index) => {
-        const key = benchmarkPairKey(entry);
-        if (seen.has(key)) {
-          ctx.addIssue({ code: 'custom', path: [index], message: 'Duplicate benchmark pair.' });
-        }
-        seen.add(key);
+      addDuplicateKeyIssues(entries, ctx, benchmarkPairKey, {
+        message: () => 'Duplicate benchmark pair.',
       });
     }),
 });
@@ -416,7 +611,23 @@ export const RefreshBenchmarkProfilesResponseSchema = z.object({
   refreshed: z.array(BenchmarkPairSchema),
   unavailable: z.array(BenchmarkPairSchema),
   skipped: z.array(BenchmarkPairSchema),
+  /**
+   * Why each `unavailable` pair was refused, by the same rule the drain applies. Optional
+   * so a response from a worker that predates it still parses.
+   */
+  refusals: z
+    .array(
+      z.object({
+        entry: BenchmarkPairSchema,
+        failureClass: BenchmarkProfileFailureClassSchema,
+        reason: z.string(),
+      })
+    )
+    .optional(),
 });
+export type RefreshBenchmarkProfilesResponse = z.infer<
+  typeof RefreshBenchmarkProfilesResponseSchema
+>;
 
 export const BenchmarkRoutingTableResponseSchema = z.object({
   table: RoutingTableSchema.nullable(),
@@ -451,21 +662,26 @@ export type ClassifierWinnerResponse = z.infer<typeof ClassifierWinnerResponseSc
 
 // Benchmark profile registry (global per exact measurement pair + engine).
 
-/** Bounded failure text stored on failed profile rows. */
-export const BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH = 500;
-
+/**
+ * One row per requested profile. `failure` is the structured failure and wins when
+ * present; `failureReason` is the bounded flat text and is the fallback, null even on a
+ * failed row when the stored row has no reason. A reader shows `failure.reason` first,
+ * then `failureReason`. A pending or ready row carries neither. Both stay valid on the
+ * wire because the registry reports a profile that was never admitted (and a
+ * subscription resolution error) as `failed` with the flat text only.
+ */
 export const BenchmarkProfileEntryStatusSchema = z.object({
   entry: BenchmarkPairSchema,
   status: BenchmarkProfileStatusSchema,
   failureReason: z.string().max(BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH).nullable().optional(),
+  failure: BenchmarkProfileFailureSchema.nullable().optional(),
 });
 export type BenchmarkProfileEntryStatus = z.infer<typeof BenchmarkProfileEntryStatusSchema>;
 
 export const RegisterBenchmarkProfilesRequestSchema = z
   .object({
     router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
-    ownerType: OwnerTypeSchema,
-    ownerId: z.string().trim().min(1),
+    ...OwnerIdentityShape,
     entries: EfficientModelPoolSchema,
     // Subset of `entries` the owner explicitly retries after a terminal failure.
     // Absent/empty means no explicit retries (failed current profiles are reported
@@ -491,8 +707,7 @@ export type RegisterBenchmarkProfilesRequest = z.input<
 >;
 
 export const SyncBenchmarkSubscriptionsRequestSchema = z.object({
-  ownerType: OwnerTypeSchema,
-  ownerId: z.string().trim().min(1),
+  ...OwnerIdentityShape,
   entries: EfficientModelPoolSchema.nullable(),
   restorePrevious: z.boolean().optional(),
 });
@@ -508,8 +723,7 @@ export type SyncBenchmarkSubscriptionsRequest = z.infer<
 const OwnerScopedPoolRequestSchema = z
   .object({
     router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
-    ownerType: OwnerTypeSchema.optional(),
-    ownerId: z.string().trim().min(1).optional(),
+    ...z.object(OwnerIdentityShape).partial().shape,
     entries: EfficientModelPoolSchema,
   })
   .superRefine((request, ctx) => {
@@ -545,5 +759,13 @@ export type CustomRoutingTableRequest = z.input<typeof CustomRoutingTableRequest
 
 export const CustomRoutingTableResponseSchema = z.object({
   table: CustomRoutingTableSchema.nullable(),
+  // Entry key -> concrete gateway target this pool entry dispatches because its saved pin names a
+  // catalog-present target, even before a measurement exists. A pinned entry whose target is gone is
+  // absent: its live alias target serves instead. Optional so a not-yet-redeployed worker still parses.
+  servingPins: z.record(z.string(), z.string()).optional(),
+  // Entry keys whose saved pin names a concrete target the worker's catalog no longer has, so the
+  // pool serves the live alias target with a warning. Never set for a retired target the saved pin
+  // no longer names, and never for a pin whose target still exists. Optional during deploy overlap.
+  servingFallback: z.array(z.string().min(1)).optional(),
 });
 export type CustomRoutingTableResponse = z.infer<typeof CustomRoutingTableResponseSchema>;

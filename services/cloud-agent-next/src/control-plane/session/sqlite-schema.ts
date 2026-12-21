@@ -1,4 +1,13 @@
-import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { sql } from 'drizzle-orm';
+import {
+  index,
+  integer,
+  primaryKey,
+  real,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from 'drizzle-orm/sqlite-core';
 import { SESSION_MESSAGE_STATES } from './messages.js';
 
 export const events = sqliteTable(
@@ -19,6 +28,41 @@ export const events = sqliteTable(
     index('idx_events_timestamp').on(table.timestamp),
     index('idx_events_id_execution').on(table.id, table.execution_id),
     index('idx_events_mutation_cursor').on(table.mutation_cursor),
+    index('idx_events_prunable_mutation_cursor')
+      .on(table.mutation_cursor, table.entity_id)
+      .where(
+        sql`${table.entity_id} IS NULL OR (${table.entity_id} >= 'worktree-changes/' AND ${table.entity_id} < 'worktree-changes0') OR (${table.entity_id} >= 'workspace-artifacts/' AND ${table.entity_id} < 'workspace-artifacts0')`
+      ),
+    index('idx_events_kilocode_removals')
+      .on(
+        table.session_id,
+        sql`json_extract(${table.payload}, '$.event')`,
+        sql`json_extract(${table.payload}, '$.properties.messageID')`
+      )
+      .where(
+        sql`${table.stream_event_type} = 'kilocode' AND json_valid(${table.payload}) AND (json_extract(${table.payload}, '$.event') = 'message.removed' OR json_extract(${table.payload}, '$.event') = 'message.part.removed')`
+      ),
+    index('idx_events_kilo2_messages')
+      .on(
+        table.session_id,
+        sql`json_extract(${table.payload}, '$.properties.sessionID')`,
+        sql`json_extract(${table.payload}, '$.properties.message.time.created')`,
+        sql`json_extract(${table.payload}, '$.properties.message.id')`,
+        table.id,
+        table.mutation_cursor,
+        sql`octet_length(${table.payload})`
+      )
+      .where(
+        sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= 'message/' AND ${table.entity_id} < 'message0' AND json_valid(${table.payload}) AND json_extract(${table.payload}, '$.event') = 'conversation.message.updated'`
+      ),
+    index('idx_events_malformed_messages')
+      .on(table.session_id)
+      .where(
+        sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= 'message/' AND ${table.entity_id} < 'message0' AND json_valid(${table.payload}) = 0`
+      ),
+    index('idx_events_messages_session_id')
+      .on(table.session_id, table.id)
+      .where(sql`${table.entity_id} >= 'message/' AND ${table.entity_id} < 'message0'`),
   ]
 );
 
@@ -44,6 +88,22 @@ export const historyImport = sqliteTable(
   ]
 );
 
+export const sessionCostTotals = sqliteTable(
+  'session_cost_totals',
+  {
+    session_id: text('session_id').notNull(),
+    kilo_session_id: text('kilo_session_id').notNull(),
+    total_dollars: real('total_dollars').notNull(),
+  },
+  table => [primaryKey({ columns: [table.session_id, table.kilo_session_id] })]
+);
+
+export const costBackfillState = sqliteTable('cost_backfill_state', {
+  id: integer('id').primaryKey(),
+  cursor: integer('cursor').notNull().default(0),
+  complete: integer('complete').notNull().default(0),
+});
+
 export const cloudAgentChildSessions = sqliteTable('cloud_agent_child_sessions', {
   child_session_id: text('child_session_id').primaryKey(),
   initial_message_id: text('initial_message_id'),
@@ -61,4 +121,25 @@ export const controlPlaneMessages = sqliteTable('control_plane_messages', {
   reason: text('reason'),
   billing_failure: text('billing_failure'),
   container: text('container'),
+  settlement: text('settlement'),
 });
+
+export const cloudWakeups = sqliteTable(
+  'cloud_wakeups',
+  {
+    id: text('id').primaryKey(),
+    callId: text('call_id').notNull().unique(),
+    messageId: text('message_id').notNull().unique(),
+    dueAt: integer('due_at').notNull(),
+    nextAttemptAt: integer('next_attempt_at').notNull(),
+    prompt: text('prompt').notNull(),
+    mode: text('mode', { enum: ['stay-awake', 'sleep'] }).notNull(),
+    state: text('state', { enum: ['pending', 'fired', 'cancelled', 'failed'] }).notNull(),
+    failure: text('failure'),
+  },
+  table => [
+    uniqueIndex('cloud_wakeups_one_pending')
+      .on(table.state)
+      .where(sql`${table.state} = 'pending'`),
+  ]
+);

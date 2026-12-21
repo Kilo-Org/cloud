@@ -124,13 +124,6 @@ export const ORG_AUTO_MODEL: AutoModel = {
   description: "Routes requests using your organization's mode-specific model settings.",
 };
 
-export const ORGANIZATION_AUTO_TARGET_MODELS = [
-  KILO_AUTO_FREE_MODEL.id,
-  KILO_AUTO_SMALL_MODEL.id,
-  KILO_AUTO_BALANCED_MODEL.id,
-  KILO_AUTO_FRONTIER_MODEL.id,
-] as const;
-
 export const AUTO_MODELS = [
   KILO_AUTO_FRONTIER_MODEL,
   KILO_AUTO_BALANCED_MODEL,
@@ -138,6 +131,29 @@ export const AUTO_MODELS = [
   KILO_AUTO_FREE_MODEL,
   KILO_AUTO_SMALL_MODEL,
 ];
+
+// Auto tiers an organization may route to. `AUTO_MODELS` is the served catalog; the efficient tier
+// stays out of organization routes, so its exclusion is named here instead of implied by a copied id list.
+const ORGANIZATION_AUTO_ROUTE_EXCLUDED_MODEL_IDS: ReadonlySet<string> = new Set([
+  KILO_AUTO_EFFICIENT_MODEL.id,
+]);
+
+export const ORGANIZATION_AUTO_TARGET_MODELS: readonly string[] = AUTO_MODELS.map(
+  model => model.id
+).filter(modelId => !ORGANIZATION_AUTO_ROUTE_EXCLUDED_MODEL_IDS.has(modelId));
+
+// Every auto model this gateway serves, in catalog order: the router-backed models plus the
+// organization model, which routes by organization settings and is not a row in AUTO_MODELS.
+export const SERVED_AUTO_MODEL_IDS: readonly string[] = [
+  ...AUTO_MODELS.map(model => model.id),
+  ORG_AUTO_MODEL.id,
+];
+
+const isAutoEfficientModel = (id: string | null) =>
+  id === KILO_AUTO_EFFICIENT_MODEL.id || id === KILO_AUTO_BALANCED_MODEL.id;
+
+export const autoModelTier = (id: string | null): 'efficient' | 'frontier' | null =>
+  id === KILO_AUTO_FRONTIER_MODEL.id ? 'frontier' : isAutoEfficientModel(id) ? 'efficient' : null;
 
 export function customRouterAutoModel(router: {
   scope: OwnerType;
@@ -155,10 +171,16 @@ export function customRouterAutoModel(router: {
   };
 }
 
+/**
+ * True when this gateway serves `model` as an auto model: a member of SERVED_AUTO_MODEL_IDS
+ * (an exact match on the canonical id) or a custom router id (`kilo-auto/custom/...`).
+ *
+ * `isVirtualAutoModelId` from @kilocode/auto-routing-contracts answers a different question: it
+ * tests the reserved `kilo-auto/` namespace after trimming and lowercasing, so it is true for
+ * every auto id, whether or not this gateway serves it. Use it where an auto id must be refused
+ * as a concrete model (pool entries, `measuredAs`, denied candidates); use this predicate to
+ * decide whether a request names an auto model this gateway can resolve.
+ */
 export function isKiloAutoModel(model: string) {
-  return (
-    AUTO_MODELS.some(m => m.id === model) ||
-    model === ORG_AUTO_MODEL.id ||
-    isCustomRouterModelId(model)
-  );
+  return SERVED_AUTO_MODEL_IDS.includes(model) || isCustomRouterModelId(model);
 }

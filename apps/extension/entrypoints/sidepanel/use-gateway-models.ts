@@ -1,13 +1,15 @@
 import { useQuery } from '@tanstack/react-query';
 import type { QueryObserverResult, RefetchOptions } from '@tanstack/react-query';
-import { getKiloApiBaseUrl } from '@/src/shared/auth';
-import type { StoredAuth } from '@/src/shared/auth';
+import type { SignedInAccount } from '@/src/shared/account-credential';
+import { EXTENSION_UTS_SCOPES } from '@/src/shared/uts-scopes';
 import { fetchKiloGatewayModels } from '@/src/shared/kilo-api-client';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import { getGatewayModelsQueryKey } from '@/src/shared/side-panel-query-options';
+import { useAccountCredential } from './account-credential-context';
 
-const apiBaseUrl = getKiloApiBaseUrl();
 const emptyModelOptions: KiloGatewayModelOption[] = [];
+const GATEWAY_MODELS_STALE_TIME_MS = 5 * 60_000;
+const GATEWAY_MODELS_GC_TIME_MS = 10 * 60_000;
 const fetchFromWindow = (input: string, init?: RequestInit): Promise<Response> =>
   fetch(input, init);
 
@@ -24,20 +26,25 @@ export const useGatewayModels = ({
   auth,
   organizationId,
 }: {
-  auth: StoredAuth;
+  auth: SignedInAccount;
   organizationId: string | undefined;
 }): UseGatewayModelsResult => {
+  const credential = useAccountCredential();
   const query = useQuery({
-    enabled: auth.token !== '',
-    queryFn: ({ signal }) =>
+    enabled: auth.identity !== '',
+    gcTime: GATEWAY_MODELS_GC_TIME_MS,
+    queryFn: async ({ signal }) =>
       fetchKiloGatewayModels({
-        apiBaseUrl,
+        apiBaseUrl: credential.apiBaseUrl,
         fetch: fetchFromWindow,
         organizationId,
         signal,
-        token: auth.token,
+        token: await credential.tokenFor(EXTENSION_UTS_SCOPES.gatewayInference),
       }),
-    queryKey: getGatewayModelsQueryKey({ organizationId, token: auth.token }),
+    queryKey: getGatewayModelsQueryKey({ organizationId, token: auth.identity }),
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: false,
+    staleTime: GATEWAY_MODELS_STALE_TIME_MS,
   });
 
   return {

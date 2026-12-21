@@ -4,10 +4,9 @@
  *
  * Scans sidepanel sources + public/icon/icon.svg and fails on default Tailwind
  * palette families, raw hex/rgb, arbitrary text-[Npx] / tracking-[…], and
- * opacity modifiers on ring-brand-primary-ring. Also asserts DESIGN_TOKENS
- * stays in sync with style.css @theme hexes.
+ * opacity modifiers on ring-brand-primary-ring.
  *
- * Allow-list (every rule): style.css, design-tokens.ts, this file, E2E
+ * Allow-list (every rule): style.css, this file, E2E
  * assertion files under tests/e2e/. icon.svg is covered only by its dedicated
  * hex assertion below.
  */
@@ -17,8 +16,6 @@ import { describe, expect, it } from 'vitest';
 
 const sidepanelDir = resolve(import.meta.dirname);
 const iconSvgPath = resolve(sidepanelDir, '../../public/icon/icon.svg');
-const styleCssPath = join(sidepanelDir, 'style.css');
-const designTokensPath = join(sidepanelDir, 'design-tokens.ts');
 const thisTestFile = 'design-token-drift.test.ts';
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.css', '.html', '.js', '.jsx']);
@@ -27,7 +24,7 @@ const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.css', '.html', '.js', '.jsx'
 const isAllowListedPath = (absolutePath: string): boolean => {
   const name = basename(absolutePath);
 
-  if (name === 'style.css' || name === 'design-tokens.ts' || name === thisTestFile) {
+  if (name === 'style.css' || name === thisTestFile) {
     return true;
   }
 
@@ -165,13 +162,6 @@ const formatFindings = (findings: Finding[]): string =>
 /** Join string parts without writing complete banned class literals in source. */
 const concatParts = (parts: string[]): string => parts.join('');
 
-/** StatusGreen500 → status-green-500; surfaceBackground → surface-background. */
-const camelToKebab = (value: string): string =>
-  value
-    .replaceAll(/([a-z0-9])([A-Z])/gu, '$1-$2')
-    .replaceAll(/([A-Za-z])(\d)/gu, '$1-$2')
-    .toLowerCase();
-
 const normalizeHex = (hex: string): string => {
   const trimmed = hex.trim().replace(/^#/u, '').toLowerCase();
 
@@ -180,43 +170,6 @@ const normalizeHex = (hex: string): string => {
   }
 
   return trimmed;
-};
-
-const parseDesignTokens = (source: string): Record<string, string> => {
-  const tokens: Record<string, string> = {};
-  const objectMatch = source.match(/export const DESIGN_TOKENS\s*=\s*\{([\s\S]*?)\}\s*as const/u);
-  const body = objectMatch?.[1];
-
-  if (body === undefined) {
-    throw new Error('Could not parse DESIGN_TOKENS object from design-tokens.ts');
-  }
-
-  const entryRe = /([A-Za-z][A-Za-z0-9]*)\s*:\s*['"](#[0-9a-fA-F]{3,8})['"]/gu;
-
-  for (const entry of body.matchAll(entryRe)) {
-    const [, key, hex] = entry;
-
-    if (key !== undefined && hex !== undefined) {
-      tokens[key] = hex;
-    }
-  }
-
-  return tokens;
-};
-
-const parseThemeHexes = (source: string): Record<string, string> => {
-  const tokens: Record<string, string> = {};
-  const varRe = /--color-([a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{3,8})\b/gu;
-
-  for (const match of source.matchAll(varRe)) {
-    const [, kebab, hex] = match;
-
-    if (kebab !== undefined && hex !== undefined) {
-      tokens[kebab] = hex;
-    }
-  }
-
-  return tokens;
 };
 
 const collectIconHexViolations = (source: string): string[] => {
@@ -247,25 +200,6 @@ const collectIconHexViolations = (source: string): string[] => {
 
   return violations;
 };
-
-const collectTokenSyncMismatches = (
-  designTokens: Record<string, string>,
-  themeHexes: Record<string, string>
-): string[] =>
-  Object.entries(designTokens).flatMap(([key, hex]) => {
-    const kebab = camelToKebab(key);
-    const themeHex = themeHexes[kebab];
-
-    if (themeHex === undefined) {
-      return [`DESIGN_TOKENS.${key} → --color-${kebab} missing from style.css @theme`];
-    }
-
-    if (normalizeHex(hex) !== normalizeHex(themeHex)) {
-      return [`DESIGN_TOKENS.${key}=${hex} ≠ --color-${kebab}=${themeHex}`];
-    }
-
-    return [];
-  });
 
 describe('design-token drift guard', () => {
   it('self-check: scanner catches planted violations on fixture strings', () => {
@@ -328,18 +262,5 @@ describe('design-token drift guard', () => {
     const violations = collectIconHexViolations(source);
 
     expect(violations).toStrictEqual([]);
-  });
-
-  it('keeps DESIGN_TOKENS in sync with style.css @theme hexes', () => {
-    const designSource = readFileSync(designTokensPath, 'utf8');
-    const styleSource = readFileSync(styleCssPath, 'utf8');
-    const designTokens = parseDesignTokens(designSource);
-    const themeHexes = parseThemeHexes(styleSource);
-
-    expect(Object.keys(designTokens).length).toBeGreaterThan(0);
-
-    const mismatches = collectTokenSyncMismatches(designTokens, themeHexes);
-
-    expect(mismatches).toStrictEqual([]);
   });
 });

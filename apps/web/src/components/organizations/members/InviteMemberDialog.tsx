@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useEffect, useRef, useState, useMemo } from 'react';
 import * as z from 'zod';
 import { Button } from '@/components/ui/button';
 import { LockableContainer } from '../LockableContainer';
@@ -112,6 +112,18 @@ export function InviteMemberDialog({
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<OrganizationRole>('member');
   const [isEmailFocused, setIsEmailFocused] = useState(false);
+  /** The invite link, shown once: the member list stops carrying it after Phase 2. */
+  const [createdInviteUrl, setCreatedInviteUrl] = useState<string | null>(null);
+  // Every open is one attempt. A success that arrives after the dialog closed
+  // (or reopened) must not write its link into the next occurrence.
+  const openAttemptRef = useRef(0);
+  const openRef = useRef(open);
+  useEffect(() => {
+    if (open === openRef.current) return;
+    openRef.current = open;
+    openAttemptRef.current += 1;
+    if (open) setCreatedInviteUrl(null);
+  }, [open]);
   const posthog = usePostHog();
 
   const currentUserRole = useUserOrganizationRole();
@@ -165,6 +177,8 @@ export function InviteMemberDialog({
       return;
     }
 
+    // The attempt that owns this request; a later open starts a new one.
+    const attempt = openAttemptRef.current;
     inviteMemberMutation.mutate(
       {
         organizationId,
@@ -172,10 +186,13 @@ export function InviteMemberDialog({
         role,
       },
       {
-        onSuccess: () => {
-          toast.success(INVITE_SUCCESS_MESSAGE);
+        onSuccess: result => {
+          // The invite exists, so the list must refresh even when the dialog
+          // that started it is gone.
           onMemberInvited();
-          onOpenChange(false);
+          if (attempt !== openAttemptRef.current) return;
+          toast.success(INVITE_SUCCESS_MESSAGE);
+          setCreatedInviteUrl(result.acceptInviteUrl);
           handleReset();
           // Compatibility: keep capture properties to `role` only. The old form
           // also sent the organization id and the email; do not restore it.
@@ -201,7 +218,9 @@ export function InviteMemberDialog({
   };
 
   const handleClose = () => {
+    openAttemptRef.current += 1;
     onOpenChange(false);
+    setCreatedInviteUrl(null);
     handleReset();
   };
 
@@ -217,6 +236,29 @@ export function InviteMemberDialog({
                 : 'Send an invitation to join this team. They will receive an email with instructions to join.'}
             </DialogDescription>
           </DialogHeader>
+
+          {createdInviteUrl !== null && (
+            <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3">
+              <p className="text-sm">
+                Invitation created. Share this link if the email does not arrive:
+              </p>
+              <div className="flex items-center gap-2">
+                <Input readOnly value={createdInviteUrl} aria-label="Invitation link" />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(createdInviteUrl).then(
+                      () => toast.success('Invite link copied'),
+                      () => toast.error('Failed to copy invite link')
+                    );
+                  }}
+                >
+                  Copy link
+                </Button>
+              </div>
+            </div>
+          )}
 
           <div className="grid py-2">
             <div className="flex items-start gap-4">

@@ -4,9 +4,17 @@ import { Suspense, type ReactNode } from 'react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
+import * as Sentry from '@sentry/nextjs';
+import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
+import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganization,
+  canManageOrganizationBilling,
+} from '@kilocode/app-shared/organizations';
+import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { rootRouter } from '@/routers/root-router';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -65,7 +73,7 @@ const integrationDetailRegistry = {
     userSubtitle: 'Manage your personal GitLab integration',
     organizationSubtitle: organizationName =>
       `Manage GitLab OAuth integration for ${organizationName}`,
-    render: async ({ organizationId, search }) => {
+    render: async ({ organizationId, role, search }) => {
       const { GitLabIntegrationDetails } =
         await import('@/components/integrations/GitLabIntegrationDetails');
       return (
@@ -73,6 +81,12 @@ const integrationDetailRegistry = {
           organizationId={organizationId}
           success={search.success === 'connected'}
           error={search.error}
+          // An organization render names the viewer's role, and the controls
+          // appear for a role that may manage billing. The personal page has no
+          // organization to govern, so it keeps its own controls.
+          canManage={
+            organizationId === undefined || (role != null && canManageOrganizationBilling(role))
+          }
         />
       );
     },
@@ -84,9 +98,12 @@ const integrationDetailRegistry = {
       `Manage the Bitbucket Cloud integration for ${organizationName}`,
     render: async ({ organizationId, search }) => {
       if (!organizationId) notFound();
-      const { BitbucketIntegrationDetails } =
-        await import('@/components/integrations/BitbucketIntegrationDetails');
-      return <BitbucketIntegrationDetails organizationId={organizationId} error={search.error} />;
+      return (
+        <PrefetchedBitbucketIntegrationDetails
+          organizationId={organizationId}
+          error={search.error}
+        />
+      );
     },
   },
   [PLATFORM.SLACK]: {
@@ -126,7 +143,7 @@ const integrationDetailRegistry = {
     title: 'Linear Integration',
     userSubtitle: 'Connect your Linear workspace so Kilo can respond to @-mentions on issues',
     organizationSubtitle: organizationName => `Manage Linear integration for ${organizationName}`,
-    render: async ({ organizationId, search }) => {
+    render: async ({ organizationId, search, role }) => {
       const { LinearIntegrationDetails } =
         await import('@/components/integrations/LinearIntegrationDetails');
       return (
@@ -134,6 +151,7 @@ const integrationDetailRegistry = {
           organizationId={organizationId}
           success={search.success === 'installed'}
           error={search.error}
+          canManage={!role || canManageOrganization(role)}
         />
       );
     },
@@ -158,6 +176,50 @@ const integrationDetailRegistry = {
 } satisfies Record<string, IntegrationDetailRegistryEntry>;
 
 type IntegrationDetailPlatform = keyof typeof integrationDetailRegistry;
+
+/** A slow backend must not hold the page; the client fetches what the server did not. */
+const BITBUCKET_STATUS_PREFETCH_TIMEOUT_MS = 1500;
+
+export async function PrefetchedBitbucketIntegrationDetails({
+  organizationId,
+  error,
+}: {
+  organizationId: string;
+  error?: string;
+}) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const deadlineAt = Date.now() + BITBUCKET_STATUS_PREFETCH_TIMEOUT_MS;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const prefetch = (async () => {
+      const ctx = await createTRPCContext();
+      if (Date.now() >= deadlineAt) return;
+      const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
+      await queryClient.query(
+        trpc.organizations.bitbucket.getStatus.queryOptions({ organizationId })
+      );
+    })();
+    await Promise.race([
+      prefetch,
+      new Promise(resolve => {
+        timeout = setTimeout(resolve, BITBUCKET_STATUS_PREFETCH_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (prefetchError) {
+    // Prefetch failures are non-fatal: the client query still fetches and retries.
+    Sentry.captureException(prefetchError);
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  const { BitbucketIntegrationDetails } =
+    await import('@/components/integrations/BitbucketIntegrationDetails');
+  return (
+    <HydrationBoundary state={dehydrate(queryClient)}>
+      <BitbucketIntegrationDetails organizationId={organizationId} error={error} />
+    </HydrationBoundary>
+  );
+}
 
 const integrationDetailPlatformSet: ReadonlySet<string> = new Set(
   Object.keys(integrationDetailRegistry)

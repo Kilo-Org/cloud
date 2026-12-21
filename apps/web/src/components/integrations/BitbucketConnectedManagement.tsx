@@ -217,6 +217,19 @@ function BitbucketOAuthWorkspaceSelection({
     );
   }
 
+  if (status.canSelectWorkspace === false) {
+    return (
+      <Alert>
+        <ShieldCheck />
+        <AlertTitle>Workspace selection is waiting on another user</AlertTitle>
+        <AlertDescription>
+          Only the user who connected Bitbucket can choose the workspace. Ask them to select it
+          before repository access is available.
+        </AlertDescription>
+      </Alert>
+    );
+  }
+
   if (availableWorkspaces.length === 0) {
     return (
       <Alert>

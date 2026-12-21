@@ -1,0 +1,1 @@
+ALTER TABLE "uts"."device_sessions" ADD COLUMN "sso_organization_id" text;

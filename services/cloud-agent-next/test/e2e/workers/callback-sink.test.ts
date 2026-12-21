@@ -1,11 +1,12 @@
 import { createExecutionContext, env, runInDurableObject, SELF } from 'cloudflare:test';
+import { Socket } from 'node:net';
 import { createDrizzleClient } from '@kilocode/db/client';
 import { kilocode_users } from '@kilocode/db/schema';
 import { inArray } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { Hono } from 'hono';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { e2eSurfaceApp, isCallbackIngestRequest } from '../../../src/e2e-surface/app.js';
+import { e2eSurfaceApp } from '../../../src/e2e-surface/app.js';
 import { E2E_CALLBACK_TOKEN_TTL_MS } from '../../../src/persistence/E2eCallbackSink.js';
 import { handleCallbackIngest } from '../../../src/e2e-surface/callbacks.js';
 import type { HonoContext } from '../../../src/hono-context.js';
@@ -35,7 +36,7 @@ let secret: string;
 let internalApiSecret: string;
 const db = createDrizzleClient({
   connectionString: env.HYPERDRIVE.connectionString,
-  poolConfig: { max: 1 },
+  poolConfig: { max: 1, stream: () => new Socket() },
 });
 
 function tokenFor(userId: string): string {
@@ -210,6 +211,7 @@ describe('callback surface authorization', () => {
       `${valid}0`,
       'a'.repeat(4096),
       `${valid}%0A`,
+      `%61${valid.slice(1)}`,
     ];
     for (const token of tokens) {
       let pulls = 0;
@@ -285,29 +287,10 @@ describe('callback surface authorization', () => {
     }
   });
 
-  it('keeps the ingest exemption exact at the case and query boundaries', async () => {
-    // The exemption is method-and-path exact. Widening the predicate (a
-    // case-insensitive regex, a prefix match, or matching the raw URL) must fail
-    // here, because the HTTP boundary alone would not catch it: Hono's routing
-    // is case-sensitive, so a widened predicate can still 404 instead of 200.
-    const path = `/__e2e/callbacks/${crypto.randomUUID()}`;
-    expect(isCallbackIngestRequest('POST', path)).toBe(true);
-    const nonExempt: Array<[string, string]> = [
-      ['post', '/__e2e/callbacks/token'],
-      ['GET', '/__e2e/callbacks/token'],
-      ['POST', '/__E2E/callbacks/token'],
-      ['POST', '/__e2e/CALLBACKS/token'],
-      ['POST', '/__e2e/callbacks/token/'],
-      ['POST', '/__e2e/callbacks/token/extra'],
-      ['POST', '/__e2e/callbacks'],
-    ];
-    for (const [method, path] of nonExempt) {
-      expect(isCallbackIngestRequest(method, path), `${method} ${path}`).toBe(false);
-    }
-
-    // `c.req.path` excludes the query string, so a legitimate ingest keeps its
-    // exemption with a query appended; a regression that matched the raw URL
-    // would 401 here.
+  it('keeps the ingest exemption exact at the case, query, and encoding boundaries', async () => {
+    // The exemption is method-and-path exact and defined by route registration
+    // order. A legitimate ingest keeps it with a query appended; any other
+    // spelling must not receive an unauthenticated 200.
     const minted = await mint(tokenFor(ALLOWED_USER));
     const withQuery = await SELF.fetch(
       new Request(`https://worker.test/__e2e/callbacks/${minted.token}?scenario=1`, {
@@ -318,14 +301,35 @@ describe('callback surface authorization', () => {
     );
     expect(withQuery.status).toBe(200);
 
-    const trailingSlash = await SELF.fetch(
-      new Request(`https://worker.test/__e2e/callbacks/${minted.token}/`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ trailingSlash: true }),
-      })
+    const encodedFirstChar = `%${minted.token.charCodeAt(0).toString(16).padStart(2, '0')}`;
+    const encoded = await SELF.fetch(
+      new Request(
+        `https://worker.test/__e2e/callbacks/${encodedFirstChar}${minted.token.slice(1)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ encoded: true }),
+        }
+      )
     );
-    expect(trailingSlash.status).toBe(401);
+    expect(encoded.status).toBe(404);
+
+    const gated: Array<[string, string]> = [
+      ['GET', `/__e2e/callbacks/${minted.token}`],
+      ['POST', '/__e2e/callbacks'],
+      ['POST', `/__e2e/callbacks/${minted.token}/`],
+      ['POST', `/__e2e/callbacks/${minted.token}/extra`],
+      ['POST', `/__e2e/CALLBACKS/${minted.token}`],
+    ];
+    for (const [method, path] of gated) {
+      const response = await SELF.fetch(new Request(`https://worker.test${path}`, { method }));
+      expect(response.status, `${method} ${path}`).toBe(401);
+    }
+
+    const wrongCase = await SELF.fetch(
+      new Request(`https://worker.test/__E2E/callbacks/${minted.token}`, { method: 'POST' })
+    );
+    expect(wrongCase.status).toBe(404);
   });
 
   it('requires credentials on read and delete of a minted token', async () => {

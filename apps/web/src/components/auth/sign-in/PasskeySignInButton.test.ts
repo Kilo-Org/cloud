@@ -7,30 +7,43 @@ const mockHookResult: {
   isSupported: boolean | null;
   isPending: boolean;
   failure: 'cancelled' | 'expired' | 'no_passkey' | 'failed' | null;
+  alreadyCurrent: boolean;
   signInWithPasskey: () => Promise<void>;
+  continueWithPasskey: () => Promise<boolean>;
 } = {
   isSupported: true,
   isPending: false,
   failure: null,
+  alreadyCurrent: false,
   signInWithPasskey: jest.fn(async () => {}),
+  continueWithPasskey: jest.fn(async () => true),
 };
 
 jest.mock('@/hooks/usePasskeySignIn', () => ({
   usePasskeySignIn: () => mockHookResult,
 }));
 
-const { PasskeySignInButton } = require('./PasskeySignInButton') as {
-  PasskeySignInButton: (props: { callbackUrl?: string }) => React.ReactElement | null;
+const { PasskeySignInButton, alreadyCurrentHref } = require('./PasskeySignInButton') as {
+  PasskeySignInButton: (props: {
+    callbackUrl?: string;
+    checkBrowserSession?: boolean;
+  }) => React.ReactElement | null;
+  alreadyCurrentHref: (callbackUrl: string | undefined) => string;
 };
 
+function renderButton(props: { callbackUrl?: string; checkBrowserSession?: boolean } = {}) {
+  return renderToStaticMarkup(createElement(PasskeySignInButton, props));
+}
+
 function render() {
-  return renderToStaticMarkup(createElement(PasskeySignInButton, { callbackUrl: '/welcome' }));
+  return renderButton({ callbackUrl: '/welcome' });
 }
 
 beforeEach(() => {
   mockHookResult.isSupported = true;
   mockHookResult.isPending = false;
   mockHookResult.failure = null;
+  mockHookResult.alreadyCurrent = false;
 });
 
 describe('PasskeySignInButton', () => {
@@ -115,5 +128,34 @@ describe('PasskeySignInButton', () => {
 
     expect(html).not.toContain('Sign in with a passkey');
     expect(html).toContain('Use another sign-in method.');
+  });
+
+  // The already-signed-in browser goes where this sign-in would have taken it, so the sign-in
+  // page's own tracking survives the Continue instead of being dropped for the bare route.
+  it('continues to the canonical after-sign-in destination with its sign-in tracking', () => {
+    mockHookResult.alreadyCurrent = true;
+    const html = renderButton({
+      callbackUrl: '/users/after-sign-in?utm_campaign=launch',
+      checkBrowserSession: true,
+    });
+
+    expect(html).toContain('This browser is already signed in to this Kilo account.');
+    expect(html).toContain('>Continue</button>');
+    expect(html).not.toContain('href=');
+    expect(alreadyCurrentHref('/users/after-sign-in?utm_campaign=launch')).toBe(
+      '/users/after-sign-in?utm_campaign=launch'
+    );
+  });
+
+  it('continues to the bare after-sign-in route when the callback is another destination', () => {
+    mockHookResult.alreadyCurrent = true;
+    const html = renderButton({
+      callbackUrl: '/api/auth/pending-link/complete',
+      checkBrowserSession: true,
+    });
+
+    expect(html).not.toContain('href=');
+    expect(alreadyCurrentHref('/api/auth/pending-link/complete')).toBe('/users/after-sign-in');
+    expect(html).not.toContain('pending-link');
   });
 });

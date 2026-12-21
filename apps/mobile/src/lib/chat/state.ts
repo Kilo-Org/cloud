@@ -3,15 +3,8 @@ import { type Effort, type Turn } from '@kilocode/harness-sdk';
 
 import { type LocalImage } from '@/lib/agent-attachments/local-image';
 
+import { type ChatFlag } from './chat-flag';
 import { type ChatRecord, NO_RECORD } from './store';
-
-/**
- * What a chat looks like to whoever is drawing it.
- *
- * A screen never holds this: it reads it. The conversation runs in the
- * registry whether or not a screen is mounted, and every change to one is
- * published to whoever is watching.
- */
 
 /** Something a person asked: the words and the images that go with them. */
 export type Question = {
@@ -56,6 +49,11 @@ export type Displaced = Question &
      * one the person stopped, says nothing about a cause.
      */
     readonly failureKey?: string | null;
+    /**
+     * The words the answer had reached when it was stopped or failed. Absent
+     * when it ended before any words arrived.
+     */
+    readonly answer?: string;
   };
 
 /** What a chat screen draws. */
@@ -86,6 +84,13 @@ export type ChatState = {
    */
   readonly askedFrom: string | null;
   /**
+   * The words the answer to that question had reached when the person stopped
+   * it or it failed. They stay on screen, with how it ended under them, instead
+   * of going with the answer. Null while the question is being asked, and when
+   * it ended before any words arrived.
+   */
+  readonly askedAnswer: string | null;
+  /**
    * The questions asked before that one and never answered, oldest first. A
    * later send takes the one slot, and what it took the place of is kept here.
    */
@@ -110,6 +115,15 @@ export type ChatState = {
    * last moved. Changed when a call ends, not on every word of an answer.
    */
   readonly record: ChatRecord;
+  /**
+   * The web-search switch, with the choice on disk and how far this session is
+   * from it. The two flags live here rather than in a store of their own, so a
+   * tap, its write and the move it causes are one operation of the chat, and a
+   * chat that moves carries them with it.
+   */
+  readonly webSearch: ChatFlag;
+  /** The Kilo MCP switch, the same way. */
+  readonly kiloTools: ChatFlag;
 };
 
 /**
@@ -134,8 +148,13 @@ const watchers = new Map<string, Set<() => void>>();
  */
 const movedTo = new Map<string, string>();
 
-/** Follows a chain of moves to the chat a screen should read now. */
-function resolve(sessionId: string): string {
+/**
+ * Follows a chain of moves to the chat a screen should read now.
+ *
+ * Exported for the registry's own queue, which orders operations by the chat
+ * that carried on rather than by the id the caller still holds.
+ */
+export function resolveSessionId(sessionId: string): string {
   const seen = new Set<string>();
   let current = sessionId;
   while (!seen.has(current)) {
@@ -185,6 +204,7 @@ export const NOTHING = {
   asked: null,
   askedImages: [] as readonly LocalImage[],
   askedFrom: null,
+  askedAnswer: null,
   displaced: [] as readonly Displaced[],
   askedModel: null,
   askedEffort: null,
@@ -192,6 +212,8 @@ export const NOTHING = {
   failed: null,
   failureKey: null,
   record: NO_RECORD,
+  webSearch: { kind: 'reading' },
+  kiloTools: { kind: 'reading' },
 } satisfies Omit<ChatState, 'sessionId' | 'model' | 'effort' | 'status'>;
 
 function publish(sessionId: string): void {
@@ -202,7 +224,7 @@ function publish(sessionId: string): void {
 
 /** Changes what a chat looks like, and tells whoever is watching. */
 export function change(sessionId: string, into: Partial<ChatState>): void {
-  const target = resolve(sessionId);
+  const target = resolveSessionId(sessionId);
   states.set(target, { ...snapshotOf(target), ...into });
   publish(target);
   if (target !== sessionId) {
@@ -220,13 +242,7 @@ export function change(sessionId: string, into: Partial<ChatState>): void {
   }
 }
 
-/**
- * Points a chat that moved at the one it became, and drops the state it left.
- *
- * The state is not kept as a second copy under the old id: a screen reading it
- * resolves to the chat that carried on, so the transcript is never cleared, and
- * one conversation never becomes one copy per model switch.
- */
+/** Points a chat that moved at the one it became, and drops the state it left. */
 export function moveState(from: string, to: string): void {
   movedTo.set(from, to);
   states.delete(from);
@@ -235,7 +251,7 @@ export function moveState(from: string, to: string): void {
 
 /** The state a screen draws, whether or not the chat has opened yet. */
 export function snapshotOf(sessionId: string): ChatState {
-  const target = resolve(sessionId);
+  const target = resolveSessionId(sessionId);
   const held = states.get(target);
   if (held !== undefined) {
     return held;
@@ -272,7 +288,7 @@ export function forgetState(sessionId: string): void {
      are read before any is removed, so a chain resolves as it was. */
   const stale: string[] = [];
   for (const from of movedTo.keys()) {
-    if (resolve(from) === sessionId) {
+    if (resolveSessionId(from) === sessionId) {
       stale.push(from);
     }
   }

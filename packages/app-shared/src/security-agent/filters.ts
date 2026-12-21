@@ -27,7 +27,7 @@ export type SecurityFindingFilters = {
   outcome: SecurityOutcomeFilter;
   repoFullName: string | null;
   sortBy: SecurityFindingSortBy;
-  overdue?: boolean;
+  overdue?: boolean | undefined;
 };
 
 export const DEFAULT_SECURITY_FINDING_FILTERS: SecurityFindingFilters = {
@@ -63,6 +63,13 @@ export function getNextSecurityFindingsOffset(
   loadedCount: number,
   totalCount: number
 ): number | undefined {
+  // A page with no rows is evidence of no progress, not of rows remaining: the
+  // backend count can disagree with the rows a page returns (a finding moves
+  // between the count and the page read), so retrying the same offset would
+  // loop. End the chain instead.
+  if (loadedCount <= 0) {
+    return undefined;
+  }
   const nextOffset = initialOffset + loadedCount;
   return nextOffset < totalCount ? nextOffset : undefined;
 }
@@ -118,7 +125,10 @@ export function toSecurityFindingQuery(
 }
 
 export type SecurityFindingRouteParams = Partial<
-  Record<'status' | 'severity' | 'outcomeFilter' | 'repoFullName' | 'sortBy' | 'overdue', string>
+  Record<
+    'status' | 'severity' | 'outcomeFilter' | 'repoFullName' | 'sortBy' | 'overdue',
+    string | undefined
+  >
 >;
 
 function pickOr<T extends string>(

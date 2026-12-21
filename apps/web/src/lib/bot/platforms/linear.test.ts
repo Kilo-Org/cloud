@@ -8,14 +8,14 @@ jest.mock('@/lib/bot/linear-link-token', () => ({
   createLinearLinkToken: mockCreateLinearLinkToken,
 }));
 
-const mockLinearIssueFn = jest.fn();
+const mockLinearRawRequestFn = jest.fn();
 
 function mockLinearClientFactory(...args: unknown[]) {
   return mockLinearClientConstructor(...args);
 }
 
 const mockLinearClientConstructor = jest.fn((..._args: unknown[]) => ({
-  issue: (id: string) => mockLinearIssueFn(id),
+  client: { rawRequest: mockLinearRawRequestFn },
 }));
 
 jest.mock('@linear/sdk', () => ({
@@ -379,8 +379,8 @@ describe('createLinearBotPlatform.getConversationContext', () => {
   type FakeLinearComment = {
     id: string;
     body: string;
-    createdAt: Date;
-    user: Promise<{ displayName?: string; name?: string } | null>;
+    createdAt: string;
+    user?: { displayName?: string; name?: string } | null;
   };
 
   function mockIssueWithComments(
@@ -389,21 +389,25 @@ describe('createLinearBotPlatform.getConversationContext', () => {
       title: string;
       url: string;
       description: string | null;
-      state?: Promise<{ name: string }> | undefined;
+      state?: { name: string } | null;
     },
     comments: FakeLinearComment[] = []
   ): void {
-    mockLinearIssueFn.mockResolvedValue({
-      ...issue,
-      comments: async () => ({ nodes: comments }),
+    mockLinearRawRequestFn.mockResolvedValue({
+      data: {
+        issue: {
+          ...issue,
+          comments: { nodes: comments },
+        },
+      },
     });
   }
 
   function makeComment(overrides: Partial<FakeLinearComment> & { id: string }): FakeLinearComment {
     return {
       body: 'comment body',
-      createdAt: new Date('2026-05-05T07:00:00Z'),
-      user: Promise.resolve({ displayName: 'Remon', name: 'Remon Doe' }),
+      createdAt: '2026-05-05T07:00:00.000Z',
+      user: { displayName: 'Remon', name: 'Remon Doe' },
       ...overrides,
     };
   }
@@ -418,19 +422,19 @@ describe('createLinearBotPlatform.getConversationContext', () => {
         title: 'Fix the bot',
         url: 'https://linear.app/kilo/issue/KILO-1',
         description: 'The bot stopped answering mentions after the last deploy.',
-        state: Promise.resolve({ name: 'In Progress' }),
+        state: { name: 'In Progress' },
       },
       [
         makeComment({
           id: 'cmt-earlier',
           body: 'Any update on this one?',
-          createdAt: new Date('2026-05-05T06:00:00Z'),
+          createdAt: '2026-05-05T06:00:00.000Z',
         }),
         makeComment({
           id: 'cmt-older',
           body: 'I reproduced it too.',
-          createdAt: new Date('2026-05-04T09:30:00Z'),
-          user: Promise.resolve({ displayName: 'Other', name: 'Other Person' }),
+          createdAt: '2026-05-04T09:30:00.000Z',
+          user: { displayName: 'Other', name: 'Other Person' },
         }),
       ]
     );
@@ -447,7 +451,11 @@ describe('createLinearBotPlatform.getConversationContext', () => {
     });
 
     expect(harness.withInstallation).toHaveBeenCalledWith('org-abc', expect.any(Function));
-    expect(mockLinearIssueFn).toHaveBeenCalledWith('iss-1');
+    expect(mockLinearRawRequestFn).toHaveBeenCalledTimes(1);
+    expect(mockLinearRawRequestFn).toHaveBeenCalledWith(expect.any(String), {
+      issueId: 'iss-1',
+      commentLimit: expect.any(Number),
+    });
 
     expect(context).toContain('Linear conversation context:');
     expect(context).toContain('- Issue: KILO-1 Fix the bot');
@@ -512,7 +520,7 @@ describe('createLinearBotPlatform.getConversationContext', () => {
     });
 
     expect(context).toBe('');
-    expect(mockLinearIssueFn).not.toHaveBeenCalled();
+    expect(mockLinearRawRequestFn).not.toHaveBeenCalled();
   });
 
   it('returns an empty string and logs when issue fetching fails', async () => {
@@ -520,7 +528,7 @@ describe('createLinearBotPlatform.getConversationContext', () => {
     const platform = createLinearBotPlatform(harness.adapter);
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-    mockLinearIssueFn.mockRejectedValue(new Error('boom'));
+    mockLinearRawRequestFn.mockRejectedValue(new Error('boom'));
 
     const context = await platform.getConversationContext({
       thread: createThread(),
@@ -546,7 +554,7 @@ describe('createLinearBotPlatform.getConversationContext', () => {
     ).rejects.toThrow(/organization id/i);
 
     expect(harness.withInstallation).not.toHaveBeenCalled();
-    expect(mockLinearIssueFn).not.toHaveBeenCalled();
+    expect(mockLinearRawRequestFn).not.toHaveBeenCalled();
   });
 
   it('omits description, state, and comments when Linear returns nothing for them', async () => {
@@ -592,7 +600,7 @@ describe('createLinearBotPlatform.getConversationContext', () => {
         makeComment({
           id: 'cmt-anon',
           body: 'from nobody',
-          user: Promise.resolve(null),
+          user: null,
         }),
       ]
     );
@@ -605,5 +613,71 @@ describe('createLinearBotPlatform.getConversationContext', () => {
 
     expect(context).toContain('author="unknown"');
     expect(context).toContain('from nobody');
+  });
+
+  it('fetches issue, state, and every comment author in a single GraphQL request', async () => {
+    const harness = buildAdapter();
+    const platform = createLinearBotPlatform(harness.adapter);
+
+    mockIssueWithComments(
+      {
+        identifier: 'KILO-4',
+        title: 'Batch me',
+        url: 'https://linear.app/kilo/issue/KILO-4',
+        description: null,
+        state: { name: 'Done' },
+      },
+      [
+        makeComment({
+          id: 'cmt-a',
+          body: 'first',
+          createdAt: '2026-05-05T05:00:00.000Z',
+          user: { displayName: 'Alice' },
+        }),
+        makeComment({
+          id: 'cmt-b',
+          body: 'second',
+          createdAt: '2026-05-05T06:00:00.000Z',
+          user: { name: 'Bob Smith' },
+        }),
+        makeComment({
+          id: 'cmt-c',
+          body: 'third',
+          createdAt: '2026-05-05T07:00:00.000Z',
+          user: null,
+        }),
+      ]
+    );
+
+    const context = await platform.getConversationContext({
+      thread: createThread(),
+      triggerMessage: createMessage(createCommentRaw(), { id: 'cmt-trigger' }),
+      platformIntegration: createPlatformIntegration(),
+    });
+
+    expect(mockLinearRawRequestFn).toHaveBeenCalledTimes(1);
+    const [query, variables] = mockLinearRawRequestFn.mock.calls[0];
+    expect(query).toContain('comments(first: $commentLimit)');
+    expect(query).toContain('displayName');
+    expect(variables).toEqual({ issueId: 'iss-1', commentLimit: expect.any(Number) });
+    expect(context).toContain('- State: Done');
+    expect(context).toContain('author="Alice"');
+    expect(context).toContain('author="Bob Smith"');
+    expect(context).toContain('author="unknown"');
+    expect(context).toContain('time="2026-05-05T05:00:00.000Z"');
+  });
+
+  it('returns an empty string when the GraphQL issue field is null', async () => {
+    const harness = buildAdapter();
+    const platform = createLinearBotPlatform(harness.adapter);
+    mockLinearRawRequestFn.mockResolvedValue({ data: { issue: null } });
+
+    const context = await platform.getConversationContext({
+      thread: createThread(),
+      triggerMessage: createMessage(createCommentRaw()),
+      platformIntegration: createPlatformIntegration(),
+    });
+
+    expect(context).toBe('');
   });
 });

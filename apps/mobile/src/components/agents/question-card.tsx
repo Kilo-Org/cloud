@@ -1,13 +1,13 @@
 /* eslint-disable max-lines -- The blocking question card keeps its selection, custom-answer, and CTA presentation together. */
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, type TextInput, type TextInstance, View } from 'react-native';
+import { ScrollView, type TextInstance, type TextStyle, View } from 'react-native';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import * as Haptics from 'expo-haptics';
 import { impactHaptic } from '@/lib/haptics';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
-import { Check } from '@/components/ui/icons';
+import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Text } from '@/components/ui/text';
 import { useConfirmDialog } from '@/components/ui/dialog';
@@ -18,9 +18,32 @@ import {
   getBlockingCardPresentationForKind,
 } from '@/components/agents/blocking-card-state';
 import { announceForA11y, requestA11yFocus } from '@/lib/a11y/announce';
-import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
-import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { useMutedDisabledInk } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';
+import {
+  answerLabels,
+  isAnswered,
+  isCustomSelected,
+  MULTI_NONE,
+  type MultiAnswer,
+  pressSingleChoice,
+  SINGLE_NONE,
+  type SingleAnswer,
+  toggleMultiChoice,
+  typeMultiCustom,
+  typeSingleCustom,
+} from './question-card-answer';
+
+/**
+ * Start alignment for an option's stacked label and description. `Button`
+ * publishes a centred label through its text class context, so a description
+ * that wraps would centre every line under a title that starts at the column
+ * edge. `auto` leaves the lines to the paragraph direction the shared Text
+ * already names, which is the start edge in either interface direction, and it
+ * has to be a style: the class from that context would otherwise win, and this
+ * build drops the logical `text-start` utility.
+ */
+const OPTION_TEXT_ALIGN = { textAlign: 'auto' } as const satisfies TextStyle;
 
 // Types matching the SDK's QuestionState structure
 type QuestionOption = {
@@ -59,6 +82,12 @@ type QuestionCardProps = {
    * The card title receives a position hint when more than one request waits.
    */
   pendingCount?: number;
+  /**
+   * An answer the person already typed somewhere else (a notification reply),
+   * offered as the first question's custom answer. Applied once, and only onto
+   * an empty field, so it never replaces text typed here.
+   */
+  initialAnswer?: string | null;
 };
 
 export function QuestionCard({
@@ -69,17 +98,24 @@ export function QuestionCard({
   requestId,
   submissionError = null,
   pendingCount = 1,
+  initialAnswer = null,
 }: Readonly<QuestionCardProps>) {
-  const colors = useThemeColors();
+  const mutedDisabledInk = useMutedDisabledInk();
   const { t } = useTranslation();
   const { confirm, dialog } = useConfirmDialog();
-  const [selectedOptions, setSelectedOptions] = useState<Record<number, Set<number>>>({});
-  const [customSelected, setCustomSelected] = useState<Record<number, boolean>>({});
+  const [singleAnswers, setSingleAnswers] = useState<Record<number, SingleAnswer>>({});
+  const [multiAnswers, setMultiAnswers] = useState<Record<number, MultiAnswer>>({});
   const customInputs = useRef<Record<number, string>>({});
-  const customInputRefs = useRef<Record<number, TextInput | null>>({});
-  // Unread; setting it forces a re-render on every keystroke so
-  // `allQuestionsAnswered` (derived from the customInputs ref) stays in sync.
-  const [, setCustomHasText] = useState<Record<number, boolean>>({});
+  // Derived from the custom text ref so Send and the progress line follow every
+  // keystroke without the ref itself being read during render.
+  const [customHasText, setCustomHasText] = useState<Record<number, boolean>>({});
+  // Bumped when a transition drops the custom answer, so the uncontrolled field
+  // remounts empty. Typing never bumps it, so focus survives an edit.
+  const [customReset, setCustomReset] = useState<Record<number, number>>({});
+  // The text an applied `initialAnswer` painted into the field. The box is
+  // uncontrolled, so the value only paints at mount; the seed rides the key
+  // above to remount it with this default.
+  const [customSeed, setCustomSeed] = useState<Record<number, string>>({});
 
   // Accessibility presentation is derived from the shared FSM so the
   // selection logic and CTA flags stay covered by pure-logic tests.
@@ -105,69 +141,100 @@ export function QuestionCard({
     [requestId]
   );
 
-  function toggleOption(questionIndex: number, optionIndex: number, multiple: boolean | undefined) {
-    setSelectedOptions(prev => {
-      const prevSet = prev[questionIndex];
-      const current = prevSet ? new Set(prevSet) : new Set<number>();
-      if (multiple) {
-        if (current.has(optionIndex)) {
-          current.delete(optionIndex);
-        } else {
-          current.add(optionIndex);
-        }
-      } else {
-        current.clear();
-        current.add(optionIndex);
-      }
-      return { ...prev, [questionIndex]: current };
-    });
-    // Single select: deselect custom when a preset option is picked
-    if (!multiple) {
-      setCustomSelected(prev => ({ ...prev, [questionIndex]: false }));
-    }
-  }
-
-  function selectCustomOption(questionIndex: number, multiple: boolean | undefined) {
-    if (customSelected[questionIndex]) {
-      // Multiple choice: re-activating the checked custom answer unchecks it
-      // and clears its text so the checkbox and input stay consistent.
-      // Single choice behaves like a radio and stays selected.
-      if (multiple) {
-        customInputRefs.current[questionIndex]?.clear();
-        handleCustomTextChange(questionIndex, '');
-      }
+  // A remembered answer from a notification reply arrives before the person
+  // has typed here. Apply it exactly as typing does, once, and only onto an
+  // empty field: text typed on this card belongs to the person.
+  const appliedInitialAnswer = useRef<string | null>(null);
+  useEffect(() => {
+    const text = initialAnswer ?? '';
+    if (text.trim().length === 0) {
+      appliedInitialAnswer.current = null;
       return;
     }
-    if (!multiple) {
-      // Single select: deselect preset options when custom is chosen.
-      setSelectedOptions(p => ({ ...p, [questionIndex]: new Set<number>() }));
+    if (appliedInitialAnswer.current === text) {
+      return;
     }
-    setCustomSelected(prev => ({ ...prev, [questionIndex]: true }));
+    if ((customInputs.current[0] ?? '').length > 0) {
+      return;
+    }
+    const first = questions[0];
+    // A question that takes no custom answer has no field to seed, and its
+    // preset answer is the only thing it would submit.
+    if (first === undefined || first.custom === false) {
+      return;
+    }
+    appliedInitialAnswer.current = text;
+    customInputs.current[0] = text;
+    setCustomHasText(prev => ({ ...prev, 0: true }));
+    setCustomSeed(prev => ({ ...prev, 0: text }));
+    setCustomReset(prev => ({ ...prev, 0: (prev[0] ?? 0) + 1 }));
+    if (first.multiple) {
+      setMultiAnswers(prev => ({ ...prev, 0: typeMultiCustom(prev[0] ?? MULTI_NONE, true) }));
+      return;
+    }
+    setSingleAnswers(prev => ({ ...prev, 0: typeSingleCustom(prev[0] ?? SINGLE_NONE, true) }));
+  }, [initialAnswer, questions]);
+
+  function answerOf(question: QuestionInfo, index: number): SingleAnswer | MultiAnswer {
+    return question.multiple
+      ? (multiAnswers[index] ?? MULTI_NONE)
+      : (singleAnswers[index] ?? SINGLE_NONE);
+  }
+
+  function clearCustomAnswer(index: number) {
+    customInputs.current[index] = '';
+    setCustomHasText(prev => ({ ...prev, [index]: false }));
+    setCustomSeed(prev => ({ ...prev, [index]: '' }));
+    setCustomReset(prev => ({ ...prev, [index]: (prev[index] ?? 0) + 1 }));
+  }
+
+  function toggleOption(questionIndex: number, optionIndex: number, multiple: boolean | undefined) {
+    if (multiple) {
+      setMultiAnswers(prev => ({
+        ...prev,
+        [questionIndex]: toggleMultiChoice(prev[questionIndex] ?? MULTI_NONE, optionIndex),
+      }));
+      return;
+    }
+    const current = singleAnswers[questionIndex] ?? SINGLE_NONE;
+    setSingleAnswers(prev => ({
+      ...prev,
+      [questionIndex]: pressSingleChoice(prev[questionIndex] ?? SINGLE_NONE, optionIndex),
+    }));
+    // A preset press replaces the custom answer, so the field's text goes too:
+    // text the card would not submit may not stay on screen.
+    if (isCustomSelected(current)) {
+      clearCustomAnswer(questionIndex);
+    }
   }
 
   function handleCustomTextChange(questionIndex: number, text: string) {
     customInputs.current[questionIndex] = text;
     const hasText = text.trim().length > 0;
-    // Force a re-render on every keystroke so `allQuestionsAnswered` (derived
-    // from the customInputs ref) stays in sync.
     setCustomHasText(prev => ({ ...prev, [questionIndex]: hasText }));
-    // Auto-select custom when the user starts typing; clearing the text
-    // unchecks it so it never reads as selected with no content.
-    if (hasText && !customSelected[questionIndex]) {
-      selectCustomOption(questionIndex, questions[questionIndex]?.multiple);
-    } else if (!hasText && customSelected[questionIndex]) {
-      setCustomSelected(prev => ({ ...prev, [questionIndex]: false }));
+    // Typing selects the custom answer; clearing the text unchecks it so it
+    // never reads as selected with no content.
+    if (questions[questionIndex]?.multiple) {
+      setMultiAnswers(prev => ({
+        ...prev,
+        [questionIndex]: typeMultiCustom(prev[questionIndex] ?? MULTI_NONE, hasText),
+      }));
+      return;
     }
+    setSingleAnswers(prev => ({
+      ...prev,
+      [questionIndex]: typeSingleCustom(prev[questionIndex] ?? SINGLE_NONE, hasText),
+    }));
   }
 
   function buildAnswers(): string[][] {
-    return questions.map((q, qIndex) => {
-      const labels = [...(selectedOptions[qIndex] ?? [])].map(
-        oIndex => q.options[oIndex]?.label ?? ''
-      );
-      const customText = customSelected[qIndex] ? (customInputs.current[qIndex] ?? '').trim() : '';
-      return customText ? [...labels, customText] : labels;
-    });
+    return questions.map((question, index) =>
+      answerLabels(
+        answerOf(question, index),
+        customHasText[index] ? (customInputs.current[index] ?? '') : '',
+        question.options
+      )
+    );
   }
 
   function handleSubmit() {
@@ -189,8 +256,15 @@ export function QuestionCard({
     onReject();
   }
 
-  const answeredCount = buildAnswers().reduce(
-    (count, answer) => count + (answer.length > 0 ? 1 : 0),
+  const answeredCount = questions.reduce(
+    (count, question, index) =>
+      count +
+      (isAnswered(
+        answerOf(question, index),
+        customHasText[index] ? (customInputs.current[index] ?? '') : ''
+      )
+        ? 1
+        : 0),
     0
   );
   const allQuestionsAnswered = answeredCount === questions.length;
@@ -198,31 +272,32 @@ export function QuestionCard({
   const isInert = presentation.state === 'non-retryable';
   const interactionDisabled = isSubmitting || isInert;
   const submitDisabled = !allQuestionsAnswered || interactionDisabled;
+  // The spinner only shows while submitting, and every button that carries it
+  // is disabled then, so it sits on the muted fill a disabled primary paints.
   const submittingSpinner = isSubmitting ? (
-    <ActivityIndicator size="small" color={colors.primaryForeground} />
+    <ActivityIndicator size="small" color={mutedDisabledInk} />
   ) : null;
 
   return (
-    <View className="mx-4 my-2 shrink overflow-hidden rounded-xl border border-border bg-card">
-      <View className="border-b border-border bg-secondary px-4 py-3">
-        <Text ref={titleRef} accessible accessibilityLabel={title} className="text-sm font-medium">
+    <Card className="mx-4 my-2 shrink">
+      <View className="gap-1">
+        <Text ref={titleRef} accessible accessibilityLabel={title} variant="heading">
           {title}
         </Text>
-        <Text className="mt-1 text-xs text-muted-foreground">
-          {presentation.protocolExplanation}
-        </Text>
+        <Text variant="caption">{presentation.protocolExplanation}</Text>
       </View>
 
       {presentation.errorMessage ? (
-        <View className="border-b border-border bg-danger-tile-bg px-4 py-2">
-          <Text className="text-xs text-destructive">{presentation.errorMessage}</Text>
-        </View>
+        <Text variant="caption" className="text-destructive">
+          {presentation.errorMessage}
+        </Text>
       ) : null}
 
       <ScrollView className="max-h-96 shrink" keyboardShouldPersistTaps="handled">
-        <View className="gap-4 p-4">
+        <View className="gap-3">
           {questions.map((question, qIndex) => {
-            const isCustomActive = customSelected[qIndex] ?? false;
+            const answer = answerOf(question, qIndex);
+            const isCustomActive = isCustomSelected(answer);
             return (
               <View key={qIndex} className="gap-2">
                 <Text className="text-sm font-medium text-foreground">{question.question}</Text>
@@ -233,7 +308,11 @@ export function QuestionCard({
                 )}
                 <View className="gap-1">
                   {question.options.map((option, oIndex) => {
-                    const isSelected = selectedOptions[qIndex]?.has(oIndex) ?? false;
+                    const isSelected =
+                      answer.kind === 'one'
+                        ? answer.choice === oIndex
+                        : (answer.kind === 'presets' || answer.kind === 'presets-and-custom') &&
+                          answer.chosen.has(oIndex);
                     // The description is content, not an action hint: TalkBack
                     // (Android) reads the node's hint text, never the tooltip
                     // React Native fills from `accessibilityHint`, so a hint
@@ -275,6 +354,7 @@ export function QuestionCard({
                               'text-sm',
                               isSelected ? 'text-primary-foreground' : 'text-foreground'
                             )}
+                            style={OPTION_TEXT_ALIGN}
                           >
                             {option.label}
                           </Text>
@@ -286,6 +366,7 @@ export function QuestionCard({
                                   ? 'text-primary-foreground opacity-70'
                                   : 'text-muted-foreground'
                               )}
+                              style={OPTION_TEXT_ALIGN}
                             >
                               {option.description}
                             </Text>
@@ -295,81 +376,42 @@ export function QuestionCard({
                     );
                   })}
                   {question.custom !== false ? (
-                    // The custom answer choice is a SIBLING radio/checkbox
-                    // Pressable — a TextInput cannot expose a checked choice
-                    // state, and nesting the input inside a selection
-                    // Pressable would shadow it for assistive technology. The
-                    // radio carries the checked semantics (radio for a single
-                    // choice, checkbox beside multi-select options); pressing
-                    // it also focuses the input so typing flows. The input
-                    // below stays a separate, editable control.
-                    <View className="gap-1">
-                      <Pressable
-                        accessibilityRole={question.multiple ? 'checkbox' : 'radio'}
-                        accessibilityLabel={t('agentChat.questionCard.typeYourOwnAnswer')}
-                        accessibilityState={{
-                          checked: isCustomActive,
-                          disabled: interactionDisabled,
-                        }}
-                        disabled={interactionDisabled}
-                        onPress={() => {
-                          selectCustomOption(qIndex, question.multiple);
-                          customInputRefs.current[qIndex]?.focus();
-                        }}
-                        className={cn(
-                          ROW_TARGET_CLASS,
-                          'flex-row items-center justify-between rounded-md border px-3',
-                          isCustomActive
-                            ? 'border-primary bg-primary'
-                            : 'border-border bg-background dark:border-neutral-700 dark:bg-secondary',
-                          interactionDisabled && 'opacity-50'
-                        )}
-                      >
-                        <Text
-                          className={cn(
-                            'text-sm',
-                            isCustomActive ? 'text-primary-foreground' : 'text-foreground'
-                          )}
-                        >
-                          {t('agentChat.questionCard.typeYourOwnAnswer')}
-                        </Text>
-                        {isCustomActive ? (
-                          <Check size={16} color={colors.primaryForeground} />
-                        ) : null}
-                      </Pressable>
-                      <Input
-                        ref={node => {
-                          customInputRefs.current[qIndex] = node;
-                        }}
-                        defaultValue=""
-                        onChangeText={text => {
-                          handleCustomTextChange(qIndex, text);
-                        }}
-                        placeholder={t('agentChat.questionCard.typeYourOwnAnswerPlaceholder')}
-                        // The active field swaps its fill to `bg-primary`, so the
-                        // placeholder follows the fill's foreground like the
-                        // typed text and the option label do; the muted grey is
-                        // painted for the plain background and is unreadable on
-                        // the olive fill.
-                        placeholderTextColor={
-                          isCustomActive ? colors.primaryForeground : colors.mutedForeground
-                        }
-                        editable={!interactionDisabled}
-                        accessibilityLabel={t('agentChat.questionCard.typeYourOwnAnswer')}
-                        accessibilityState={{ disabled: interactionDisabled }}
-                        className={cn(
-                          // The shared single-line box supplies the touch
-                          // floor (`min-h-[44px]`, never a fixed height);
-                          // dropping `py-2.5` lets the box own the vertical
-                          // geometry, and every other token stays.
-                          'rounded-md border pl-3 pr-3 text-sm shadow-sm shadow-[#0000000D]',
-                          isCustomActive
-                            ? 'border-primary bg-primary text-primary-foreground'
-                            : 'border-border bg-background text-foreground dark:border-neutral-700 dark:bg-secondary',
-                          interactionDisabled && 'opacity-50'
-                        )}
-                      />
-                    </View>
+                    // The custom answer is one control, the field itself, drawn
+                    // as one more option: the outlined box of an unchosen option
+                    // and the filled one of a chosen option. A separate "Type
+                    // your own answer" choice above it repeated the field's own
+                    // placeholder and wore a box unlike the options beside it.
+                    // Typing chooses the answer and clearing the text drops it,
+                    // so the field needs no second control; it states its choice
+                    // the way the preset options do, in its accessible name.
+                    <Input
+                      key={`custom-${qIndex}-${customReset[qIndex] ?? 0}`}
+                      defaultValue={customSeed[qIndex] ?? ''}
+                      onChangeText={text => {
+                        handleCustomTextChange(qIndex, text);
+                      }}
+                      placeholder={t('agentChat.questionCard.typeYourOwnAnswerPlaceholder')}
+                      editable={!interactionDisabled}
+                      accessibilityLabel={
+                        isCustomActive
+                          ? t('agentChat.questionCard.optionSelected', {
+                              label: t('agentChat.questionCard.typeYourOwnAnswer'),
+                            })
+                          : t('agentChat.questionCard.option', {
+                              label: t('agentChat.questionCard.typeYourOwnAnswer'),
+                            })
+                      }
+                      accessibilityState={{ disabled: interactionDisabled }}
+                      className={cn(
+                        // The option buttons' border and fill: the outline of an
+                        // unchosen option, the filled `default` of a chosen one.
+                        'rounded-md border pl-3 pr-3 text-sm',
+                        isCustomActive
+                          ? 'border-primary bg-primary text-primary-foreground shadow-sm shadow-[#0000000D]'
+                          : 'border-input bg-background text-foreground',
+                        interactionDisabled && 'opacity-50'
+                      )}
+                    />
                   ) : null}
                 </View>
               </View>
@@ -379,12 +421,9 @@ export function QuestionCard({
       </ScrollView>
 
       {presentation.hasPrimaryCta || presentation.hasRetryCta || presentation.hasRejectCta ? (
-        <View className="flex-col gap-2 border-t border-border p-3">
+        <View className="flex-col gap-2 border-t-[0.5px] border-hair-soft pt-3">
           {questions.length > 1 ? (
-            <Text
-              accessibilityLiveRegion="polite"
-              className="text-center text-xs text-muted-foreground"
-            >
+            <Text accessibilityLiveRegion="polite" variant="caption" className="text-center">
               {t('agentChat.questionCard.answerProgress', {
                 answered: answeredCount,
                 total: questions.length,
@@ -428,6 +467,6 @@ export function QuestionCard({
         </View>
       ) : null}
       {dialog}
-    </View>
+    </Card>
   );
 }

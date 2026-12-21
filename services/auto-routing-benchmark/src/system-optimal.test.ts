@@ -1,11 +1,18 @@
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BenchmarkConfig } from '@kilocode/auto-routing-contracts';
+import { stsBinding } from './test-support/sts-bundle';
+import {
+  TAXONOMY_ROUTE_KEYS,
+  benchmarkPairKey,
+  type BenchmarkConfig,
+} from '@kilocode/auto-routing-contracts';
 import type * as DbModule from './db';
 import type * as ConfigModule from './config';
 import type * as SubscriptionsModule from './subscriptions';
+import type * as EligibilityModule from './probe/eligibility';
 import type { OfflineSweep } from './scoreboard/schema';
+import { caseSplitForId } from './scoreboard/sweep';
 import {
-  caseSplitForId,
   fetchProductionAutoMetrics,
   optimizeThresholdPolicy,
   reevaluateSystemOptimalSettings,
@@ -31,6 +38,12 @@ vi.mock('./subscriptions', async importOriginal => ({
   loadSubscriptionSnapshot: vi.fn(),
 }));
 import { loadSubscriptionSnapshot, PLATFORM_SUBSCRIPTION_OWNER } from './subscriptions';
+vi.mock('./probe/eligibility', async importOriginal => ({
+  ...(await importOriginal<typeof EligibilityModule>()),
+  pairsMissingProbeResults: vi.fn(async () => new Set<string>()),
+}));
+import { pairsMissingProbeResults, PROBE_ROUTE_KEYS } from './probe/eligibility';
+import { PROBE_REVISION } from './measurement-revision';
 
 import {
   getRoutingCaseResultsForEntries,
@@ -202,7 +215,31 @@ describe('optimizeThresholdPolicy', () => {
 
     expect(optimization).toBeNull();
   });
-  it.each([0, 1])('declines when pair %i lacks a complete route', pairIndex => {
+  it.each([0, 1])('tunes when pair %i is absent from a route it does not serve', pairIndex => {
+    const pairs = pairsFor(
+      ['reference', 'alternative'].map(model => ({
+        model,
+        train: { score: 1, costUsd: 0.001 },
+        heldOut: { score: 1, costUsd: 0.001 },
+      }))
+    );
+    const absent = pairs[pairIndex];
+    if (!absent) throw new Error('Missing pair fixture');
+    absent.results = absent.results.filter(
+      result => result.routeKey === 'implementation/code_generation'
+    );
+    expect(
+      optimizeThresholdPolicy({
+        router: 'efficient',
+        referencePolicy: { minAccuracy: 0.95, accuracyNoiseBand: 0 },
+        pairs,
+        profile: null,
+        pricing: noPricing,
+      })
+    ).toMatchObject({ routes: 2, heldOutCases: 24 });
+  });
+
+  it.each([0, 1])('declines when pair %i covers only part of a route', pairIndex => {
     const pairs = pairsFor(
       ['reference', 'alternative'].map(model => ({
         model,
@@ -212,8 +249,10 @@ describe('optimizeThresholdPolicy', () => {
     );
     const incomplete = pairs[pairIndex];
     if (!incomplete) throw new Error('Missing pair fixture');
+    // Still present on bug_fixing, but without its held-out cases, so the
+    // per-route case sets of the pairs serving that route diverge.
     incomplete.results = incomplete.results.filter(
-      result => result.routeKey === 'implementation/code_generation'
+      result => result.routeKey === 'implementation/code_generation' || result.split === 'train'
     );
     expect(
       optimizeThresholdPolicy({
@@ -288,25 +327,61 @@ describe('optimizeThresholdPolicy', () => {
     });
     expect(optimization).toMatchObject({ minAccuracy: 0.95, accuracyNoiseBand: 0.02 });
   });
+
+  it('applies the same shrinkage formula and k on the train split only', () => {
+    // `spiky` aces the code-generation train sample but is weak elsewhere;
+    // `steady` is reliably accurate on both routes.
+    const [codeGeneration, bugFixing] = ROUTES;
+    if (!codeGeneration || !bugFixing) throw new Error('Missing route fixture');
+    const pairs: OfflineSweep['pairs'] = [
+      {
+        model: 'spiky',
+        variant: null,
+        results: [
+          ...resultsFor([codeGeneration], 'train', 12, 1, 0.001),
+          ...resultsFor([bugFixing], 'train', 12, 0.5, 0.001),
+          ...resultsFor([codeGeneration], 'heldOut', 12, 0.6, 0.001),
+          ...resultsFor([bugFixing], 'heldOut', 12, 0.5, 0.001),
+        ],
+      },
+      {
+        model: 'steady',
+        variant: null,
+        results: [
+          ...resultsFor(ROUTES, 'train', 12, 0.95, 0.001),
+          ...resultsFor(ROUTES, 'heldOut', 12, 0.95, 0.001),
+        ],
+      },
+    ];
+    const optimize = (accuracyShrinkK: number) =>
+      optimizeThresholdPolicy({
+        router: 'frontier',
+        referencePolicy: { minAccuracy: 0.9, accuracyNoiseBand: 0 },
+        accuracyShrinkK,
+        pairs,
+        profile: null,
+        pricing: noPricing,
+      });
+
+    // Measured ranking picks `spiky` on code generation: (0.6 + 0.95) / 2.
+    expect(optimize(0)?.heldOutAccuracy).toBeCloseTo(0.775);
+    // The train-only prior is (12 + 12 × 0.5) / 24 = 0.75, so pooling drops
+    // `spiky` to (12 + 30 × 0.75) / 42 ≈ 0.821 and `steady` wins both routes.
+    // No held-out case feeds that prior.
+    expect(optimize(30)?.heldOutAccuracy).toBeCloseTo(0.95);
+  });
 });
 
 const baseConfig: BenchmarkConfig = {
   router: 'efficient',
   accuracyNoiseBand: 0.05,
-  frontierMinAccuracyDelta: 0,
   classifierModels: ['classifier/a'],
   deciderModels: [{ id: 'platform/a' }],
   minAccuracy: 0.7,
-  switchCostFactor: 3,
-  bestAccuracySwitchThreshold: 0.05,
   productionTokenProfile: null,
   switchHorizonTurns: null,
-  lowConfidenceThreshold: null,
   benchmarkUserId: null,
   benchmarkOrgId: null,
-  classifierRepetitions: 1,
-  deciderRepetitions: 1,
-  classifierMaxP95LatencyMs: 1000,
   policyOverrides: null,
   policyComputed: null,
   updatedAt: '2026-06-01T00:00:00.000Z',
@@ -314,9 +389,10 @@ const baseConfig: BenchmarkConfig = {
 };
 
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   BENCH_DB: {} as D1Database,
-  INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
-  KILO_WEB_API_BASE_URL: 'https://app.test',
+  STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
+  KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
 } as unknown as Env;
 
 beforeEach(() => {
@@ -338,6 +414,7 @@ beforeEach(() => {
   vi.mocked(savePolicyComputed).mockResolvedValue(undefined);
   vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([]);
   vi.mocked(getRoutingCaseResultsForEntries).mockResolvedValue([]);
+  vi.mocked(pairsMissingProbeResults).mockResolvedValue(new Set());
 });
 
 describe('reevaluateSystemOptimalSettings', () => {
@@ -446,6 +523,107 @@ describe('reevaluateSystemOptimalSettings', () => {
     expect(savePolicyComputed).not.toHaveBeenCalled();
   });
 
+  it('drops ineligible agentic results before optimizing efficient thresholds', async () => {
+    const agenticRoute = PROBE_ROUTE_KEYS[0];
+    if (!agenticRoute) throw new Error('Missing probe route fixture');
+    vi.mocked(getBenchmarkConfig).mockResolvedValue(baseConfig);
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
+      { model: 'platform/a', variant: '', run_id: 'run-1' },
+    ]);
+    vi.mocked(pairsMissingProbeResults).mockResolvedValue(
+      new Set([benchmarkPairKey({ model: 'platform/a', variant: null })])
+    );
+    vi.mocked(getRoutingCaseResultsForEntries).mockResolvedValue([
+      {
+        model: 'platform/a',
+        variant: null,
+        results: [
+          ...resultsFor([...ROUTES, agenticRoute], 'train', 12, 0.9, 0.001),
+          ...resultsFor([...ROUTES, agenticRoute], 'heldOut', 12, 0.9, 0.001),
+        ],
+      },
+    ]);
+
+    const saved = await reevaluateSystemOptimalSettings(env, 'efficient', null);
+
+    expect(pairsMissingProbeResults).toHaveBeenCalledWith(env.BENCH_DB, {
+      entries: [{ entry: { model: 'platform/a', variant: null }, runId: 'run-1' }],
+      revision: PROBE_REVISION,
+    });
+    expect(saved?.minAccuracy?.evidence).toContain('on 2 routes');
+  });
+
+  it('starts probe eligibility concurrently with loading routing case results', async () => {
+    vi.mocked(getBenchmarkConfig).mockResolvedValue(baseConfig);
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
+      { model: 'platform/a', variant: '', run_id: 'run-1' },
+    ]);
+    let releaseProbes: (missing: Set<string>) => void = () => {};
+    const probes = new Promise<Set<string>>(resolve => {
+      releaseProbes = resolve;
+    });
+    vi.mocked(pairsMissingProbeResults).mockImplementationOnce(() => probes);
+
+    const pending = reevaluateSystemOptimalSettings(env, 'efficient', null);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(pairsMissingProbeResults).toHaveBeenCalled();
+      expect(getRoutingCaseResultsForEntries).toHaveBeenCalled();
+    } finally {
+      releaseProbes(new Set());
+    }
+    await expect(pending).resolves.toBeNull();
+  });
+
+  it('tunes thresholds under partial probe coverage', async () => {
+    vi.mocked(getBenchmarkConfig).mockResolvedValue(baseConfig);
+    vi.mocked(loadSubscriptionSnapshot).mockResolvedValue([
+      {
+        model: 'platform/complete',
+        pairs: [{ model: 'platform/complete', variant: null }],
+        servingPairs: [{ model: 'platform/complete', variant: null }],
+        resolutionError: null,
+      },
+      {
+        model: 'platform/incomplete',
+        pairs: [{ model: 'platform/incomplete', variant: null }],
+        servingPairs: [{ model: 'platform/incomplete', variant: null }],
+        resolutionError: null,
+      },
+    ]);
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
+      { model: 'platform/complete', variant: '', run_id: 'run-complete' },
+      { model: 'platform/incomplete', variant: '', run_id: 'run-incomplete' },
+    ]);
+    vi.mocked(pairsMissingProbeResults).mockResolvedValue(
+      new Set([benchmarkPairKey({ model: 'platform/incomplete', variant: null })])
+    );
+    // Both pairs are measured on every route; dropping ineligible agentic
+    // results then leaves `platform/incomplete` on the non-agentic routes
+    // only, while `platform/complete` keeps all 18 routes.
+    vi.mocked(getRoutingCaseResultsForEntries).mockResolvedValue(
+      ['platform/complete', 'platform/incomplete'].map(model => ({
+        model,
+        variant: null,
+        results: [
+          ...resultsFor(TAXONOMY_ROUTE_KEYS, 'train', 12, 0.9, 0.001),
+          ...resultsFor(TAXONOMY_ROUTE_KEYS, 'heldOut', 12, 0.9, 0.001),
+        ],
+      }))
+    );
+
+    const saved = await reevaluateSystemOptimalSettings(env, 'efficient', null);
+
+    expect(pairsMissingProbeResults).toHaveBeenCalledWith(env.BENCH_DB, {
+      entries: [
+        { entry: { model: 'platform/complete', variant: null }, runId: 'run-complete' },
+        { entry: { model: 'platform/incomplete', variant: null }, runId: 'run-incomplete' },
+      ],
+      revision: PROBE_REVISION,
+    });
+    expect(saved?.minAccuracy?.evidence).toContain(`on ${TAXONOMY_ROUTE_KEYS.length} routes`);
+  });
+
   it('keeps production-derived settings when the catalog is unavailable', async () => {
     vi.mocked(getBenchmarkConfig).mockResolvedValue({
       ...baseConfig,
@@ -510,5 +688,99 @@ describe('fetchProductionAutoMetrics', () => {
     await expect(fetchProductionAutoMetrics(env)).resolves.toBeNull();
     expect(timeout).toHaveBeenCalledWith(10_000);
     timeout.mockRestore();
+  });
+
+  it('sends the internal secret as a bearer outside production and the local stack', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(fetchProductionAutoMetrics(env)).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      'https://app.kilo.ai/api/internal/auto-routing-benchmark/production-profile',
+      expect.objectContaining({ headers: { authorization: 'Bearer secret' } })
+    );
+  });
+
+  it('sends a web:auto-routing.production-profile.read STS token on the local stack, never the secret', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const readBundle = vi.fn();
+    const minted: unknown[] = [];
+
+    await expect(
+      fetchProductionAutoMetrics({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        ...env,
+        STS_ISSUER: LOCAL_STS_ISSUER,
+        STS: {
+          getBundle: readBundle,
+          async mintTokens(request) {
+            minted.push(request);
+            return {
+              status: 'ok',
+              tokens: request.tokens.map(({ audience, scope }) => ({
+                status: 'issued',
+                audience,
+                scope,
+                token: 'sts-profile-token',
+                jti: 'jti-profile',
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              })),
+            };
+          },
+        },
+      })
+    ).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      'https://app.kilo.ai/api/internal/auto-routing-benchmark/production-profile',
+      expect.objectContaining({ headers: { authorization: 'Bearer sts-profile-token' } })
+    );
+    expect(readBundle).not.toHaveBeenCalled();
+    expect(minted).toEqual([
+      { tokens: [{ audience: 'web', scope: 'web:auto-routing.production-profile.read' }] },
+    ]);
+  });
+
+  it('mints the production-profile token in production', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const readBundle = vi.fn();
+    const minted: unknown[] = [];
+
+    await expect(
+      fetchProductionAutoMetrics({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        ...env,
+        STS_ENVIRONMENT: 'production',
+        STS: {
+          getBundle: readBundle,
+          async mintTokens(request) {
+            minted.push(request);
+            return {
+              status: 'ok',
+              tokens: request.tokens.map(({ audience, scope }) => ({
+                status: 'issued',
+                audience,
+                scope,
+                token: 'sts-profile-token',
+                jti: 'jti-profile',
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              })),
+            };
+          },
+        },
+      })
+    ).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      'https://app.kilo.ai/api/internal/auto-routing-benchmark/production-profile',
+      expect.objectContaining({ headers: { authorization: 'Bearer sts-profile-token' } })
+    );
+    expect(readBundle).not.toHaveBeenCalled();
+    expect(minted).toEqual([
+      { tokens: [{ audience: 'web', scope: 'web:auto-routing.production-profile.read' }] },
+    ]);
   });
 });

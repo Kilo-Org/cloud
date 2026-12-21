@@ -1,13 +1,14 @@
 import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
+import { createSandboxNotificationDispatcher } from '../../src/control-plane/sandbox/notifications.js';
 import { createSessionEventQueries } from '../../src/control-plane/session/event-queries.js';
 import { readNativeEventPayload } from '../../src/control-plane/session/native-events.js';
 import { PART_TEXT_FLUSH_MS } from '../../src/control-plane/session/part-text-buffer.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { seedRegistration } from './helpers/seed-registration.js';
+import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
 import type {
   ControlPlaneEvent,
   ControlPlaneEventsNotification,
@@ -15,8 +16,6 @@ import type {
 
 const sessions = (env as unknown as { SANDBOX_SESSION: DurableObjectNamespace<SandboxSessionV2> })
   .SANDBOX_SESSION;
-const sandboxes = (env as unknown as { SANDBOX_CONTROL: DurableObjectNamespace<SandboxControlV2> })
-  .SANDBOX_CONTROL;
 
 async function fixture() {
   const sessionId = `workspace_${crypto.randomUUID()}`;
@@ -118,6 +117,34 @@ afterEach(async () => {
 });
 
 describe('native event delivery', () => {
+  it('preserves the live and stored callback parent after eviction and a parentless v2 snapshot', async () => {
+    const { stub, sessionId, kiloSessionId } = await fixture();
+    const { message } = kilo2Events(kiloSessionId);
+    const initial = message([]);
+    await stub.onEvents({
+      events: [{ ...initial, properties: { ...initial.properties, parentID: 'msg_prompt' } }],
+    });
+    await evictAllDurableObjects();
+    const final = message([{ type: 'text', text: 'Final answer' }], 3);
+    await runInDurableObject(stub, async (instance, state) => {
+      const broadcast = vi.spyOn(instance, 'broadcast');
+      await instance.onEvents({ events: [final] });
+      expect(JSON.parse(broadcast.mock.calls[0][0].payload).properties).toMatchObject({
+        parentID: 'msg_prompt',
+        message: final.properties.message,
+      });
+      const { row } = storedMessage(state);
+      expect(JSON.parse(row?.payload ?? '{}').properties).toMatchObject({
+        parentID: 'msg_prompt',
+        message: final.properties.message,
+      });
+      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+      expect(
+        queries.getAssistantAnswerForUserMessage(sessionId, kiloSessionId, 'msg_prompt')
+      ).toMatchObject({ text: 'Final answer' });
+    });
+  });
+
   it('broadcasts unslimmed live payloads while persisting slim replay rows', async () => {
     const { stub, part } = await fixture();
     await runInDurableObject(stub, async (instance, state) => {
@@ -186,37 +213,19 @@ describe('native event delivery', () => {
     });
   });
 
-  it('does not append deltas twice after an ambiguous batched RPC retry or eviction', async () => {
-    const { stub, sessionId, part, delta } = await fixture();
-    const sandbox = sandboxes.getByName(`native-events-${crypto.randomUUID()}`);
-    const calls: ControlPlaneEventsNotification[] = [];
-    const expiresAt = Date.now() + 60_000;
-    await runInDurableObject(sandbox, async instance => {
-      await instance.getAllocationState();
-      const target = instance.env.SANDBOX_SESSION.getByName(sessionId);
-      vi.spyOn(instance, 'requireOwner').mockResolvedValue('native-events-user');
-      vi.spyOn(instance, 'sessionPeerFor').mockReturnValue({
-        async onEvents(notification: ControlPlaneEventsNotification) {
-          calls.push(notification);
-          await target.onEvents(notification);
-          if (calls.length === 1)
-            throw Object.assign(new Error('response lost'), { retryable: true });
-        },
-      } as never);
-      await instance.notifySession(
-        sessionId,
-        { kind: 'events', payload: { events: [delta('same'), delta('same'), delta(' suffix')] } },
-        expiresAt,
-        new AbortController().signal
-      );
-    });
-    expect(calls).toHaveLength(2);
-    expect(calls[0].delivery).toEqual({ id: expect.any(String), expiresAt });
-    expect(calls[1].delivery).toEqual(calls[0].delivery);
+  it('does not append deltas twice after an ambiguous delivery, redelivery, or eviction', async () => {
+    const { stub, part, delta } = await fixture();
+    const delivery = { id: crypto.randomUUID(), expiresAt: Date.now() + 60_000 };
+    const batch: ControlPlaneEventsNotification = {
+      events: [delta('same'), delta('same'), delta(' suffix')],
+      delivery,
+    };
+    // The batch is applied, but the sandbox never hears back and sends it again.
+    await stub.onEvents(batch);
     // A read writes the buffered text, so eviction keeps it.
     await stub.getSession();
     await evictAllDurableObjects();
-    await stub.onEvents(calls[0]);
+    await stub.onEvents(batch);
     await stub.onEvents({
       events: [
         { type: 'message.part.updated', properties: { part: { ...part, time: { end: 10 } } } },
@@ -230,6 +239,45 @@ describe('native event delivery', () => {
         time: { end: 10 },
       });
       expect(queries.getUpdateCursor()).toBe(5);
+    });
+  });
+
+  it('applies a transcript delta once when a grace retry follows a lost response', async () => {
+    const { stub, sessionId, delta } = await fixture();
+    const attempts: ControlPlaneEventsNotification[] = [];
+    let replayApplied = false;
+    // The Sandbox DO's dispatcher, sending each batch to the Session DO.
+    const notifications = createSandboxNotificationDispatcher({
+      budgetMs: () => CONTROL_PLANE_TIMERS.sandbox.sessionNotifyDeadlineMs,
+      send: async (_sessionId, notification, deadlineAt) => {
+        if (notification.kind !== 'events') return;
+        const attempt = attempts.push(notification.payload);
+        // Apply the batch, then withhold the response past the attempt
+        // deadline: the send fails as a timed-out call does, and the grace
+        // retry must replay the same delivery identity past the receipt.
+        await stub.onEvents(notification.payload);
+        if (attempt === 1) {
+          await new Promise(resolve => setTimeout(resolve, deadlineAt - Date.now() + 200));
+          throw new Error('Session notification timed out');
+        }
+        replayApplied = true;
+      },
+      waitUntil: () => {},
+      diagnostic: () => {},
+      retry: () => {},
+    });
+    notifications.enqueue(sessionId, { kind: 'events', payload: { events: [delta('once')] } });
+
+    await vi.waitFor(() => expect(replayApplied).toBe(true), { timeout: 6_000 });
+    expect(attempts.length).toBeGreaterThanOrEqual(2);
+    expect(attempts[1]?.delivery).toEqual(attempts[0]?.delivery);
+    await stub.getSession();
+    await runInDurableObject(stub, (_instance, state) => {
+      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+      const row = queries.findByEntityId('part/msg_text/prt_text');
+      expect(readNativeEventPayload(row?.payload ?? '')?.properties.part).toMatchObject({
+        text: 'once',
+      });
     });
   });
 

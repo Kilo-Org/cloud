@@ -3,12 +3,8 @@ import {
   addCacheBreakpoints,
   getReasoningEffort,
   getReasoningEffortTimeoutSuggestion,
-  removeChatCompletionsToolNames,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
-import type {
-  GatewayRequest,
-  OpenRouterChatCompletionRequest,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type OpenAI from 'openai';
 
 describe('getReasoningEffort', () => {
@@ -47,10 +43,14 @@ describe('getReasoningEffort', () => {
     { options: { reasoning_effort: 'xhigh' }, expected: 'xhigh' },
     {
       options: { reasoning: { effort: 'high' }, reasoning_effort: 'xhigh' },
-      expected: 'high',
+      expected: 'xhigh',
     },
     {
       options: { reasoning: { effort: 'none' }, reasoning_effort: 'xhigh' },
+      expected: 'xhigh',
+    },
+    {
+      options: { reasoning: { effort: 'xhigh' }, reasoning_effort: 'none' },
       expected: 'none',
     },
     { options: { reasoning: { effort: null }, reasoning_effort: 'xhigh' }, expected: 'xhigh' },
@@ -84,26 +84,6 @@ describe('getReasoningEffortTimeoutSuggestion', () => {
       expect(getReasoningEffortTimeoutSuggestion(effort)).toBe('');
     }
   );
-});
-
-describe('removeChatCompletionsToolNames', () => {
-  test('removes names from tool messages only', () => {
-    const toolMessage: OpenAI.ChatCompletionToolMessageParam & { name?: string } = {
-      role: 'tool',
-      content: 'Tool result',
-      tool_call_id: 'call_123',
-      name: 'read_file',
-    };
-    const request: OpenRouterChatCompletionRequest = {
-      model: 'test-model',
-      messages: [{ role: 'user', content: 'Run the tool', name: 'user-name' }, toolMessage],
-    };
-
-    removeChatCompletionsToolNames(request);
-
-    expect(toolMessage.name).toBeUndefined();
-    expect(request.messages[0]).toHaveProperty('name', 'user-name');
-  });
 });
 
 describe('addCacheBreakpoints', () => {

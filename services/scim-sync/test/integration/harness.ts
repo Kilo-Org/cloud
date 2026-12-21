@@ -19,12 +19,8 @@ export type RecordedCall = {
   path: string;
   body: unknown;
   apiKey: string | null;
-  /**
-   * `x-vercel-protection-bypass`, or null when the call omitted it. Staging's
-   * origin sits behind Vercel Deployment Protection and production's does
-   * not, so whether this header is present is itself behaviour.
-   */
-  protectionBypass: string | null;
+  /** `authorization`: the STS service token. */
+  authorization: string | null;
   /**
    * The redirect mode the caller asked for; `'follow'` when it asked for
    * nothing, which is the platform default. Recorded because following a
@@ -147,7 +143,7 @@ export function harness(options: {
       path: url.pathname,
       body,
       apiKey: headers.get('x-internal-api-key'),
-      protectionBypass: headers.get('x-vercel-protection-bypass'),
+      authorization: headers.get('authorization'),
       redirect,
     };
     calls.push(call);
@@ -182,7 +178,7 @@ export function harness(options: {
         path: `${followed.host}${followed.pathname}`,
         body,
         apiKey: headers.get('x-internal-api-key'),
-        protectionBypass: headers.get('x-vercel-protection-bypass'),
+        authorization: headers.get('authorization'),
         redirect,
       });
       return Response.json(reply.body);

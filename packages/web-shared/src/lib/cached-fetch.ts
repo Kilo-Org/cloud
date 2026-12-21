@@ -25,15 +25,49 @@ import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 export const FAILURE_BACKOFF_MS = 30_000;
 
-type CacheWrite<T> = {
+/** One awaited read from a `createCachedFetch` getter paired with whether it served a cold default. */
+export type CachedFetchResult<T> = {
   value: T;
-  /** When the value was stored; `-Infinity` for a fallback, which is never fresh. */
-  at: number;
-  /** Earliest time at which the next refresh may start; `-Infinity` after a success. */
-  retryAfterMs: number;
-  /** Whether `value` came from a successful fetch rather than a failure fallback. */
-  knownGood: boolean;
+  /** True only when no fetch has succeeded yet and this read served the cold-start default fallback. */
+  coldDefault: boolean;
 };
+
+export type CachedFetchGetter<T> = (() => Promise<T>) & {
+  getWithSource?: () => Promise<CachedFetchResult<T>>;
+};
+
+/**
+ * Reads a `createCachedFetch` getter and returns both its value and whether this exact
+ * read served the cold-start default fallback (no TOCTOU across concurrent recoveries).
+ * Plain test doubles without `getWithSource` report `coldDefault: false`.
+ */
+export async function readCachedWithSource<T>(
+  getter: CachedFetchGetter<T>
+): Promise<CachedFetchResult<T>> {
+  if (getter.getWithSource) {
+    return await getter.getWithSource();
+  }
+  return { value: await getter(), coldDefault: false };
+}
+
+/**
+ * One cache entry: either a value a successful fetch stored, or the fallback
+ * served until a failed refresh's backoff window passes.
+ */
+type CacheWrite<T> = { value: T } & (
+  | {
+      state: 'fresh';
+      /** When the successful fetch stored the value. */
+      at: number;
+    }
+  | {
+      state: 'failed';
+      /** Earliest time at which the next refresh may start. */
+      retryAfterMs: number;
+      /** The value this failure served instead of a fresh result. */
+      served: 'default' | 'last-known-good';
+    }
+);
 
 /** What a failed refresh reports to `onRefreshFailure`. */
 export type RefreshFailureInfo = {
@@ -79,51 +113,50 @@ export function createCachedFetch<T>(
   // observing a `Date.now` that is replaced after it was created.
   const now = () => (options.now ?? Date.now)();
   let cached: CacheWrite<T> | null = null;
-  let inFlight: Promise<T> | null = null;
+  let inFlight: Promise<CachedFetchResult<T>> | null = null;
 
-  return async function get(): Promise<T> {
+  async function getWithSource(): Promise<CachedFetchResult<T>> {
     const nowMs = now();
-    if (cached && nowMs - cached.at < ttlMs) {
-      return cached.value;
+    if (cached?.state === 'fresh' && nowMs - cached.at < ttlMs) {
+      return { value: cached.value, coldDefault: false };
     }
-    if (cached && nowMs < cached.retryAfterMs) {
-      return cached.value;
+    if (cached?.state === 'failed' && nowMs < cached.retryAfterMs) {
+      return { value: cached.value, coldDefault: cached.served === 'default' };
     }
     if (inFlight) {
       return await inFlight;
     }
 
-    const refresh = (async (): Promise<T> => {
+    const refresh = (async (): Promise<CachedFetchResult<T>> => {
       try {
         const value = await fetcher();
-        cached = {
-          value,
-          at: now(),
-          retryAfterMs: Number.NEGATIVE_INFINITY,
-          knownGood: true,
-        };
-        return value;
+        cached = { value, state: 'fresh', at: now() };
+        return { value, coldDefault: false };
       } catch (error) {
-        // Concurrent callers share this promise, so the refresh never rejects.
-        // The attempt runs at most once per backoff window, so reporting here
-        // reports each failure window once. The stored timestamp makes the
-        // fallback permanently stale, so the freshness check cannot mask the
-        // backoff window with a still-fresh last-known-good value, whatever
-        // origin the clock has.
-        const knownGood = cached?.knownGood ?? false;
-        const served = knownGood ? 'last-known-good' : 'default';
+        // A failure keeps serving what the entry already served: a value a
+        // successful fetch stored is the last-known-good one, and a previous
+        // failure's fallback is still whatever it served, so a repeated failure
+        // after its window reports the same thing.
+        const served: RefreshFailureInfo['served'] =
+          cached === null
+            ? 'default'
+            : cached.state === 'fresh'
+              ? 'last-known-good'
+              : cached.served;
         const reason = (error instanceof Error ? error.message : String(error))
           .replace(/\s+/g, ' ')
           .trim();
         warnExceptInTest(
           `[cached-fetch] ${name} refresh failed: ${reason}; serving the ${served} value, retrying in ${failureBackoffMs}ms`
         );
-        const value = cached?.value ?? defaultValue;
+        // A cached nullish value is still the last-known-good value. Choose by cache presence, so
+        // a non-null default never replaces a successful `null` result.
+        const value = cached === null ? defaultValue : cached.value;
         cached = {
           value,
-          at: Number.NEGATIVE_INFINITY,
+          state: 'failed',
           retryAfterMs: now() + failureBackoffMs,
-          knownGood,
+          served,
         };
         if (onRefreshFailure) {
           try {
@@ -137,7 +170,7 @@ export function createCachedFetch<T>(
             // A synchronous throw is swallowed for the same reason.
           }
         }
-        return value;
+        return { value, coldDefault: served === 'default' };
       }
     })();
 
@@ -147,5 +180,12 @@ export function createCachedFetch<T>(
     } finally {
       inFlight = null;
     }
+  }
+
+  const get: CachedFetchGetter<T> = async function get(): Promise<T> {
+    return (await getWithSource()).value;
   };
+  get.getWithSource = getWithSource;
+
+  return get;
 }

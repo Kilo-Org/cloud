@@ -35,8 +35,11 @@ export type StreamEventType =
   | 'preparing' // Lazy workspace preparation step progress
   // DO -> /stream clients (cloud infrastructure lifecycle)
   | 'cloud.status' // Cloud infrastructure status (preparing/ready/finalizing/error)
+  | 'cloud.hosted.status' // Hosted session storage state (limit refused / restored)
   | 'cloud.sandbox.status'
   | 'cloud.worktree.changes.ready'
+  | 'cloud.workspace.artifacts.changed'
+  | 'cloud.workspace.preparation.settled'
   // DO -> /stream clients (session message queue)
   | 'cloud.message.queued' // User message accepted into the pending queue
   | 'cloud.message.sent' // Queued user message delivered to Kilo
@@ -132,27 +135,35 @@ export type WrapperEventTruncatedData = {
 
 /**
  * Preparation step identifiers for async preparation progress events.
+ *
+ * This module goes into the isolated wrapper bundle, which cannot resolve a
+ * workspace package, so the list stays local. `protocol.preparation-steps.parity.test.ts`
+ * holds it equal to the canonical contract in `@kilocode/cloud-agent-sdk`.
  */
-export type PreparingStep =
-  | 'disk_check'
-  | 'workspace_setup'
-  | 'cloning'
-  | 'branch'
-  | 'devcontainer_setup'
-  | 'setup_commands'
-  | 'session_setup_commands'
-  | 'start_commands'
-  | 'workspace_restore'
-  | 'workspace_backup'
-  | 'sandbox_provision'
-  | 'environment_snapshot'
-  | 'sandbox_boot'
-  | 'snapshot_fallback'
-  | 'kilo_server'
-  | 'kilo_session'
-  | 'restore_incomplete'
-  | 'ready'
-  | 'failed';
+export const PREPARING_STEPS = [
+  'disk_check',
+  'workspace_setup',
+  'cloning',
+  'branch',
+  'devcontainer_setup',
+  'setup_commands',
+  'session_setup_commands',
+  'start_commands',
+  'workspace_restore',
+  'workspace_backup',
+  'sandbox_provision',
+  'environment_snapshot',
+  'sandbox_boot',
+  'snapshot_fallback',
+  'kilo_server',
+  'kilo_session',
+  'workspace_reset',
+  'restore_incomplete',
+  'ready',
+  'failed',
+] as const;
+
+export type PreparingStep = (typeof PREPARING_STEPS)[number];
 
 export type PreparationAttemptStatus = 'running' | 'completed' | 'failed';
 export type PreparationStepKind = 'phase' | 'setup_command';
@@ -238,15 +249,25 @@ export type PreparingEventData =
   | PreparingEventDataV2;
 
 /** Cloud infrastructure status types. */
-export type CloudStatusType = 'preparing' | 'ready' | 'finalizing' | 'error';
+export const CLOUD_STATUS_TYPES = ['preparing', 'ready', 'finalizing', 'error'] as const;
+export type CloudStatusType = (typeof CLOUD_STATUS_TYPES)[number];
 
-/** Data included in 'cloud.status' events. */
+/** Data included in 'cloud.status' events. Null clears the live status. */
 export type CloudStatusData = {
   cloudStatus: {
     type: CloudStatusType;
     step?: string;
     message?: string;
-  };
+  } | null;
+};
+
+/**
+ * Data included in 'cloud.hosted.status' events. The chat learns that Session Sync refused its
+ * hosted row while it is already open, and that a backfilled row restored it, without a reload.
+ */
+export type CloudHostedStatusData = {
+  cloudSessionId: string;
+  hostedStorageLimit: boolean;
 };
 
 /** Session status as reported by the Kilo server via session.status events. */

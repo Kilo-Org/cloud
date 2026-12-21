@@ -4,16 +4,17 @@ import { VerificationException, VerificationStatus } from '@apple/app-store-serv
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { androidpublisher_v3 } from '@googleapis/androidpublisher';
 
+import { VercelWifAuthError } from '@/lib/gcp/vercel-wif-auth';
 import type { AppleStoreDecodedTransaction } from '@/lib/kilo-pass/apple-store-sdk';
 import type * as AppleStoreVerifier from '@/lib/kilo-pass/apple-store-sdk';
 import { KiloPassPaymentProvider } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import type * as PaidCreditPolicyServer from '@kilocode/web-shared/lib/paidCreditPolicy.server';
-import {
-  STORE_PURCHASE_PENDING_MESSAGE,
-  StorePurchasePendingError,
-  StoreVerificationError,
-} from './store-purchase-errors';
+import { STORE_PURCHASE_PENDING_MESSAGE } from '@kilocode/app-shared/commerce';
+
+import { StorePurchasePendingError, StoreVerificationError } from './store-purchase-errors';
 import type * as StoreVerifier from './store-verifier';
+
+jest.mock('@vercel/oidc', () => ({}));
 
 const mockGetPaidCreditTerms = jest.fn<typeof PaidCreditPolicyServer.getPaidCreditTerms>(
   () => 'legacy'
@@ -390,15 +391,72 @@ describe('verifyGooglePlayCreditPurchase', () => {
     });
   });
 
-  it('rejects an unknown product id', async () => {
+  it('rejects an unknown product id without calling Google Play', async () => {
     const { verifyGooglePlayCreditPurchase } = loadVerifier();
-    mockGetGooglePlayProductPurchase.mockResolvedValueOnce(
-      productPurchase({ productId: 'unknown_sku' })
-    );
 
     await expect(
-      verifyGooglePlayCreditPurchase({ productId: 'unknown_sku', purchaseToken: 'purchase-token' })
+      verifyGooglePlayCreditPurchase({
+        productId: 'unknown_sku',
+        purchaseToken: 'purchase-token',
+      })
     ).rejects.toThrow('Google Play purchase product is not a credit pack');
+    expect(mockGetGooglePlayProductPurchase).not.toHaveBeenCalled();
+  });
+
+  it.each([400, 404, 410])(
+    'maps a terminal HTTP %s Play rejection without leaking the token',
+    async status => {
+      const { verifyGooglePlayCreditPurchase } = loadVerifier();
+      mockGetGooglePlayProductPurchase.mockRejectedValueOnce({
+        response: { status },
+        message: 'provider failure for purchase-token: raw upstream detail',
+      });
+
+      const rejection = verifyGooglePlayCreditPurchase({
+        productId: 'credits_usd10',
+        purchaseToken: 'purchase-token',
+      });
+
+      await expect(rejection).rejects.toBeInstanceOf(StoreVerificationError);
+      await expect(rejection).rejects.toThrow(`Google Play rejected the purchase (HTTP ${status})`);
+      const message = await rejection.catch((caught: Error) => caught.message);
+      expect(message).not.toContain('purchase-token');
+      expect(message).not.toContain('raw upstream detail');
+    }
+  );
+
+  it.each([
+    { label: 'auth', error: { response: { status: 401 } } },
+    { label: 'forbidden', error: { response: { status: 403 } } },
+    { label: 'rate limit', error: { response: { status: 429 } } },
+    { label: 'server', error: { response: { status: 503 } } },
+    { label: 'top-level status', error: { status: 404 } },
+    { label: 'numeric code', error: { code: 410 } },
+    { label: 'untyped', error: new Error('network unavailable') },
+  ])('propagates a retryable $label failure unchanged', async ({ error }) => {
+    const { verifyGooglePlayCreditPurchase } = loadVerifier();
+    mockGetGooglePlayProductPurchase.mockRejectedValueOnce(error);
+
+    await expect(
+      verifyGooglePlayCreditPurchase({
+        productId: 'credits_usd10',
+        purchaseToken: 'purchase-token',
+      })
+    ).rejects.toBe(error);
+  });
+
+  it('keeps a credential failure whose own status looks terminal retryable', async () => {
+    const { verifyGooglePlayCreditPurchase } = loadVerifier();
+    const authError = new VercelWifAuthError('impersonation', 404);
+    mockGetGooglePlayProductPurchase.mockRejectedValueOnce(authError);
+
+    const rejection = verifyGooglePlayCreditPurchase({
+      productId: 'credits_usd10',
+      purchaseToken: 'purchase-token',
+    });
+
+    await expect(rejection).rejects.toBe(authError);
+    await expect(rejection).rejects.not.toBeInstanceOf(StoreVerificationError);
   });
 
   // The live API omits `productId` for a one-time product purchase, so a response

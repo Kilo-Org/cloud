@@ -5,9 +5,9 @@ import {
   type DirectByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
 import {
-  isReasoningExplicitlyDisabled,
-  replaceReasoningObjectWithReasoningEffort,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
+  applyThinkingToggleAndReasoningEffort,
+  removeUnsupportedFields,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 
 export default {
   id: 'kimi-coding',
@@ -18,16 +18,12 @@ export default {
     responseTransforms: ReasoningDetailsTransform.ReasoningContent,
   }),
   transformRequest(context) {
-    const reasoningDisabled = isReasoningExplicitlyDisabled(context.request);
-    context.request.body.thinking = {
-      type: reasoningDisabled ? 'disabled' : 'enabled',
-    };
-    replaceReasoningObjectWithReasoningEffort(context.request);
+    applyThinkingToggleAndReasoningEffort(context.request);
     if (
       context.request.kind === 'chat_completions' &&
       context.request.body.reasoning_effort === 'none'
     ) {
-      delete context.request.body.reasoning_effort;
+      removeUnsupportedFields(context.request.body, ['reasoning_effort'], 'kimi-coding');
     }
     context.extraHeaders['user-agent'] = COMPATIBLE_USER_AGENT;
   },

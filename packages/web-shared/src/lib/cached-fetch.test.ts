@@ -1,6 +1,11 @@
 import { describe, test, expect, jest } from '@jest/globals';
 
-import { createCachedFetch, FAILURE_BACKOFF_MS, type RefreshFailureInfo } from './cached-fetch';
+import {
+  createCachedFetch,
+  FAILURE_BACKOFF_MS,
+  readCachedWithSource,
+  type RefreshFailureInfo,
+} from './cached-fetch';
 
 /** A clock the test advances by hand, so nothing depends on elapsed time. */
 function createClock(start = 0) {
@@ -157,6 +162,36 @@ describe('createCachedFetch', () => {
     ]);
   });
 
+  test('serves a cached null value rather than a non-null default after a failed refresh', async () => {
+    const clock = createClock(0);
+    const reported: RefreshFailureInfo[] = [];
+    const failure = new Error('upstream down');
+    const fetcher = jest
+      .fn<() => Promise<string | null>>()
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(failure);
+    const get = createCachedFetch<string | null>(fetcher, 1_000, 'default', {
+      name: 'test-cache',
+      now: clock.now,
+      onRefreshFailure: info => {
+        reported.push(info);
+      },
+    });
+
+    expect(await get()).toBeNull();
+
+    clock.set(1_000);
+    expect(await get()).toBeNull();
+    expect(reported).toEqual([
+      {
+        name: 'test-cache',
+        error: failure,
+        served: 'last-known-good',
+        failureBackoffMs: FAILURE_BACKOFF_MS,
+      },
+    ]);
+  });
+
   test('suppresses retries and reports inside the backoff window, then refreshes at its deadline', async () => {
     const clock = createClock(0);
     const reported: RefreshFailureInfo[] = [];
@@ -189,6 +224,32 @@ describe('createCachedFetch', () => {
     expect(await get()).toBe('recovered');
     expect(fetcher).toHaveBeenCalledTimes(3);
     expect(reported).toHaveLength(1);
+  });
+
+  test('keeps reporting the last-known-good value when a second failure repeats after its window', async () => {
+    const clock = createClock(0);
+    const reported: RefreshFailureInfo[] = [];
+    const fetcher = jest
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce('good')
+      .mockRejectedValue(new Error('database down'));
+    const get = createCachedFetch(fetcher, 1_000, 'default', {
+      name: 'test-cache',
+      now: clock.now,
+      onRefreshFailure: info => {
+        reported.push(info);
+      },
+    });
+
+    expect(await get()).toBe('good');
+
+    clock.set(1_000);
+    expect(await get()).toBe('good');
+
+    clock.set(1_000 + FAILURE_BACKOFF_MS);
+    expect(await get()).toBe('good');
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(reported.map(info => info.served)).toEqual(['last-known-good', 'last-known-good']);
   });
 
   test('serves the default value for the default backoff window when nothing is cached', async () => {
@@ -305,5 +366,86 @@ describe('createCachedFetch', () => {
 
     await expect(get()).resolves.toBe('default');
     await new Promise(resolve => setImmediate(resolve));
+  });
+
+  test('tracks cold-default state across failure, recovery, and warm last-known-good fallback', async () => {
+    const clock = createClock(0);
+    const fetcher = jest
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new Error('cold db down'))
+      .mockResolvedValueOnce('loaded')
+      .mockRejectedValueOnce(new Error('later blip'));
+    const get = createCachedFetch(fetcher, 60_000, 'default', {
+      name: 'cold-default-test',
+      now: clock.now,
+    });
+
+    // Cold failure reports coldDefault: true on the returned snapshot.
+    await expect(readCachedWithSource(get)).resolves.toEqual({
+      value: 'default',
+      coldDefault: true,
+    });
+
+    // Cached backoff hit also reports coldDefault: true.
+    await expect(readCachedWithSource(get)).resolves.toEqual({
+      value: 'default',
+      coldDefault: true,
+    });
+
+    // After the backoff window, a successful fetch reports coldDefault: false.
+    clock.advanceBy(FAILURE_BACKOFF_MS);
+    await expect(readCachedWithSource(get)).resolves.toEqual({
+      value: 'loaded',
+      coldDefault: false,
+    });
+
+    // A later refresh failure serves the warm last-known-good value, not a cold default.
+    clock.advanceBy(60_000);
+    await expect(readCachedWithSource(get)).resolves.toEqual({
+      value: 'loaded',
+      coldDefault: false,
+    });
+  });
+
+  test('does not mark cold-default when the first fetch succeeds with an empty value', async () => {
+    const clock = createClock(0);
+    const fetcher = jest.fn<() => Promise<string>>().mockResolvedValueOnce('');
+    const get = createCachedFetch(fetcher, 60_000, '', {
+      name: 'empty-success-test',
+      now: clock.now,
+    });
+
+    await expect(readCachedWithSource(get)).resolves.toEqual({ value: '', coldDefault: false });
+  });
+
+  test('reports coldDefault: true on every concurrent caller sharing a failing cold refresh', async () => {
+    const clock = createClock(0);
+    const pending = Promise.withResolvers<string>();
+    const fetcher = jest
+      .fn<() => Promise<string>>()
+      .mockImplementationOnce(() => pending.promise)
+      .mockResolvedValueOnce('recovered');
+    const get = createCachedFetch(fetcher, 60_000, 'default', {
+      name: 'concurrent-cold-test',
+      now: clock.now,
+    });
+
+    const first = readCachedWithSource(get);
+    const second = readCachedWithSource(get);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    pending.reject(new Error('cold outage'));
+    const [r1, r2] = await Promise.all([first, second]);
+    expect(r1).toEqual({ value: 'default', coldDefault: true });
+    expect(r2).toEqual({ value: 'default', coldDefault: true });
+
+    // A later recovery does not mutate the already-returned snapshot objects.
+    clock.advanceBy(FAILURE_BACKOFF_MS);
+    await expect(readCachedWithSource(get)).resolves.toEqual({
+      value: 'recovered',
+      coldDefault: false,
+    });
+    expect(r1.coldDefault).toBe(true);
+    expect(r2.coldDefault).toBe(true);
   });
 });

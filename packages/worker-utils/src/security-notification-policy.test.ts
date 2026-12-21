@@ -3,6 +3,7 @@ import { SecuritySeverity } from '@kilocode/db/schema-types';
 import {
   DEFAULT_SECURITY_NOTIFICATION_POLICY,
   SecurityNotificationPolicySchema,
+  SecurityNotificationWarningDaysSchema,
   classifySlaNotificationKind,
   getEligibleSlaNotificationKind,
   isOpenFindingEligibleForNewFindingNotification,
@@ -10,6 +11,14 @@ import {
 } from './security-notification-policy';
 
 describe('security notification policy', () => {
+  it('bounds warning lead time to whole days 1 through 365', () => {
+    expect(SecurityNotificationWarningDaysSchema.safeParse(1).success).toBe(true);
+    expect(SecurityNotificationWarningDaysSchema.safeParse(365).success).toBe(true);
+    expect(SecurityNotificationWarningDaysSchema.safeParse(0).success).toBe(false);
+    expect(SecurityNotificationWarningDaysSchema.safeParse(366).success).toBe(false);
+    expect(SecurityNotificationWarningDaysSchema.safeParse(1.5).success).toBe(false);
+  });
+
   it('defaults notification policy fields when absent', () => {
     expect(SecurityNotificationPolicySchema.parse({})).toEqual(
       DEFAULT_SECURITY_NOTIFICATION_POLICY

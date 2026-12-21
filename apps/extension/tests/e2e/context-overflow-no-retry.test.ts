@@ -7,6 +7,7 @@ import {
   startFixtureServer,
 } from './extension-context-fixture';
 import { mockKiloApi } from './kilo-api-fixture';
+import { submitAgentMessage } from './agent-composer-e2e-helpers';
 
 // Issue #5191: a context-window overflow must cost exactly one billed request.
 // Retrying the same messages cannot fit, so the turn keeps the partial text immediately.
@@ -32,8 +33,7 @@ test('a context-window overflow is not retried and keeps the partial text', asyn
     await seedExtensionAuth(sidePanel);
     await sidePanel.reload();
 
-    await sidePanel.getByLabel('Message agent').fill('Summarize this page');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'Summarize this page');
 
     await expect(sidePanel.getByText('Partial answer before the overflow')).toBeVisible();
 

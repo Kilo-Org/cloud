@@ -2,6 +2,7 @@ import 'server-only';
 
 import type Stripe from 'stripe';
 
+import { runAfterResponse } from '@/lib/after-response';
 import {
   buildAffiliateEventDedupeKey,
   enqueueAffiliateEventForUser,
@@ -83,6 +84,7 @@ async function getRecoverableStripeChargeId(params: {
   stripe: Stripe;
 }): Promise<string | null> {
   const { invoice, stripe } = params;
+  const paymentIntentIds: string[] = [];
 
   for (const invoicePayment of invoice.payments?.data ?? []) {
     if (invoicePayment.status !== 'paid') continue;
@@ -101,8 +103,15 @@ async function getRecoverableStripeChargeId(params: {
 
     const paymentIntentId =
       typeof rawPaymentIntent === 'string' ? rawPaymentIntent : rawPaymentIntent?.id;
-    if (!paymentIntentId || !stripe.paymentIntents?.retrieve) continue;
+    if (paymentIntentId) paymentIntentIds.push(paymentIntentId);
+  }
 
+  const legacyChargeId = getLegacyInvoiceChargeId(invoice);
+  if (legacyChargeId) return legacyChargeId;
+
+  if (!stripe.paymentIntents?.retrieve) return null;
+
+  for (const paymentIntentId of paymentIntentIds) {
     try {
       const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId, {
         expand: ['latest_charge'],
@@ -117,7 +126,7 @@ async function getRecoverableStripeChargeId(params: {
     }
   }
 
-  return getLegacyInvoiceChargeId(invoice);
+  return null;
 }
 
 function getReportablePromoCode(invoice: Stripe.Invoice): string | null {
@@ -146,36 +155,53 @@ export async function enqueueKiloPassAffiliateSaleForInvoice(params: {
     return;
   }
 
-  try {
-    const eventDate =
-      invoice.status_transitions?.paid_at != null
-        ? new Date(invoice.status_transitions.paid_at * 1000)
-        : new Date();
-    const stripeChargeId = await getRecoverableStripeChargeId({ invoice, stripe });
-    const promoCode = getReportablePromoCode(invoice);
+  const userId = context.userId;
+  const orderId = invoice.id;
+  const eventDate =
+    invoice.status_transitions?.paid_at != null
+      ? new Date(invoice.status_transitions.paid_at * 1000)
+      : new Date();
+  const promoCode = getReportablePromoCode(invoice);
+  const reportingFields = getKiloPassAffiliateSaleReportingFields(context);
+  const dedupeKey = buildAffiliateEventDedupeKey({
+    provider: 'impact',
+    eventType: 'sale',
+    entityId: orderId,
+  });
+  const amount = productAmountMinor / 100;
+  const currencyCode = invoice.currency ?? 'usd';
 
-    await enqueueAffiliateEventForUser({
-      userId: context.userId,
-      provider: 'impact',
-      eventType: 'sale',
-      dedupeKey: buildAffiliateEventDedupeKey({
-        provider: 'impact',
-        eventType: 'sale',
-        entityId: invoice.id,
-      }),
-      eventDate,
-      orderId: invoice.id,
-      amount: productAmountMinor / 100,
-      currencyCode: invoice.currency ?? 'usd',
-      ...getKiloPassAffiliateSaleReportingFields(context),
-      ...(promoCode ? { promoCode } : {}),
-      ...(stripeChargeId ? { stripeChargeId } : {}),
-    });
-  } catch (error) {
+  const logEnqueueFailure = (error: unknown) => {
     logWarning('Affiliate sale enqueue failed', {
       stripe_event_id: eventId,
-      user_id: context.userId,
+      user_id: userId,
       error: error instanceof Error ? error.message : String(error),
     });
+  };
+
+  try {
+    await runAfterResponse(async () => {
+      try {
+        const stripeChargeId = await getRecoverableStripeChargeId({ invoice, stripe });
+
+        await enqueueAffiliateEventForUser({
+          userId,
+          provider: 'impact',
+          eventType: 'sale',
+          dedupeKey,
+          eventDate,
+          orderId,
+          amount,
+          currencyCode,
+          ...reportingFields,
+          ...(promoCode ? { promoCode } : {}),
+          ...(stripeChargeId ? { stripeChargeId } : {}),
+        });
+      } catch (error) {
+        logEnqueueFailure(error);
+      }
+    }).catch(logEnqueueFailure);
+  } catch (error) {
+    logEnqueueFailure(error);
   }
 }

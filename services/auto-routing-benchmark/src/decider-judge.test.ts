@@ -54,6 +54,18 @@ describe('createDeciderJudge', () => {
     });
   });
 
+  it('bounds the output passed to the judge', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(body));
+    vi.stubGlobal('fetch', fetchMock);
+    const output = `${'x'.repeat(40_000)}tail`;
+    await createDeciderJudge(client)({ ...input, output });
+    const options = fetchMock.mock.calls[0]?.[1];
+    if (typeof options?.body !== 'string') throw new Error('Expected request body');
+    const state = JSON.parse(options.body).state;
+    expect(state.answer).toHaveLength(32_000);
+    expect(state.answer).toBe(output.slice(0, 32_000));
+  });
+
   it('supports an explicit model and absent reference', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(body));
     vi.stubGlobal('fetch', fetchMock);

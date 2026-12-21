@@ -1,32 +1,12 @@
-import { afterEach, describe, expect, test } from '@jest/globals';
+import { describe, expect, test } from '@jest/globals';
 import {
   SUPPORT_NEVER_KEYS,
   SUPPORT_READ_ALLOWLIST,
   SUPPORT_WRITE_ALLOWLIST,
   findSupportAllowEntry,
-  isSupportAccessEnabled,
   supportEntrySatisfiesRoles,
   supportStandInRole,
 } from '@kilocode/web-shared/lib/admin/support-access';
-
-describe('support access switch', () => {
-  afterEach(() => {
-    delete process.env.SUPPORT_ACCESS_ENABLED;
-  });
-
-  test('only the exact string true enables support access', () => {
-    delete process.env.SUPPORT_ACCESS_ENABLED;
-    expect(isSupportAccessEnabled()).toBe(false);
-    process.env.SUPPORT_ACCESS_ENABLED = '';
-    expect(isSupportAccessEnabled()).toBe(false);
-    process.env.SUPPORT_ACCESS_ENABLED = 'false';
-    expect(isSupportAccessEnabled()).toBe(false);
-    process.env.SUPPORT_ACCESS_ENABLED = '1';
-    expect(isSupportAccessEnabled()).toBe(false);
-    process.env.SUPPORT_ACCESS_ENABLED = 'true';
-    expect(isSupportAccessEnabled()).toBe(true);
-  });
-});
 
 describe('support access allowlists', () => {
   test('never list is disjoint from both allowlists', () => {
@@ -109,7 +89,6 @@ describe('support access allowlists', () => {
 describe('credential issuers stay off the allowlist', () => {
   test.each([
     ['/api/organizations/[id]/user-tokens', 'support_write'],
-    ['/api/cloud-agent/sessions/stream-ticket', 'support_write'],
     ['/api/claw/openclaw-export', 'support_read'],
   ] as const)('%s is never allowlisted', (key, actionClass) => {
     expect(findSupportAllowEntry({ surface: 'rest', key, actionClass })).toBeUndefined();

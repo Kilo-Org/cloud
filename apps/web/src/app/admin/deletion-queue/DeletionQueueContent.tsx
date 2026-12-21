@@ -45,6 +45,11 @@ import { HistoricalUserIdsForm } from './HistoricalUserIdsForm';
 import { cn } from '@/lib/utils';
 import { deletionAttentionHint } from '@/lib/user/deletion-queue/deletion-hints';
 import {
+  isActiveRequestStatus,
+  isAttentionTaskStatus,
+  isSuccessfulTaskStatus,
+} from '@/lib/user/deletion-queue/deletion-types';
+import {
   DELETION_QUEUE_TABS,
   formatAge,
   formatTimestamp,
@@ -90,9 +95,8 @@ export function DeletionQueueContent() {
     placeholderData: keepPreviousData,
     refetchInterval: query => {
       const queued = summaryQuery.data?.queued ?? 0;
-      const hasActive = (query.state.data?.rows ?? []).some(
-        row =>
-          row.status === 'pending' || row.status === 'in_progress' || row.status === 'finalizing'
+      const hasActive = (query.state.data?.rows ?? []).some(row =>
+        isActiveRequestStatus(row.status)
       );
       return queued > 0 || hasActive ? 5_000 : 15_000;
     },
@@ -367,12 +371,8 @@ function DeletionQueueTable({
             </TableRow>
           ) : null}
           {rows.map(row => {
-            const done = row.tasks.filter(task =>
-              ['succeeded', 'not_applicable', 'manually_verified'].includes(task.status)
-            ).length;
-            const attention = row.tasks.find(
-              task => task.status === 'needs_attention' || task.status === 'manual_action_required'
-            );
+            const done = row.tasks.filter(task => isSuccessfulTaskStatus(task.status)).length;
+            const attention = row.tasks.find(task => isAttentionTaskStatus(task.status));
             return (
               <TableRow
                 key={row.id}
@@ -686,6 +686,10 @@ function SubstackCredentialDialog({
   const testResult = testMutation.data?.result;
   const busy = storeMutation.isPending || testMutation.isPending || deleteMutation.isPending;
   const totpWithoutCookie = Boolean(totpSecret.trim()) && !material.trim();
+  const sessionRefreshedAt =
+    meta?.savedAt && meta.updatedAt && Date.parse(meta.updatedAt) > Date.parse(meta.savedAt)
+      ? meta.updatedAt
+      : null;
 
   const invalidate = () =>
     queryClient.invalidateQueries(trpc.admin.userDeletionQueue.substackCredential.queryFilter());
@@ -730,9 +734,21 @@ function SubstackCredentialDialog({
         <div className="flex flex-col gap-3">
           <p className="text-sm">
             {meta?.configured
-              ? `Updated ${meta.updatedAt ? formatTimestamp(meta.updatedAt) : '—'}${meta.totpConfigured ? ' · TOTP configured' : ' · cookie only'}`
+              ? [
+                  meta.savedAt
+                    ? `Last updated by ${meta.savedByEmail ?? meta.savedByName ?? 'a user'} on ${formatTimestamp(meta.savedAt)}`
+                    : meta.savedByEmail || meta.savedByName
+                      ? `Last updated by ${meta.savedByEmail ?? meta.savedByName} · time not recorded`
+                      : 'Last user update time not recorded',
+                  meta.totpConfigured ? 'TOTP configured' : 'cookie only',
+                ].join(' · ')
               : 'No credential stored'}
           </p>
+          {sessionRefreshedAt ? (
+            <p className="text-muted-foreground text-xs">
+              Session cookie refreshed automatically {formatTimestamp(sessionRefreshedAt)}
+            </p>
+          ) : null}
           {testResult ? (
             <p className="text-sm">
               {testResult.status === 'healthy'
@@ -793,12 +809,12 @@ function SubstackCredentialDialog({
             disabled={busy || totpWithoutCookie || (!material.trim() && !meta?.configured)}
             onClick={async () => {
               const version = testVersionRef.current;
+              const cookie = material.trim();
               try {
                 const outcome = await testMutation.mutateAsync(
-                  material.trim()
-                    ? { material: material.trim(), totpSecret: totpSecret.trim() }
-                    : {}
+                  cookie ? { material: cookie, totpSecret: totpSecret.trim() } : {}
                 );
+                if (!cookie) await invalidate();
                 if (version !== testVersionRef.current) return;
                 if (outcome.refreshedCookie) setMaterial(outcome.refreshedCookie);
                 if (outcome.result.status === 'healthy') {

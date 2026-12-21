@@ -35,7 +35,8 @@ import {
   organization_memberships,
   organizations,
 } from '@kilocode/db/schema';
-import { SessionIngestRPC } from '../../src/session-ingest-rpc';
+import type { SessionIngestRPC } from '../../src/session-ingest-rpc';
+import { cloudAgentRpc } from '../../src/rpc-test-auth';
 
 let client: DrizzleClient;
 let rpc: SessionIngestRPC;
@@ -52,8 +53,8 @@ beforeAll(async () => {
   }
   client = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
   vi.mocked(getWorkerDb).mockReturnValue(client.db);
-  rpc = new SessionIngestRPC(
-    { waitUntil() {}, passThroughOnException() {} } as never,
+  rpc = cloudAgentRpc(
+    { waitUntil() {}, passThroughOnException() {}, props: { caller: 'cloud-agent-next' } } as never,
     { HYPERDRIVE: { connectionString } } as never
   );
 });

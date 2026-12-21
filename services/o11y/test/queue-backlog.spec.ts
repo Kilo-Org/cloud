@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  QUEUE_BACKLOG_PAGE_INTERVAL,
-  QUEUE_BACKLOG_THRESHOLDS,
-} from '../src/alerting/queue-backlog';
+import { QUEUE_BACKLOG_THRESHOLDS } from '../src/alerting/queue-backlog';
 import {
   type QueueBacklogState,
   transitionQueueBacklogState,
@@ -31,80 +28,89 @@ describe('transitionQueueBacklogState', () => {
     expect(repeatedTicket.stateChanged).toBe(false);
   });
 
-  it('pages at the initial threshold and each 100k escalation interval', () => {
+  it('pages once at the threshold and stays silent as the backlog grows', () => {
     let transition = transitionQueueBacklogState(inactiveState(), QUEUE_BACKLOG_THRESHOLDS.page);
     expect(transition.alert).toEqual({
       severity: 'page',
       thresholdCount: QUEUE_BACKLOG_THRESHOLDS.page,
     });
 
-    transition = transitionQueueBacklogState(
-      transition.state,
-      QUEUE_BACKLOG_THRESHOLDS.page + QUEUE_BACKLOG_PAGE_INTERVAL - 1
-    );
-    expect(transition.alert).toBeNull();
-
-    transition = transitionQueueBacklogState(
-      transition.state,
-      QUEUE_BACKLOG_THRESHOLDS.page + QUEUE_BACKLOG_PAGE_INTERVAL
-    );
-    expect(transition.alert).toEqual({
-      severity: 'page',
-      thresholdCount: QUEUE_BACKLOG_THRESHOLDS.page + QUEUE_BACKLOG_PAGE_INTERVAL,
-    });
-
-    transition = transitionQueueBacklogState(
-      transition.state,
-      QUEUE_BACKLOG_THRESHOLDS.page + 2 * QUEUE_BACKLOG_PAGE_INTERVAL
-    );
-    expect(transition.alert).toEqual({
-      severity: 'page',
-      thresholdCount: QUEUE_BACKLOG_THRESHOLDS.page + 2 * QUEUE_BACKLOG_PAGE_INTERVAL,
-    });
+    for (const backlogCount of [
+      QUEUE_BACKLOG_THRESHOLDS.page - 1,
+      QUEUE_BACKLOG_THRESHOLDS.page * 2,
+      QUEUE_BACKLOG_THRESHOLDS.page * 5,
+    ]) {
+      transition = transitionQueueBacklogState(transition.state, backlogCount);
+      expect(transition.alert).toBeNull();
+    }
   });
 
-  it('sends one page for a direct jump and advances beyond every crossed interval', () => {
-    const backlogCount = QUEUE_BACKLOG_THRESHOLDS.page + 2 * QUEUE_BACKLOG_PAGE_INTERVAL + 10_000;
+  it('sends one page for a direct jump past the threshold', () => {
+    const backlogCount = QUEUE_BACKLOG_THRESHOLDS.page * 5 + 10_000;
     const transition = transitionQueueBacklogState(inactiveState(), backlogCount);
 
     expect(transition.alert).toEqual({
       severity: 'page',
-      thresholdCount: QUEUE_BACKLOG_THRESHOLDS.page + 2 * QUEUE_BACKLOG_PAGE_INTERVAL,
+      thresholdCount: QUEUE_BACKLOG_THRESHOLDS.page,
     });
-    expect(transition.state.ticket.active).toBe(true);
+    expect(transition.state).toEqual({
+      ticket: { active: true, consecutiveBelowCount: 0 },
+      page: {
+        active: true,
+        consecutiveBelowCount: 0,
+        nextThresholdCount: 350_000,
+      },
+    });
+    expect(transitionQueueBacklogState(transition.state, backlogCount).alert).toBeNull();
+  });
+
+  it('writes the rollback-only band field from the backlog that opened the page', () => {
+    const transition = transitionQueueBacklogState(inactiveState(), QUEUE_BACKLOG_THRESHOLDS.page);
+
     expect(transition.state.page).toEqual({
       active: true,
       consecutiveBelowCount: 0,
-      nextThresholdCount: QUEUE_BACKLOG_THRESHOLDS.page + 3 * QUEUE_BACKLOG_PAGE_INTERVAL,
+      nextThresholdCount: 150_000,
     });
-    expect(transitionQueueBacklogState(transition.state, backlogCount).alert).toBeNull();
+
+    const later = transitionQueueBacklogState(transition.state, 900_000);
+    expect(later.alert).toBeNull();
+    expect(later.state.page).toEqual(transition.state.page);
   });
 
-  it('advances every crossed interval during an active page incident', () => {
+  it('does not page again when the backlog rises after a partial recovery', () => {
     let transition = transitionQueueBacklogState(inactiveState(), QUEUE_BACKLOG_THRESHOLDS.page);
-    const backlogCount = QUEUE_BACKLOG_THRESHOLDS.page + 3 * QUEUE_BACKLOG_PAGE_INTERVAL + 10_000;
+    transition = transitionQueueBacklogState(transition.state, QUEUE_BACKLOG_THRESHOLDS.page - 1);
+    expect(transition.state.page.active).toBe(true);
 
-    transition = transitionQueueBacklogState(transition.state, backlogCount);
-    expect(transition.alert).toEqual({ severity: 'page', thresholdCount: 350_000 });
-    expect(transition.state.page).toMatchObject({ nextThresholdCount: 450_000 });
-    expect(transitionQueueBacklogState(transition.state, backlogCount).alert).toBeNull();
+    transition = transitionQueueBacklogState(transition.state, QUEUE_BACKLOG_THRESHOLDS.page * 4);
+    expect(transition.alert).toBeNull();
   });
 
-  it('does not repeat an escalation interval after the backlog drops', () => {
+  it('preserves the rollback band field through recovery and drops it on resolution', () => {
     let transition = transitionQueueBacklogState(inactiveState(), QUEUE_BACKLOG_THRESHOLDS.page);
-    transition = transitionQueueBacklogState(
-      transition.state,
-      QUEUE_BACKLOG_THRESHOLDS.page + QUEUE_BACKLOG_PAGE_INTERVAL
-    );
-    expect(transition.alert?.thresholdCount).toBe(150_000);
+    const openedPage = {
+      active: true,
+      consecutiveBelowCount: 0,
+      nextThresholdCount: 150_000,
+    };
+    expect(transition.state.page).toEqual(openedPage);
 
     transition = transitionQueueBacklogState(transition.state, QUEUE_BACKLOG_THRESHOLDS.page - 1);
-    transition = transitionQueueBacklogState(
-      transition.state,
-      QUEUE_BACKLOG_THRESHOLDS.page + QUEUE_BACKLOG_PAGE_INTERVAL
-    );
+    expect(transition.state.page).toEqual({
+      active: true,
+      consecutiveBelowCount: 1,
+      nextThresholdCount: 150_000,
+    });
 
+    transition = transitionQueueBacklogState(transition.state, QUEUE_BACKLOG_THRESHOLDS.page * 4);
     expect(transition.alert).toBeNull();
+    expect(transition.state.page).toEqual(openedPage);
+
+    for (let check = 0; check < 3; check += 1) {
+      transition = transitionQueueBacklogState(transition.state, QUEUE_BACKLOG_THRESHOLDS.page - 1);
+    }
+    expect(transition.state.page).toEqual(inactiveState().page);
   });
 
   it('re-arms the initial page only after three consecutive checks below 50k', () => {

@@ -42,7 +42,7 @@ import {
   useIsKiloAdmin,
   useUserOrganizationRole,
 } from '@/components/organizations/OrganizationContext';
-import { useSession } from 'next-auth/react';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { toast } from 'sonner';
 import { useOrganizationReadOnly } from '@/lib/organizations/use-organization-read-only';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -136,9 +136,7 @@ type DeleteMemberButtonProps = {
 function DeleteMemberButton({ organizationId, member }: DeleteMemberButtonProps) {
   const currentUserRole = useUserOrganizationRole();
   const isKiloAdmin = useIsKiloAdmin();
-  const session = useSession();
-  const kiloUserId = session?.data?.user?.id;
-  const kiloUserEmail = session?.data?.user?.email;
+  const { id: kiloUserId, email: kiloUserEmail, identityPending } = useBrowserViewer();
   const removeMember = useRemoveMember();
 
   // Check if this member is the current user by comparing both ID and email
@@ -148,7 +146,7 @@ function DeleteMemberButton({ organizationId, member }: DeleteMemberButtonProps)
   // Only show delete button for active members and if user has permission to remove
   const canRemove = canRemoveMember(currentUserRole, isKiloAdmin, isCurrentUser, member.role);
 
-  if (member.status !== 'active' || !canRemove) {
+  if (identityPending || member.status !== 'active' || !canRemove) {
     return null;
   }
 
@@ -232,7 +230,10 @@ function InvitedBadge({ member }: InvitedBadgeProps) {
   const isFailed = member.emailStatus === 'failed';
   const variant = isFailed ? 'destructive' : 'secondary';
 
-  const canCopy = canManageMembers(currentUserRole, isKiloAdmin) && 'inviteUrl' in member;
+  const canCopy =
+    canManageMembers(currentUserRole, isKiloAdmin) &&
+    'inviteUrl' in member &&
+    member.inviteUrl !== undefined;
 
   const handleCopy = async (e: React.MouseEvent) => {
     e.preventDefault();
@@ -240,7 +241,7 @@ function InvitedBadge({ member }: InvitedBadgeProps) {
 
     // The member variant strips the invite URL, so the copy action is only
     // available on the admin-and-above variant that still carries it.
-    if (!('inviteUrl' in member)) {
+    if (!('inviteUrl' in member) || member.inviteUrl === undefined) {
       return;
     }
 
@@ -537,9 +538,7 @@ export function OrganizationAdminMembers({
 
   const isKiloAdmin = useIsKiloAdmin();
   const currentUserRole = useUserOrganizationRole();
-  const session = useSession();
-  const kiloUserId = session?.data?.user?.id;
-  const kiloUserEmail = session?.data?.user?.email;
+  const { id: kiloUserId, email: kiloUserEmail, identityPending } = useBrowserViewer();
   const isReadOnly = useOrganizationReadOnly(organizationId);
 
   const {
@@ -659,6 +658,7 @@ export function OrganizationAdminMembers({
 
                   // Determine what actions are available for this member
                   const canEditRole =
+                    !identityPending &&
                     member.status === 'active' &&
                     canManageMembers(currentUserRole, isKiloAdmin) &&
                     canActOnMemberRole(currentUserRole, isKiloAdmin, member.role) &&
@@ -671,10 +671,11 @@ export function OrganizationAdminMembers({
                     member.status === 'active' &&
                     canManageMembers(currentUserRole, isKiloAdmin);
                   const canDelete =
-                    member.status === 'active'
+                    !identityPending &&
+                    (member.status === 'active'
                       ? canRemoveMember(currentUserRole, isKiloAdmin, isCurrentUser, member.role)
                       : canManageMembers(currentUserRole, isKiloAdmin) &&
-                        canActOnMemberRole(currentUserRole, isKiloAdmin, member.role);
+                        canActOnMemberRole(currentUserRole, isKiloAdmin, member.role));
                   const canEditChildTeams =
                     member.status === 'active' && canInviteMembers(currentUserRole, isKiloAdmin);
 

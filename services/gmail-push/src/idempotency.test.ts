@@ -16,30 +16,55 @@ import { GmailPushIdempotency } from './idempotency';
 
 function createFakeStorage() {
   const store = new Map<string, unknown>();
+  let alarm: number | null = null;
   return {
     get: vi.fn((key: string) => Promise.resolve(store.get(key))),
-    put: vi.fn((key: string, value: unknown) => {
-      store.set(key, value);
+    put: vi.fn((keyOrEntries: string | Record<string, unknown>, value?: unknown) => {
+      if (typeof keyOrEntries === 'string') {
+        store.set(keyOrEntries, value);
+      } else {
+        for (const [k, v] of Object.entries(keyOrEntries)) store.set(k, v);
+      }
       return Promise.resolve();
     }),
     delete: vi.fn((keys: string[]) => {
       for (const k of keys) store.delete(k);
       return Promise.resolve();
     }),
-    list: vi.fn((opts?: { prefix?: string; limit?: number; startAfter?: string }) => {
-      const result = new Map<string, unknown>();
-      const sorted = [...store.entries()]
-        .filter(([k]) => !opts?.prefix || k.startsWith(opts.prefix))
-        .sort(([a], [b]) => a.localeCompare(b));
-      for (const [k, v] of sorted) {
-        if (opts?.startAfter && k <= opts.startAfter) continue;
-        result.set(k, v);
-        if (opts?.limit && result.size >= opts.limit) break;
+    list: vi.fn(
+      (opts?: {
+        prefix?: string;
+        limit?: number;
+        start?: string;
+        startAfter?: string;
+        end?: string;
+      }) => {
+        const result = new Map<string, unknown>();
+        const sorted = [...store.entries()]
+          .filter(([k]) => !opts?.prefix || k.startsWith(opts.prefix))
+          .sort(([a], [b]) => a.localeCompare(b));
+        for (const [k, v] of sorted) {
+          if (opts?.start && k < opts.start) continue;
+          if (opts?.startAfter && k <= opts.startAfter) continue;
+          if (opts?.end && k >= opts.end) continue;
+          result.set(k, v);
+          if (opts?.limit && result.size >= opts.limit) break;
+        }
+        return Promise.resolve(result);
       }
-      return Promise.resolve(result);
+    ),
+    getAlarm: vi.fn(() => Promise.resolve(alarm)),
+    setAlarm: vi.fn((ts: number) => {
+      alarm = ts;
+      return Promise.resolve();
     }),
-    setAlarm: vi.fn(),
     _store: store,
+    get _alarm() {
+      return alarm;
+    },
+    set _alarm(ts: number | null) {
+      alarm = ts;
+    },
   };
 }
 
@@ -88,6 +113,115 @@ describe('GmailPushIdempotency', () => {
       await instance.checkAndMark('msg-6');
       expect(storage.setAlarm).toHaveBeenCalled();
     });
+
+    it('does not schedule a new alarm when one is already armed', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(1_700_000_000_000);
+        const storage = createFakeStorage();
+        storage._alarm = 1_700_003_600_000;
+        const { instance } = createInstance(storage);
+
+        await instance.checkAndMark('msg-existing-alarm');
+
+        expect(storage.getAlarm).toHaveBeenCalledTimes(1);
+        expect(storage.setAlarm).not.toHaveBeenCalled();
+        expect(storage._alarm).toBe(1_700_003_600_000);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not overwrite pre-existing future or overdue alarms', async () => {
+      vi.useFakeTimers();
+      try {
+        const now = 1_700_000_000_000;
+        vi.setSystemTime(now);
+        for (const alarmTime of [now + 3_600_000, now - 1_000]) {
+          const storage = createFakeStorage();
+          storage._alarm = alarmTime;
+          const { instance } = createInstance(storage);
+
+          await instance.checkAndMark('msg-preserve');
+
+          expect(storage.setAlarm).not.toHaveBeenCalled();
+          expect(storage._alarm).toBe(alarmTime);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('coalesces concurrent marks into a single alarm read and write', async () => {
+      const storage = createFakeStorage();
+      const { instance } = createInstance(storage);
+
+      const results = await Promise.all(
+        Array.from({ length: 20 }, (_, i) => instance.checkAndMark(`msg-burst-${i}`))
+      );
+
+      expect(results.every(r => r === false)).toBe(true);
+      expect(storage.getAlarm).toHaveBeenCalledTimes(1);
+      expect(storage.setAlarm).toHaveBeenCalledTimes(1);
+    });
+
+    it('schedules only one alarm across sequential marks', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(1_700_000_000_000);
+        const storage = createFakeStorage();
+        const { instance } = createInstance(storage);
+
+        await instance.checkAndMark('msg-seq-0');
+        await instance.checkAndMark('msg-seq-1');
+        await instance.checkAndMark('msg-seq-2');
+
+        expect(storage.setAlarm).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not touch alarm state for duplicate messageIds', async () => {
+      const storage = createFakeStorage();
+      const { instance } = createInstance(storage);
+      await instance.checkAndMark('msg-dup');
+
+      storage.setAlarm.mockClear();
+      storage.getAlarm.mockClear();
+      expect(await instance.checkAndMark('msg-dup')).toBe(true);
+      expect(storage.getAlarm).not.toHaveBeenCalled();
+      expect(storage.setAlarm).not.toHaveBeenCalled();
+    });
+
+    it('treats alarm scheduling failures as best-effort', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const failModes = [
+          (storage: ReturnType<typeof createFakeStorage>) =>
+            storage.getAlarm.mockRejectedValueOnce(new Error('transient storage failure')),
+          (storage: ReturnType<typeof createFakeStorage>) =>
+            storage.setAlarm.mockRejectedValueOnce(new Error('transient storage failure')),
+        ];
+
+        for (const [index, fail] of failModes.entries()) {
+          const storage = createFakeStorage();
+          fail(storage);
+          const { instance } = createInstance(storage);
+
+          expect(await instance.checkAndMark(`msg-alarm-fail-${index}`)).toBe(false);
+          expect(storage._store.has(`msg:msg-alarm-fail-${index}`)).toBe(true);
+
+          // The in-flight state is cleared so the next mark retries scheduling.
+          expect(await instance.checkAndMark(`msg-alarm-retry-${index}`)).toBe(false);
+          expect(storage._alarm).not.toBeNull();
+        }
+
+        expect(warn).toHaveBeenCalledTimes(failModes.length);
+      } finally {
+        warn.mockRestore();
+      }
+    });
   });
 
   describe('alarm', () => {
@@ -101,7 +235,15 @@ describe('GmailPushIdempotency', () => {
 
       await instance.alarm();
 
-      expect(storage.delete).toHaveBeenCalledWith(['msg:old-1', 'msg:old-2']);
+      const expPrefix = `exp:${String(old).padStart(16, '0')}:`;
+      expect(storage.delete).toHaveBeenCalledWith([
+        'msg:old-1',
+        `${expPrefix}old-1`,
+        'msg:old-2',
+        `${expPrefix}old-2`,
+      ]);
+      expect(storage._store.has('msg:old-1')).toBe(false);
+      expect(storage._store.has('msg:old-2')).toBe(false);
     });
 
     it('re-arms alarm if entries remain after cleanup', async () => {
@@ -123,6 +265,201 @@ describe('GmailPushIdempotency', () => {
       await instance.alarm();
 
       expect(storage.setAlarm).not.toHaveBeenCalled();
+    });
+
+    it('re-arms the alarm on the next mark after an empty sweep', async () => {
+      const storage = createFakeStorage();
+      const { instance } = createInstance(storage);
+      storage._store.set('msg:old', Date.now() - 86_400_000 - 1000);
+      await instance.alarm();
+      expect(storage.setAlarm).not.toHaveBeenCalled();
+
+      await instance.checkAndMark('msg-fresh');
+
+      expect(storage.setAlarm).toHaveBeenCalledTimes(1);
+    });
+
+    it('writes an expiry-ordered index entry atomically with the message marker', async () => {
+      vi.useFakeTimers();
+      try {
+        const now = 1_700_000_000_000;
+        vi.setSystemTime(now);
+        const storage = createFakeStorage();
+        const { instance } = createInstance(storage);
+
+        await instance.checkAndMark('id:with:colons');
+
+        expect(storage._store.get('msg:id:with:colons')).toBe(now);
+        expect(storage._store.get(`exp:${String(now).padStart(16, '0')}:id:with:colons`)).toBe(
+          'msg:id:with:colons'
+        );
+        expect(storage.put).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('sweeps only expired exp keys with a bounded range and retains unexpired keys', async () => {
+      vi.useFakeTimers();
+      try {
+        const now = 1_700_000_000_000;
+        const cutoff = now - 86_400_000;
+        vi.setSystemTime(now);
+        const storage = createFakeStorage();
+        const { instance } = createInstance(storage);
+
+        // Mark the legacy migration as already done so only the indexed path runs.
+        storage._store.set('meta:legacy-msg-migrated-v1', 1);
+        const insert = (ts: number, id: string) => {
+          const m = `msg:${id}`;
+          storage._store.set(m, ts);
+          storage._store.set(`exp:${String(ts).padStart(16, '0')}:${id}`, m);
+        };
+
+        insert(cutoff - 1, 'expired');
+        // Enough expired entries to exercise KV_BATCH_LIMIT delete chunking.
+        for (let i = 0; i < 100; i++) insert(cutoff - 2 - i, `expired-${i}`);
+        // Exact TTL boundary and many unexpired entries must be retained.
+        insert(cutoff, 'boundary');
+        for (let i = 0; i < 200; i++) insert(now - i, `fresh-${i}`);
+
+        storage.list.mockClear();
+        await instance.alarm();
+
+        expect(storage._store.has('msg:expired')).toBe(false);
+        expect(storage._store.has(`exp:${String(cutoff - 1).padStart(16, '0')}:expired`)).toBe(
+          false
+        );
+        for (let i = 0; i < 100; i++) {
+          expect(storage._store.has(`msg:expired-${i}`)).toBe(false);
+          expect(
+            storage._store.has(`exp:${String(cutoff - 2 - i).padStart(16, '0')}:expired-${i}`)
+          ).toBe(false);
+        }
+        expect(storage._store.has('msg:boundary')).toBe(true);
+        expect(storage._store.has('exp:0001699913600000:boundary')).toBe(true);
+        for (let i = 0; i < 200; i++) expect(storage._store.has(`msg:fresh-${i}`)).toBe(true);
+
+        const listCalls = storage.list.mock.calls.map(c => c[0]);
+        expect(listCalls.some(c => c?.prefix === 'msg:')).toBe(false);
+        const sweepCalls = listCalls.filter(c => c?.prefix === 'exp:' && c?.end);
+        expect(sweepCalls.length).toBeGreaterThan(0);
+        for (const call of sweepCalls) {
+          expect(call?.end).toBe(`exp:${String(cutoff).padStart(16, '0')}`);
+        }
+        // Remaining check uses a single-key bounded read.
+        expect(listCalls.some(c => c?.prefix === 'exp:' && c?.limit === 1 && !c?.end)).toBe(true);
+        // Cleanup respects the 128-key delete batch limit and deletes pairs together.
+        expect(storage.delete.mock.calls.length).toBeGreaterThan(1);
+        for (const call of storage.delete.mock.calls) {
+          const keys = call[0] as string[];
+          expect(keys.length).toBeLessThanOrEqual(128);
+          expect(keys.length % 2).toBe(0);
+          for (let i = 0; i < keys.length; i += 2) {
+            const pair = [keys[i], keys[i + 1]];
+            const msg = pair.find(k => k.startsWith('msg:'));
+            const exp = pair.find(k => k.startsWith('exp:'));
+            expect(msg).toBeDefined();
+            expect(exp).toBeDefined();
+            expect(exp?.endsWith(`:${msg?.slice('msg:'.length)}`)).toBe(true);
+          }
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('deletes expired msg/exp pairs together during migration so reused ids stay marked', async () => {
+      vi.useFakeTimers();
+      try {
+        const now = 1_700_000_000_000;
+        const cutoff = now - 86_400_000;
+        const expiredTs = cutoff - 1;
+        vi.setSystemTime(now);
+        const storage = createFakeStorage();
+        const { instance } = createInstance(storage);
+
+        // New-version entry that expired before the first alarm ran, with no
+        // migration marker yet.
+        storage._store.set('msg:reused', expiredTs);
+        storage._store.set(`exp:${String(expiredTs).padStart(16, '0')}:reused`, 'msg:reused');
+
+        await instance.alarm();
+
+        expect(storage._store.has('msg:reused')).toBe(false);
+        expect(storage._store.has(`exp:${String(expiredTs).padStart(16, '0')}:reused`)).toBe(false);
+
+        // A duplicate arriving after expiry is re-marked with a fresh expiry index.
+        expect(await instance.checkAndMark('reused')).toBe(false);
+        expect(storage._store.has('msg:reused')).toBe(true);
+
+        await instance.alarm();
+
+        // The stale index entry must not have deleted the freshly written marker.
+        expect(storage._store.has('msg:reused')).toBe(true);
+        expect(await instance.checkAndMark('reused')).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('migrates legacy msg keys once and never scans msg: again', async () => {
+      vi.useFakeTimers();
+      try {
+        const now = 1_700_000_000_000;
+        const cutoff = now - 86_400_000;
+        vi.setSystemTime(now);
+        const storage = createFakeStorage();
+        const { instance } = createInstance(storage);
+
+        storage._store.set('msg:legacy-old', cutoff - 1);
+        storage._store.set('msg:legacy-fresh', now - 1000);
+
+        await instance.alarm();
+
+        expect(storage._store.has('msg:legacy-old')).toBe(false);
+        expect(storage._store.has('msg:legacy-fresh')).toBe(true);
+        expect(storage._store.get(`exp:${String(now - 1000).padStart(16, '0')}:legacy-fresh`)).toBe(
+          'msg:legacy-fresh'
+        );
+        expect(storage._store.has('meta:legacy-msg-migrated-v1')).toBe(true);
+
+        storage.list.mockClear();
+        await instance.alarm();
+
+        expect(storage.list.mock.calls.some(([c]) => c?.prefix === 'msg:')).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('fires hourly cleanup under steady traffic instead of starving it', async () => {
+      vi.useFakeTimers();
+      try {
+        const start = 1_700_000_000_000;
+        vi.setSystemTime(start);
+        const storage = createFakeStorage();
+        const { instance } = createInstance(storage);
+
+        await instance.checkAndMark('first');
+        expect(storage._alarm).toBe(start + 3_600_000);
+
+        // One message every 30 minutes for 25 hours.
+        for (let i = 1; i <= 50; i++) {
+          vi.setSystemTime(start + i * 1_800_000);
+          if (storage._alarm !== null && Date.now() >= storage._alarm) {
+            // The runtime clears the fired alarm before invoking the handler.
+            storage._alarm = null;
+            await instance.alarm();
+          }
+          await instance.checkAndMark(`steady-${i}`);
+        }
+
+        expect(storage._store.has('msg:first')).toBe(false);
+        expect(storage._store.has('msg:steady-50')).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

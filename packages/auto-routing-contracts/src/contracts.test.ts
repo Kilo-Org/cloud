@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as z from 'zod';
 import {
   AutoRoutingClassifierAnalyticsResponseSchema,
   AutoRoutingClassifierModelResponseSchema,
@@ -6,19 +7,30 @@ import {
   AutoRoutingDecisionSchema,
   AutoRoutingModeOwnerQuerySchema,
   AutoRoutingModeResponseSchema,
+  ClassifierSubtaskTypeSchema,
+  ClassifierTaskTypeSchema,
   MirrorPayloadSchema,
   RoutingConstraintsSchema,
   UpdateClassifierModelRequestSchema,
   UpdateAutoRoutingModeRequestSchema,
   detectRequiredInputModalities,
   estimateRoutingTokens,
+  resolveVariantIdentity,
 } from './index';
 import type { RoutingConstraints } from './index';
 import {
+  BENCHMARK_SCHEDULER_SETTING_KEYS,
   BenchmarkConfigSchema,
+  BenchmarkConfigAdminLegacyFieldsSchema,
+  BenchmarkRunAdminLegacyFieldsSchema,
+  BenchmarkRunSummariesResponseSchema,
+  BenchmarkRunsResponseSchema,
   BenchmarkDeciderModelSchema,
   BenchmarkModelSummarySchema,
+  BenchmarkModelTotalsSchema,
   BenchmarkProfileStatusesRequestSchema,
+  BenchmarkSchedulerConfigResponseSchema,
+  BenchmarkSchedulerOverridesSchema,
   CustomRoutingTableRequestSchema,
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
@@ -27,6 +39,12 @@ import {
   SyncBenchmarkSubscriptionsRequestSchema,
   resolveBenchmarkIdentity,
 } from './benchmark';
+import { POLICY_SETTING_VALUE_DEFAULTS } from './policy-settings';
+import {
+  CustomRouterAliasTargetsSchema,
+  MAX_CUSTOM_ROUTER_ENTRIES,
+  poolAliasTargets,
+} from './custom-router';
 
 describe('platform routing mode contracts', () => {
   it.each(['user', 'org'] as const)(
@@ -205,7 +223,6 @@ describe('BenchmarkConfigSchema defaults', () => {
       classifierModels: ['classifier/model'],
       minAccuracy: 0.7,
       benchmarkUserId: null,
-      switchCostFactor: 3,
       updatedAt: null,
       updatedBy: null,
     };
@@ -219,46 +236,119 @@ describe('BenchmarkConfigSchema defaults', () => {
     expect(BenchmarkConfigSchema.safeParse({ ...input, deciderModels: [] }).success).toBe(false);
   });
 
-  it('applies config defaults for repetitions, classifier latency, and switch threshold', () => {
+  it('defaults the editable policy fields from the shared declarations', () => {
     const result = BenchmarkConfigSchema.parse({
       classifierModels: ['model/a'],
       deciderModels: [{ id: 'model/b' }],
       minAccuracy: 0.8,
       benchmarkUserId: null,
       benchmarkOrgId: null,
-      switchCostFactor: 2,
       updatedAt: null,
       updatedBy: null,
     });
-    expect(result.classifierRepetitions).toBe(1);
-    expect(result.deciderRepetitions).toBe(1);
-    expect(result.classifierMaxP95LatencyMs).toBe(1000);
-    expect(result.bestAccuracySwitchThreshold).toBe(0.05);
+    expect(result.minAccuracy).toBe(0.8);
+    expect(result.accuracyNoiseBand).toBe(POLICY_SETTING_VALUE_DEFAULTS.accuracyNoiseBand);
     expect(result.productionTokenProfile).toBeNull();
     expect(result.switchHorizonTurns).toBeNull();
-    expect(result.lowConfidenceThreshold).toBeNull();
   });
 
-  it('accepts only null or probability-range confidence thresholds', () => {
-    const config = {
+  it('strips the retired fixed policy settings from a config payload', () => {
+    const result = BenchmarkConfigSchema.parse({
       classifierModels: ['model/a'],
       deciderModels: [{ id: 'model/b' }],
       minAccuracy: 0.8,
       benchmarkUserId: null,
+      benchmarkOrgId: null,
+      frontierMinAccuracyDelta: 0,
       switchCostFactor: 2,
+      bestAccuracySwitchThreshold: 0.05,
+      lowConfidenceThreshold: null,
+      classifierRepetitions: 1,
+      deciderRepetitions: 1,
+      classifierMaxP95LatencyMs: 1000,
       updatedAt: null,
       updatedBy: null,
+    });
+    for (const key of [
+      'frontierMinAccuracyDelta',
+      'switchCostFactor',
+      'bestAccuracySwitchThreshold',
+      'lowConfidenceThreshold',
+      'classifierRepetitions',
+      'deciderRepetitions',
+      'classifierMaxP95LatencyMs',
+    ]) {
+      expect(result).not.toHaveProperty(key);
+    }
+  });
+
+  it('accepts the transitional admin config fields on the canonical policy values', () => {
+    const canonical = {
+      frontierMinAccuracyDelta: 0,
+      switchCostFactor: 3,
+      bestAccuracySwitchThreshold: 0.05,
+      lowConfidenceThreshold: null,
+      classifierRepetitions: 1,
+      deciderRepetitions: 1,
+      classifierMaxP95LatencyMs: null,
     };
-    for (const lowConfidenceThreshold of [null, 0, 0.8, 1]) {
-      expect(
-        BenchmarkConfigSchema.parse({ ...config, lowConfidenceThreshold }).lowConfidenceThreshold
-      ).toBe(lowConfidenceThreshold);
-    }
-    for (const lowConfidenceThreshold of [-0.1, 1.1]) {
-      expect(BenchmarkConfigSchema.safeParse({ ...config, lowConfidenceThreshold }).success).toBe(
-        false
-      );
-    }
+    expect(BenchmarkConfigAdminLegacyFieldsSchema.parse(canonical)).toEqual(canonical);
+    expect(
+      BenchmarkConfigAdminLegacyFieldsSchema.safeParse({ ...canonical, classifierRepetitions: 7 })
+        .success
+    ).toBe(false);
+  });
+
+  it('accepts only an empty transitional summaries array on admin runs', () => {
+    expect(BenchmarkRunAdminLegacyFieldsSchema.parse({ summaries: [] })).toEqual({ summaries: [] });
+    expect(
+      BenchmarkRunAdminLegacyFieldsSchema.safeParse({ summaries: [{ model: 'm' }] }).success
+    ).toBe(false);
+  });
+
+  it('builds scheduler overrides from the shared scheduler key list', () => {
+    const defaults = BenchmarkSchedulerOverridesSchema.parse({});
+    expect(Object.keys(defaults).sort()).toEqual([...BENCHMARK_SCHEDULER_SETTING_KEYS].sort());
+    for (const key of BENCHMARK_SCHEDULER_SETTING_KEYS) expect(defaults[key]).toBeNull();
+
+    const limits = Object.fromEntries(
+      BENCHMARK_SCHEDULER_SETTING_KEYS.map((key, index) => [key, index + 1])
+    );
+    expect(BenchmarkSchedulerOverridesSchema.parse(limits)).toEqual(limits);
+
+    expect(BenchmarkSchedulerOverridesSchema.safeParse({ slots: 1, notASetting: 1 }).success).toBe(
+      false
+    );
+    expect(BenchmarkSchedulerOverridesSchema.safeParse({ providerConcurrency: 48 }).success).toBe(
+      false
+    );
+  });
+
+  it('parses a scheduler config response that still carries the retired provider settings', () => {
+    const setting = (effective: number) => ({
+      effective,
+      source: 'default' as const,
+      override: null,
+      fallback: effective,
+    });
+    const parsed = BenchmarkSchedulerConfigResponseSchema.parse({
+      settings: {
+        slots: setting(250),
+        modelConcurrency: setting(12),
+        providerConcurrency: setting(250),
+        unknownProviderConcurrency: setting(250),
+      },
+      updatedAt: null,
+      updatedBy: null,
+    });
+    expect(parsed.settings).toEqual({ slots: setting(250), modelConcurrency: setting(12) });
+    expect(
+      BenchmarkSchedulerConfigResponseSchema.safeParse({
+        settings: { slots: setting(250) },
+        updatedAt: null,
+        updatedBy: null,
+      }).success
+    ).toBe(false);
   });
 
   it.each(['efficient', 'frontier'])(
@@ -274,7 +364,6 @@ describe('BenchmarkConfigSchema defaults', () => {
         autoDeciderMinCostUsd: 30,
         autoDeciderMaxCostUsd: 20,
         minAccuracy: 0.7,
-        switchCostFactor: 3,
         benchmarkUserId: null,
         benchmarkOrgId: null,
         updatedAt: null,
@@ -302,7 +391,6 @@ describe('BenchmarkConfigSchema defaults', () => {
         classifierModels: ['model/a'],
         deciderModels: [{ id: 'model/b' }],
         minAccuracy: 0.7,
-        switchCostFactor: 3,
         maxConcurrency: 100,
         userMaxConcurrency: 100,
         benchmarkUserId: null,
@@ -352,7 +440,6 @@ describe('BenchmarkConfigSchema duplicate model ids', () => {
     minAccuracy: 0.8,
     benchmarkUserId: null,
     benchmarkOrgId: null,
-    switchCostFactor: 2,
     updatedAt: null,
     updatedBy: null,
   };
@@ -539,6 +626,108 @@ describe('MirrorPayloadSchema with routing constraints', () => {
   });
 });
 
+describe('custom router alias targets', () => {
+  const ALIAS = '~anthropic/latest';
+  const pool = {
+    entries: [
+      { kind: 'gateway' as const, model: ALIAS },
+      { kind: 'gateway' as const, model: 'openai/gpt-5' },
+      {
+        kind: 'client' as const,
+        provider: 'ollama',
+        model: 'qwen3:32b',
+        variants: [],
+        capabilities: {
+          contextLength: 32_000,
+          inputModalities: ['text'],
+          toolCall: true,
+          reasoning: false,
+        },
+        pricing: null,
+      },
+    ],
+  };
+
+  it('accepts a concrete target for a pool alias', () => {
+    expect(
+      CustomRouterAliasTargetsSchema.parse({ [ALIAS]: 'anthropic/claude-sonnet-4.6' })
+    ).toEqual({ [ALIAS]: 'anthropic/claude-sonnet-4.6' });
+    expect(() =>
+      CustomRouterAliasTargetsSchema.parse({ 'openai/gpt-5': 'openai/gpt-5.2' })
+    ).toThrow(/keyed by a ~ alias/);
+  });
+
+  it('refuses an alias, a virtual model, or a client candidate as a target', () => {
+    for (const target of ['~openai/latest', 'kilo-auto/efficient']) {
+      expect(() => CustomRouterAliasTargetsSchema.parse({ [ALIAS]: target })).toThrow(
+        /must name a concrete model/
+      );
+    }
+    // A client candidate is not a gateway model id at all, so the key schema rejects it first.
+    expect(() =>
+      CustomRouterAliasTargetsSchema.parse({ [ALIAS]: 'client:ollama/qwen3:32b' })
+    ).toThrow(/must not start with client:/);
+  });
+
+  it('bounds the map by the pool entry cap', () => {
+    const oversized = Object.fromEntries(
+      Array.from({ length: MAX_CUSTOM_ROUTER_ENTRIES + 1 }, (_unused, index) => [
+        `~vendor/model-${index}`,
+        'openai/gpt-5',
+      ])
+    );
+    expect(() => CustomRouterAliasTargetsSchema.parse(oversized)).toThrow(/at most 20/);
+  });
+
+  it('keeps only the pool own concrete alias targets', () => {
+    const aliasTargets = poolAliasTargets(
+      { entries: pool.entries },
+      new Map([
+        [ALIAS, 'anthropic/claude-sonnet-4.6'],
+        // Not an entry of this pool.
+        ['~openai/latest', 'openai/gpt-5.2'],
+        // An entry, but not an alias, so it stores no target.
+        ['openai/gpt-5', 'openai/gpt-5.2'],
+        // Another alias or a virtual model, so the dispatch is unproven.
+        ['~kilo/latest', 'kilo-auto/efficient'],
+      ])
+    );
+    expect([...aliasTargets]).toEqual([[ALIAS, 'anthropic/claude-sonnet-4.6']]);
+  });
+
+  it('parses the optional mirror field and still accepts a payload without it', () => {
+    const base = {
+      input: {
+        apiKind: 'chat_completions' as const,
+        requestedModel: 'kilo-auto/custom/mine',
+        systemPromptPrefix: '',
+        userPromptPrefix: 'Add a flag.',
+        latestUserPromptPrefix: null,
+        messageCount: 1,
+        hasTools: false,
+        stream: true,
+        providerHints: { provider: null, providerOptions: null },
+      },
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: 'session-1',
+      machineId: null,
+      clientRequestId: null,
+      mode: null,
+      userAgent: null,
+      bodyBytes: 100,
+      customRouter: { scope: 'user' as const, slug: 'mine' },
+    };
+    expect(MirrorPayloadSchema.parse(base).customRouterAliasTargets).toBeUndefined();
+    expect(
+      MirrorPayloadSchema.parse({
+        ...base,
+        customRouterAliasTargets: { [ALIAS]: 'anthropic/claude-sonnet-4.6' },
+      }).customRouterAliasTargets
+    ).toEqual({ [ALIAS]: 'anthropic/claude-sonnet-4.6' });
+  });
+});
+
 describe('BenchmarkModelSummarySchema variant field', () => {
   const baseSummary = {
     model: 'provider/model',
@@ -646,6 +835,32 @@ describe('AutoRoutingDecisionSchema variant compatibility', () => {
     expect(AutoRoutingDecisionSchema.safeParse({ ...unclassified, fallback: false }).success).toBe(
       false
     );
+  });
+
+  it('reports each omitted field at its own path', () => {
+    const missingTableVersion = AutoRoutingDecisionSchema.safeParse({
+      ...baseBenchmark,
+      tableVersion: null,
+    });
+    expect(missingTableVersion.error?.issues.map(issue => issue.path)).toEqual([['tableVersion']]);
+
+    const missingSubtaskType = AutoRoutingDecisionSchema.safeParse({
+      ...baseBenchmark,
+      subtaskType: null,
+    });
+    expect(missingSubtaskType.error?.issues.map(issue => issue.path)).toEqual([['subtaskType']]);
+
+    const allMissing = AutoRoutingDecisionSchema.safeParse({
+      ...baseBenchmark,
+      taskType: null,
+      subtaskType: null,
+      tableVersion: null,
+    });
+    expect(allMissing.error?.issues.map(issue => issue.path)).toEqual([
+      ['taskType'],
+      ['subtaskType'],
+      ['tableVersion'],
+    ]);
   });
 });
 
@@ -828,5 +1043,166 @@ describe('RefreshBenchmarkProfilesRequestSchema duplicate pairs', () => {
         ])
       ).success
     ).toBe(true);
+  });
+});
+
+describe('admin run cost contracts', () => {
+  const run = {
+    id: 'run-1',
+    router: 'efficient' as const,
+    kind: 'decider' as const,
+    purpose: 'platform' as const,
+    status: 'completed' as const,
+    startedAt: '2026-11-01T00:00:00.000Z',
+    completedAt: '2026-11-01T01:00:00.000Z',
+    error: null,
+  };
+
+  it('keeps a run whose cases reported no cost null, not zero', () => {
+    const parsed = BenchmarkRunsResponseSchema.parse({
+      runs: [{ ...run, totals: { totalCostUsd: null, measuredCases: 12, erroredCases: 0 } }],
+    });
+    expect(parsed.runs[0].totals).toEqual({
+      totalCostUsd: null,
+      measuredCases: 12,
+      erroredCases: 0,
+    });
+  });
+
+  it('parses a list from a worker that predates the totals and models fields', () => {
+    const parsed = BenchmarkRunsResponseSchema.parse({ runs: [run] });
+    expect(parsed.runs[0].totals).toBeUndefined();
+    expect(parsed.runs[0].models).toBeUndefined();
+  });
+
+  it('rejects a negative measured case count', () => {
+    const result = BenchmarkRunsResponseSchema.safeParse({
+      runs: [{ ...run, totals: { totalCostUsd: 0.1, measuredCases: -1, erroredCases: 0 } }],
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('parses per-pair totals and accepts a route summary response without them', () => {
+    const totals = {
+      model: 'vendor/alpha',
+      variant: 'high',
+      accuracy: 0.9,
+      routeAccuracy: null,
+      costPerCaseUsd: 0.002,
+      totalCostUsd: 0.4,
+      cases: 200,
+      errors: 2,
+      timeouts: 0,
+    };
+    expect(BenchmarkModelTotalsSchema.parse(totals)).toEqual({ ...totals, uncostedCases: 0 });
+    expect(
+      BenchmarkModelTotalsSchema.parse({ ...totals, costPerCaseUsd: null }).costPerCaseUsd
+    ).toBeNull();
+
+    expect(
+      BenchmarkRunSummariesResponseSchema.parse({
+        summaries: [],
+        modelTotals: [totals],
+      }).modelTotals
+    ).toEqual([{ ...totals, uncostedCases: 0 }]);
+    // A worker that predates the field still parses; every case is assumed
+    // priced, which is what its own mean already asserted.
+    expect(
+      BenchmarkModelTotalsSchema.parse({ ...totals, uncostedCases: undefined }).uncostedCases
+    ).toBe(0);
+    // An older worker serves route rows only.
+    expect(
+      BenchmarkRunSummariesResponseSchema.parse({ summaries: [] }).modelTotals
+    ).toBeUndefined();
+  });
+});
+
+describe('AutoRoutingDecisionSchema routing record compatibility', () => {
+  const decision = {
+    model: 'anthropic/claude-haiku-4',
+    taskType: 'implementation',
+    subtaskType: 'feature_development',
+    source: 'benchmark',
+    tableVersion: 'v1',
+    sticky: false,
+  };
+  const routing = {
+    labelSource: 'sticky',
+    switched: false,
+    mode: {
+      configured: 'cheapest',
+      source: 'org',
+      effective: 'best_accuracy',
+      override: 'low_confidence',
+    },
+    freshPick: { model: 'anthropic/claude-haiku-4', variant: null },
+    candidates: [
+      {
+        model: 'anthropic/claude-haiku-4',
+        variant: null,
+        accuracy: 0.9,
+        avgCostUsd: 0.002,
+        estimatedRequestCostUsd: 0.0004,
+      },
+    ],
+    candidateCount: 3,
+  };
+
+  it('is dropped by a consumer schema that predates the record', () => {
+    // A consumer schema without `routing`, in the same non-strict object mode.
+    const priorSchema = z.object({
+      model: z.string().min(1),
+      taskType: ClassifierTaskTypeSchema.nullable(),
+      subtaskType: ClassifierSubtaskTypeSchema.nullable(),
+      source: z.literal('benchmark'),
+      tableVersion: z.string().nullable(),
+      variant: z.string().min(1).optional(),
+      reasoningEffort: z.string().nullable().optional(),
+      sticky: z.boolean().default(false),
+      switchReason: z.enum(['threshold', 'cost', 'capability']).nullable().optional(),
+      fallback: z.boolean().optional(),
+    });
+    expect(priorSchema.parse({ ...decision, routing })).toEqual(decision);
+  });
+
+  it('round trips a record and parses a decision without one', () => {
+    expect(AutoRoutingDecisionSchema.parse({ ...decision, routing }).routing).toEqual(routing);
+    expect(AutoRoutingDecisionSchema.parse(decision)).not.toHaveProperty('routing');
+  });
+
+  it('allows only current switch reasons in producer responses', () => {
+    const response = { cost: 0, classifierResult: null };
+    expect(
+      AutoRoutingDecisionResponseSchema.safeParse({
+        ...response,
+        decision: { ...decision, routing, switchReason: 'cost' },
+      }).success
+    ).toBe(true);
+    expect(
+      AutoRoutingDecisionResponseSchema.safeParse({
+        ...response,
+        decision: { ...decision, routing, switchReason: 'future_reason' },
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('resolveVariantIdentity', () => {
+  it('prefers a non-null variant over legacy reasoningEffort', () => {
+    expect(resolveVariantIdentity({ variant: 'xhigh', reasoningEffort: 'high' })).toBe('xhigh');
+  });
+
+  it('falls back to legacy reasoningEffort when variant is nullish', () => {
+    expect(resolveVariantIdentity({ variant: null, reasoningEffort: 'high' })).toBe('high');
+    expect(resolveVariantIdentity({ variant: undefined, reasoningEffort: 'medium' })).toBe(
+      'medium'
+    );
+    expect(resolveVariantIdentity({ reasoningEffort: 'low' })).toBe('low');
+  });
+
+  it('resolves to null when neither identity is set', () => {
+    expect(resolveVariantIdentity({ variant: null })).toBeNull();
+    expect(resolveVariantIdentity({ variant: undefined, reasoningEffort: null })).toBeNull();
+    expect(resolveVariantIdentity({})).toBeNull();
   });
 });

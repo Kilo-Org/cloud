@@ -57,7 +57,10 @@ async function createFixture(db: WorkerDb, ownerType: 'org' | 'user') {
     reason: 'not_used',
   };
   const getToken = vi.fn(async () => 'github-token');
-  const fetchSpy = vi.fn(async () => new Response('{}', { status: 200 }));
+  const getRepositoryToken = vi.fn(async () => 'repository-token');
+  const fetchSpy = vi.fn(
+    async (_input: unknown, _init?: RequestInit) => new Response('{}', { status: 200 })
+  );
   vi.stubGlobal('fetch', fetchSpy);
 
   async function insertIntegration(
@@ -106,13 +109,14 @@ async function createFixture(db: WorkerDb, ownerType: 'org' | 'user') {
     organizationId,
     findingId,
     getToken,
+    getRepositoryToken,
     fetchSpy,
     insertIntegration,
     process: () =>
       processSecurityFindingDismissal({
         db,
         message,
-        gitTokenService: { getToken } as unknown as GitTokenService,
+        gitTokenService: { getToken, getRepositoryToken } as unknown as DismissTokenService,
       }),
     readFinding: async () => {
       const [finding] = await db
@@ -190,6 +194,33 @@ describe('finding dismissal integration resolution in PostgreSQL', () => {
       expect(await fixture.readFinding()).toMatchObject({
         platform_integration_id: replacement.id,
       });
+    }));
+
+  it('matches a renamed repository by its ID when only the new name is listed', () =>
+    withFixture(async fixture => {
+      await fixture.db
+        .update(security_findings)
+        .set({ provider_repository_id: '777' })
+        .where(eq(security_findings.id, fixture.findingId));
+      const renamed = [{ id: 777, name: 'renamed', full_name: 'kilo/renamed', private: true }];
+      const integration = await fixture.insertIntegration(
+        { repositories: renamed },
+        { repositories: renamed }
+      );
+
+      await expect(fixture.process()).resolves.toMatchObject({ commandStatus: 'succeeded' });
+      expect(fixture.getRepositoryToken).toHaveBeenCalledWith(
+        integration.platform_installation_id,
+        'standard',
+        integration.id,
+        777
+      );
+      expect(fixture.getToken).not.toHaveBeenCalled();
+      expect(fixture.fetchSpy).toHaveBeenCalledWith(
+        'https://api.github.com/repositories/777/dependabot/alerts/42',
+        expect.objectContaining({ method: 'PATCH' })
+      );
+      expect(await fixture.readFinding()).toMatchObject({ status: 'ignored' });
     }));
 
   it('uses repository access to choose between different current owner installations', () =>

@@ -7,15 +7,20 @@ import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sin
 import {
   applyNeedsInputNotifications,
   type NeedsInputNotificationRow,
-  notificationIdentifierForSession,
   planNeedsInputNotifications,
   reconcileNotifiedAfterApply,
   shouldPublishForSession,
 } from './needs-input-notification';
+import {
+  markNeedsInputReplyResult,
+  notificationIdentifierForSession,
+  readNeedsInputPresentation,
+} from './needs-input-presentation';
 
 const mocks = vi.hoisted(() => ({
   scheduleNotificationAsync: vi.fn(),
   dismissNotificationAsync: vi.fn(),
+  getPresentedNotificationsAsync: vi.fn(),
   getPermissionsAsync: vi.fn(),
 }));
 
@@ -23,6 +28,7 @@ vi.mock('expo-notifications', () => ({
   PermissionStatus: { GRANTED: 'granted' },
   scheduleNotificationAsync: mocks.scheduleNotificationAsync,
   dismissNotificationAsync: mocks.dismissNotificationAsync,
+  getPresentedNotificationsAsync: mocks.getPresentedNotificationsAsync,
   getPermissionsAsync: mocks.getPermissionsAsync,
 }));
 
@@ -47,6 +53,7 @@ beforeEach(() => {
   setTelemetrySink(null);
   mocks.scheduleNotificationAsync.mockReset().mockResolvedValue(undefined);
   mocks.dismissNotificationAsync.mockReset().mockResolvedValue(undefined);
+  mocks.getPresentedNotificationsAsync.mockReset().mockResolvedValue([]);
   mocks.getPermissionsAsync.mockReset().mockResolvedValue({ status: 'granted' });
 });
 
@@ -56,6 +63,31 @@ describe('notificationIdentifierForSession', () => {
     expect(notificationIdentifierForSession('ses_1')).not.toBe(
       notificationIdentifierForSession('ses_2')
     );
+  });
+});
+
+describe('readNeedsInputPresentation', () => {
+  it('drops a marker whose notification the OS no longer holds', async () => {
+    await applyNeedsInputNotifications({ publish: [notifiedRow()], dismiss: [], updates: [] });
+
+    await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('absent');
+
+    // The marker is gone, so the next read answers without asking the OS again.
+    mocks.getPresentedNotificationsAsync.mockClear();
+    await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('absent');
+    expect(mocks.getPresentedNotificationsAsync).not.toHaveBeenCalled();
+  });
+
+  it('reports unknown when the OS cannot be asked, keeping the marker', async () => {
+    await applyNeedsInputNotifications({ publish: [notifiedRow()], dismiss: [], updates: [] });
+    mocks.getPresentedNotificationsAsync.mockRejectedValue(new Error('shade unavailable'));
+
+    await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('unknown');
+
+    mocks.getPresentedNotificationsAsync.mockResolvedValue([
+      { request: { identifier: notificationIdentifierForSession('ses_1') } },
+    ]);
+    await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('presented');
   });
 });
 
@@ -467,10 +499,6 @@ describe('planNeedsInputNotifications', () => {
   });
 
   it('withholds posting, and keeps what is posted, until the preference row loads', () => {
-    // Before the `agentAttention` row is in the cache the plan must not fall
-    // back to ON (it would alert a category the user turned off after a
-    // restart) and must not fall back to OFF (it would drop a standing raise):
-    // it waits, leaving both the publish and dismiss sets empty.
     const plan = planNeedsInputNotifications({
       previous: [notifiedRow(), notifiedRow({ sessionId: 'ses_gone', kind: 'permission' })],
       next: [makeCached({ id: 'ses_1', status: 'question' })],
@@ -674,11 +702,31 @@ describe('applyNeedsInputNotifications', () => {
         }),
       })
     );
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.not.objectContaining({ interruptionLevel: 'timeSensitive' }),
+      })
+    );
+  });
+
+  it('keeps the time-sensitive level and the platform sound on a first post', async () => {
+    // No `updates` entry: nothing is replaced, so the raise is new information
+    // and must alert at the time-sensitive level with the platform's own sound.
+    await applyNeedsInputNotifications({ publish: [notifiedRow()], dismiss: [], updates: [] });
+
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({ interruptionLevel: 'timeSensitive' }),
+      })
+    );
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.not.objectContaining({ sound: false }),
+      })
+    );
   });
 
   it('does not silence a re-post the same plan dismissed', async () => {
-    // The dismissal runs before the post, so the notification the post creates
-    // is new: it must carry the sound a fresh raise carries.
     const plan = planNeedsInputNotifications({
       previous: [notifiedRow({ organizationId: null })],
       next: [
@@ -702,6 +750,47 @@ describe('applyNeedsInputNotifications', () => {
         identifier: 'needs-input:ses_1',
         content: expect.not.objectContaining({ sound: false }),
       })
+    );
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({ interruptionLevel: 'timeSensitive' }),
+      })
+    );
+  });
+
+  it("retires a reply's result left under a push's identifier when the raise ends", async () => {
+    markNeedsInputReplyResult('ses_1', 'fcm-remote-1');
+    const plan = planNeedsInputNotifications({
+      previous: [notifiedRow()],
+      next: [],
+      pathname: AWAY,
+      appState: ACTIVE,
+      attentionEnabled: true,
+    });
+
+    await applyNeedsInputNotifications(plan);
+
+    expect(mocks.dismissNotificationAsync.mock.calls).toEqual([
+      ['needs-input:ses_1'],
+      ['fcm-remote-1'],
+    ]);
+  });
+
+  it("retires a reply's result before a later raise of the same session is posted", async () => {
+    markNeedsInputReplyResult('ses_1', 'fcm-remote-1');
+    const plan = planNeedsInputNotifications({
+      previous: [],
+      next: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      pathname: AWAY,
+      appState: ACTIVE,
+      attentionEnabled: true,
+    });
+
+    await applyNeedsInputNotifications(plan);
+
+    expect(mocks.dismissNotificationAsync).toHaveBeenCalledWith('fcm-remote-1');
+    expect(mocks.dismissNotificationAsync.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.scheduleNotificationAsync.mock.invocationCallOrder[0] ?? 0
     );
   });
 

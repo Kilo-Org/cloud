@@ -594,26 +594,21 @@ describe('session deletion flow', () => {
     expect(harness.deleteWorktreeCalls).toHaveLength(0);
   });
 
-  it('treats a typed NOT_FOUND retry as removed with pending cleanup', async () => {
+  it('keeps a session visible when deletion returns NOT_FOUND without confirmation', async () => {
     const harness = createDeletionFlowHarness();
     harness.setDeleteSessionImpl(async () => {
       throw trpcCodeError('NOT_FOUND');
     });
 
-    await expect(harness.flow.deleteSession(deletionTarget, harness.deps)).resolves.toBe(true);
+    await expect(harness.flow.deleteSession(deletionTarget, harness.deps)).resolves.toBe(false);
 
     expect(harness.confirmCalls).toHaveLength(1);
     expect(harness.deleteWorktreeCalls).toHaveLength(0);
-    expect(harness.removedBatches).toEqual([[deletionTarget.sessionId]]);
-    expect(harness.deletedEvents).toEqual([
-      {
-        scope: 'session',
-        deletedSessionIds: [deletionTarget.sessionId],
-        worktreeId: deletionTarget.worktreeId,
-        cleanup: 'pending',
-      },
-    ]);
-    expect(harness.warningMessages).toEqual(['Session removed; runtime cleanup is incomplete.']);
+    expect(harness.removedBatches).toEqual([]);
+    expect(harness.deletedEvents).toEqual([]);
+    expect(harness.warningMessages).toEqual([]);
+    expect(harness.errors[0]?.title).toBe('Could not delete the session');
+    expect(harness.stats.invalidations).toBe(1);
     expect(harness.droppedOperationKeys).toContain(deletionTarget.sessionId);
   });
 

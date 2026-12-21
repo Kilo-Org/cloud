@@ -1,4 +1,7 @@
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
+import { canonicalizeApnsDeviceToken, isValidApnsDeviceToken } from './apns-device-token';
+
+export { canonicalizeApnsDeviceToken, isValidApnsDeviceToken } from './apns-device-token';
 
 /**
  * Token-based APNs client for Live Activity start, update, and end pushes.
@@ -40,12 +43,76 @@ export type LiveActivityAlert = { title: string; body: string };
 
 const encoder = new TextEncoder();
 
+// APNs provider tokens are valid for up to an hour. Refresh before that, and
+// keep imported keys a little longer so an expiring token re-signs without
+// repeating PEM decoding and key import.
+const APNS_JWT_TTL_SECONDS = 45 * 60;
+const APNS_KEY_TTL_SECONDS = 55 * 60;
+const APNS_AUTH_CACHE_MAX_ENTRIES = 16;
+
+type CachedApnsKey = { key: CryptoKey; loadedAtSeconds: number };
+type CachedApnsJwt = { jwt: string; issuedAtSeconds: number };
+
+const apnsKeyCache = new Map<string, CachedApnsKey>();
+const apnsJwtCache = new Map<string, CachedApnsJwt>();
+
+function setBounded<K, V>(cache: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  if (!cache.has(key) && cache.size >= maxEntries) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
+
+/** Drop cached APNs keys and provider tokens, e.g. after rotating credentials. */
+export function clearApnsAuthCache(): void {
+  apnsKeyCache.clear();
+  apnsJwtCache.clear();
+}
+
+async function getCachedApnsPrivateKey(
+  privateKeyPem: string,
+  nowSeconds: number
+): Promise<CryptoKey> {
+  const cached = apnsKeyCache.get(privateKeyPem);
+  if (
+    cached &&
+    nowSeconds >= cached.loadedAtSeconds &&
+    nowSeconds < cached.loadedAtSeconds + APNS_KEY_TTL_SECONDS
+  ) {
+    return cached.key;
+  }
+  const key = await importApnsPrivateKey(privateKeyPem, false);
+  setBounded(
+    apnsKeyCache,
+    privateKeyPem,
+    { key, loadedAtSeconds: nowSeconds },
+    APNS_AUTH_CACHE_MAX_ENTRIES
+  );
+  return key;
+}
+
+/** The base64 body `pemToDer` decodes: the PEM armour and every whitespace character removed. */
+export function apnsPemBody(pem: string): string {
+  return pem.replace(APNS_KEY_PREFIX, '').replace(APNS_KEY_SUFFIX, '').replace(/\s/g, '');
+}
+
 function pemToDer(pem: string): Uint8Array {
-  const body = pem.replace(APNS_KEY_PREFIX, '').replace(APNS_KEY_SUFFIX, '').replace(/\s/g, '');
-  const binary = atob(body);
+  const binary = atob(apnsPemBody(pem));
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   return bytes;
+}
+
+/** Imports the APNs key exactly as signing does; signing never asks for an extractable key. */
+export async function importApnsPrivateKey(pem: string, extractable: boolean): Promise<CryptoKey> {
+  return crypto.subtle.importKey(
+    'pkcs8',
+    pemToDer(pem),
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    extractable,
+    ['sign']
+  );
 }
 
 /** Sign a short-lived ES256 APNs provider token (JWT). */
@@ -53,6 +120,16 @@ export async function signApnsJwt(
   credentials: ApnsCredentials,
   nowSeconds: number
 ): Promise<string> {
+  const jwtCacheKey = `${credentials.teamId}\u0000${credentials.keyId}\u0000${credentials.privateKeyPem}`;
+  const cachedJwt = apnsJwtCache.get(jwtCacheKey);
+  if (
+    cachedJwt &&
+    nowSeconds >= cachedJwt.issuedAtSeconds &&
+    nowSeconds < cachedJwt.issuedAtSeconds + APNS_JWT_TTL_SECONDS
+  ) {
+    return cachedJwt.jwt;
+  }
+
   const header = bytesToBase64url(
     encoder.encode(JSON.stringify({ alg: 'ES256', kid: credentials.keyId }))
   );
@@ -61,19 +138,20 @@ export async function signApnsJwt(
   );
   const signingInput = `${header}.${claims}`;
 
-  const key = await crypto.subtle.importKey(
-    'pkcs8',
-    pemToDer(credentials.privateKeyPem),
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    false,
-    ['sign']
-  );
+  const key = await getCachedApnsPrivateKey(credentials.privateKeyPem, nowSeconds);
   const signature = await crypto.subtle.sign(
     { name: 'ECDSA', hash: 'SHA-256' },
     key,
     encoder.encode(signingInput)
   );
-  return `${signingInput}.${bytesToBase64url(new Uint8Array(signature))}`;
+  const jwt = `${signingInput}.${bytesToBase64url(new Uint8Array(signature))}`;
+  setBounded(
+    apnsJwtCache,
+    jwtCacheKey,
+    { jwt, issuedAtSeconds: nowSeconds },
+    APNS_AUTH_CACHE_MAX_ENTRIES
+  );
+  return jwt;
 }
 
 /**
@@ -110,6 +188,9 @@ export function buildLiveActivityApnsRequest(
     | { event: 'end'; dismissalDateSeconds: number }
   )
 ): { url: string; headers: Record<string, string>; body: string } {
+  if (!isValidApnsDeviceToken(params.token)) {
+    throw new Error('Invalid APNs device token');
+  }
   return {
     url: `${APNS_BASE_URL}/3/device/${params.token}`,
     headers: {
@@ -194,7 +275,13 @@ export async function sendLiveActivityApns(params: {
   const fetchFn = params.fetchFn ?? fetch;
 
   const results = await Promise.allSettled(
-    params.tokens.map(async ({ token, event }) => {
+    params.tokens.map(async ({ token: storedToken, event }) => {
+      const token = canonicalizeApnsDeviceToken(storedToken);
+      if (!isValidApnsDeviceToken(token)) {
+        console.warn('Live Activity APNs send skipped: malformed device token');
+        await params.onEnded?.(token);
+        throw new Error('Invalid APNs device token');
+      }
       if (params.isCurrent && !(await params.isCurrent())) return false;
       if (event === 'end' && params.beforeEnd && !(await params.beforeEnd(token))) return false;
       const eventParams =

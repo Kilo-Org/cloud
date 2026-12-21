@@ -1,0 +1,22 @@
+workload: ci-handbook-weekly-digest
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/handbook
+  repositoryId: '1070863450'
+  repositoryOwnerId: '201822503'
+  environment: Production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/handbook/.github/workflows/weekly-digest.yml@refs/heads/main]
+  events: [schedule, workflow_dispatch]
+  directWorkflow: true
+scopes: [uts:bot-token.mint]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/handbook]
+    permissions:
+      contents: write
+      pull_requests: write
+    maxPerHour: 4

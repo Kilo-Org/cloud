@@ -1,11 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   assertProtectedDataAvailable,
   isProtectedDataAvailable,
   ProtectedDataUnavailableError,
   setProtectedDataAvailable,
+  subscribeToProtectedDataAvailable,
   whenProtectedDataAvailable,
+  whenProtectedDataAvailableWithin,
 } from '@/lib/protected-data';
 
 afterEach(() => {
@@ -51,5 +53,62 @@ describe('protected data gate', () => {
     setProtectedDataAvailable(true);
     await Promise.all([first, second]);
     expect(released).toEqual([1, 2]);
+  });
+
+  it('notifies a subscriber once per transition to available and stops after unsubscribe', () => {
+    const heard: string[] = [];
+    const unsubscribe = subscribeToProtectedDataAvailable(() => {
+      heard.push('available');
+    });
+
+    setProtectedDataAvailable(false);
+    expect(heard).toEqual([]);
+
+    setProtectedDataAvailable(true);
+    expect(heard).toEqual(['available']);
+
+    // A repeated available report is not a transition, so it says nothing.
+    setProtectedDataAvailable(true);
+    expect(heard).toEqual(['available']);
+
+    setProtectedDataAvailable(false);
+    setProtectedDataAvailable(true);
+    expect(heard).toEqual(['available', 'available']);
+
+    unsubscribe();
+    setProtectedDataAvailable(false);
+    setProtectedDataAvailable(true);
+    expect(heard).toEqual(['available', 'available']);
+  });
+
+  it('resolves a bounded wait on unlock before its deadline and leaves no timer', async () => {
+    vi.useFakeTimers();
+    try {
+      setProtectedDataAvailable(false);
+      const wait = whenProtectedDataAvailableWithin(60_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      setProtectedDataAvailable(true);
+      await expect(wait).resolves.toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resolves a bounded wait at its deadline and leaves no timer or waiter behind', async () => {
+    vi.useFakeTimers();
+    try {
+      setProtectedDataAvailable(false);
+      const wait = whenProtectedDataAvailableWithin(5_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(wait).resolves.toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+      // A later unlock has nothing left to release: the deadline already
+      // removed this wait from the waiter set.
+      setProtectedDataAvailable(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

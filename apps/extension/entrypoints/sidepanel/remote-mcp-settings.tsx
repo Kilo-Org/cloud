@@ -4,17 +4,18 @@ import { useAtom } from 'jotai';
 import { ChevronDown, ChevronRight, KeyRound, Plus, RefreshCw, Server, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { JSX } from 'react';
-import type { RemoteMcpServer } from '../../src/shared/remote-mcp';
-import { loadRemoteMcpStore, saveRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
+import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
+import { loadRemoteMcpStore, updateRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import { remoteMcpStoreAtom } from './agent-chat-atoms';
 import { ErrorNotice } from './error-notice';
-import { connectAndPersistRemoteMcpServer } from './remote-mcp-client';
+import { connectAndPersistRemoteMcpServer, invalidateRemoteMcpSession } from './remote-mcp-client';
 import {
   applyUpsert,
   buildDraftFromForm,
   formatLastConnected,
   formatToolCount,
   getConnectButtonLabel,
+  isSameRemoteMcpUrl,
   isSecretSaved,
   needsCredentials,
   removeServer,
@@ -39,6 +40,15 @@ const authTypeValues: AuthType[] = ['none', 'bearer', 'header', 'oauth'];
 
 const isAuthType = (value: string): value is AuthType =>
   (authTypeValues as string[]).includes(value);
+
+/* A rejected save keeps the store untouched; an accepted one carries the saved store. */
+type SaveOutcome =
+  | { readonly error: string }
+  | {
+      readonly error: null;
+      readonly previousIds: ReadonlySet<string>;
+      readonly store: RemoteMcpStore;
+    };
 
 const defaultForm = (): FormState => ({
   allowInSafeMode: false,
@@ -160,7 +170,11 @@ const ServerForm = ({
   const [saving, setSaving] = useState(false);
   const [showBearerInput, setShowBearerInput] = useState(false);
   const [showHeaderValueInput, setShowHeaderValueInput] = useState(false);
-  const secretSaved = isSecretSaved(existingServer) && existingServer?.auth.type === form.authType;
+  const secretSaved =
+    existingServer !== undefined &&
+    isSecretSaved(existingServer) &&
+    existingServer.auth.type === form.authType &&
+    isSameRemoteMcpUrl(form.url, existingServer.url);
 
   const set = <Key extends keyof FormState>(key: Key, value: FormState[Key]): void => {
     setForm(prev => ({ ...prev, [key]: value }));
@@ -455,9 +469,20 @@ export const RemoteMcpSettings = (): JSX.Element => {
   const [connectingIds, setConnectingIds] = useState<readonly string[]>([]);
 
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
-      setStore(await loadRemoteMcpStore(storage));
+      try {
+        const loaded = await loadRemoteMcpStore(storage);
+        if (!cancelled) {
+          setStore(loaded);
+        }
+      } catch {
+        // A failed hydration leaves the shared store untouched and must not reject.
+      }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [setStore]);
 
   const connectServer = async (server: RemoteMcpServer): Promise<void> => {
@@ -479,20 +504,33 @@ export const RemoteMcpSettings = (): JSX.Element => {
 
   const handleSave = async (form: FormState): Promise<string | null> => {
     const existing = editingServer;
-    const draft = buildDraftFromForm(form, existing?.auth);
-    const { store: nextStore, error } = applyUpsert(store, draft);
-    if (error !== null) {
-      return error;
+    const outcome = await updateRemoteMcpStore<SaveOutcome>(storage, freshStore => {
+      const existingServer = freshStore.servers.find(server => server.id === form.id);
+      const draft = buildDraftFromForm(form, existingServer?.auth, existingServer?.url);
+      const previousIds = new Set(freshStore.servers.map(server => server.id));
+      const upserted = applyUpsert(freshStore, draft);
+      if (upserted.error !== null) {
+        return { result: { error: upserted.error }, store: freshStore };
+      }
+      return {
+        result: { error: null, previousIds, store: upserted.store },
+        store: upserted.store,
+      };
+    });
+    if (outcome.status === 'superseded') {
+      return 'The account changed while saving. Try again.';
     }
-    await saveRemoteMcpStore(storage, nextStore);
+    const saved = outcome.result;
+    if (saved.error !== null) {
+      return saved.error;
+    }
+    const { previousIds, store: nextStore } = saved;
     setStore(nextStore);
     setShowAddForm(false);
     setEditingServer(null);
-
-    // Connect (test) on save so tools are cached and usable immediately; the row surfaces any failure.
     const savedServer =
       existing === null
-        ? nextStore.servers.find(candidate => !store.servers.some(prev => prev.id === candidate.id))
+        ? nextStore.servers.find(candidate => !previousIds.has(candidate.id))
         : nextStore.servers.find(candidate => candidate.id === existing.id);
     if (savedServer !== undefined) {
       await connectServer(savedServer);
@@ -501,9 +539,15 @@ export const RemoteMcpSettings = (): JSX.Element => {
   };
 
   const handleRemove = async (serverId: string): Promise<void> => {
-    const nextStore = removeServer(store, serverId);
-    await saveRemoteMcpStore(storage, nextStore);
-    setStore(nextStore);
+    const outcome = await updateRemoteMcpStore(storage, freshStore => {
+      const removedStore = removeServer(freshStore, serverId);
+      return { result: removedStore, store: removedStore };
+    });
+    if (outcome.status === 'superseded') {
+      return;
+    }
+    invalidateRemoteMcpSession(serverId);
+    setStore(outcome.result);
   };
 
   const handleEdit = (server: RemoteMcpServer): void => {

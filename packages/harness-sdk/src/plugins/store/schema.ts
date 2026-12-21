@@ -1,4 +1,5 @@
 import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { EFFORTS } from '../../core/model.js';
 
 /**
  * What a store holds. Two tables, no nesting and no join on the read path.
@@ -15,9 +16,11 @@ import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
  * time, and a system prompt that differs by one byte drops the whole prefix.
  *
  * `prompted` is the one column here that changes: it is the provider's own
- * count of the last request's input, and it is what decides whether the next
- * question compacts first. It is stored because nothing estimates a token
- * count, so a session reopened without it would not know how full it is.
+ * count of the last request's input, cache read, cache write, and output
+ * tokens. The output tokens count because the completed answer occupies context
+ * before the next question. It is what decides whether the next question
+ * compacts first. It is stored because nothing estimates a token count, so a
+ * session reopened without it would not know how full it is.
  *
  * There is no created column. The identifier is a ULID, so it already carries
  * the time and sorts by it.
@@ -27,7 +30,7 @@ const sessions = sqliteTable('sessions', {
   system: text('system').notNull(),
   model: text('model').notNull(),
   effort: text('effort', {
-    enum: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    enum: EFFORTS,
   }),
   maxTokens: integer('max_tokens'),
   prompted: integer('prompted'),
@@ -102,7 +105,10 @@ const parts = sqliteTable(
     name: text('name'),
     failed: integer('failed', { mode: 'boolean' }),
   },
-  table => [index('parts_session_id_id').on(table.sessionId, table.id)]
+  table => [
+    index('parts_session_id_id').on(table.sessionId, table.id),
+    index('parts_turn_id').on(table.turnId),
+  ]
 );
 
 export { parts, sessions, turns };

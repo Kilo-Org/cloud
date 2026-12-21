@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { findIntegrationByInstallationId } from '@/lib/integrations/db/platform-integrations';
 
 /**
  * The shared jest config redirects `@/lib/integrations/platforms/github/adapter`
@@ -20,7 +21,7 @@ jest.mock('@/lib/integrations/db/platform-integrations', () => ({
 
 // Chat adapters are constructed at module scope; the delivery path under test
 // never reaches them.
-jest.mock('@/lib/bot', () => ({ bot: {} }));
+jest.mock('@/lib/bot', () => ({ getBot: async () => ({}) }));
 
 import { POST } from './route';
 
@@ -58,6 +59,22 @@ afterEach(() => {
 });
 
 describe('github-lite webhook route authentication', () => {
+  it('keeps a secret failure after signature verification on the handler error path', async () => {
+    process.env.GITHUB_LITE_APP_WEBHOOK_SECRET = LITE_SECRET;
+    jest.mocked(findIntegrationByInstallationId).mockRejectedValueOnce(
+      Object.assign(new Error('lookup failed'), {
+        name: 'SecretUnavailableError',
+        reason: 'unavailable',
+        retryable: true,
+      })
+    );
+
+    const response = await POST(liteRequest(signatureFor(PAYLOAD, LITE_SECRET)) as never);
+
+    expect(response.status).toBe(500);
+    expect(await response.text()).toBe('Internal Server Error');
+  });
+
   it('refuses a request signed with an empty key when the app secret is not configured', async () => {
     delete process.env.GITHUB_LITE_APP_WEBHOOK_SECRET;
 

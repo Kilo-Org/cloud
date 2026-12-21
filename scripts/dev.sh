@@ -84,10 +84,22 @@ APP_URL_OVERRIDE="${APP_URL_OVERRIDE:-$(read_env_value APP_URL_OVERRIDE)}"
 APP_URL_OVERRIDE="${APP_URL_OVERRIDE:-http://localhost:$PORT}"
 NEXTAUTH_URL="${NEXTAUTH_URL:-$(read_env_value NEXTAUTH_URL)}"
 NEXTAUTH_URL="${NEXTAUTH_URL:-$APP_URL_OVERRIDE}"
-# Node reads NODE_EXTRA_CA_CERTS at startup, before Next loads .env*, so the dev
-# Snowflake mock's self-signed CA (dev/mock-snowflake/README.md) only reaches it
-# through this export. Unset stays unset: a stray empty value would disable
-# nothing but is not worth exporting.
+factory_identity_secret="${FACTORY_IDENTITY_DEV_SECRET:-$(read_env_value FACTORY_IDENTITY_DEV_SECRET)}"
+if [ -n "$factory_identity_secret" ] || [ -n "${FACTORY_WORKFLOW_DEV_HANDOFF_SECRET:-$(read_env_value FACTORY_WORKFLOW_DEV_HANDOFF_SECRET)}" ]; then
+  NEXT_DEV_HOSTNAME=127.0.0.1
+  # Next's separate dev trace writer otherwise persists authorization query strings.
+  export NEXT_TRACE_SPAN_THRESHOLD_MS=9007199254740991
+fi
+if [ -n "$factory_identity_secret" ]; then
+  KILO_DEV_ORIGIN="${KILO_DEV_ORIGIN:-$(read_env_value KILO_DEV_ORIGIN)}"
+  if [ "$KILO_DEV_ORIGIN" != "http://localhost:$PORT" ] || [ "$KILO_DEV_ORIGIN" != "$APP_URL_OVERRIDE" ] || [ "$NEXTAUTH_URL" != "$KILO_DEV_ORIGIN" ]; then
+    echo 'Factory requires an exact, available KILO_DEV_ORIGIN matching the local Web port.' >&2
+    exit 1
+  fi
+fi
+# Node reads NODE_EXTRA_CA_CERTS at startup, before Next loads .env*, so a CA
+# bundle set in .env.local only reaches it through this export. Unset stays
+# unset: a stray empty value would disable nothing but is not worth exporting.
 NODE_EXTRA_CA_CERTS="${NODE_EXTRA_CA_CERTS:-$(read_env_value NODE_EXTRA_CA_CERTS)}"
 export APP_URL_OVERRIDE
 export NEXT_DEV_HOSTNAME

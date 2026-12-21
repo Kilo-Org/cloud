@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 
 import { cli_sessions_v2, kilocode_users } from '@kilocode/db/schema';
-import { signKiloToken } from '@kilocode/worker-utils';
 import { and, eq, or } from 'drizzle-orm';
 
 import type { SeedResult } from '../index';
@@ -15,7 +14,7 @@ import {
   parseSessionIngestServiceStatus,
   type SessionIngestItem,
 } from '../lib/mobile-sheet-fixtures';
-import { seedTokenSigningParams } from '../lib/token-signing';
+import { localUtsAccessToken } from '../lib/local-user-token';
 import { isValidEmail } from '../lib/users';
 
 export const usage = '<email>';
@@ -198,11 +197,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   }
   const { email } = parseArgs(args);
 
-  const secret = process.env.NEXTAUTH_SECRET;
-  if (!secret) {
-    throw new Error('NEXTAUTH_SECRET is not set for this worktree.');
-  }
-
   const normalizedEmail = normalizeSeedEmail(email);
   assertLocalSeedDatabase('app:artifact-picker');
   const db = getSeedDb();
@@ -210,8 +204,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     .select({
       userId: kilocode_users.id,
       email: kilocode_users.google_user_email,
-      apiTokenPepper: kilocode_users.api_token_pepper,
-      isAdmin: kilocode_users.is_admin,
       stripeCustomerId: kilocode_users.stripe_customer_id,
     })
     .from(kilocode_users)
@@ -242,12 +234,13 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     console.log(`Note: ${user.userId} keeps its local Stripe customer placeholder.`);
   }
 
-  const { token } = await signKiloToken({
-    userId: user.userId,
-    pepper: user.apiTokenPepper,
-    secret,
-    ...seedTokenSigningParams(TOKEN_EXPIRES_SECONDS),
-    extra: user.isAdmin ? { isAdmin: true } : undefined,
+  const { token } = await localUtsAccessToken({
+    account: { userId: user.userId, email: user.email },
+    scope: 'session-ingest:sessions.write',
+  });
+  const { token: readToken } = await localUtsAccessToken({
+    account: { userId: user.userId, email: user.email },
+    scope: 'session-ingest:sessions.read',
   });
 
   const serviceStatus = parseSessionIngestServiceStatus(readSessionIngestStatusJson());
@@ -286,7 +279,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
 
   await ingestSession(sessionIngestUrl, SESSION_ID, token, buildArtifactIngestItems());
   await ingestSession(sessionIngestUrl, EMPTY_SESSION_ID, token, buildEmptySessionIngestItems());
-  const messageCount = await pollForHistory(sessionIngestUrl, SESSION_ID, token);
+  const messageCount = await pollForHistory(sessionIngestUrl, SESSION_ID, readToken);
 
   console.log('');
   console.log('Seeded the Kilo file location fixture.');

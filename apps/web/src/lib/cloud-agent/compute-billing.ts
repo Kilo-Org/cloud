@@ -1,6 +1,6 @@
 import 'server-only';
 import { computeMemberIdSql } from '@kilocode/worker-utils/compute-member';
-import { and, asc, desc, eq, gte, inArray, isNull, lt, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import {
   cli_sessions_v2,
   cloud_billing_sku,
@@ -11,6 +11,10 @@ import {
 } from '@kilocode/db/schema';
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import { CLOUD_AGENT_CONTAINER_SKUS } from '@kilocode/worker-utils/cloud-agent-compute';
+import {
+  findManifestWorkspaceForSession,
+  readWorkspaceRegistryRows,
+} from './worktree-session-manifest';
 
 type Database = typeof defaultDb;
 export const COMPUTE_CHARGE_PAGE_SIZE = 100;
@@ -59,29 +63,68 @@ export async function readSessionComputeCharges(
       ? isNull(cli_sessions_v2.organization_id)
       : eq(cli_sessions_v2.organization_id, input.organizationId)
   );
-  const [session] = await database
-    .select({
-      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
-      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
-    })
-    .from(cli_sessions_v2)
-    .where(and(scope, eq(cli_sessions_v2.session_id, input.kiloSessionId)))
-    .limit(1);
-  if (!session?.cloudAgentSessionId) return null;
+  // The workspace manifest names the chat and every sibling that shared its sandbox. The retired
+  // row is consulted only for a chat no manifest carries.
+  const placement = await findManifestWorkspaceForSession(
+    database,
+    { userId: input.userId, organizationId: input.organizationId },
+    input.kiloSessionId
+  );
+  let cloudAgentSessionId: string | null = null;
+  let worktreeId: string | null = null;
+  if (placement !== null) {
+    cloudAgentSessionId = placement.cloudAgentSessionId;
+    worktreeId = placement.worktreeId;
+  } else {
+    const [session] = await database
+      .select({
+        cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+        worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+      })
+      .from(cli_sessions_v2)
+      .where(and(scope, eq(cli_sessions_v2.session_id, input.kiloSessionId)))
+      .limit(1);
+    cloudAgentSessionId = session?.cloudAgentSessionId ?? null;
+    worktreeId = session?.worktreeId ?? null;
+  }
+  if (!cloudAgentSessionId) return null;
 
-  const sessions = database
-    .select({ id: cli_sessions_v2.cloud_agent_session_id })
-    .from(cli_sessions_v2)
-    .where(
-      and(
-        scope,
-        session.worktreeId === null
-          ? eq(cli_sessions_v2.cloud_agent_session_id, session.cloudAgentSessionId)
-          : eq(cli_sessions_v2.cloud_agent_worktree_id, session.worktreeId)
-      )
+  // The sandbox bill belongs to every chat the workspace manifest names and to every chat still
+  // recorded under the workspace, whether or not a manifest entry exists yet: a workspace the
+  // backfill has only partly reached must not lose the intervals of its older chats. A workspace
+  // whose manifest is still empty therefore keeps the retired sibling query, and a partial one
+  // unions both.
+  let manifestRuntimeIds: string[] = [];
+  if (placement !== null) {
+    manifestRuntimeIds = placement.workspace.manifest.map(entry => entry.cloudAgentSessionId);
+  } else if (worktreeId !== null) {
+    const [workspace] = await readWorkspaceRegistryRows(
+      database,
+      { userId: input.userId, organizationId: input.organizationId },
+      [worktreeId]
     );
+    manifestRuntimeIds = workspace?.manifest.map(entry => entry.cloudAgentSessionId) ?? [];
+  }
+  const legacySiblingSessions =
+    worktreeId !== null
+      ? database
+          .select({ id: cli_sessions_v2.cloud_agent_session_id })
+          .from(cli_sessions_v2)
+          .where(and(scope, eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId)))
+      : null;
   const interval = container_usage_interval;
   const charge = compute_usage_charge;
+  const sessionScope =
+    worktreeId === null
+      ? eq(interval.session_id, cloudAgentSessionId)
+      : or(
+          manifestRuntimeIds.length > 0
+            ? inArray(interval.session_id, manifestRuntimeIds)
+            : undefined,
+          legacySiblingSessions === null
+            ? undefined
+            : inArray(interval.session_id, legacySiblingSessions)
+        );
   const chargedRuns = database
     .select({
       id: interval.id,
@@ -109,7 +152,7 @@ export async function readSessionComputeCharges(
     )
     .where(
       and(
-        inArray(interval.session_id, sessions),
+        sessionScope,
         input.organizationId === null
           ? eq(charge.user_id, input.userId)
           : and(
@@ -121,33 +164,55 @@ export async function readSessionComputeCharges(
     .groupBy(interval.id)
     .as('charged_runs');
 
-  // One snapshot keeps the listed runs and the earlier-runs remainder reconciled with the total.
-  const { total, runs } = await database.transaction(
-    async tx => {
-      const [total] = await tx
-        .select({
-          amountMicrodollars: sql<number>`coalesce(sum(${chargedRuns.amountMicrodollars}), 0)::double precision`,
-          seconds: sql<number>`coalesce(sum(${chargedRuns.seconds}), 0)::double precision`,
-          runCount: sql<number>`count(*)::integer`,
-        })
-        .from(chargedRuns);
-      const runs = await tx
-        .select()
-        .from(chargedRuns)
-        .orderBy(desc(chargedRuns.startedAt), desc(chargedRuns.id))
-        .limit(SESSION_COMPUTE_RUN_LIMIT);
-      return { total, runs };
-    },
-    { isolationLevel: 'repeatable read', accessMode: 'read only' }
-  );
-
-  const totalAmount = total?.amountMicrodollars ?? 0;
-  const totalSeconds = total?.seconds ?? 0;
-  const earlierCount = (total?.runCount ?? 0) - runs.length;
+  // One statement computes the totals and the listed runs over the same snapshot, and the
+  // independent uncharged probe runs alongside it rather than in series.
+  const [rows, [uncharged]] = await Promise.all([
+    database
+      .select({
+        id: chargedRuns.id,
+        startedAt: chargedRuns.startedAt,
+        stoppedAt: chargedRuns.stoppedAt,
+        status: chargedRuns.status,
+        skuId: chargedRuns.skuId,
+        rateCentsPerSecond: chargedRuns.rateCentsPerSecond,
+        seconds: chargedRuns.seconds,
+        amountMicrodollars: chargedRuns.amountMicrodollars,
+        totalAmountMicrodollars:
+          sql<number>`(sum(${chargedRuns.amountMicrodollars}) over ())::double precision`.as(
+            'total_amount_microdollars'
+          ),
+        totalSeconds: sql<number>`(sum(${chargedRuns.seconds}) over ())::double precision`.as(
+          'total_seconds'
+        ),
+        totalRunCount: sql<number>`(count(*) over ())::integer`.as('total_run_count'),
+      })
+      .from(chargedRuns)
+      .orderBy(desc(chargedRuns.startedAt), desc(chargedRuns.id))
+      .limit(SESSION_COMPUTE_RUN_LIMIT),
+    database
+      .select({ id: interval.id })
+      .from(interval)
+      .where(
+        and(
+          sessionScope,
+          eq(interval.billing_mode, 'shadow'),
+          eq(interval.subject_type, input.organizationId === null ? 'user' : 'org'),
+          eq(interval.subject_id, input.organizationId ?? input.userId),
+          input.organizationId === null ? undefined : eq(computeChargeMemberId, input.userId)
+        )
+      )
+      .limit(1),
+  ]);
+  const runs = rows;
+  const totalAmount = rows[0]?.totalAmountMicrodollars ?? 0;
+  const totalSeconds = rows[0]?.totalSeconds ?? 0;
+  const earlierCount = (rows[0]?.totalRunCount ?? 0) - runs.length;
+  const hasUnchargedUsage = !!uncharged;
   return {
+    ...(hasUnchargedUsage ? { hasUnchargedUsage: true } : {}),
     amountMicrodollars: totalAmount,
     seconds: totalSeconds,
-    scope: session.worktreeId === null ? ('session' as const) : ('workspace' as const),
+    scope: worktreeId === null ? ('session' as const) : ('workspace' as const),
     runs: runs.map(run => ({
       startedAt: new Date(run.startedAt).toISOString(),
       stoppedAt: run.stoppedAt === null ? null : new Date(run.stoppedAt).toISOString(),
@@ -174,18 +239,44 @@ export function containerInstanceForSku(skuId: string) {
   return entry ? (entry[0] as keyof typeof CLOUD_AGENT_CONTAINER_SKUS) : null;
 }
 
-export async function readComputeCharges(
-  database: Database,
-  input: {
-    scope:
-      | { type: 'personal'; userId: string }
-      | { type: 'organization'; organizationId: string; memberId?: string };
-    startDate: string;
-    endDate: string;
-    groupBy: 'day' | 'session';
-    page: number;
+type ComputeChargesInput = {
+  scope:
+    | { type: 'personal'; userId: string }
+    | { type: 'organization'; organizationId: string; memberId?: string };
+  startDate: string;
+  endDate: string;
+  groupBy: 'day' | 'session';
+  page: number;
+};
+
+export async function readComputeCharges(database: Database, input: ComputeChargesInput) {
+  const startedAt = performance.now();
+  let rowCount: number | null = null;
+  try {
+    const result = await queryComputeCharges(database, input);
+    rowCount = result.rows.length;
+    return result;
+  } finally {
+    console.log(
+      JSON.stringify({
+        type: 'compute_charges_read',
+        groupBy: input.groupBy,
+        page: input.page,
+        scope:
+          input.scope.type === 'personal'
+            ? 'personal'
+            : input.scope.memberId === undefined
+              ? 'organization'
+              : 'organization_member',
+        outcome: rowCount === null ? 'error' : 'success',
+        durationMs: Math.round(performance.now() - startedAt),
+        rowCount,
+      })
+    );
   }
-) {
+}
+
+async function queryComputeCharges(database: Database, input: ComputeChargesInput) {
   const charge = compute_usage_charge;
   const interval = container_usage_interval;
   const dayBucket = sql<string>`to_char(${charge.created_at} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;

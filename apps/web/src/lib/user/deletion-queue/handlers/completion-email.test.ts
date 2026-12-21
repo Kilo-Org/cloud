@@ -86,16 +86,13 @@ describe('handleCompletionEmail', () => {
     }
   );
 
-  it.each([
-    ['neverbounce_rejected', 'completion_email_rejected'],
-    ['provider_not_configured', 'completion_email_unavailable'],
-  ] as const)('surfaces %s without making the state ambiguous', async (reason, errorCode) => {
+  it('surfaces an unconfigured provider without making the state ambiguous', async () => {
     const { request, step, context } = await setupCompletionRequest();
-    sendCompletionEmail.mockResolvedValue({ sent: false, reason });
+    sendCompletionEmail.mockResolvedValue({ sent: false, reason: 'provider_not_configured' });
 
     await expect(handleCompletionEmail({ request, step, context })).resolves.toEqual({
       kind: 'needs_attention',
-      errorCode,
+      errorCode: 'completion_email_unavailable',
       progress: { completion_email_state: UserDeletionCompletionEmailState.NotSent },
     });
     expect(sendCompletionEmail).toHaveBeenCalledTimes(1);

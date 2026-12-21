@@ -1,15 +1,15 @@
 import { PERSONAL_SECURITY_SCOPE } from '@kilocode/app-shared/security-agent';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
-import { View } from 'react-native';
 
-import { SectionHeader } from '@/components/home/section-header';
+import { Section } from '@/components/ui/section';
 import { ConfigureRow } from '@/components/ui/configure-row';
+import { RowGroup } from '@/components/ui/row-group';
 import { GitMerge, GitPullRequest, ShieldCheck, Terminal } from '@/components/ui/icons';
 import { getCodeReviewerProfilePath, getPrReviewEntryPath } from '@/lib/profile-agent-navigation';
 import { getSecurityAgentPath } from '@/lib/security-agent';
-import { useSshClientEnabled } from '@/lib/ssh/use-ssh-client-enabled';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
+import { useSshClientEnabled } from '@/lib/ssh/use-ssh-client-enabled';
 
 type ProductChoicesProps = {
   organizationId: string | null;
@@ -22,58 +22,60 @@ export function ProductChoices({ organizationId, contextReady }: Readonly<Produc
   const scope = organizationId ?? PERSONAL_SECURITY_SCOPE;
   const sshEnabled = useSshClientEnabled();
 
-  return (
-    <View>
-      <SectionHeader label={t('home.explore')} reserveLabelAir />
-      <View className="mx-4 gap-2">
-        {contextReady && (
-          <>
-            <ConfigureRow
-              icon={GitPullRequest}
-              title={t('common.codeReviewer')}
-              subtitle={t('profile.codeReviewerSubtitle')}
-              hue="honey"
-              className="rounded-lg bg-secondary px-3"
-              onPress={() => {
-                router.push(getCodeReviewerProfilePath(scope));
-              }}
-            />
-            <ConfigureRow
-              icon={ShieldCheck}
-              title={t('common.securityAgent')}
-              subtitle={t('profile.securityAgentSubtitle')}
-              hue="honey"
-              className="rounded-lg bg-secondary px-3"
-              onPress={() => {
-                router.push(getSecurityAgentPath(scope));
-              }}
-            />
-          </>
-        )}
-        {sshEnabled ? (
+  const rows = [
+    ...(contextReady
+      ? [
           <ConfigureRow
+            key="code-reviewer"
+            icon={GitPullRequest}
+            title={t('common.codeReviewer')}
+            subtitle={t('profile.codeReviewerSubtitle')}
+            hue="honey"
+            onPress={() => {
+              router.push(getCodeReviewerProfilePath(scope));
+            }}
+          />,
+          <ConfigureRow
+            key="security-agent"
+            icon={ShieldCheck}
+            title={t('common.securityAgent')}
+            subtitle={t('profile.securityAgentSubtitle')}
+            hue="honey"
+            onPress={() => {
+              router.push(getSecurityAgentPath(scope));
+            }}
+          />,
+        ]
+      : []),
+    ...(sshEnabled
+      ? [
+          <ConfigureRow
+            key="ssh"
             icon={Terminal}
             title={t('ssh.title')}
             subtitle={t('ssh.subtitle')}
             hue="sage"
-            className="rounded-lg bg-secondary px-3"
             onPress={() => {
               router.push(SSH_HOSTS_ROUTE);
             }}
-          />
-        ) : null}
-        <ConfigureRow
-          icon={GitMerge}
-          title={t('common.prReview')}
-          subtitle={t('common.prReviewSubtitle')}
-          hue="gold"
-          className="rounded-lg bg-secondary px-3"
-          last
-          onPress={() => {
-            router.push(getPrReviewEntryPath());
-          }}
-        />
-      </View>
-    </View>
+          />,
+        ]
+      : []),
+    <ConfigureRow
+      key="pr-review"
+      icon={GitMerge}
+      title={t('common.prReview')}
+      subtitle={t('common.prReviewSubtitle')}
+      hue="gold"
+      onPress={() => {
+        router.push(getPrReviewEntryPath());
+      }}
+    />,
+  ];
+
+  return (
+    <Section label={t('home.explore')}>
+      <RowGroup leadingTile>{rows}</RowGroup>
+    </Section>
   );
 }

@@ -11,7 +11,7 @@ export type GitLabMetadataPatch = {
 
 type GitLabMetadataPatchInput =
   | GitLabMetadataPatch
-  | ((currentMetadata: Readonly<Record<string, unknown>>) => GitLabMetadataPatch);
+  | ((currentMetadata: Readonly<Record<string, unknown>>) => GitLabMetadataPatch | null);
 
 function parseMetadata(metadata: unknown): Record<string, unknown> {
   if (metadata === null) return {};
@@ -56,6 +56,7 @@ export async function mutateGitLabMetadataInTransaction(
 ): Promise<Record<string, unknown>> {
   const currentMetadata = await readGitLabMetadataInTransaction(tx, integrationId);
   const patch = typeof patchInput === 'function' ? patchInput(currentMetadata) : patchInput;
+  if (patch === null) return currentMetadata;
   const updatedMetadata = { ...currentMetadata, ...patch.set };
   for (const key of patch.delete ?? []) {
     delete updatedMetadata[key];

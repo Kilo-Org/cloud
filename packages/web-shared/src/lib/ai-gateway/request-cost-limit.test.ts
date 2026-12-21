@@ -1,21 +1,31 @@
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
-import type { OpenRouterModel } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { getOpenRouterModelsMetadataFromDatabase } from './providers/gateway-models-cache';
+import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import {
+  getOpenRouterModelsMetadataFromDatabase,
+  getVercelModelsMetadataFromDatabase,
+} from './providers/gateway-models-cache';
+import {
+  EMPTY_VERCEL_PRICING_METADATA,
+  getVercelPricingMetadata,
+} from './providers/gateway-endpoint-pricing';
 import { getRawOpenRouterModels, pickerModelPricing } from './providers/openrouter';
 import { getPreferredProviderOrderConfig } from './providers/preferred-provider-order-config';
+import { getRuntimeGatewayRoutingConfig } from './providers/routing-config';
+import { getByokOnlyProviders } from './providers/byok-only-providers-config';
 import {
   enforceRequestCostLimit as enforceRequestCostLimitDecision,
   SYSTEM_ONE_MAX_OUTPUT_TOKENS,
   systemOneRequestCostBound,
+  textPricingRates,
 } from './request-cost-limit';
 import { SYSTEM_ONE_MAX_QUESTIONS, SYSTEM_ONE_MAX_STATE_BYTES } from './typesafe/schemas';
 import { addCacheBreakpoints } from './providers/openrouter/request-helpers';
 import type { GatewayRequest } from './providers/openrouter/types';
 import { getVercelModelIdOverrides } from './providers/vercel/mapModelIdToVercel';
-import { TEST_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/tests/helpers/custom-pricing.helper';
 
 jest.mock('./providers/gateway-models-cache', () => ({
   getOpenRouterModelsMetadataFromDatabase: jest.fn(),
+  getVercelModelsMetadataFromDatabase: jest.fn(async () => ({})),
 }));
 jest.mock('./providers/openrouter', () => ({
   ...jest.requireActual('./providers/openrouter'),
@@ -23,6 +33,12 @@ jest.mock('./providers/openrouter', () => ({
 }));
 jest.mock('./providers/preferred-provider-order-config', () => ({
   getPreferredProviderOrderConfig: jest.fn(),
+}));
+jest.mock('./providers/routing-config', () => ({
+  getRuntimeGatewayRoutingConfig: jest.fn(async () => ({ vercelOptOutModels: new Set() })),
+}));
+jest.mock('./providers/byok-only-providers-config', () => ({
+  getByokOnlyProviders: jest.fn(async () => []),
 }));
 jest.mock('./providers/vercel/mapModelIdToVercel', () => ({
   ...jest.requireActual('./providers/vercel/mapModelIdToVercel'),
@@ -65,7 +81,10 @@ async function enforceRequestCostLimit(
     )
   ).refusal;
 }
-const catalogModel = (id: string, pricing: OpenRouterModel['pricing']): OpenRouterModel =>
+const catalogModel = (
+  id: string,
+  pricing: OpenRouterCatalogModel['pricing']
+): OpenRouterCatalogModel =>
   ({
     id,
     name: id,
@@ -75,7 +94,7 @@ const catalogModel = (id: string, pricing: OpenRouterModel['pricing']): OpenRout
     top_provider: { is_moderated: false },
     pricing,
     context_length: 128_000,
-  }) satisfies OpenRouterModel;
+  }) satisfies OpenRouterCatalogModel;
 beforeEach(() => {
   jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({
     [model.id]: model,
@@ -83,6 +102,7 @@ beforeEach(() => {
   jest.mocked(getRawOpenRouterModels).mockResolvedValue({
     data: [catalogModel(model.id, { prompt: '0.0000001', completion: '0.0000002' })],
   });
+  jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue({});
   jest.mocked(getPreferredProviderOrderConfig).mockResolvedValue({ rules: [] });
   jest.mocked(getVercelModelIdOverrides).mockResolvedValue(new Map());
 });
@@ -108,6 +128,13 @@ function mockFreeCatalogModel() {
     data: [catalogModel(FREE_MODEL_ID, { prompt: '0', completion: '0' })],
   });
 }
+
+// Admission reads raw endpoint surcharges, not the effective rates shown in custom model lists.
+test.each([undefined, '0'])('counts completion once for a reasoning surcharge of %s', rate => {
+  const pricing = { prompt: '0.000001', completion: '0.000002', internal_reasoning: rate };
+  expect(textPricingRates(pricing).outputRate).toBe(0.000002);
+});
+
 describe('request cost admission', () => {
   it('fails closed for unknown or incompletely priced routes', async () => {
     await expect(
@@ -128,7 +155,13 @@ describe('request cost admission', () => {
     });
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
     jest.mocked(getRawOpenRouterModels).mockResolvedValue({ data: [catalogOnly] });
-    const pickerPrice = pickerModelPricing(catalogOnly, {}, { rules: [] });
+    const pickerPrice = await pickerModelPricing(
+      catalogOnly,
+      {},
+      { rules: [] },
+      EMPTY_VERCEL_PRICING_METADATA,
+      'shortContext'
+    );
 
     await expect(
       enforceRequestCostLimit('500', catalogOnly.id, body, 2_000_000)
@@ -152,10 +185,328 @@ describe('request cost admission', () => {
       rules: [{ includes: ['test/'], providers: ['preferred-route'] }],
     };
     jest.mocked(getPreferredProviderOrderConfig).mockResolvedValue(preferredOrder);
-    const pickerPrice = pickerModelPricing(catalogEntry, { [id]: routeModel }, preferredOrder);
+    const pickerPrice = await pickerModelPricing(
+      catalogEntry,
+      { [id]: routeModel },
+      preferredOrder,
+      EMPTY_VERCEL_PRICING_METADATA,
+      'shortContext'
+    );
     expect(pickerPrice).toEqual(routeModel.endpoints[0]?.pricing);
 
     await expect(enforceRequestCostLimit('500', id, body, 2_000_000)).resolves.toBeNull();
+  });
+  it('prices the preferred route at the higher Vercel price and admits against it', async () => {
+    const id = 'test/preferred';
+    const routeModel: GatewayModelWithEndpoints = {
+      id,
+      name: 'Preferred model',
+      endpoints: [
+        { tag: 'novita/fp8', pricing: { prompt: '0.0000001', completion: '0.0000002' } },
+        { tag: 'other-route', pricing: { prompt: '0.000002', completion: '0.000004' } },
+      ],
+    };
+    const vercelModel: GatewayModelWithEndpoints = {
+      id,
+      name: 'Preferred model',
+      type: 'language',
+      endpoints: [
+        { provider_name: 'novita', pricing: { prompt: '0.0000003', completion: '0.0000001' } },
+        { provider_name: 'deepinfra', pricing: { prompt: '0.00001', completion: '0.00001' } },
+      ],
+    };
+    const catalogEntry = catalogModel(id, { prompt: '0.0000003', completion: '0.0000005' });
+    const preferredOrder = { rules: [{ includes: ['test/'], providers: ['novita'] }] };
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({ [id]: routeModel });
+    jest.mocked(getRawOpenRouterModels).mockResolvedValue({ data: [catalogEntry] });
+    jest.mocked(getPreferredProviderOrderConfig).mockResolvedValue(preferredOrder);
+
+    await expect(
+      pickerModelPricing(
+        catalogEntry,
+        { [id]: routeModel },
+        preferredOrder,
+        EMPTY_VERCEL_PRICING_METADATA,
+        'shortContext'
+      )
+    ).resolves.toEqual({ prompt: '0.0000001', completion: '0.0000002' });
+    // The bound is about 220 microdollars at OpenRouter's price and about 630 at Vercel's
+    await expect(enforceRequestCostLimit('400', id, body, 2_000_000)).resolves.toBeNull();
+
+    jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue({ [id]: vercelModel });
+    await expect(
+      pickerModelPricing(
+        catalogEntry,
+        { [id]: routeModel },
+        preferredOrder,
+        await getVercelPricingMetadata(),
+        'shortContext'
+      )
+    ).resolves.toEqual({ prompt: '0.0000003', completion: '0.0000002' });
+    await expect(enforceRequestCostLimit('400', id, body, 2_000_000)).resolves.toMatch(
+      /spend safeguard/
+    );
+    await expect(enforceRequestCostLimit('700', id, body, 2_000_000)).resolves.toBeNull();
+  });
+  describe('picker price on the default gateway', () => {
+    const id = 'vendor/model';
+    const catalogEntry = catalogModel(id, { prompt: '0.00001', completion: '0.00002' });
+    const vercelMetadata = (...endpoints: GatewayModelWithEndpoints['endpoints']) => ({
+      models: { [id]: { id, name: id, type: 'language' as const, endpoints } },
+      overrides: new Map(),
+    });
+    const togetherPreferred = { rules: [{ includes: ['vendor/'], providers: ['together'] }] };
+
+    it("uses the preferred provider's Vercel endpoint at its peak price", async () => {
+      const vercel = vercelMetadata(
+        { provider_name: 'deepinfra', pricing: { prompt: '0.000009', completion: '0.000009' } },
+        {
+          provider_name: 'togetherai',
+          pricing: {
+            prompt: '0.000001',
+            completion: '0.000002',
+            peak_pricing: { multiplier: 2 },
+          },
+        }
+      );
+
+      await expect(
+        pickerModelPricing(catalogEntry, {}, togetherPreferred, vercel, 'shortContext')
+      ).resolves.toEqual({
+        prompt: '0.000002000000',
+        completion: '0.000004000000',
+      });
+    });
+    it('undoes a discount on the Vercel endpoint price', async () => {
+      const vercel = vercelMetadata({
+        provider_name: 'togetherai',
+        pricing: { prompt: '0.0000005', completion: '0.000001', discount: 0.5 },
+      });
+
+      await expect(
+        pickerModelPricing(catalogEntry, {}, togetherPreferred, vercel, 'shortContext')
+      ).resolves.toEqual({
+        prompt: '0.000001000000',
+        completion: '0.000002000000',
+      });
+    });
+    it('uses the Vercel catalog instead of the first endpoint when no preference matches', async () => {
+      const vercel = vercelMetadata(
+        { provider_name: 'deepinfra', pricing: { prompt: '0.000003', completion: '0.000004' } },
+        { provider_name: 'novita', pricing: { prompt: '0.000009', completion: '0.000009' } }
+      );
+
+      const pricing = { input: '0.000005', output: '0.000006', input_cache_read: '0.0000001' };
+      const metadata = { ...vercel, models: { [id]: { ...vercel.models[id], pricing } } };
+      const openRouter = {
+        [id]: { id, name: id, endpoints: [{ tag: 'together', pricing: catalogEntry.pricing }] },
+      };
+      for (const order of [togetherPreferred, { rules: [] }]) {
+        await expect(
+          pickerModelPricing(catalogEntry, openRouter, order, metadata, 'shortContext')
+        ).resolves.toEqual({
+          prompt: '0.000005',
+          completion: '0.000006',
+          input_cache_read: '0.0000001',
+        });
+      }
+      await expect(
+        pickerModelPricing(catalogEntry, openRouter, togetherPreferred, metadata, 'worstCase')
+      ).resolves.toEqual(catalogEntry.pricing);
+    });
+    it('uses the gateway catalog when the first available provider is unpriced', async () => {
+      const order = { rules: [{ includes: ['vendor/'], providers: ['together', 'novita'] }] };
+      const otherPrice = { prompt: '0.000003', completion: '0.000004' };
+      const vercel = vercelMetadata(
+        { provider_name: 'togetherai' },
+        { provider_name: 'novita', pricing: otherPrice }
+      );
+      const openRouter = {
+        [id]: {
+          id,
+          name: id,
+          endpoints: [{ tag: 'together' }, { tag: 'novita', pricing: otherPrice }],
+        },
+      };
+      const pricing = { input: '0.000005', output: '0.000006' };
+      const metadata = { ...vercel, models: { [id]: { ...vercel.models[id], pricing } } };
+      await expect(
+        pickerModelPricing(catalogEntry, openRouter, order, metadata, 'shortContext')
+      ).resolves.toEqual({ prompt: pricing.input, completion: pricing.output });
+      await expect(
+        pickerModelPricing(
+          catalogEntry,
+          openRouter,
+          order,
+          EMPTY_VERCEL_PRICING_METADATA,
+          'shortContext'
+        )
+      ).resolves.toEqual(catalogEntry.pricing);
+    });
+    it('ignores Vercel for a free model id', async () => {
+      const freeEntry = catalogModel('vendor/model:free', { prompt: '0', completion: '0' });
+      const vercel = {
+        models: {
+          [freeEntry.id]: {
+            id: freeEntry.id,
+            name: freeEntry.id,
+            type: 'language' as const,
+            pricing: { input: '0.01', output: '0.01' },
+            endpoints: [
+              { provider_name: 'togetherai', pricing: { prompt: '0.01', completion: '0.01' } },
+            ],
+          },
+        },
+        overrides: new Map(),
+      };
+
+      await expect(
+        pickerModelPricing(freeEntry, {}, togetherPreferred, vercel, 'shortContext')
+      ).resolves.toEqual({
+        prompt: '0',
+        completion: '0',
+      });
+    });
+    it('skips OpenRouter-only and BYOK-only preferences and respects Vercel opt-outs', async () => {
+      const routeModel: GatewayModelWithEndpoints = {
+        id,
+        name: id,
+        endpoints: [
+          { tag: 'together/fp8', pricing: { prompt: '0.000001', completion: '0.000001' } },
+        ],
+      };
+      const vercel = vercelMetadata(
+        { provider_name: 'deepinfra', pricing: { prompt: '0.0001', completion: '0.0001' } },
+        { provider_name: 'novita', pricing: { prompt: '0.0002', completion: '0.0002' } }
+      );
+      const order = {
+        rules: [
+          { includes: ['vendor/'], providers: ['missing', 'together', 'novita', 'deepinfra'] },
+        ],
+      };
+      const price = () =>
+        pickerModelPricing(catalogEntry, { [id]: routeModel }, order, vercel, 'shortContext');
+      await expect(price()).resolves.toEqual({ prompt: '0.0002', completion: '0.0002' });
+      jest.mocked(getByokOnlyProviders).mockResolvedValueOnce(['novita']);
+      await expect(price()).resolves.toEqual({ prompt: '0.0001', completion: '0.0001' });
+      jest
+        .mocked(getRuntimeGatewayRoutingConfig)
+        .mockResolvedValueOnce({ vercelOptOutModels: new Set([id]) });
+      await expect(price()).resolves.toEqual({ prompt: '0.000001', completion: '0.000001' });
+    });
+  });
+  it('undoes the catalog discount when no route matches', async () => {
+    const discounted = catalogModel('catalog/discounted', {
+      prompt: '0.0000005',
+      completion: '0.000001',
+      discount: 0.5,
+    });
+
+    await expect(
+      pickerModelPricing(
+        discounted,
+        {},
+        { rules: [] },
+        EMPTY_VERCEL_PRICING_METADATA,
+        'shortContext'
+      )
+    ).resolves.toEqual({ prompt: '0.000001000000', completion: '0.000002000000' });
+  });
+  it('shows the short-context price but bounds spending at the long-context price', async () => {
+    const id = 'test/long-context';
+    const routeModel: GatewayModelWithEndpoints = {
+      id,
+      name: 'Long context model',
+      endpoints: [
+        {
+          tag: 'only-route',
+          pricing: {
+            prompt: '0.000001',
+            completion: '0.000002',
+            overrides: [{ min_prompt_tokens: 272000, prompt: '0.000004', completion: '0.000008' }],
+          },
+        },
+      ],
+    };
+    const catalogEntry = catalogModel(id, { prompt: '0.000001', completion: '0.000002' });
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({ [id]: routeModel });
+    jest.mocked(getRawOpenRouterModels).mockResolvedValue({ data: [catalogEntry] });
+
+    await expect(
+      pickerModelPricing(
+        catalogEntry,
+        { [id]: routeModel },
+        { rules: [] },
+        EMPTY_VERCEL_PRICING_METADATA,
+        'shortContext'
+      )
+    ).resolves.toEqual({ prompt: '0.000001', completion: '0.000002' });
+    await expect(
+      pickerModelPricing(
+        catalogEntry,
+        { [id]: routeModel },
+        { rules: [] },
+        EMPTY_VERCEL_PRICING_METADATA,
+        'worstCase'
+      )
+    ).resolves.toEqual({ prompt: '0.000004', completion: '0.000008' });
+    // The bound is about 2200 microdollars at the short-context price and about 8700 at the long one
+    await expect(enforceRequestCostLimit('4000', id, body, 2_000_000)).resolves.toMatch(
+      /spend safeguard/
+    );
+    await expect(enforceRequestCostLimit('10000', id, body, 2_000_000)).resolves.toBeNull();
+  });
+  it("bounds spending at Vercel's highest context-length price tier", async () => {
+    const id = 'test/vercel-tiers';
+    const routeModel: GatewayModelWithEndpoints = {
+      id,
+      name: 'Vercel tiers model',
+      endpoints: [{ tag: 'novita/fp8', pricing: { prompt: '0.000001', completion: '0.000002' } }],
+    };
+    const vercelModel: GatewayModelWithEndpoints = {
+      id,
+      name: 'Vercel tiers model',
+      type: 'language',
+      endpoints: [
+        {
+          provider_name: 'novita',
+          pricing: {
+            prompt: '0.000001',
+            prompt_tiers: [
+              { cost: '0.000001', min: 0, max: 256000 },
+              { cost: '0.000004', min: 256000 },
+            ],
+            completion: '0.000002',
+            completion_tiers: [
+              { cost: '0.000002', min: 0, max: 256000 },
+              { cost: '0.000008', min: 256000 },
+            ],
+          },
+        },
+      ],
+    };
+    const catalogEntry = catalogModel(id, { prompt: '0.000001', completion: '0.000002' });
+    const preferredOrder = { rules: [{ includes: ['test/'], providers: ['novita'] }] };
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({ [id]: routeModel });
+    jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue({ [id]: vercelModel });
+    jest.mocked(getRawOpenRouterModels).mockResolvedValue({ data: [catalogEntry] });
+    jest.mocked(getPreferredProviderOrderConfig).mockResolvedValue(preferredOrder);
+    const vercel = await getVercelPricingMetadata();
+
+    await expect(
+      pickerModelPricing(catalogEntry, { [id]: routeModel }, preferredOrder, vercel, 'shortContext')
+    ).resolves.toEqual({
+      prompt: '0.000001',
+      completion: '0.000002',
+    });
+    await expect(
+      pickerModelPricing(catalogEntry, { [id]: routeModel }, preferredOrder, vercel, 'worstCase')
+    ).resolves.toEqual({ prompt: '0.000004', completion: '0.000008' });
+    // The bound is about 2200 microdollars at the first tier and about 8700 at the highest
+    await expect(enforceRequestCostLimit('4000', id, body, 2_000_000)).resolves.toMatch(
+      /spend safeguard/
+    );
+    await expect(enforceRequestCostLimit('10000', id, body, 2_000_000)).resolves.toBeNull();
   });
   it('refuses a managed provider that cannot enforce the quoted route price', async () => {
     const decision = await enforceRequestCostLimitDecision(
@@ -326,6 +677,20 @@ describe('request cost admission', () => {
       ).resolves.toBeNull();
     }
   );
+  it('accepts the target id OpenRouter is sent for an alias', async () => {
+    const target = { ...model, id: 'qwen/bounded' };
+    const alias: GatewayModelWithEndpoints = {
+      id: '~qwen/bounded-latest',
+      name: 'Bounded latest',
+      endpoints: [],
+      alias_target: { slug: target.id },
+    };
+    jest.mocked(getVercelModelIdOverrides).mockResolvedValue(new Map());
+    mockModels([alias, target]);
+    await expect(
+      enforceRequestCostLimit('2000000', alias.id, { ...body, model: target.id }, 2_000_000)
+    ).resolves.toBeNull();
+  });
   it('rejects an alias attempt without a transformed model', async () => {
     const alias: GatewayModelWithEndpoints = {
       id: '~test/bounded-latest',
@@ -530,11 +895,7 @@ describe('System One request cost bound', () => {
     state: unknown,
     askedQuestions: Record<string, unknown> = questions
   ): number {
-    const bound = systemOneRequestCostBound(
-      metadata,
-      { state, questions: askedQuestions },
-      TEST_CUSTOM_PRICING_CONFIG
-    );
+    const bound = systemOneRequestCostBound(metadata, { state, questions: askedQuestions });
     if (bound === null) throw new Error('Expected a cost bound');
     return bound;
   }
@@ -623,18 +984,10 @@ describe('System One request cost bound', () => {
 
   it('returns null for a model without usable pricing', () => {
     expect(
-      systemOneRequestCostBound(
-        { ...model, endpoints: [] },
-        { state: null, questions },
-        TEST_CUSTOM_PRICING_CONFIG
-      )
+      systemOneRequestCostBound({ ...model, endpoints: [] }, { state: null, questions })
     ).toBeNull();
     expect(
-      systemOneRequestCostBound(
-        { ...model, endpoints: [{}] },
-        { state: null, questions },
-        TEST_CUSTOM_PRICING_CONFIG
-      )
+      systemOneRequestCostBound({ ...model, endpoints: [{}] }, { state: null, questions })
     ).toBeNull();
   });
 
@@ -647,8 +1000,6 @@ describe('System One request cost bound', () => {
       },
     } as unknown as GatewayModelWithEndpoints;
 
-    expect(() =>
-      systemOneRequestCostBound(broken, { state: null, questions }, TEST_CUSTOM_PRICING_CONFIG)
-    ).toThrow(TypeError);
+    expect(() => systemOneRequestCostBound(broken, { state: null, questions })).toThrow(TypeError);
   });
 });

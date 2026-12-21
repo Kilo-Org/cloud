@@ -1,7 +1,13 @@
-import { resolveSecret } from '../auth.js';
+import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from '../secrets.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from '../types.js';
 import { parseSandboxLaunchBearer, verifySandboxLaunchCredential } from './credential.js';
 import { getSandboxControlStub, isSandboxControlId } from './stub.js';
+import { V1_TERMINAL_WRAPPER_PATH } from '../control-plane/sandbox/v1-terminals.js';
+import {
+  SANDBOX_TERMINAL_CAPABILITY_HEADER,
+  sandboxTerminalIdSchema,
+} from '../shared/sandbox-terminal-protocol.js';
 
 export function rejectSandboxWrapperUpgrade(): Response {
   const pair = new WebSocketPair();
@@ -11,21 +17,83 @@ export function rejectSandboxWrapperUpgrade(): Response {
   return new Response(null, { status: 101, webSocket: pair[0] });
 }
 
+export type SandboxLaunch = NonNullable<ReturnType<typeof verifySandboxLaunchCredential>>;
+
+export type WrapperLaunchVerdict =
+  | { ok: true; launch: SandboxLaunch }
+  | { ok: false; refusal: Response | 'rejected' };
+
+/**
+ * The Worker-side check of a wrapper socket: the upgrade, the sandbox id and
+ * the signed launch credential for that sandbox. A `rejected` verdict means a
+ * credential that is present but not valid; each route answers it its own way.
+ */
+export async function verifyWrapperLaunch(
+  request: Request,
+  env: CloudAgentNextSecretsEnv,
+  sandboxId: string,
+  ctx?: SecretsExecutionContext
+): Promise<WrapperLaunchVerdict> {
+  if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+    return { ok: false, refusal: new Response('Expected WebSocket upgrade', { status: 426 }) };
+  }
+  if (!isSandboxControlId(sandboxId)) {
+    return { ok: false, refusal: new Response('Invalid sandboxId', { status: 400 }) };
+  }
+  const token = parseSandboxLaunchBearer(request.headers.get('Authorization'));
+  if (token === null) {
+    const refusal = new Response('Invalid or missing Authorization header', { status: 401 });
+    return { ok: false, refusal };
+  }
+  const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
+  if (!secret) {
+    return { ok: false, refusal: new Response('Authentication unavailable', { status: 503 }) };
+  }
+  const launch = verifySandboxLaunchCredential(token, secret);
+  if (launch === null || launch.sandboxId !== sandboxId) return { ok: false, refusal: 'rejected' };
+  return { ok: true, launch };
+}
+
 export async function admitSandboxWrapperUpgrade(
   request: Request,
   env: Pick<Env, 'NEXTAUTH_SECRET' | 'SANDBOX_CONTROL'>,
-  sandboxId: string
+  sandboxId: string,
+  ctx?: SecretsExecutionContext
 ): Promise<Response> {
-  if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
-    return new Response('Expected WebSocket upgrade', { status: 426 });
+  const verdict = await verifyWrapperLaunch(request, env, sandboxId, ctx);
+  if (!verdict.ok) {
+    return verdict.refusal === 'rejected' ? rejectSandboxWrapperUpgrade() : verdict.refusal;
   }
-  if (!isSandboxControlId(sandboxId)) return new Response('Invalid sandboxId', { status: 400 });
-  const token = parseSandboxLaunchBearer(request.headers.get('Authorization'));
-  if (token === null)
-    return new Response('Invalid or missing Authorization header', { status: 401 });
-  const secret = await resolveSecret(env.NEXTAUTH_SECRET);
-  if (!secret) return new Response('Authentication unavailable', { status: 503 });
-  const launch = verifySandboxLaunchCredential(token, secret);
-  if (launch === null || launch.sandboxId !== sandboxId) return rejectSandboxWrapperUpgrade();
   return getSandboxControlStub(env, sandboxId).fetch(request);
+}
+
+/**
+ * Admits the wrapper's dial-back for one sandbox v1 terminal. The Worker checks the signed
+ * launch credential, as for the control socket; the Sandbox DO then checks the single-use
+ * capability against the client connection waiting for it. The request to the DO is new: only
+ * the upgrade and the capability go on.
+ */
+export async function admitSandboxTerminalUpgrade(
+  request: Request,
+  env: Pick<Env, 'NEXTAUTH_SECRET' | 'SANDBOX_CONTROL'>,
+  sandboxId: string,
+  terminalId: string,
+  ctx?: SecretsExecutionContext
+): Promise<Response> {
+  const verdict = await verifyWrapperLaunch(request, env, sandboxId, ctx);
+  if (!verdict.ok) {
+    return verdict.refusal === 'rejected'
+      ? new Response('Terminal refused', { status: 403 })
+      : verdict.refusal;
+  }
+  const terminal = sandboxTerminalIdSchema.safeParse(terminalId);
+  const capability = request.headers.get(SANDBOX_TERMINAL_CAPABILITY_HEADER);
+  if (!terminal.success || capability === null) return new Response('Not found', { status: 404 });
+  const headers = new Headers({
+    Upgrade: 'websocket',
+    [SANDBOX_TERMINAL_CAPABILITY_HEADER]: capability,
+  });
+  return getSandboxControlStub(env, sandboxId).fetch(
+    new Request(`https://sandbox-control${V1_TERMINAL_WRAPPER_PATH}${terminal.data}`, { headers })
+  );
 }

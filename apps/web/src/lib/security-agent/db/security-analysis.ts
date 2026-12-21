@@ -1,4 +1,8 @@
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import {
   security_findings,
   security_analysis_queue,
@@ -16,20 +20,7 @@ import {
   type SecurityFindingAuditEventFinding,
   type SecurityFindingAuditOwner,
 } from '@kilocode/worker-utils/security-finding-audit';
-import {
-  eq,
-  and,
-  sql,
-  count,
-  countDistinct,
-  inArray,
-  isNotNull,
-  desc,
-  or,
-  isNull,
-  not,
-  like,
-} from 'drizzle-orm';
+import { eq, and, sql, count, countDistinct, inArray, or, isNull, not, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type {
   AutoAnalysisMinSeverity,
@@ -38,7 +29,13 @@ import type {
   SecurityFindingAnalysis,
   SecurityFindingAnalysisStatus,
 } from '../core/types';
-import { SECURITY_ANALYSIS_OWNER_CAP } from '../core/constants';
+import {
+  AUTO_ANALYSIS_MAX_ATTEMPTS,
+  AUTO_ANALYSIS_OWNER_CAP,
+  SECURITY_ANALYSIS_OWNER_CAP,
+} from '../core/constants';
+
+export { AUTO_ANALYSIS_MAX_ATTEMPTS, AUTO_ANALYSIS_OWNER_CAP, SECURITY_ANALYSIS_OWNER_CAP };
 
 type Owner = { type: 'org'; id: string } | { type: 'user'; id: string };
 
@@ -75,30 +72,6 @@ function ownerAuditKeyPart(
 function toAuditFinding(finding: SecurityFinding): SecurityFindingAuditEventFinding {
   return finding;
 }
-
-export type AutoAnalysisQueueStatus = 'queued' | 'pending' | 'running' | 'failed' | 'completed';
-
-export type AutoAnalysisFailureCode =
-  | 'NETWORK_TIMEOUT'
-  | 'UPSTREAM_5XX'
-  | 'TEMP_TOKEN_FAILURE'
-  | 'SKIPPED_NO_LONGER_ELIGIBLE'
-  | 'REOPEN_LOOP_GUARD'
-  | 'SKIPPED_ALREADY_IN_PROGRESS'
-  | 'ACTOR_RESOLUTION_FAILED'
-  | 'GITHUB_TOKEN_UNAVAILABLE'
-  | 'INVALID_CONFIG'
-  | 'MISSING_OWNERSHIP'
-  | 'PERMISSION_DENIED_PERMANENT'
-  | 'UNSUPPORTED_SEVERITY'
-  | 'STATE_GUARD_REJECTED'
-  | 'REQUEUE_TEMPORARY_PRECONDITION'
-  | 'INSUFFICIENT_CREDITS'
-  | 'START_CALL_AMBIGUOUS'
-  | 'RUN_LOST';
-
-export const AUTO_ANALYSIS_OWNER_CAP = 2;
-export const AUTO_ANALYSIS_MAX_ATTEMPTS = 5;
 
 const severityRankBySeverity = {
   critical: 0,
@@ -330,11 +303,7 @@ export async function countRunningAnalyses(owner: SecurityReviewOwner): Promise<
     const ownerConverted = toOwner(owner);
     const conditions = [];
 
-    if (ownerConverted.type === 'org') {
-      conditions.push(eq(security_findings.owned_by_organization_id, ownerConverted.id));
-    } else {
-      conditions.push(eq(security_findings.owned_by_user_id, ownerConverted.id));
-    }
+    conditions.push(ownerFindingsCondition(ownerConverted));
 
     conditions.push(
       or(
@@ -421,35 +390,14 @@ export async function tryReserveAnalysisStartSlot(
       throw new Error('security_analysis_owner_state row missing after upsert');
     }
 
-    // Inflight = findings already flipped to pending/running, plus scheduled
-    // queue claims that reserve a slot while the finding status is still null.
-    // Distinct by finding: a finding counted in the first term cannot add a
-    // second slot through its queue row.
-    const [inflight] = await tx
-      .select({ total: countDistinct(security_findings.id) })
-      .from(security_findings)
-      .leftJoin(
-        security_analysis_queue,
-        eq(security_analysis_queue.finding_id, security_findings.id)
-      )
-      .where(
-        and(
-          ownerFindingsCondition(ownerConverted),
-          or(
-            inArray(security_findings.analysis_status, ['pending', 'running']),
-            and(
-              isNull(security_findings.analysis_status),
-              inArray(security_analysis_queue.queue_status, ['pending', 'running'])
-            )
-          )
-        )
-      );
-    const currentCount = inflight?.total ?? 0;
+    // The count runs inside the FOR UPDATE lock taken above; see
+    // countInflightAnalysesUnderOwnerLock for what counts as inflight.
+    const currentCount = await countInflightAnalysesUnderOwnerLock(tx, ownerConverted);
     if (currentCount >= maxConcurrent) {
       return { reserved: false, reason: 'cap', currentCount, limit: maxConcurrent } as const;
     }
 
-    const acquired = await acquireAnalysisStartLeaseInTransaction(tx, findingId);
+    const acquired = await acquireAnalysisStartLease(tx, findingId);
     if (!acquired) {
       return { reserved: false, reason: 'in_progress' } as const;
     }
@@ -490,27 +438,8 @@ export async function tryReserveAnalysisRestartSlot(
       throw new Error('security_analysis_owner_state row missing after upsert');
     }
 
-    const [inflight] = await tx
-      .select({ total: countDistinct(security_findings.id) })
-      .from(security_findings)
-      .leftJoin(
-        security_analysis_queue,
-        eq(security_analysis_queue.finding_id, security_findings.id)
-      )
-      .where(
-        and(
-          ownerFindingsCondition(ownerConverted),
-          or(
-            inArray(security_findings.analysis_status, ['pending', 'running']),
-            and(
-              isNull(security_findings.analysis_status),
-              inArray(security_analysis_queue.queue_status, ['pending', 'running'])
-            )
-          ),
-          sql`${security_findings.id} <> ${findingId}::uuid`
-        )
-      );
-    const currentCount = inflight?.total ?? 0;
+    // Inflight excludes the restarted finding: a restart reuses its own slot.
+    const currentCount = await countInflightAnalysesUnderOwnerLock(tx, ownerConverted, findingId);
     if (currentCount >= maxConcurrent) {
       return { reserved: false, reason: 'cap', currentCount, limit: maxConcurrent } as const;
     }
@@ -554,12 +483,50 @@ function ownerFindingsCondition(owner: Owner) {
     : eq(security_findings.owned_by_user_id, owner.id);
 }
 
-/** Shared predicate of `tryAcquireAnalysisStartLease`, scoped to a transaction. */
-async function acquireAnalysisStartLeaseInTransaction(
+/**
+ * Inflight = findings already flipped to pending/running, plus scheduled queue
+ * claims that reserve a slot while the finding status is still null. Distinct
+ * by finding: a finding counted in the first term cannot add a second slot
+ * through its queue row. Callers must hold the owner's
+ * `security_analysis_owner_state` row lock `FOR UPDATE`.
+ */
+async function countInflightAnalysesUnderOwnerLock(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  owner: Owner,
+  excludeFindingId?: string
+): Promise<number> {
+  const [inflight] = await tx
+    .select({ total: countDistinct(security_findings.id) })
+    .from(security_findings)
+    .leftJoin(security_analysis_queue, eq(security_analysis_queue.finding_id, security_findings.id))
+    .where(
+      and(
+        ownerFindingsCondition(owner),
+        or(
+          inArray(security_findings.analysis_status, ['pending', 'running']),
+          and(
+            isNull(security_findings.analysis_status),
+            inArray(security_analysis_queue.queue_status, ['pending', 'running'])
+          )
+        ),
+        excludeFindingId === undefined
+          ? undefined
+          : sql`${security_findings.id} <> ${excludeFindingId}::uuid`
+      )
+    );
+  return inflight?.total ?? 0;
+}
+
+/**
+ * Shared start-lease predicate of `tryAcquireAnalysisStartLease`, scoped to a
+ * transaction by the slot reservations and to the primary `db` by the Worker
+ * pre-launch path.
+ */
+async function acquireAnalysisStartLease(
+  executor: DrizzleConnection,
   findingId: string
 ): Promise<boolean> {
-  const [lease] = await tx
+  const [lease] = await executor
     .update(security_findings)
     .set({ analysis_status: 'pending', updated_at: sql`now()` })
     .where(
@@ -575,39 +542,6 @@ async function acquireAnalysisStartLeaseInTransaction(
     )
     .returning({ id: security_findings.id });
   return Boolean(lease);
-}
-
-export async function getFindingsPendingAnalysis(
-  owner: SecurityReviewOwner,
-  limit = 10
-): Promise<string[]> {
-  try {
-    const ownerConverted = toOwner(owner);
-    const conditions = [];
-
-    if (ownerConverted.type === 'org') {
-      conditions.push(eq(security_findings.owned_by_organization_id, ownerConverted.id));
-    } else {
-      conditions.push(eq(security_findings.owned_by_user_id, ownerConverted.id));
-    }
-
-    conditions.push(eq(security_findings.status, 'open'));
-    conditions.push(sql`${security_findings.analysis_status} IS NULL`);
-
-    const findings = await db
-      .select({ id: security_findings.id })
-      .from(security_findings)
-      .where(and(...conditions))
-      .limit(limit);
-
-    return findings.map(f => f.id);
-  } catch (error) {
-    captureException(error, {
-      tags: { operation: 'getFindingsPendingAnalysis' },
-      extra: { owner, limit },
-    });
-    throw error;
-  }
 }
 
 /** Clean up stale "running" analyses from crashed sessions. */
@@ -679,72 +613,6 @@ export async function cleanupStaleStartReservations(maxAgeMinutes = 10): Promise
   }
 }
 
-export async function listSecurityFindingsWithAnalysis(params: {
-  owner: SecurityReviewOwner;
-  limit?: number;
-  offset?: number;
-}): Promise<SecurityFinding[]> {
-  try {
-    const { owner, limit = 10, offset = 0 } = params;
-    const ownerConverted = toOwner(owner);
-    const conditions = [];
-
-    if (ownerConverted.type === 'org') {
-      conditions.push(eq(security_findings.owned_by_organization_id, ownerConverted.id));
-    } else {
-      conditions.push(eq(security_findings.owned_by_user_id, ownerConverted.id));
-    }
-
-    conditions.push(isNotNull(security_findings.analysis_status));
-
-    const findings = await db
-      .select()
-      .from(security_findings)
-      .where(and(...conditions))
-      .orderBy(desc(security_findings.analysis_started_at))
-      .limit(limit)
-      .offset(offset);
-
-    return findings;
-  } catch (error) {
-    captureException(error, {
-      tags: { operation: 'listSecurityFindingsWithAnalysis' },
-      extra: { params },
-    });
-    throw error;
-  }
-}
-
-export async function countSecurityFindingsWithAnalysis(
-  owner: SecurityReviewOwner
-): Promise<number> {
-  try {
-    const ownerConverted = toOwner(owner);
-    const conditions = [];
-
-    if (ownerConverted.type === 'org') {
-      conditions.push(eq(security_findings.owned_by_organization_id, ownerConverted.id));
-    } else {
-      conditions.push(eq(security_findings.owned_by_user_id, ownerConverted.id));
-    }
-
-    conditions.push(isNotNull(security_findings.analysis_status));
-
-    const result = await db
-      .select({ count: count() })
-      .from(security_findings)
-      .where(and(...conditions));
-
-    return result[0]?.count || 0;
-  } catch (error) {
-    captureException(error, {
-      tags: { operation: 'countSecurityFindingsWithAnalysis' },
-      extra: { owner },
-    });
-    throw error;
-  }
-}
-
 export async function setOwnerAutoAnalysisEnabledAtNow(
   owner: SecurityReviewOwner,
   /** Run inside the caller's transaction; defaults to the primary db. */
@@ -807,26 +675,7 @@ export async function resetOwnerAutoAnalysisEnabledAt(
 }
 
 export async function tryAcquireAnalysisStartLease(findingId: string): Promise<boolean> {
-  const [lease] = await db
-    .update(security_findings)
-    .set({
-      analysis_status: 'pending',
-      updated_at: sql`now()`,
-    })
-    .where(
-      and(
-        eq(security_findings.id, findingId),
-        eq(security_findings.status, 'open'),
-        or(
-          isNull(security_findings.analysis_status),
-          eq(security_findings.analysis_status, 'completed'),
-          eq(security_findings.analysis_status, 'failed')
-        )
-      )
-    )
-    .returning({ id: security_findings.id });
-
-  return Boolean(lease);
+  return acquireAnalysisStartLease(db, findingId);
 }
 
 /**
@@ -910,40 +759,4 @@ export async function enqueueBacklogFindings(params: {
   `);
 
   return result.rows.length;
-}
-
-export async function transitionAutoAnalysisQueueFromCallback(params: {
-  findingId: string;
-  attemptToken?: string;
-  toStatus: 'completed' | 'failed';
-  failureCode?: AutoAnalysisFailureCode;
-  errorMessage?: string;
-}): Promise<void> {
-  const values: {
-    queue_status: AutoAnalysisQueueStatus;
-    failure_code: string | null;
-    last_error_redacted: string | null;
-    updated_at: ReturnType<typeof sql>;
-  } = {
-    queue_status: params.toStatus,
-    failure_code: params.failureCode ?? null,
-    last_error_redacted: params.errorMessage ?? null,
-    updated_at: sql`now()`,
-  };
-
-  await db
-    .update(security_analysis_queue)
-    .set(values)
-    .where(
-      and(
-        eq(security_analysis_queue.finding_id, params.findingId),
-        params.attemptToken
-          ? eq(security_analysis_queue.claim_token, params.attemptToken)
-          : undefined,
-        or(
-          eq(security_analysis_queue.queue_status, 'running'),
-          eq(security_analysis_queue.queue_status, 'pending')
-        )
-      )
-    );
 }

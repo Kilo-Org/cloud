@@ -17,15 +17,16 @@
  * mark from a sender whose claim was reclaimed and re-claimed is a no-op.
  *
  * `purgeExpired` enforces DEC-01 retention (delivered rows after 7 days,
- * failed rows after 30 days) and runs the ledger backstop: non-terminal ledger
- * rows past `expires_at` settle as `failed` with `outcome_code:
+ * failed rows after 30 days) and deletes expired `sandbox_v1` receipts without a live claim.
+ * The ledger backstop settles other non-terminal ledger rows past
+ * `expires_at` as `failed` with `outcome_code:
  * 'expired_unsettled'` (operational residue, never a user outcome event).
  *
  * Delivery is at-least-once; duplicates are possible only in the crash window
  * between send and mark, deduplicated by PostHog on the deterministic
  * `event_uuid` where supported.
  */
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, ne, not, or, sql } from 'drizzle-orm';
 
 import type { LedgerDatabase } from './operation-ledger';
 import { OPERATION_NON_TERMINAL_STATUSES } from './operation-ledger';
@@ -49,6 +50,9 @@ export const OUTBOX_FAILED_RETENTION_DAYS = 30;
 
 /** Outcome code written by the cron backstop for expired non-terminal rows. */
 export const EXPIRED_UNSETTLED_OUTCOME_CODE = 'expired_unsettled';
+
+/** Maximum number of terminal rows deleted per status in one retention pass. */
+export const OUTBOX_PURGE_LIMIT = 5000;
 
 // ----- result types -----------------------------------------------------------
 
@@ -235,29 +239,50 @@ export async function reclaimStaleSendingEvents(
  * Enforces DEC-01 retention and runs the `expired_unsettled` ledger backstop:
  * - deletes `delivered` outbox rows older than `OUTBOX_DELIVERED_RETENTION_DAYS` (7);
  * - deletes `failed` outbox rows older than `OUTBOX_FAILED_RETENTION_DAYS` (30);
- * - settles non-terminal ledger rows past `expires_at` as `failed` with
- *   `outcome_code: 'expired_unsettled'` and no outbox event.
+ * - deletes expired `sandbox_v1` receipts without a live claim;
+ * - settles expired non-terminal ledger rows without a dedicated reconciler
+ *   as `failed` with `outcome_code: 'expired_unsettled'` and no outbox event.
  */
-export async function purgeExpired(database: LedgerDatabase): Promise<PurgeExpiredResult> {
+export async function purgeExpired(
+  database: LedgerDatabase,
+  limit: number = OUTBOX_PURGE_LIMIT
+): Promise<PurgeExpiredResult> {
+  const boundedLimit = Math.min(Math.max(Math.floor(limit), 1), OUTBOX_PURGE_LIMIT);
   const delivered = await database
     .delete(analytics_event_outbox)
-    .where(
-      and(
-        eq(analytics_event_outbox.status, 'delivered'),
-        sql`${analytics_event_outbox.delivered_at} < now() - make_interval(days => ${OUTBOX_DELIVERED_RETENTION_DAYS})`
-      )
-    )
+    .where(sql`${analytics_event_outbox.id} IN (
+      SELECT ${analytics_event_outbox.id}
+      FROM ${analytics_event_outbox}
+      WHERE ${analytics_event_outbox.status} = 'delivered'
+        AND ${analytics_event_outbox.delivered_at} < now() - make_interval(days => ${OUTBOX_DELIVERED_RETENTION_DAYS})
+      ORDER BY ${analytics_event_outbox.delivered_at} ASC
+      LIMIT ${boundedLimit}
+    )`)
     .returning({ id: analytics_event_outbox.id });
 
   const failed = await database
     .delete(analytics_event_outbox)
-    .where(
-      and(
-        eq(analytics_event_outbox.status, 'failed'),
-        sql`${analytics_event_outbox.created_at} < now() - make_interval(days => ${OUTBOX_FAILED_RETENTION_DAYS})`
+    .where(sql`${analytics_event_outbox.id} IN (
+      SELECT ${analytics_event_outbox.id}
+      FROM ${analytics_event_outbox}
+      WHERE ${analytics_event_outbox.status} = 'failed'
+        AND ${analytics_event_outbox.created_at} < now() - make_interval(days => ${OUTBOX_FAILED_RETENTION_DAYS})
+      ORDER BY ${analytics_event_outbox.created_at} ASC
+      LIMIT ${boundedLimit}
+    )`)
+    .returning({ id: analytics_event_outbox.id });
+
+  await database.delete(operation_ledgers).where(
+    and(
+      // Keep the domain predicate literal so prepared plans can use the partial index.
+      sql`${operation_ledgers.domain} = 'sandbox_v1'`,
+      sql`${operation_ledgers.expires_at} < now()`,
+      or(
+        not(inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES)),
+        sql`${operation_ledgers.lease_expires_at} < now()`
       )
     )
-    .returning({ id: analytics_event_outbox.id });
+  );
 
   const backstop = await database
     .update(operation_ledgers)
@@ -269,7 +294,13 @@ export async function purgeExpired(database: LedgerDatabase): Promise<PurgeExpir
     .where(
       and(
         inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES),
-        sql`${operation_ledgers.expires_at} < now()`
+        ne(operation_ledgers.domain, 'sandbox_v1'),
+        sql`${operation_ledgers.expires_at} < now()`,
+        // Runtime deletion is reconciled by Cloud Agent after it records the fenced identity.
+        sql`NOT (${operation_ledgers.domain} = 'session'
+          AND ${operation_ledgers.intent} IN ('delete_workspace_session', 'delete_managed_personal_session')
+          AND ${operation_ledgers.organization_id} IS NULL
+          AND coalesce(${operation_ledgers.canonical_result} ? 'generation', false))`
       )
     )
     .returning({ id: operation_ledgers.id });

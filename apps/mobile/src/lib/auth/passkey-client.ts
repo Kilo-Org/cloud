@@ -2,9 +2,8 @@ import { z } from 'zod';
 
 import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { postAuth } from '@/lib/auth/auth-fetch';
-import { parseTokenPair, type PendingLinkResult } from '@/lib/auth/native-auth-contract';
-import { resolveAdmission } from '@/lib/auth/resolve-admission';
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
+import { kiloApiAccessToken } from '@/lib/auth/uts-api';
+import { ACCOUNT_SECURITY_WRITE_SCOPE } from '@/lib/auth/uts-config';
 
 /** The one route that mints options and verifies the assertion, both server-side. */
 const AUTHENTICATE_ROUTE = '/api/auth/passkey/authenticate';
@@ -157,37 +156,21 @@ const ceremonyOptionsSchema = z.object({
 
 const ticketSchema = z.object({ ticket: z.string().min(1) });
 
-export type PasskeySignInResult =
-  | {
-      status: 'ok';
-      token: string;
-      refreshToken?: string;
-      expiresIn?: number;
-      created?: boolean;
-      pendingLink?: PendingLinkResult;
-    }
-  | {
-      status: 'error';
-      failure: PasskeyFailure;
-      /** A server code the caller maps to its own copy, when the server sent one. */
-      errorCode?: string;
-      /** The organization a forced-SSO refusal names, for the SSO recovery block. */
-      ssoOrganizationId?: string;
-      /** The failure already showed its own message; the caller must not toast again. */
-      reported?: boolean;
-    };
+export type PasskeyTicketResult =
+  | { status: 'ok'; ticket: string }
+  | { status: 'error'; failure: PasskeyFailure };
 
 /**
- * Run one usernameless passkey sign-in: mint options server-side, let the
- * platform credential API produce the assertion, hand the assertion back for
- * server-side verification, then redeem the one-time ticket through the same
- * native token route the other providers use. The screen signs the returned
- * token pair in. `pendingLinkToken` ties the sign-in to the pending link it resolves.
+ * Run the passkey ceremony up to the one-time ticket the server mints: mint
+ * options, let the platform authenticator produce the assertion, and let the
+ * server verify it. The ticket is proof of a live primary sign-in; the caller
+ * decides what to redeem it for. Sign-in trades it for a session; passkey
+ * management presents it to mint a management authorization, which must not
+ * replace the session the person is already using.
  */
-export async function signInWithPasskey(
-  api: PasskeysApi | null = loadPasskeys(),
-  pendingLinkToken?: string
-): Promise<PasskeySignInResult> {
+export async function mintPasskeyTicket(
+  api: PasskeysApi | null = loadPasskeys()
+): Promise<PasskeyTicketResult> {
   if (!usable(api)) {
     return { status: 'error', failure: 'unsupported' };
   }
@@ -244,71 +227,86 @@ export async function signInWithPasskey(
   if (!ticket.success) {
     return { status: 'error', failure: 'failed' };
   }
-
-  let admissionBody: Record<string, unknown> = {};
-  try {
-    admissionBody = await resolveAdmission();
-  } catch {
-    // resolveAdmission has already shown the retryable admission message.
-    return { status: 'error', failure: 'cancelled', reported: true };
-  }
-
-  const tokenResult = await postAuth('/api/auth/native/token', {
-    provider: 'passkey',
-    ticket: ticket.data.ticket,
-    supportsRefresh: true,
-    ...admissionBody,
-    ...(pendingLinkToken ? { pendingLinkToken } : {}),
-  });
-  if (!tokenResult.ok) {
-    if (!tokenResult.errorCode) {
-      return { status: 'error', failure: 'cancelled' };
-    }
-    return {
-      status: 'error',
-      failure: 'failed',
-      errorCode: tokenResult.errorCode,
-      ssoOrganizationId: tokenResult.ssoOrganizationId,
-    };
-  }
-
-  const parsed = parseTokenPair(tokenResult.data);
-  if (!parsed) {
-    return { status: 'error', failure: 'failed' };
-  }
-  return {
-    status: 'ok',
-    token: parsed.token,
-    refreshToken: 'refreshToken' in parsed ? parsed.refreshToken : undefined,
-    expiresIn: 'expiresIn' in parsed ? parsed.expiresIn : undefined,
-    created: parsed.created,
-    ...(parsed.pendingLink ? { pendingLink: parsed.pendingLink } : {}),
-  };
+  return { status: 'ok', ticket: ticket.data.ticket };
 }
+
+/**
+ * Why a native registration did not add a credential.
+ *
+ * - `cancelled`: the sheet was dismissed; nothing was written.
+ * - `unsupported`: this build or platform cannot run the ceremony.
+ * - `management-required`: the bearer is a live native session but carried no
+ *   fresh primary proof; the screen verifies the person in the app and retries.
+ * - `authorization-invalid`: the management authorization expired, was already
+ *   consumed, or was minted for another operation; a new one is required.
+ * - `device-unsupported`: this bearer cannot manage passkeys at all (an API
+ *   key, a CLI or device-auth credential), so no in-app step can fix it.
+ * - `session-ended`: the bearer itself was refused; the person signs in again.
+ * - `failed`: the ceremony or the request failed; a fresh attempt is a retry.
+ */
+type PasskeyRegistrationFailure =
+  | 'cancelled'
+  | 'unsupported'
+  | 'management-required'
+  | 'authorization-invalid'
+  | 'device-unsupported'
+  | 'session-ended'
+  | 'failed';
 
 export type PasskeyRegistrationResult =
   | { status: 'ok' }
-  | { status: 'error'; failure: 'cancelled' | 'unsupported' | 'unavailable' | 'failed' };
+  | { status: 'error'; failure: PasskeyRegistrationFailure };
 
 /**
- * The registration route answers a browser session only: it refuses a request
- * that carries a bearer token (`Unauthorized`), and it refuses a session that
- * is not recent enough (`REAUTH_REQUIRED`). Neither answer changes by repeating
- * the request, so both map to `unavailable` instead of the retryable `failed`.
+ * Map the registration route's refusals. The route accepts a native bearer only
+ * with a management authorization minted from fresh primary proof: without one
+ * it answers `PASSKEY_MANAGEMENT_REQUIRED`, and one that expired, was consumed,
+ * or belongs to another operation answers
+ * `PASSKEY_MANAGEMENT_AUTHORIZATION_INVALID`. Both ask the app to verify and
+ * retry, never for a browser. `PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED` and a
+ * refused bearer are terminal for this account on this device.
  */
 function registrationRefusal(
-  failure: { errorCode: string | undefined; httpStatus?: number },
+  failure: {
+    errorCode: string | undefined;
+    httpStatus?: number;
+  },
   step: 'options' | 'verify'
-): 'unavailable' | 'failed' {
-  if (failure.errorCode === 'Unauthorized' || failure.errorCode === 'REAUTH_REQUIRED') {
-    return 'unavailable';
+): PasskeyRegistrationFailure {
+  // The options step answers 401 without a code only for a bearer it will not
+  // accept. Verify also answers 401 for the challenge itself — expired,
+  // replayed, or a signature that did not verify — which a fresh ceremony
+  // fixes, so its unknown refusals stay retryable.
+  const unknownRefusal: PasskeyRegistrationFailure =
+    step === 'options' && failure.httpStatus === 401 ? 'session-ended' : 'failed';
+  switch (failure.errorCode) {
+    case 'PASSKEY_MANAGEMENT_REQUIRED': {
+      return 'management-required';
+    }
+    case 'PASSKEY_MANAGEMENT_AUTHORIZATION_INVALID': {
+      return 'authorization-invalid';
+    }
+    case 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED': {
+      return 'device-unsupported';
+    }
+    case 'Unauthorized':
+    case 'UNAUTHORIZED': {
+      return 'session-ended';
+    }
+    case 'REAUTH_REQUIRED': {
+      // The cookie path's answer; a native request that receives it needs the
+      // same in-app verification a management refusal asks for.
+      return 'management-required';
+    }
+    // `undefined` is named for the exhaustiveness rule; the default answers the
+    // codes the server may add later. Both give the same fallback refusal.
+    case undefined: {
+      return unknownRefusal;
+    }
+    default: {
+      return unknownRefusal;
+    }
   }
-  // The options step answers 401 only for a session it will not accept, so the
-  // status alone is enough there even when the body is not one this client
-  // parses. Verify also answers 401 for credential refusals — an expired
-  // challenge, a signature that did not verify — which a fresh ceremony can
-  // fix, so the session refusals are named by code there instead.
-  return step === 'options' && failure.httpStatus === 401 ? 'unavailable' : 'failed';
 }
 
 /** Creation has no credential to be missing yet, so `no-passkey` is just a refusal. */
@@ -317,21 +315,52 @@ function registrationFailure(error: unknown): 'cancelled' | 'unsupported' | 'fai
   return failure === 'cancelled' || failure === 'unsupported' ? failure : 'failed';
 }
 
+/** The fresh primary proof one registration may spend. */
+export type PasskeyRegistrationOptions = {
+  /**
+   * The management authorization minted from fresh primary proof. Single use:
+   * the server consumes it when it verifies the attestation, so a ceremony that
+   * fails after that consumes it needs a new one.
+   */
+  managementAuthorization: string;
+};
+
+/**
+ * Run the passkey authentication ceremony: with `options` from the issuer's
+ * `/signin/native/challenge`, return the assertion the native endpoints accept.
+ * A cancelled sheet resolves to null; a platform refusal throws so the caller can classify it.
+ */
+export function authenticateWithPasskey(
+  options: CeremonyOptions,
+  api: PasskeysApi | null = loadPasskeys()
+): Promise<CredentialResponse | null> {
+  if (!usable(api)) {
+    throw new Error('passkeys are not supported on this device');
+  }
+  return api.get(options);
+}
+
 /**
  * Create a passkey for the signed-in user: mint registration options with the
- * session's bearer token, run the platform ceremony, then let the server verify
- * the attestation against the challenge it stored. The credential only exists
- * once the server has accepted it.
+ * session's bearer token and its management authorization, run the platform
+ * ceremony, then let the server verify the attestation against the challenge it
+ * stored. The credential only exists once the server has accepted it.
  */
 export async function registerPasskey(
+  options: PasskeyRegistrationOptions,
   api: PasskeysApi | null = loadPasskeys()
 ): Promise<PasskeyRegistrationResult> {
   if (!usable(api)) {
     return { status: 'error', failure: 'unsupported' };
   }
 
-  const authHeaders = buildAuthHeaders(await getAuthTokenForRequest());
-  const optionsResult = await postAuth(REGISTER_ROUTE, { action: 'options' }, authHeaders);
+  const authHeaders = buildAuthHeaders(await kiloApiAccessToken(ACCOUNT_SECURITY_WRITE_SCOPE));
+  const authorization = { managementAuthorization: options.managementAuthorization };
+  const optionsResult = await postAuth(
+    REGISTER_ROUTE,
+    { action: 'options', ...authorization },
+    authHeaders
+  );
   if (!optionsResult.ok) {
     return { status: 'error', failure: registrationRefusal(optionsResult, 'options') };
   }
@@ -356,6 +385,7 @@ export async function registerPasskey(
       action: 'verify',
       challengeId: ceremony.data.challengeId,
       response: attestation,
+      ...authorization,
     },
     authHeaders
   );

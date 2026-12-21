@@ -74,7 +74,7 @@ export const posthogCustomStorage = {
 /**
  * Delete both PostHog storage files from the Caches and legacy Documents
  * directories. Must be called only after `sealPostHogStorage()` — the SDK
- * persists through a 100 ms debounce (`PERSIST_DEBOUNCE_MS` in
+ * persists through a 100 ms debounce (`PERSIST_DEBOUNCE_MS` in
  * `dist/storage.js`), so a write scheduled before the purge can recreate a
  * file after this function deletes it. Sealing the sink first makes that
  * structurally impossible.

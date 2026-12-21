@@ -78,17 +78,19 @@ export function isProhibitedPropertyKey(
 }
 
 /**
- * Returns a copy of `properties` with every prohibited key removed. Used at
- * runtime capture for record-shaped payloads whose keys a strict object
- * schema cannot enumerate (`app_startup`) and for uncataloged dynamic-name
- * events (the AppsFlyer mirror path). `allowed` carries a cataloged event's
- * schema-declared carve-outs and is empty for both of those.
+ * Returns a partial copy of `properties` with every prohibited key removed.
+ * Callers must narrow before reading any key of the result. Use it where a
+ * payload's keys are known only at runtime and its values are safe to omit;
+ * a call site whose sink rejects `undefined` values filters with
+ * {@link isProhibitedPropertyKey} directly instead. `allowed` carries a
+ * cataloged event's schema-declared carve-outs and is empty for record-shaped
+ * (`app_startup`) and uncataloged dynamic-name payloads.
  */
 export function redactProhibitedProperties<T extends Record<string, unknown>>(
   properties: T,
   allowed: ReadonlySet<string> = NO_ALLOWED_KEYS
-): T {
+): Partial<T> {
   return Object.fromEntries(
     Object.entries(properties).filter(([key]) => !isProhibitedPropertyKey(key, allowed))
-  ) as T;
+  ) as Partial<T>;
 }

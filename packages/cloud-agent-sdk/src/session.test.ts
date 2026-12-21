@@ -4,11 +4,17 @@
  * Instead of testing through createCloudAgentSession (which requires a WebSocket),
  * we wire the same components directly — mirroring session.ts's event routing logic.
  */
-import { createTestSession, kiloId } from './test-helpers';
-import { createCloudAgentSession, REMOTE_SESSION_EXIT_NOT_SUPPORTED } from './session';
+import { createTestSession, deferred, kiloId, stubTextPart, stubUserMessage } from './test-helpers';
+import { createCloudAgentSession } from './session';
 import type { RemoteModelState } from './remote-model-catalog';
-import type { KiloSessionId } from './types';
-import { UserWebCommandError, type UserWebSystemEvent } from './user-web-connection';
+import type { KiloSessionId, SessionSnapshotPageOutcome } from './types';
+import { createMemoryStorage } from './storage/memory';
+import type { SessionStorage } from './storage/types';
+import {
+  UserWebCommandError,
+  type UserWebCliEvent,
+  type UserWebSystemEvent,
+} from './user-web-connection';
 import {
   createEventHelpers,
   sessionInfo,
@@ -306,7 +312,7 @@ describe('session pipeline integration', () => {
       expect(serviceState.getStatus()).toEqual({
         type: 'autocommit',
         step: 'completed',
-        message: `${'a'.repeat(40)} fix: bug`,
+        message: `${'a'.repeat(7)} · fix: bug`,
       });
     });
 
@@ -428,16 +434,76 @@ describe('session pipeline integration', () => {
 });
 
 describe('remote session transport state', () => {
-  it('publishes owner-scoped model state and dynamic send capability', async () => {
-    let systemListener: ((event: UserWebSystemEvent) => void) | undefined;
-    const onRemoteModelStateChange = jest.fn<void, [RemoteModelState]>();
-    const onTransportCapabilityChange = jest.fn();
+  function createRemoteCliSession(storage: SessionStorage) {
+    const root = kiloId('ses-remote-parent');
+    const child = kiloId(`ses_${'2'.repeat(26)}`);
+    const held = deferred<SessionSnapshotPageOutcome>();
+    const fetchSnapshotPage = jest.fn(async (sessionId: KiloSessionId) =>
+      sessionId === child
+        ? await held.promise
+        : {
+            kind: 'success' as const,
+            info: { id: sessionId },
+            messages: [],
+            nextCursor: null,
+            omittedItemCount: 0,
+          }
+    );
+    const cliListeners: Array<(event: UserWebCliEvent) => void> = [];
     const userWebConnection = {
       retain: jest.fn(() => jest.fn()),
       connect: jest.fn(),
       disconnect: jest.fn(),
       destroy: jest.fn(),
       isConnected: jest.fn(() => false),
+      socketPhase: jest.fn(() => 'absent' as const),
+      onConnectionChange: jest.fn(() => jest.fn()),
+      isReconnectExhausted: jest.fn(() => false),
+      onReconnectExhaustionChange: jest.fn(() => jest.fn()),
+      retryConnection: jest.fn(),
+      subscribeToCliSession: jest.fn(() => jest.fn()),
+      sendCommand: jest.fn(() =>
+        Promise.resolve({
+          all: [],
+          default: {},
+          connected: [],
+          failed: [],
+          protocolVersion: 1,
+          truncated: false,
+        })
+      ),
+      sendCommandToConnection: jest.fn(),
+      onCliEvent: jest.fn((_sessionId: string, listener: (event: UserWebCliEvent) => void) => {
+        cliListeners.push(listener);
+        return jest.fn();
+      }),
+      onSystemEvent: jest.fn((_listener: (event: UserWebSystemEvent) => void) => jest.fn()),
+      onReconnect: jest.fn((_listener: () => void) => jest.fn()),
+      onSessionEvent: jest.fn(() => jest.fn()),
+    };
+    const emitCli = (event: UserWebCliEvent) => {
+      for (const listener of cliListeners) listener(event);
+    };
+    const session = createCloudAgentSession({
+      kiloSessionId: root,
+      resolveSession: () => Promise.resolve({ type: 'remote', kiloSessionId: root }),
+      transport: { userWebConnection, fetchSnapshotPage },
+      storage,
+    });
+    return { root, child, held, emitCli, session };
+  }
+
+  it('publishes owner-scoped model state and dynamic send capability', async () => {
+    let systemListener: ((event: UserWebSystemEvent) => void) | undefined;
+    const onRemoteModelStateChange = jest.fn<void, [RemoteModelState]>();
+    const onComposerCapabilityChange = jest.fn();
+    const userWebConnection = {
+      retain: jest.fn(() => jest.fn()),
+      connect: jest.fn(),
+      disconnect: jest.fn(),
+      destroy: jest.fn(),
+      isConnected: jest.fn(() => false),
+      socketPhase: jest.fn(() => 'absent' as const),
       onConnectionChange: jest.fn(() => jest.fn()),
       isReconnectExhausted: jest.fn(() => false),
       onReconnectExhaustionChange: jest.fn(() => jest.fn()),
@@ -468,7 +534,7 @@ describe('remote session transport state', () => {
       resolveSession: () => Promise.resolve({ type: 'remote', kiloSessionId }),
       transport: { userWebConnection },
       onRemoteModelStateChange,
-      onTransportCapabilityChange,
+      onComposerCapabilityChange,
     });
 
     session.connect();
@@ -492,7 +558,7 @@ describe('remote session transport state', () => {
     await Promise.resolve();
 
     expect(session.canSend).toBe(true);
-    expect(onTransportCapabilityChange).toHaveBeenCalled();
+    expect(onComposerCapabilityChange).toHaveBeenCalled();
     // An empty catalog is not a successful load: the transport self-heals it
     // (error refresh) instead of publishing an empty `idle` catalog.
     expect(onRemoteModelStateChange).toHaveBeenLastCalledWith({
@@ -502,6 +568,191 @@ describe('remote session transport state', () => {
       error: 'Remote model catalog is empty',
     });
     session.destroy();
+  });
+
+  it('checks child delta baselines through storage.hasPart without reading parts', async () => {
+    jest.useFakeTimers();
+    try {
+      const base = createMemoryStorage();
+      const hasPart = jest.fn((messageId: string, partId: string) =>
+        base.hasPart ? base.hasPart(messageId, partId) : false
+      );
+      const getPart = jest.fn((messageId: string, partId: string) =>
+        base.getPart(messageId, partId)
+      );
+      const { root, child, held, emitCli, session } = createRemoteCliSession({
+        ...base,
+        hasPart,
+        getPart,
+      });
+      const info = stubUserMessage({ id: 'message', sessionID: child });
+      const part = stubTextPart({
+        id: 'part',
+        messageID: info.id,
+        sessionID: child,
+        text: 'A',
+      });
+      base.upsertMessage(info);
+      base.upsertPart(info.id, part);
+
+      session.connect();
+      await jest.advanceTimersByTimeAsync(0);
+      emitCli({
+        sessionId: child,
+        parentSessionId: root,
+        event: 'session.transcript.invalidate',
+        data: null,
+      });
+      await jest.advanceTimersByTimeAsync(5000);
+      hasPart.mockClear();
+      getPart.mockClear();
+
+      emitCli({
+        sessionId: child,
+        parentSessionId: root,
+        event: 'message.part.delta',
+        data: {
+          sessionID: child,
+          messageID: info.id,
+          partID: part.id,
+          field: 'text',
+          delta: 'B',
+        },
+      });
+
+      expect(hasPart).toHaveBeenCalledWith(info.id, part.id);
+      expect(getPart).not.toHaveBeenCalled();
+      expect(base.getPart(info.id, part.id)).toMatchObject({ text: 'AB' });
+
+      held.resolve({
+        kind: 'success',
+        info: { id: child },
+        messages: [],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+      await jest.advanceTimersByTimeAsync(0);
+      session.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('defers child deltas when storage.hasPart reports no baseline', async () => {
+    jest.useFakeTimers();
+    try {
+      const base = createMemoryStorage();
+      const hasPart = jest.fn((messageId: string, partId: string) =>
+        base.hasPart ? base.hasPart(messageId, partId) : false
+      );
+      const { root, child, held, emitCli, session } = createRemoteCliSession({
+        ...base,
+        hasPart,
+      });
+
+      session.connect();
+      await jest.advanceTimersByTimeAsync(0);
+      emitCli({
+        sessionId: child,
+        parentSessionId: root,
+        event: 'session.transcript.invalidate',
+        data: null,
+      });
+      await jest.advanceTimersByTimeAsync(5000);
+      hasPart.mockClear();
+
+      emitCli({
+        sessionId: child,
+        parentSessionId: root,
+        event: 'message.part.delta',
+        data: {
+          sessionID: child,
+          messageID: 'message',
+          partID: 'part',
+          field: 'text',
+          delta: 'B',
+        },
+      });
+
+      expect(hasPart).toHaveBeenCalledWith('message', 'part');
+      expect(base.getPart('message', 'part')).toBeUndefined();
+
+      held.resolve({
+        kind: 'success',
+        info: { id: child },
+        messages: [],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+      await jest.advanceTimersByTimeAsync(0);
+      expect(base.getPart('message', 'part')).toMatchObject({ text: 'B' });
+      session.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('falls back to getPart for child delta baselines when storage lacks hasPart', async () => {
+    jest.useFakeTimers();
+    try {
+      const base = createMemoryStorage();
+      const { hasPart: _hasPart, ...legacyStorage } = base;
+      const getPart = jest.fn((messageId: string, partId: string) =>
+        base.getPart(messageId, partId)
+      );
+      const { root, child, held, emitCli, session } = createRemoteCliSession({
+        ...legacyStorage,
+        getPart,
+      });
+      const info = stubUserMessage({ id: 'message', sessionID: child });
+      const part = stubTextPart({
+        id: 'part',
+        messageID: info.id,
+        sessionID: child,
+        text: 'A',
+      });
+      base.upsertMessage(info);
+      base.upsertPart(info.id, part);
+
+      session.connect();
+      await jest.advanceTimersByTimeAsync(0);
+      emitCli({
+        sessionId: child,
+        parentSessionId: root,
+        event: 'session.transcript.invalidate',
+        data: null,
+      });
+      await jest.advanceTimersByTimeAsync(5000);
+      getPart.mockClear();
+
+      emitCli({
+        sessionId: child,
+        parentSessionId: root,
+        event: 'message.part.delta',
+        data: {
+          sessionID: child,
+          messageID: info.id,
+          partID: part.id,
+          field: 'text',
+          delta: 'B',
+        },
+      });
+
+      expect(getPart).toHaveBeenCalledWith(info.id, part.id);
+      expect(base.getPart(info.id, part.id)).toMatchObject({ text: 'AB' });
+
+      held.resolve({
+        kind: 'success',
+        info: { id: child },
+        messages: [],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+      await jest.advanceTimersByTimeAsync(0);
+      session.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 
@@ -516,6 +767,7 @@ describe('remote session create and retry commands', () => {
       disconnect: jest.fn(),
       destroy: jest.fn(),
       isConnected: jest.fn(() => false),
+      socketPhase: jest.fn(() => 'absent' as const),
       onConnectionChange: jest.fn(() => jest.fn()),
       isReconnectExhausted: jest.fn(() => false),
       onReconnectExhaustionChange: jest.fn(() => jest.fn()),
@@ -805,7 +1057,9 @@ describe('remote session create and retry commands', () => {
       await Promise.resolve();
       await Promise.resolve();
 
-      await expect(session.exitRemoteSession()).rejects.toThrow(REMOTE_SESSION_EXIT_NOT_SUPPORTED);
+      await expect(session.exitRemoteSession()).rejects.toMatchObject({
+        message: 'Remote session exit is not supported for the current session',
+      });
       session.destroy();
     }
   );

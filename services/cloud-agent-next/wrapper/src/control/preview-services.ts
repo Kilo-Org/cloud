@@ -22,6 +22,8 @@ const SAFE_DIRECTORY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 export const PREVIEW_SCAN_TIMEOUT_MS = 2_000;
 const PREVIEW_SCAN_MAX_PROCESSES = 8_192;
+const PREVIEW_SCAN_PROCESS_CONCURRENCY = 16;
+const PREVIEW_SCAN_FD_CONCURRENCY = 32;
 
 /** Allowlisted framework/server labels. Matching is on an argv basename. */
 const FRAMEWORK_LABELS: Record<string, string> = {
@@ -94,6 +96,9 @@ export type PreviewServiceScanOptions = {
   excludedPorts?: readonly number[];
   deadlineMs?: number;
   now?: () => number;
+  /** Injectable directory/link reads for deterministic concurrency tests. */
+  readdir?: (path: string) => Promise<string[]>;
+  readlink?: (path: string) => Promise<string>;
 };
 
 export class PreviewServiceScanTimeoutError extends Error {
@@ -196,7 +201,9 @@ async function readOwners(
   maxProcesses: number,
   signal: AbortSignal | undefined,
   now: () => number,
-  deadline: number
+  deadline: number,
+  readdirHook: (path: string) => Promise<string[]>,
+  readlinkHook: (path: string) => Promise<string>
 ): Promise<Map<number, ProcessEntry>> {
   const owners = new Map<number, ProcessEntry>();
   if (inodes.size === 0) return owners;
@@ -204,31 +211,95 @@ async function readOwners(
     .sort((left, right) => left.pid - right.pid)
     .slice(0, maxProcesses);
 
-  for (const entry of candidates) {
-    if (owners.size >= inodes.size) break;
-    assertNotAborted(signal, now, deadline);
-    let names: string[];
-    try {
-      names = await readdir(join(procRoot, String(entry.pid), 'fd'));
-    } catch {
-      continue;
+  let failure: unknown;
+  let maxOwnerPid = -1;
+  const canImprove = (pid: number): boolean => owners.size < inodes.size || pid < maxOwnerPid;
+  const recordOwner = (inode: number, entry: ProcessEntry): void => {
+    const existing = owners.get(inode);
+    if (existing !== undefined && existing.pid <= entry.pid) return;
+    owners.set(inode, entry);
+    maxOwnerPid = -1;
+    for (const owner of owners.values()) {
+      if (owner.pid > maxOwnerPid) maxOwnerPid = owner.pid;
     }
-    for (const name of names) {
-      assertNotAborted(signal, now, deadline);
-      let target: string;
+  };
+
+  let activeLinks = 0;
+  const linkWaiters: Array<() => void> = [];
+  const acquireLink = async (): Promise<void> => {
+    while (activeLinks >= PREVIEW_SCAN_FD_CONCURRENCY) {
+      await new Promise<void>(resolve => linkWaiters.push(resolve));
+    }
+    activeLinks += 1;
+  };
+  const releaseLink = (): void => {
+    activeLinks -= 1;
+    linkWaiters.shift()?.();
+  };
+
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (failure === undefined) {
+      if (owners.size >= inodes.size) return;
+      const index = next;
+      next += 1;
+      if (index >= candidates.length) return;
+      const entry = candidates[index];
+      if (!canImprove(entry.pid)) return;
       try {
-        target = await readlink(join(procRoot, String(entry.pid), 'fd', name));
-      } catch {
-        continue;
+        assertNotAborted(signal, now, deadline);
+        let names: string[];
+        try {
+          names = await readdirHook(join(procRoot, String(entry.pid), 'fd'));
+        } catch {
+          if (signal?.aborted === true || now() >= deadline) {
+            throw new PreviewServiceScanTimeoutError();
+          }
+          continue;
+        }
+        for (let start = 0; start < names.length; start += PREVIEW_SCAN_FD_CONCURRENCY) {
+          if (failure !== undefined) return;
+          if (!canImprove(entry.pid)) return;
+          const batch = names.slice(start, start + PREVIEW_SCAN_FD_CONCURRENCY);
+          await Promise.all(
+            batch.map(async name => {
+              if (failure !== undefined || !canImprove(entry.pid)) return;
+              assertNotAborted(signal, now, deadline);
+              await acquireLink();
+              try {
+                if (failure !== undefined || !canImprove(entry.pid)) return;
+                assertNotAborted(signal, now, deadline);
+                let target: string;
+                try {
+                  target = await readlinkHook(join(procRoot, String(entry.pid), 'fd', name));
+                } catch {
+                  if (signal?.aborted === true || now() >= deadline) {
+                    throw new PreviewServiceScanTimeoutError();
+                  }
+                  return;
+                }
+                if (failure !== undefined) return;
+                const match = SOCKET_LINK.exec(target);
+                if (match === null) return;
+                const inode = Number.parseInt(match[1], 10);
+                if (!inodes.has(inode)) return;
+                recordOwner(inode, entry);
+              } finally {
+                releaseLink();
+              }
+            })
+          );
+        }
+      } catch (error) {
+        if (failure === undefined) failure = error;
+        return;
       }
-      const match = SOCKET_LINK.exec(target);
-      if (match === null) continue;
-      const inode = Number.parseInt(match[1], 10);
-      if (!inodes.has(inode) || owners.has(inode)) continue;
-      owners.set(inode, entry);
-      if (owners.size >= inodes.size) return owners;
     }
-  }
+  };
+
+  const concurrency = Math.min(PREVIEW_SCAN_PROCESS_CONCURRENCY, candidates.length);
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  if (failure !== undefined) throw failure;
   return owners;
 }
 
@@ -302,10 +373,14 @@ export async function scanPreviewServices(
     maxProcesses,
     options.signal,
     now,
-    deadline
+    deadline,
+    options.readdir ?? (path => readdir(path)),
+    options.readlink ?? (path => readlink(path))
   );
   const kiloPids = new Set(
-    [...table.values()].filter(entry => isKiloServerProcess(entry.argv)).map(entry => entry.pid)
+    [...table.values()]
+      .filter(entry => isKiloServerProcess(entry.argv, entry.exe))
+      .map(entry => entry.pid)
   );
   const discoverable = listeners.filter(listener => {
     const owner = owners.get(listener.inode);

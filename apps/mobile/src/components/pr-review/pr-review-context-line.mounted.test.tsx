@@ -25,7 +25,9 @@ vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
 
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => auth }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ ...auth, hasSession: auth.token != null }),
+}));
 vi.mock('@/lib/auth/logout-cleanup', () => ({ unregisterActivityTokensAndTombstone: vi.fn() }));
 vi.mock('expo-secure-store', () => ({
   getItemAsync: storage.read,
@@ -67,6 +69,11 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push: routerPush, back: vi.fn() }),
+}));
+// The picker opener guards its press burst; this suite asserts the press reaches
+// the route, so the guard's push is the mock it already checks.
+vi.mock('@/lib/hooks/use-single-push-route', () => ({
+  useSinglePushRoute: () => routerPush,
 }));
 
 const Text = 'Text' as ElementType;

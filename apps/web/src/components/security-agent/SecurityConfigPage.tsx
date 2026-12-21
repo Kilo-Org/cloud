@@ -1,10 +1,13 @@
 'use client';
 
-import { Loader2 } from 'lucide-react';
 import { ClearFindingsCard } from './ClearFindingsCard';
 import { SecurityConfigForm } from './SecurityConfigForm';
 import { useSecurityAgent } from './SecurityAgentContext';
 import { SecurityAgentGitHubInstallCta } from './SecurityAgentGitHubInstallCta';
+import {
+  SecurityAgentQueryErrorState,
+  SecurityAgentQueryLoadingState,
+} from './SecurityAgentQueryState';
 import {
   DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
   DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
@@ -29,14 +32,27 @@ export function SecurityConfigPage() {
     isTogglingEnabled,
     isDeletingFindings,
     orphanedRepositories,
+    permissionError,
+    configError,
+    refetchPermission,
+    refetchConfig,
+    isFetchingPermission,
+    isFetchingConfig,
   } = useSecurityAgent();
 
-  if (isLoadingPermission || isLoadingConfig) {
+  if (isLoadingPermission) {
+    return <SecurityAgentQueryLoadingState operation="permission" />;
+  }
+
+  if (permissionError) {
     return (
-      <div className="text-muted-foreground flex items-center justify-center gap-2 py-16 text-sm">
-        <Loader2 className="size-6 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-        Loading settings...
-      </div>
+      <SecurityAgentQueryErrorState
+        error={permissionError}
+        operation="permission"
+        isOrg={isOrg}
+        isRetrying={isFetchingPermission}
+        onRetry={() => void refetchPermission()}
+      />
     );
   }
 
@@ -46,6 +62,22 @@ export function SecurityConfigPage() {
         ? `/organizations/${organizationId}/integrations`
         : '/integrations/github';
     return <SecurityAgentGitHubInstallCta installUrl={installUrl} />;
+  }
+
+  if (isLoadingConfig) {
+    return <SecurityAgentQueryLoadingState operation="config" />;
+  }
+
+  if (configError) {
+    return (
+      <SecurityAgentQueryErrorState
+        error={configError}
+        operation="config"
+        isOrg={isOrg}
+        isRetrying={isFetchingConfig}
+        onRetry={() => void refetchConfig()}
+      />
+    );
   }
 
   const initialConfig = {

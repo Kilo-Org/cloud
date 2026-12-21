@@ -24,11 +24,11 @@ jest.mock('@/hooks/useCloudAgentEnvironments', () => {
 });
 
 jest.mock('sonner', () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
-jest.mock('next-auth/react', () => ({
-  useSession: () => ({
-    data: {
-      user: { id: 'oauth/github/creator', name: 'test-creator', email: 'creator@example.com' },
-    },
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({
+    id: 'oauth/github/creator',
+    name: 'test-creator',
+    email: 'creator@example.com',
   }),
 }));
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
@@ -192,7 +192,7 @@ jest.mock('@/components/shared/RepositoryCombobox', () => ({
     ),
 }));
 jest.mock('@/components/shared/ModeCombobox', () => ({
-  LEGACY_MODE_OPTIONS: ['architect', 'code', 'ask', 'debug', 'orchestrator'].map(value => ({
+  NEXT_MODE_OPTIONS: ['code', 'plan', 'debug', 'orchestrator', 'ask'].map(value => ({
     value,
     label: value,
     description: value,
@@ -479,8 +479,8 @@ function sandboxCapabilities(
     options: [
       { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3') },
       { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-4') },
-      { allocation: getSandboxAllocationRequest('vercel-small') },
-      { allocation: getSandboxAllocationRequest('vercel-large') },
+      { allocation: getSandboxAllocationRequest('aws-ec2-4g') },
+      { allocation: getSandboxAllocationRequest('aws-ec2-8g') },
     ],
     ...overrides,
   };
@@ -549,6 +549,20 @@ describe('TriggerForm variants', () => {
       expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ mode }));
     }
   );
+
+  it('offers only runtime-supported modes when creating a trigger', () => {
+    const { container } = render({ mode: 'create' });
+    const picker = container.querySelector('[data-agent-mode]');
+    if (!picker) throw new Error('mode picker missing');
+    expect([...picker.querySelectorAll('button')].map(button => button.textContent)).toEqual([
+      'code',
+      'plan',
+      'debug',
+      'orchestrator',
+      'ask',
+      'Custom agent',
+    ]);
+  });
 
   it.each(['plan', 'build'])('resets custom-agent state when edit data changes to %s', mode => {
     const { container, allProps, onSubmit } = render({
@@ -933,7 +947,7 @@ describe('TriggerForm sandbox allocation', () => {
   it('omits an unchanged edit allocation and supports set, clear, and restoring the saved value', async () => {
     const saved = {
       ...initialData(),
-      sandboxAllocation: 'vercel-large' as const,
+      sandboxAllocation: 'aws-ec2-8g' as const,
     };
     const mounted = render({ initialData: saved });
 
@@ -948,7 +962,7 @@ describe('TriggerForm sandbox allocation', () => {
       expect.objectContaining({ sandboxAllocation: 'cloudflare-containers-standard-3' })
     );
 
-    selectSandbox(mounted.container, 'vercel-large');
+    selectSandbox(mounted.container, 'aws-ec2-8g');
     submit(mounted.container);
     await act(async () => Promise.resolve());
     expectSubmittedSandboxAllocationToBeOmitted(mounted.onSubmit);
@@ -968,7 +982,7 @@ describe('TriggerForm sandbox allocation', () => {
     act(() => root?.unmount());
     const saved = render({
       canSetSandboxAllocation: false,
-      initialData: { ...initialData(), sandboxAllocation: 'vercel-large' },
+      initialData: { ...initialData(), sandboxAllocation: 'aws-ec2-8g' },
     });
     expect(saved.container.querySelector('[data-select-id="sandboxAllocation"]')).not.toBeNull();
     selectSandbox(saved.container, 'automatic');
@@ -1067,7 +1081,7 @@ describe('TriggerForm sandbox allocation', () => {
     'does not mark a saved sandbox unavailable without capabilities (loading=%s)',
     async isLoadingCapabilities => {
       const mounted = render({
-        initialData: { ...initialData(), sandboxAllocation: 'vercel-large' },
+        initialData: { ...initialData(), sandboxAllocation: 'aws-ec2-8g' },
         sandboxSelection: undefined,
         isLoadingCapabilities,
       });
@@ -1096,7 +1110,7 @@ describe('TriggerForm sandbox allocation', () => {
 
   it('does not mark a saved sandbox unavailable while capabilities are refreshing', () => {
     const mounted = render({
-      initialData: { ...initialData(), sandboxAllocation: 'vercel-large' },
+      initialData: { ...initialData(), sandboxAllocation: 'aws-ec2-8g' },
       sandboxSelection: sandboxCapabilities({ options: [] }),
       isLoadingCapabilities: true,
     });
@@ -1105,7 +1119,7 @@ describe('TriggerForm sandbox allocation', () => {
     expect(mounted.container.textContent).not.toContain('no longer offered');
   });
 
-  it.each([undefined, 'vercel-large'] as const)(
+  it.each([undefined, 'aws-ec2-8g'] as const)(
     'shows a capability error and retry while preserving saved allocation %s',
     async sandboxAllocation => {
       const onRetryCapabilities = jest.fn();
@@ -1140,7 +1154,7 @@ describe('TriggerForm sandbox allocation', () => {
 
   it('blocks a changed allocation after a failed capability refresh with cached options', () => {
     const mounted = render({ mode: 'create' });
-    selectSandbox(mounted.container, 'vercel-large');
+    selectSandbox(mounted.container, 'aws-ec2-8g');
     act(() =>
       root?.render(createElement(TriggerForm, { ...mounted.allProps, hasCapabilitiesError: true }))
     );
@@ -1161,12 +1175,12 @@ describe('TriggerForm sandbox allocation', () => {
             unavailableReason: 'Capacity unavailable',
           },
           {
-            allocation: getSandboxAllocationRequest('vercel-small'),
-            repositoryUnavailableReason: 'Vercel sandboxes support GitHub repositories only',
+            allocation: getSandboxAllocationRequest('aws-ec2-4g'),
+            repositoryUnavailableReason: 'AWS sandboxes support GitHub repositories only',
           },
           {
-            allocation: getSandboxAllocationRequest('vercel-large'),
-            unavailableReason: 'Vercel is unavailable',
+            allocation: getSandboxAllocationRequest('aws-ec2-8g'),
+            unavailableReason: 'AWS is unavailable',
           },
         ],
       }),
@@ -1178,10 +1192,10 @@ describe('TriggerForm sandbox allocation', () => {
     expect(
       mounted.container.querySelector('[data-select-item="cloudflare-containers-standard-4"]')
     ).toBeNull();
-    expect(mounted.container.querySelector('[data-select-item="vercel-small"]')).toBeNull();
-    expect(mounted.container.querySelector('[data-select-item="vercel-large"]')).toBeNull();
+    expect(mounted.container.querySelector('[data-select-item="aws-ec2-4g"]')).toBeNull();
+    expect(mounted.container.querySelector('[data-select-item="aws-ec2-8g"]')).toBeNull();
     expect(mounted.container.textContent).toContain('Cloudflare Containers');
-    expect(mounted.container.textContent).not.toContain('Vercel');
+    expect(mounted.container.textContent).not.toContain('AWS');
 
     selectSandbox(mounted.container, 'cloudflare-containers-standard-3');
     submit(mounted.container);
@@ -1379,6 +1393,7 @@ describe('TriggerForm environments', () => {
 
     selectEnvironment(mounted.container, environmentId);
     expect(mockUseCloudAgentEnvironments).toHaveBeenLastCalledWith({
+      enabled: true,
       organizationId: undefined,
       repository: { platform: 'github', fullName: 'kilo/cloud' },
     });
@@ -1390,6 +1405,7 @@ describe('TriggerForm environments', () => {
         ?.getAttribute('data-container-allocation')
     ).toBe('automatic');
     expect(mockUseCloudAgentEnvironments).toHaveBeenLastCalledWith({
+      enabled: true,
       organizationId: undefined,
       repository: { platform: 'github', fullName: 'kilo/other' },
     });
@@ -1405,6 +1421,7 @@ describe('TriggerForm environments', () => {
     render({ mode: 'create', initialData: { ...initialData(), githubRepo: '' } });
 
     expect(mockUseCloudAgentEnvironments).toHaveBeenLastCalledWith({
+      enabled: true,
       organizationId: undefined,
       repository: undefined,
     });
@@ -1414,12 +1431,14 @@ describe('TriggerForm environments', () => {
     const mounted = render({ mode: 'create', organizationId: 'org-1' });
 
     expect(mockUseCloudAgentEnvironments).toHaveBeenLastCalledWith({
+      enabled: true,
       organizationId: 'org-1',
       repository: { platform: 'github', fullName: 'kilo/cloud' },
     });
 
     click(mounted.container, 'test-creator');
     expect(mockUseCloudAgentEnvironments).toHaveBeenLastCalledWith({
+      enabled: true,
       organizationId: 'org-1',
       repository: { platform: 'github', fullName: 'kilo/cloud' },
     });

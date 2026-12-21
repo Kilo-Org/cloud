@@ -60,12 +60,9 @@ const GRAMMAR_FILE_RE = /\.(c|m)?js$/i;
 // fails the inspect, because each one proves a privacy or analytics gate is
 // present in the shipped bundle.
 export const INSPECT_JS_NEEDLES = [
-  // maskAll* from Sentry mobileReplayIntegration in the extracted sentry-init module.
-  'maskAllText',
-  'maskAllImages',
-  'maskAllVectors',
   // consent-accepted- from CONSENT_USER_KEY_PREFIX in apps/mobile/src/lib/storage-keys.ts
-  // (proves consent storage is compiled in; runtime gating is the transport-spy suite).
+  // (proves consent storage is compiled in; runtime gating and disabled replay/screenshots
+  // are enforced by the sentry-consent, sentry-init-envelopes, and transport-spy suites).
   'consent-accepted-',
   // PostHog US host from initPostHog.
   'us.i.posthog.com',

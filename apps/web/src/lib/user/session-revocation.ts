@@ -1,67 +1,121 @@
-import { and, eq, inArray, isNull, or } from 'drizzle-orm';
-import {
-  device_auth_requests,
-  device_refresh_tokens,
-  device_sessions,
-  native_attested_keys,
-  passkey_challenges,
-  passkey_credentials,
-  passkey_sign_in_tickets,
-} from '@kilocode/db/schema';
+import { sql, type SQL } from 'drizzle-orm';
 import type { db, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
+
+type PasskeyProofScope = 'unconsumed' | 'all';
 
 /**
- * Revokes a user's live sessions other than the pepper-bound browser and API
- * credentials: step-up proofs, pending or approved device authorization
- * requests, device sessions with their unconsumed refresh tokens, and native
- * attested keys. Run it inside the caller's transaction.
+ * Builds the CTE list that deletes passkey ceremony/proof rows bound to the given
+ * user ids. This is the single source of truth for the ceremony/proof table set:
+ * every path that removes passkey authority must clear all of these tables.
+ *
+ * Open challenges and continuations are always deleted. Tickets and management
+ * authorizations are restricted to unconsumed rows for session revocation, while
+ * passkey deletion removes every row for the user.
+ */
+function passkeyCeremonyCleanupCtes(userIds: SQL, proofScope: PasskeyProofScope): SQL {
+  const proofFilter = proofScope === 'unconsumed' ? sql` AND consumed_at IS NULL` : sql``;
+  return sql`
+    deleted_challenges AS (
+      DELETE FROM passkey_challenges
+      WHERE kilo_user_id IN (${userIds}) AND consumed_at IS NULL
+      RETURNING id
+    ),
+    deleted_sign_in_tickets AS (
+      DELETE FROM passkey_sign_in_tickets
+      WHERE kilo_user_id IN (${userIds})${proofFilter}
+      RETURNING id
+    ),
+    deleted_management_authorizations AS (
+      DELETE FROM passkey_management_authorizations
+      WHERE kilo_user_id IN (${userIds})${proofFilter}
+      RETURNING id
+    ),
+    deleted_continuations AS (
+      DELETE FROM web_browser_continuations
+      WHERE user_id IN (${userIds})
+      RETURNING proof_hash
+    )
+  `;
+}
+
+/**
+ * Revokes live sessions for one user or a batch, other than the pepper-bound
+ * browser and API credentials: step-up proofs, pending or approved device
+ * authorization requests, device sessions with their unconsumed refresh tokens,
+ * native attested keys, unconsumed app-shell hand-off tokens, and the passkey
+ * ceremony/proof rows bound to those users. Run it inside the caller's
+ * transaction.
  *
  * Returns the ids of the device sessions it revoked, so the caller can drop
  * them from this instance's device-session cache after commit.
  */
 export async function revokeUserSessions(
   tx: typeof db | DrizzleTransaction,
-  kiloUserId: string,
+  users: string | readonly string[],
   reasons: { stepUp: string; deviceSession: string }
 ): Promise<string[]> {
-  await revokeStepUpProofs(kiloUserId, reasons.stepUp, tx);
+  const userIds = typeof users === 'string' ? [users] : users;
+  if (userIds.length === 0) return [];
+  const userIdList = sql.join(
+    userIds.map(id => sql`${id}`),
+    sql`, `
+  );
+  const ceremonyCleanup = passkeyCeremonyCleanupCtes(userIdList, 'unconsumed');
 
-  await tx
-    .update(device_auth_requests)
-    .set({ status: 'denied' })
-    .where(
-      and(
-        eq(device_auth_requests.kilo_user_id, kiloUserId),
-        or(eq(device_auth_requests.status, 'pending'), eq(device_auth_requests.status, 'approved'))
-      )
-    );
+  const result = await tx.execute(sql`
+    WITH
+      revoked_proofs AS (
+        UPDATE session_step_up_proofs
+        SET revoked_at = now(), revoked_reason = ${reasons.stepUp}
+        WHERE kilo_user_id IN (${userIdList}) AND revoked_at IS NULL
+        RETURNING id
+      ),
+      denied_auth_requests AS (
+        UPDATE device_auth_requests
+        SET status = 'denied', updated_at = now()
+        WHERE kilo_user_id IN (${userIdList})
+          AND status IN ('pending', 'approved')
+        RETURNING id
+      ),
+      revoked_sessions AS (
+        UPDATE device_sessions
+        SET revoked_at = now(), revoked_reason = ${reasons.deviceSession}
+        WHERE kilo_user_id IN (${userIdList}) AND revoked_at IS NULL
+        RETURNING id
+      ),
+      deleted_refresh_tokens AS (
+        DELETE FROM device_refresh_tokens
+        WHERE device_session_id IN (
+          SELECT id FROM device_sessions WHERE kilo_user_id IN (${userIdList})
+        )
+          AND consumed_at IS NULL
+        RETURNING token_hash
+      ),
+      deleted_native_keys AS (
+        DELETE FROM native_attested_keys
+        WHERE kilo_user_id IN (${userIdList})
+        RETURNING key_id
+      ),
+      deleted_handoff_tokens AS (
+        DELETE FROM app_shell_handoff_tokens
+        WHERE kilo_user_id IN (${userIdList}) AND consumed_at IS NULL
+        RETURNING id
+      ),
+      ${ceremonyCleanup}
+    SELECT id FROM revoked_sessions
+  `);
 
-  const revokedSessions = await tx
-    .update(device_sessions)
-    .set({ revoked_at: new Date().toISOString(), revoked_reason: reasons.deviceSession })
-    .where(and(eq(device_sessions.kilo_user_id, kiloUserId), isNull(device_sessions.revoked_at)))
-    .returning({ id: device_sessions.id });
-
-  await tx
-    .delete(device_refresh_tokens)
-    .where(
-      and(
-        inArray(
-          device_refresh_tokens.device_session_id,
-          tx
-            .select({ id: device_sessions.id })
-            .from(device_sessions)
-            .where(eq(device_sessions.kilo_user_id, kiloUserId))
-        ),
-        isNull(device_refresh_tokens.consumed_at)
-      )
-    );
-
-  await tx.delete(native_attested_keys).where(eq(native_attested_keys.kilo_user_id, kiloUserId));
-
-  return revokedSessions.map(row => row.id);
+  return (result.rows as Array<{ id: string }>).map(row => row.id);
 }
+
+/**
+ * How UTS learns that a user's passkeys are gone: the caller's own authority effect removes every
+ * passkey in UTS, so this delete queues nothing itself.
+ */
+export type PasskeyRemovalAuthority = {
+  kind: 'covered';
+  by: 'credential-reset' | 'workos-relink' | 'account-deleted';
+};
 
 /**
  * Deletes a user's passkeys and every passkey ceremony still bound to them.
@@ -73,20 +127,25 @@ export async function revokeUserSessions(
  * verified, so every ticket naming the user is deleted with the credentials.
  */
 export async function deleteUserPasskeys(
-  tx: typeof db | DrizzleTransaction,
-  kiloUserId: string
+  tx: DrizzleTransaction,
+  kiloUserId: string,
+  _authority: PasskeyRemovalAuthority
 ): Promise<number> {
-  const removed = await tx
-    .delete(passkey_credentials)
-    .where(eq(passkey_credentials.kilo_user_id, kiloUserId))
-    .returning({ id: passkey_credentials.id });
-  await tx
-    .delete(passkey_challenges)
-    .where(
-      and(eq(passkey_challenges.kilo_user_id, kiloUserId), isNull(passkey_challenges.consumed_at))
-    );
-  await tx
-    .delete(passkey_sign_in_tickets)
-    .where(eq(passkey_sign_in_tickets.kilo_user_id, kiloUserId));
-  return removed.length;
+  // oxlint-disable-next-line drizzle/credential-delete-owner -- the caller's PasskeyRemovalAuthority effect
+  const removed = await tx.execute(sql`
+    DELETE FROM passkey_credentials
+    WHERE kilo_user_id = ${kiloUserId}
+    RETURNING credential_id
+  `);
+  // The credential delete blocks on the row lock an in-flight passkey assertion holds until it
+  // mints its sign-in ticket. Deleting the ceremonies in a second statement gives them a fresh
+  // snapshot, so that ticket is still removed with the credential.
+  const ceremonyCleanup = passkeyCeremonyCleanupCtes(sql`${kiloUserId}`, 'all');
+  await tx.execute(sql`
+    WITH
+      ${ceremonyCleanup}
+    SELECT 1
+  `);
+
+  return (removed.rows as Array<{ credential_id: string }>).length;
 }

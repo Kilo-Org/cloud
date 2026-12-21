@@ -1,13 +1,13 @@
 import { z } from 'zod';
 
-import {
-  instanceLifecycleEventSchema,
-  scheduledActionEventSchema,
-  securityLifecyclePayloadShape,
-} from './notification-events';
-import { NEEDS_INPUT_ATTENTION_KINDS } from './needs-input-actions';
+import { securityFindingPayloadShape, securityLifecyclePayloadShape } from './notification-events';
 import { nonEmptyStringSchema } from './non-empty-string';
-import { pushDataSchema, cloudAgentSessionCategorySchema } from './push-data';
+import {
+  accountSecurityEventSchema,
+  cloudAgentSessionRaiseShape,
+  pushDataSchema,
+} from './push-data';
+import { spendAlertRuleKindSchema } from '@kilocode/app-shared/organizations';
 import { refineSpendAlertScope, spendAlertScopeShape } from './spend-alert-scope';
 
 // The pre-localized copy a producer may attach to a push.
@@ -21,7 +21,10 @@ const i18nCopyFields = {
 //
 // The suppression and failure states a push dispatch can report. Declared
 // once here; each RPC schema below adds only the states its own response can
-// carry, so a renamed or new shared state is a single edit.
+// carry, so a renamed or new shared state is a single edit. A state one
+// schema adds on top of these tuples gets the same treatment: the
+// `RATE_LIMIT_SUPPRESSED_REASON` constant below is declared once and named at
+// every use, so a rename cannot leave one RPC response behind.
 
 // Reported by every RPC that sends a push.
 const DELIVERY_OUTCOME_REASONS = [
@@ -38,30 +41,34 @@ type DeliveryOutcomeReason = (typeof DELIVERY_OUTCOME_REASONS)[number];
 const CHANNEL_DELIVERY_OUTCOME_REASONS = ['suppressed_expired', 'suppressed_access'] as const;
 type ChannelDeliveryOutcomeReason = (typeof CHANNEL_DELIVERY_OUTCOME_REASONS)[number];
 
+// Reported by the dispatch outcome and the agent-session response: a dispatch
+// attempt that fails the sliding-window rate-limit check.
+const RATE_LIMIT_SUPPRESSED_REASON = 'suppressed_rate_limit' as const;
+
+// The cloud-agent and session-ready responses report the shared
+// `suppressed_preference` as-is, spell the shared `failed` outcome
+// `dispatch_failed`, and add `missing_session`, which no dispatch reports.
+// The `satisfies` keeps the shared member tied to the vocabulary above.
+const CLOUD_AGENT_MISSING_SESSION_REASON = 'missing_session' as const;
+const CLOUD_AGENT_DISPATCH_FAILED_REASON = 'dispatch_failed' as const;
+const CLOUD_AGENT_SESSION_REASONS = [
+  CLOUD_AGENT_MISSING_SESSION_REASON,
+  CLOUD_AGENT_DISPATCH_FAILED_REASON,
+  'suppressed_preference' satisfies DeliveryOutcomeReason,
+] as const;
+
 // Discriminated-union members that carry no payload. A generic parameter keeps
 // each variant's own `kind` literal so `DispatchPushOutcome` stays discriminated.
 function payloadFreeOutcome<
   const K extends
     | Exclude<DeliveryOutcomeReason, 'failed'>
     | ChannelDeliveryOutcomeReason
-    | 'suppressed_rate_limit',
+    | typeof RATE_LIMIT_SUPPRESSED_REASON,
 >(kind: K) {
   return z.object({ kind: z.literal(kind) });
 }
 
-// ── sendPushForConversation ─────────────────────────────────────────
-
-export const sendPushForConversationInputSchema = z.object({
-  conversationId: nonEmptyStringSchema,
-  sandboxId: nonEmptyStringSchema,
-  senderUserId: z.union([nonEmptyStringSchema, z.null()]),
-  recipientUserIds: z.array(nonEmptyStringSchema).min(1),
-  title: z.string().max(200),
-  bodyPreview: z.string().max(200),
-  messageId: nonEmptyStringSchema,
-  ...i18nCopyFields,
-});
-export type SendPushForConversationInput = z.infer<typeof sendPushForConversationInputSchema>;
+// ── per-recipient delivery result ────────────────────────────────────
 
 export const perRecipientOutcomeSchema = z.enum([
   'delivered',
@@ -71,7 +78,7 @@ export const perRecipientOutcomeSchema = z.enum([
 export type PerRecipientOutcome = z.infer<typeof perRecipientOutcomeSchema>;
 
 export const perRecipientResultSchema = z.object({
-  userId: z.string(),
+  userId: nonEmptyStringSchema,
   outcome: perRecipientOutcomeSchema,
   // Stable, content-free failure classification (e.g. 'expo_ticket_rejected'),
   // populated by the internal dispatch path for `failed` outcomes. Optional:
@@ -80,19 +87,22 @@ export const perRecipientResultSchema = z.object({
 });
 export type PerRecipientResult = z.infer<typeof perRecipientResultSchema>;
 
-export const sendPushForConversationOutputSchema = z.object({
+/** The internal `/internal/v1/dispatch` endpoint's per-recipient breakdown. */
+export const internalDispatchResponseSchema = z.object({
   perRecipient: z.array(perRecipientResultSchema),
 });
-export type SendPushForConversationOutput = z.infer<typeof sendPushForConversationOutputSchema>;
+export type InternalDispatchResponse = z.infer<typeof internalDispatchResponseSchema>;
 
 // ── badge HTTP routes ───────────────────────────────────────────────
 
 export const badgeBucketSchema = nonEmptyStringSchema;
 export type BadgeBucket = z.infer<typeof badgeBucketSchema>;
 
+const badgeCountSchema = z.number().int().nonnegative();
+
 export const badgeCountRowSchema = z.object({
   badgeBucket: badgeBucketSchema,
-  badgeCount: z.number().int().nonnegative(),
+  badgeCount: badgeCountSchema,
 });
 export type BadgeCountRow = z.infer<typeof badgeCountRowSchema>;
 
@@ -107,7 +117,7 @@ export const markBadgeReadInputSchema = z.object({
 export type MarkBadgeReadInput = z.infer<typeof markBadgeReadInputSchema>;
 
 export const markBadgeReadResponseSchema = z.object({
-  badgeCount: z.number().int().nonnegative(),
+  badgeCount: badgeCountSchema,
 });
 export type MarkBadgeReadResponse = z.infer<typeof markBadgeReadResponseSchema>;
 
@@ -119,56 +129,6 @@ export type ClearBadgeBucketForUserInput = z.infer<typeof clearBadgeBucketForUse
 
 export const clearBadgeBucketForUserOutputSchema = markBadgeReadResponseSchema;
 export type ClearBadgeBucketForUserOutput = z.infer<typeof clearBadgeBucketForUserOutputSchema>;
-
-// ── sendInstanceLifecycleNotification ───────────────────────────────
-
-export const sendInstanceLifecycleNotificationInputSchema = z.object({
-  userId: nonEmptyStringSchema,
-  sandboxId: nonEmptyStringSchema,
-  event: instanceLifecycleEventSchema,
-  instanceName: z.string().nullable(),
-  errorMessage: z.string().optional(),
-});
-export type SendInstanceLifecycleNotificationParams = z.infer<
-  typeof sendInstanceLifecycleNotificationInputSchema
->;
-
-// Per-token delivery counters. Both send RPCs report the same tally, so it is
-// declared once here and each result adds only the field that RPC owns.
-const sendCountersSchema = z.object({
-  tokenCount: z.number().int().nonnegative(),
-  sent: z.number().int().nonnegative(),
-  staleTokens: z.number().int().nonnegative(),
-  receiptCount: z.number().int().nonnegative(),
-  suppressedByPreference: z.boolean().optional(),
-});
-
-export const sendInstanceLifecycleNotificationOutputSchema = sendCountersSchema.extend({
-  ticketErrors: z.object({
-    total: z.number().int().nonnegative(),
-    retryable: z.number().int().nonnegative(),
-    terminal: z.number().int().nonnegative(),
-  }),
-});
-export type SendInstanceLifecycleNotificationResult = z.infer<
-  typeof sendInstanceLifecycleNotificationOutputSchema
->;
-
-// ── sendScheduledActionNotice ─────────────────────────────────────────
-
-export const sendScheduledActionNoticeInputSchema = z.object({
-  userId: nonEmptyStringSchema,
-  instanceId: nonEmptyStringSchema,
-  sandboxId: nonEmptyStringSchema,
-  event: scheduledActionEventSchema,
-  instanceName: z.string().nullable(),
-  scheduledAt: z.string(),
-  targetImageTag: z.string().nullable().optional(),
-});
-export type SendScheduledActionNoticeParams = z.infer<typeof sendScheduledActionNoticeInputSchema>;
-
-export const sendScheduledActionNoticeOutputSchema = sendCountersSchema;
-export type SendScheduledActionNoticeResult = z.infer<typeof sendScheduledActionNoticeOutputSchema>;
 
 // ── sendCloudAgentSessionNotification ───────────────────────────────
 
@@ -182,12 +142,7 @@ export const sendCloudAgentSessionNotificationInputSchema = z.object({
   status: cloudAgentSessionPushStatusSchema,
   body: z.string(),
   suppressIfViewingSession: z.boolean().optional(),
-  // Absent category is treated as 'status' at the enforcement read site.
-  category: cloudAgentSessionCategorySchema.optional(),
-  // Needs-input raise detail: which answer the waiting agent wants, and the PR
-  // that can be opened from the notification. Absent on status pushes.
-  attentionKind: z.enum(NEEDS_INPUT_ATTENTION_KINDS).optional(),
-  prUrl: nonEmptyStringSchema.optional(),
+  ...cloudAgentSessionRaiseShape,
   ...i18nCopyFields,
 });
 export type SendCloudAgentSessionNotificationParams = z.infer<
@@ -196,16 +151,21 @@ export type SendCloudAgentSessionNotificationParams = z.infer<
 
 export const sendCloudAgentSessionNotificationOutputSchema = z.object({
   dispatched: z.boolean(),
-  reason: z.enum(['missing_session', 'dispatch_failed', 'suppressed_preference']).optional(),
+  reason: z.enum(CLOUD_AGENT_SESSION_REASONS).optional(),
 });
 export type SendCloudAgentSessionNotificationResult = z.infer<
   typeof sendCloudAgentSessionNotificationOutputSchema
 >;
 
-// Aggregate refreshes carry identity only; the server reads current status and scope.
-export const refreshGlanceableSessionsInputSchema = z.object({
-  userId: nonEmptyStringSchema,
-  cliSessionIds: z.array(nonEmptyStringSchema).min(1),
+// Aggregate refresh requests carry identity plus the optional hint lists; the server reads current status and scope.
+
+/**
+ * The refresh hint lists, declared once so the input schema and the subset
+ * rule below read the same set. The rule derives its field list from these
+ * keys, so a new hint list is subset-checked without a second edit and a
+ * dropped or renamed one cannot leave the rule checking a stale name.
+ */
+const refreshGlanceableSessionsHintShape = {
   /**
    * The subset of `cliSessionIds` whose change moved a session into or out of
    * the `permission` status. `needsApproval` gates the Approve control on the
@@ -226,7 +186,51 @@ export const refreshGlanceableSessionsInputSchema = z.object({
    * followed. Omitting the field keeps the previous behavior.
    */
   cardFollowSessionIds: z.array(nonEmptyStringSchema).optional(),
+};
+
+/** The hint lists' own keys, so the rule below reads the same declaration. */
+type RefreshHintField = keyof typeof refreshGlanceableSessionsHintShape;
+const REFRESH_HINT_FIELDS = Object.keys(
+  refreshGlanceableSessionsHintShape
+) as readonly RefreshHintField[];
+
+/** The aggregate refresh request: identity plus the hint lists above. */
+const refreshGlanceableSessionsInputShape = z.object({
+  userId: nonEmptyStringSchema,
+  cliSessionIds: z.array(nonEmptyStringSchema).min(1),
+  ...refreshGlanceableSessionsHintShape,
 });
+
+/**
+ * Both hint lists name sessions the refresh already carries. An id outside
+ * `cliSessionIds` names no session in this batch, and the server resolves such
+ * an id to the personal scope, so an out-of-batch approval hint would exempt
+ * the wrong scope from the delivery window. Reject it instead of acting on it.
+ * Omitted lists parse as before, and duplicates stay allowed (the server
+ * treats each list as a set).
+ */
+function refineRefreshSessionSubset(
+  data: z.infer<typeof refreshGlanceableSessionsInputShape>,
+  ctx: z.RefinementCtx
+): void {
+  const batch = new Set(data.cliSessionIds);
+  for (const field of REFRESH_HINT_FIELDS) {
+    const ids = data[field];
+    if (!ids) continue;
+    ids.forEach((id, index) => {
+      if (batch.has(id)) return;
+      ctx.addIssue({
+        code: 'custom',
+        path: [field, index],
+        message: 'each entry must name a session in cliSessionIds',
+      });
+    });
+  }
+}
+
+export const refreshGlanceableSessionsInputSchema = refreshGlanceableSessionsInputShape.superRefine(
+  refineRefreshSessionSubset
+);
 export type RefreshGlanceableSessionsParams = z.infer<typeof refreshGlanceableSessionsInputSchema>;
 
 // ── glanceable scope refresh (POST /internal/v1/glanceable-refresh) ──
@@ -280,7 +284,7 @@ export type SendAgentSessionNotificationParams = z.infer<
 export const sendAgentSessionNotificationReasonSchema = z.enum([
   'not_found',
   ...DELIVERY_OUTCOME_REASONS,
-  'suppressed_rate_limit',
+  RATE_LIMIT_SUPPRESSED_REASON,
 ]);
 export type SendAgentSessionNotificationReason = z.infer<
   typeof sendAgentSessionNotificationReasonSchema
@@ -337,7 +341,7 @@ export type DispatchPushInput = z.infer<typeof dispatchPushInputSchema>;
 export const dispatchPushOutcomeSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('delivered'), tokenCount: z.number().int().nonnegative() }),
   payloadFreeOutcome('suppressed_presence'),
-  payloadFreeOutcome('suppressed_rate_limit'),
+  payloadFreeOutcome(RATE_LIMIT_SUPPRESSED_REASON),
   payloadFreeOutcome('suppressed_preference'),
   payloadFreeOutcome('suppressed_expired'),
   payloadFreeOutcome('suppressed_access'),
@@ -347,11 +351,45 @@ export const dispatchPushOutcomeSchema = z.discriminatedUnion('kind', [
 ]);
 export type DispatchPushOutcome = z.infer<typeof dispatchPushOutcomeSchema>;
 
+/**
+ * The dispatch outcome's discriminator set is the shared delivery vocabulary
+ * plus `delivered`, and nothing else. The builder above catches a reason
+ * renamed in the tuples; this catches one dropped from or added to the union,
+ * so the hand-written member list above cannot drift from that vocabulary.
+ *
+ * The check is an ambient declaration, so it compiles away: it emits no
+ * runtime value and adds nothing to the exported type. It stays module-local,
+ * so it never reaches the published schema entry, and it is still "used" for
+ * `noUnusedLocals` in the `apps/extension` program, which reaches this file
+ * through `@kilocode/trpc`'s published `.d.ts` and
+ * `@kilocode/notifications/schemas`.
+ */
+type SameUnion<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+type AssertTrue<T extends true> = T;
+declare const _dispatchPushOutcomeVocabularyChecked: AssertTrue<
+  SameUnion<
+    DispatchPushOutcome['kind'],
+    | 'delivered'
+    | DeliveryOutcomeReason
+    | ChannelDeliveryOutcomeReason
+    | typeof RATE_LIMIT_SUPPRESSED_REASON
+  >
+>;
+
 // ── internal dispatch (POST /internal/v1/dispatch) ─────────────────
+
+/**
+ * The batch-recipient contract every dispatch request that fans a push out to
+ * several users shares: one addressable recipient or more, each a non-empty id.
+ * Declared once, so the non-empty-id and non-empty-batch rules cannot be
+ * changed in one request and left behind in another.
+ */
+const recipientUserIdsSchema = z.array(nonEmptyStringSchema).min(1);
 
 export const internalDispatchLowBalanceRequestSchema = z.object({
   kind: z.literal('low_balance'),
-  recipientUserIds: z.array(nonEmptyStringSchema).min(1),
+  recipientUserIds: recipientUserIdsSchema,
   organizationId: nonEmptyStringSchema,
   organizationName: nonEmptyStringSchema,
   minimumBalanceUsd: z.number().nonnegative(),
@@ -374,9 +412,9 @@ export type InternalDispatchLowBalanceRequest = z.infer<
 export const internalDispatchSpendAlertRequestSchema = z
   .object({
     kind: z.literal('spend_alert'),
-    recipientUserIds: z.array(nonEmptyStringSchema).min(1),
+    recipientUserIds: recipientUserIdsSchema,
     ...spendAlertScopeShape,
-    alertKind: z.enum(['threshold', 'anomaly']),
+    alertKind: spendAlertRuleKindSchema,
     scopeName: nonEmptyStringSchema,
     amountUsd: z.number().nonnegative(),
     thresholdUsd: z.number().nonnegative(),
@@ -391,8 +429,7 @@ export const internalDispatchSecurityFindingRequestSchema = z.object({
   kind: z.literal('security_finding'),
   recipientUserId: nonEmptyStringSchema,
   notificationId: nonEmptyStringSchema,
-  findingId: nonEmptyStringSchema,
-  scope: nonEmptyStringSchema,
+  ...securityFindingPayloadShape,
   notificationKind: z.enum(['new_finding', 'sla_warning', 'sla_breach']),
   severity: nonEmptyStringSchema,
   repoFullName: nonEmptyStringSchema,
@@ -410,7 +447,7 @@ export type InternalDispatchSecurityFindingRequest = z.infer<
 export const internalDispatchSecurityLifecycleRequestSchema = z.object({
   kind: z.literal('security_lifecycle'),
   ...securityLifecyclePayloadShape,
-  recipientUserIds: z.array(nonEmptyStringSchema).min(1),
+  recipientUserIds: recipientUserIdsSchema,
 });
 export type InternalDispatchSecurityLifecycleRequest = z.infer<
   typeof internalDispatchSecurityLifecycleRequestSchema
@@ -424,11 +461,76 @@ export type InternalDispatchAgentBriefingRequest = z.infer<
   typeof internalDispatchAgentBriefingRequestSchema
 >;
 
+/**
+ * Bound on the short request labels an account-security notice shows: a
+ * browser and operating system ("Chrome on macOS") or a city and country.
+ */
+const ACCOUNT_SECURITY_LABEL_MAX_LENGTH = 120;
+
+const accountSecurityLabelSchema = nonEmptyStringSchema
+  .max(ACCOUNT_SECURITY_LABEL_MAX_LENGTH)
+  .nullable();
+
+/** Double quote marks, straight and curly, and guillemets and corner brackets. */
+const QUOTE_MARKS = /["“”„‟«»「」『』]/g;
+
+/**
+ * A name with every double quote mark replaced by an apostrophe. The copy
+ * that repeats a name a device chose for itself quotes it, and a quote mark
+ * inside the name could close that quote early and add words that read as
+ * Kilo's own.
+ */
+export function replaceQuoteMarks(name: string): string {
+  return name.replace(QUOTE_MARKS, "'");
+}
+
+/**
+ * Who took the action an account-security notice reports. The owner's own
+ * request carries the device and approximate location, each null when the
+ * request did not say. A device sign-in whose requesting device named itself
+ * carries that name alone, which the push repeats quoted and attributed to
+ * the device, with no quote mark inside it. An action by Kilo support carries
+ * nothing about the staff member's request.
+ */
+export const accountSecurityOriginSchema = z.discriminatedUnion('actor', [
+  z.object({
+    actor: z.literal('owner'),
+    device: accountSecurityLabelSchema,
+    location: accountSecurityLabelSchema,
+  }),
+  z.object({
+    actor: z.literal('self_named_device'),
+    name: nonEmptyStringSchema
+      .max(ACCOUNT_SECURITY_LABEL_MAX_LENGTH)
+      .refine(name => replaceQuoteMarks(name) === name, 'name contains a quote mark'),
+  }),
+  z.object({ actor: z.literal('support') }),
+]);
+export type AccountSecurityOrigin = z.infer<typeof accountSecurityOriginSchema>;
+
+/**
+ * Account-security notice for one account owner. `idempotencyKey` is derived
+ * by the producer from the event (a credential id, a request id, a session and
+ * a time bucket), so a repeated dispatch of one event collapses to one push.
+ * The push names the origin only in full previews.
+ */
+export const internalDispatchAccountSecurityRequestSchema = z.object({
+  kind: z.literal('account_security'),
+  recipientUserId: nonEmptyStringSchema,
+  event: accountSecurityEventSchema,
+  idempotencyKey: nonEmptyStringSchema.max(200),
+  origin: accountSecurityOriginSchema,
+});
+export type InternalDispatchAccountSecurityRequest = z.infer<
+  typeof internalDispatchAccountSecurityRequestSchema
+>;
+
 export const internalDispatchRequestSchema = z.discriminatedUnion('kind', [
   internalDispatchLowBalanceRequestSchema,
   internalDispatchSpendAlertRequestSchema,
   internalDispatchSecurityFindingRequestSchema,
   internalDispatchSecurityLifecycleRequestSchema,
   internalDispatchAgentBriefingRequestSchema,
+  internalDispatchAccountSecurityRequestSchema,
 ]);
 export type InternalDispatchRequest = z.infer<typeof internalDispatchRequestSchema>;

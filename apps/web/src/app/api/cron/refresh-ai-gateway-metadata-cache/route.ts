@@ -6,16 +6,14 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { refreshMetadataCache } from '@/lib/providers/metadata-cache/refresh-metadata-cache';
 
 export const maxDuration = 240;
 
 export async function GET(request: NextRequest) {
-  if (!isCronAuthorizationValid(request.headers.get('authorization'), CRON_SECRET)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
 
   const run = createScheduledJobRun({
     jobName: 'web.refresh_ai_gateway_metadata_cache',

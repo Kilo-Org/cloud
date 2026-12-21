@@ -1,0 +1,157 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { sql } from 'drizzle-orm';
+import { createDrizzleClient } from '@kilocode/db/client';
+import { lockScopedUploadAccess, lockSessionUploadAccess } from '../../src/ingest/scoped-upload';
+
+const user = 'oauth/scoped-upload-user';
+const parentOrg = '11111111-1111-4111-8111-111111111111';
+const childOrg = '22222222-2222-4222-8222-222222222222';
+const sessionId = 'ses_scopeduploadaaaaaaaaaaa01';
+
+let client: ReturnType<typeof createDrizzleClient>;
+
+beforeAll(async () => {
+  const connectionString = process.env.POSTGRES_URL;
+  if (!connectionString) throw new Error('Set POSTGRES_URL to a local test database');
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(connectionString).hostname)) {
+    throw new Error('Scoped upload tests require a local PostgreSQL database');
+  }
+  client = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
+  await client.db.execute(sql`
+    CREATE TEMP TABLE kilocode_users (
+      id text PRIMARY KEY,
+      blocked_at timestamptz,
+      blocked_reason text
+    );
+    CREATE TEMP TABLE cli_sessions_v2 (
+      session_id text NOT NULL,
+      kilo_user_id text NOT NULL,
+      organization_id uuid,
+      ingest_scope_revision text,
+      cloud_agent_session_id text,
+      cloud_agent_session_scope_id text,
+      cloud_agent_worktree_id text,
+      PRIMARY KEY (session_id, kilo_user_id)
+    );
+    CREATE TEMP TABLE organizations (
+      id uuid PRIMARY KEY,
+      parent_organization_id uuid,
+      deleted_at timestamptz
+    );
+    CREATE TEMP TABLE organization_memberships (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      organization_id uuid NOT NULL,
+      kilo_user_id text NOT NULL,
+      role text NOT NULL
+    )
+  `);
+});
+
+afterAll(async () => {
+  if (client) await client.pool.end();
+});
+
+beforeEach(async () => {
+  await client.db.execute(sql`
+    TRUNCATE pg_temp.kilocode_users, pg_temp.cli_sessions_v2,
+      pg_temp.organizations, pg_temp.organization_memberships
+  `);
+  await client.db.execute(sql`
+    INSERT INTO pg_temp.kilocode_users (id) VALUES (${user})
+  `);
+  await client.db.execute(sql`
+    INSERT INTO pg_temp.organizations (id, parent_organization_id)
+    VALUES (${parentOrg}::uuid, NULL), (${childOrg}::uuid, ${parentOrg}::uuid)
+  `);
+});
+
+async function insertSession(organizationId: string | null) {
+  await client.db.execute(sql`
+    INSERT INTO pg_temp.cli_sessions_v2 (
+      session_id, kilo_user_id, organization_id, ingest_scope_revision,
+      cloud_agent_session_id, cloud_agent_session_scope_id, cloud_agent_worktree_id
+    ) VALUES (
+      ${sessionId}, ${user}, ${organizationId}::uuid, 'rev-1', NULL, NULL, NULL
+    )
+  `);
+}
+
+describe('scoped upload access lock PostgreSQL queries', () => {
+  it('authorizes a personal upload', async () => {
+    await insertSession(null);
+    await expect(lockScopedUploadAccess(client.db, user, sessionId, null)).resolves.toEqual({
+      organizationId: null,
+      revision: 'rev-1',
+      personalDiffEligible: true,
+    });
+    await expect(lockSessionUploadAccess(client.db, user, sessionId)).resolves.toEqual({
+      organizationId: null,
+      revision: 'rev-1',
+      personalDiffEligible: true,
+    });
+  });
+
+  it('authorizes a direct organization membership', async () => {
+    await insertSession(childOrg);
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.organization_memberships (organization_id, kilo_user_id, role)
+      VALUES (${childOrg}::uuid, ${user}, 'member')
+    `);
+    await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toEqual({
+      organizationId: childOrg,
+      revision: 'rev-1',
+      personalDiffEligible: false,
+    });
+  });
+
+  it('authorizes an inherited parent organization membership on a live child', async () => {
+    await insertSession(childOrg);
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.organization_memberships (organization_id, kilo_user_id, role)
+      VALUES (${parentOrg}::uuid, ${user}, 'owner')
+    `);
+    await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toEqual({
+      organizationId: childOrg,
+      revision: 'rev-1',
+      personalDiffEligible: false,
+    });
+    await expect(lockSessionUploadAccess(client.db, user, sessionId)).resolves.toEqual({
+      organizationId: childOrg,
+      revision: 'rev-1',
+      personalDiffEligible: false,
+    });
+  });
+
+  it('rejects inherited access to a soft-deleted child organization', async () => {
+    await insertSession(childOrg);
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.organization_memberships (organization_id, kilo_user_id, role)
+      VALUES (${parentOrg}::uuid, ${user}, 'owner')
+    `);
+    await client.db.execute(sql`
+      UPDATE pg_temp.organizations SET deleted_at = now() WHERE id = ${childOrg}::uuid
+    `);
+    await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toBe(false);
+    await expect(lockSessionUploadAccess(client.db, user, sessionId)).resolves.toBe(false);
+  });
+
+  it('rejects a blocked account and a missing membership', async () => {
+    await insertSession(childOrg);
+    await client.db.execute(sql`
+      UPDATE pg_temp.kilocode_users SET blocked_at = now(), blocked_reason = 'blocked' WHERE id = ${user}
+    `);
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.organization_memberships (organization_id, kilo_user_id, role)
+      VALUES (${childOrg}::uuid, ${user}, 'member')
+    `);
+    await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toBe(false);
+
+    await client.db.execute(sql`
+      UPDATE pg_temp.kilocode_users SET blocked_at = NULL, blocked_reason = NULL WHERE id = ${user}
+    `);
+    await client.db.execute(sql`
+      DELETE FROM pg_temp.organization_memberships WHERE kilo_user_id = ${user}
+    `);
+    await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toBe(false);
+  });
+});

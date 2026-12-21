@@ -5,11 +5,15 @@ import {
   aasaComponents,
   androidPathPatterns,
   parseKiloWebPath,
+  parseKiloWebUrl,
   resolveIncomingUrl,
   webPathToAppPath,
 } from './routes';
 
 const WEB = 'https://app.kilo.ai';
+
+/** The app screen both `/organizations/new` and `/organizations/create` open. */
+const CREATE_APP_PATH = '/(app)/(tabs)/(3_profile)/organization/create';
 
 const ROW_CASES = [
   {
@@ -131,8 +135,8 @@ const ROW_CASES = [
 ] as const;
 
 describe('UNIVERSAL_LINK_ROUTES', () => {
-  it('has exactly 30 rows', () => {
-    expect(UNIVERSAL_LINK_ROUTES).toHaveLength(30);
+  it('has exactly 32 rows', () => {
+    expect(UNIVERSAL_LINK_ROUTES).toHaveLength(32);
   });
 });
 
@@ -209,13 +213,21 @@ describe('wildcard capture substitution', () => {
     );
   });
 
-  it('keeps the organization create pages in the browser', () => {
-    // `/organizations/new` matches the bare row's shape but is the web create
-    // form, which must open where the account is asked to sign in.
-    expect(resolveIncomingUrl(`${WEB}/organizations/new`)).toBeNull();
-    expect(resolveIncomingUrl(`${WEB}/organizations/create`)).toBeNull();
-    expect(webPathToAppPath('/organizations/new')).toBeNull();
-    expect(webPathToAppPath('/organizations/create')).toBeNull();
+  it('opens the organization create pages on the app screen that asks the same', () => {
+    // `/organizations/new` matches the bare row's shape, but it means "create
+    // one": the app's own form asks the same name and plan, so both literal
+    // paths open it instead of the web page.
+    expect(resolveIncomingUrl(`${WEB}/organizations/new`)).toBe(CREATE_APP_PATH);
+    expect(resolveIncomingUrl(`${WEB}/organizations/create`)).toBe(CREATE_APP_PATH);
+    expect(webPathToAppPath('/organizations/new')).toBe(CREATE_APP_PATH);
+    expect(webPathToAppPath('/organizations/create')).toBe(CREATE_APP_PATH);
+  });
+
+  it('keeps a deeper create-shaped path in the browser', () => {
+    // Only the two literal pages are the create form; `new` is not an
+    // organization id, and nothing below it is an app screen.
+    expect(webPathToAppPath('/organizations/new/plan')).toBeNull();
+    expect(webPathToAppPath('/organizations/create/x')).toBeNull();
   });
 
   it('keeps every deeper organization page in the browser', () => {
@@ -451,9 +463,42 @@ describe('parseKiloWebPath', () => {
   });
 });
 
+describe('parseKiloWebUrl', () => {
+  it('returns the normalised path and query in one parse', () => {
+    expect(parseKiloWebUrl(`${WEB}/cloud/sessions/ses_1?at=msg_42#section`)).toEqual({
+      webPath: '/cloud/sessions/ses_1',
+      query: 'at=msg_42',
+    });
+    expect(parseKiloWebUrl('kiloapp:///profile?foo=1')).toEqual({
+      webPath: '/profile',
+      query: 'foo=1',
+    });
+  });
+
+  it('returns a null query when there is no query or it sits inside a fragment', () => {
+    expect(parseKiloWebUrl(`${WEB}/profile`)).toEqual({ webPath: '/profile', query: null });
+    expect(parseKiloWebUrl(`${WEB}/profile#section?at=msg_42`)).toEqual({
+      webPath: '/profile',
+      query: null,
+    });
+  });
+
+  it('matches parseKiloWebPath for rejected and malformed inputs', () => {
+    for (const raw of [
+      '',
+      'not a url',
+      'ftp://app.kilo.ai/profile?at=msg_42',
+      'https://evil.example.com/profile?at=msg_42',
+    ]) {
+      expect(parseKiloWebUrl(raw)).toBeNull();
+      expect(parseKiloWebPath(raw)).toBeNull();
+    }
+  });
+});
+
 describe('aasaComponents', () => {
-  it('returns 35 entries (30 rows + 5 exclusions)', () => {
-    expect(aasaComponents()).toHaveLength(35);
+  it('returns 37 entries (32 rows + 5 exclusions)', () => {
+    expect(aasaComponents()).toHaveLength(37);
   });
 
   it('every entry has a "/" key', () => {
@@ -480,20 +525,36 @@ describe('aasaComponents', () => {
     expect(components[row]).toEqual({ '/': '/organizations/*/code-reviews/*' });
   });
 
-  it('excludes the organization create paths before the bare organization row', () => {
+  it('associates the organization create paths, then excludes them from the bare row', () => {
     const components = aasaComponents();
     const paths = components.map(c => c['/']);
     const bare = paths.indexOf('/organizations/*');
     expect(bare).toBeGreaterThan(0);
-    expect(paths.slice(0, bare)).toEqual(
-      expect.arrayContaining(['/organizations/new', '/organizations/create'])
-    );
-    const created = components.filter(
-      c => c['/'] === '/organizations/new' || c['/'] === '/organizations/create'
-    );
-    expect(created).toHaveLength(2);
-    for (const entry of created) {
-      expect(entry).toMatchObject({ exclude: true });
+
+    // The create rows claim both literals before the bare row, so a tap on
+    // either page opens the app.
+    const newRow = paths.indexOf('/organizations/new');
+    const createRow = paths.indexOf('/organizations/create');
+    expect(newRow).toBeGreaterThan(-1);
+    expect(createRow).toBeGreaterThan(-1);
+    expect(newRow).toBeLessThan(bare);
+    expect(createRow).toBeLessThan(bare);
+    expect(components[newRow]).toEqual({ '/': '/organizations/new' });
+    expect(components[createRow]).toEqual({ '/': '/organizations/create' });
+
+    // The bare row still excludes both: a deeper `/organizations/new/…` page
+    // must fall through to the browser instead of reading `new` as an id. The
+    // excludes sit between the association rows and the bare row, where
+    // first-match-wins keeps the two literal pages associated.
+    const before = components.slice(bare - 3, bare).map(c => c['/']);
+    expect(before).toContain('/organizations/new');
+    expect(before).toContain('/organizations/create');
+    const excluded = components
+      .slice(bare - 3, bare)
+      .filter(c => c['/'] === '/organizations/new' || c['/'] === '/organizations/create');
+    expect(excluded).toHaveLength(2);
+    for (const entry of excluded) {
+      expect(entry).toEqual({ '/': entry['/'], exclude: true });
     }
   });
 
@@ -565,9 +626,8 @@ describe('androidPathPatterns', () => {
       '/organizations/.*/overview',
       '/organizations/.*/integrations',
       '/organizations/.*/usage-details',
-      // The only row that departs from the `.*` compile: it must match one
-      // segment, or the Android filter swallows every web-only org page.
-      '/organizations/[^/]+',
+      '/organizations/new',
+      '/organizations/create',
       '/pr-review/gitlab/.*',
       '/pr-review/bitbucket/.*',
       '/pr-review/.*/.*/.*',
@@ -589,30 +649,31 @@ describe('androidPathPatterns', () => {
       '/integrations',
       '/subscriptions/kilo-pass',
       '/security-agent/config',
+      // The two create-form pages: literal, so a deeper `/organizations/new/…`
+      // page is not claimed by them.
+      '/organizations/new',
+      '/organizations/create',
     ]) {
       expect(patterns).toContain(literal);
     }
   });
 
-  it('departs from the `.*` compile on the bare organization row only', () => {
-    // Every other row keeps the pattern it shipped with; a global `[^/]+`
-    // would strangle rows that legitimately cross segments (GitLab project
-    // paths, session ids) and stop links that open the app today.
-    const overrides = UNIVERSAL_LINK_ROUTES.filter(route => route.androidPathPattern != null);
-    expect(overrides.map(route => route.webPath)).toEqual(['/organizations/*']);
-
+  it('compiles to simple globs, so the bare organization row emits no filter', () => {
+    // Android matches `pathPattern` as PATTERN_SIMPLE_GLOB: `.` is any one
+    // character and `*` is zero or more of the character before it. A
+    // character class, a `+`, a group, an alternation or an anchor would be
+    // matched literally, so no pattern may carry one.
     const patterns = androidPathPatterns();
-    expect(patterns).not.toContain('/organizations/.*');
-    expect(patterns).toContain('/organizations/[^/]+');
-    for (const [index, route] of UNIVERSAL_LINK_ROUTES.entries()) {
-      if (route.androidPathPattern != null) {
-        continue;
-      }
-      const legacy = route.webPath
-        .split('/')
-        .map(seg => (seg === '*' || seg === '**' ? '.*' : seg))
-        .join('/');
-      expect(patterns[index]).toBe(legacy);
+    for (const pattern of patterns) {
+      expect(pattern, `pattern ${pattern}`).not.toMatch(/[[\]+(|^$]/);
     }
+
+    // No simple glob can say "exactly one segment", so the bare organization
+    // row declares no Android filter: `/organizations/<id>` stays in the
+    // browser on Android. iOS and the runtime matcher keep the row.
+    const omitted = UNIVERSAL_LINK_ROUTES.filter(route => route.omitAndroidPathPattern);
+    expect(omitted.map(route => route.webPath)).toEqual(['/organizations/*']);
+    expect(patterns).not.toContain('/organizations/.*');
+    expect(aasaComponents().map(component => component['/'])).toContain('/organizations/*');
   });
 });

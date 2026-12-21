@@ -34,7 +34,7 @@ export function FileNameDialog({
   function submit() {
     const name = nameRef.current.trim();
     if (name.length === 0) {
-      setError(t('ssh.files.nameRequired'));
+      setError(t('cloudAgent.triggers.problems.nameRequired'));
       return;
     }
     if (name.includes('/')) {

@@ -1,9 +1,17 @@
 import { decryptWithSymmetricKey, encryptWithSymmetricKey } from '@kilocode/encryption';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
-import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
+import {
+  CURRENT_CAPABILITY_PREFIX,
+  GITHUB_TASK_CAPABILITY_PREFIX,
+} from '@kilocode/worker-utils/scm-capability-contract';
+import {
+  githubTaskGrantSchema,
+  type GitHubTaskGrant,
+} from '@kilocode/worker-utils/github-task-grant';
 
 const BOUND_CAPABILITY_PREFIX = CURRENT_CAPABILITY_PREFIX.github;
+const TASK_CAPABILITY_PREFIX = GITHUB_TASK_CAPABILITY_PREFIX;
 const CAPABILITY_PURPOSE = 'github_scm_session';
 const MAX_GITHUB_SCM_SESSION_CAPABILITY_LIFETIME_MS = 4 * 60 * 60 * 1000;
 
@@ -19,6 +27,15 @@ const GitAuthorSchema = z
   .object({
     name: z.string().min(1),
     email: z.string().min(1),
+  })
+  .strict();
+/** The sealed commit-signing tuple. Only a personal, non-task-scoped `standard` grant carries it. */
+const GitHubCommitSigningClaimSchema = z
+  .object({
+    authorizationId: z.string().uuid(),
+    githubUserId: z.string().min(1),
+    connectionGeneration: z.string().uuid(),
+    signingKeyVersion: z.number().int().positive(),
   })
   .strict();
 const GitHubSessionIdentitySchema = z
@@ -38,18 +55,63 @@ const GitHubSessionCapabilityClaimsBaseSchema = z.object({
   accessPurpose: z.enum(['workflow', 'agent']).optional(),
   owner: GitHubPathPartSchema,
   repo: GitHubPathPartSchema,
+  /** Immutable repository ID; when present every redemption mints a token restricted to it. */
+  repositoryId: z.number().int().positive().safe().optional(),
   source: z.enum(['user', 'installation']),
   identity: GitHubSessionIdentitySchema,
   issuedAt: z.number().int().nonnegative(),
   expiresAt: z.number().int().positive(),
 });
-const GitHubSessionCapabilityClaimsSchema = GitHubSessionCapabilityClaimsBaseSchema.extend({
+const GitHubBoundSessionCapabilityClaimsSchema = GitHubSessionCapabilityClaimsBaseSchema.extend({
   version: z.literal(2),
+  readOnly: z.never().optional(),
   outboundContainerId: z.string().min(1),
   permissionScope: z.literal('repository').optional(),
-})
-  .strict()
-  .refine(claims => claims.permissionScope === undefined || claims.source === 'installation')
+  signing: GitHubCommitSigningClaimSchema.optional(),
+}).strict();
+const GitHubTaskSessionCapabilityClaimsSchema = GitHubSessionCapabilityClaimsBaseSchema.extend({
+  version: z.literal(3),
+  outboundContainerId: z.string().min(1),
+  taskGrant: githubTaskGrantSchema,
+}).strict();
+const GitHubReadOnlySessionCapabilityClaimsSchema = GitHubBoundSessionCapabilityClaimsSchema.extend(
+  {
+    readOnly: z.literal(true),
+    orgId: z.string().uuid(),
+    integrationId: z.string().uuid(),
+    accessPurpose: z.literal('workflow'),
+    repositoryId: z.number().int().positive().safe(),
+    source: z.literal('installation'),
+    identity: GitHubSessionIdentitySchema.omit({ commitCoAuthor: true }),
+    signing: z.never().optional(),
+  }
+);
+const GitHubSessionCapabilityClaimsSchema = z
+  .union([
+    GitHubBoundSessionCapabilityClaimsSchema,
+    GitHubTaskSessionCapabilityClaimsSchema,
+    GitHubReadOnlySessionCapabilityClaimsSchema,
+  ])
+  .refine(
+    claims =>
+      claims.version !== 2 ||
+      claims.permissionScope === undefined ||
+      claims.source === 'installation'
+  )
+  .refine(
+    claims =>
+      claims.version !== 2 ||
+      claims.signing === undefined ||
+      (claims.source === 'user' &&
+        claims.permissionScope === undefined &&
+        claims.identity.appType === 'standard')
+  )
+  .refine(
+    claims =>
+      claims.version !== 3 ||
+      (claims.taskGrant.repository.owner === claims.owner &&
+        claims.taskGrant.repository.name === claims.repo)
+  )
   .refine(claims => claims.expiresAt > claims.issuedAt)
   .refine(
     claims => claims.expiresAt - claims.issuedAt <= MAX_GITHUB_SCM_SESSION_CAPABILITY_LIFETIME_MS
@@ -57,15 +119,21 @@ const GitHubSessionCapabilityClaimsSchema = GitHubSessionCapabilityClaimsBaseSch
 
 export type GitHubAuthSource = 'user' | 'installation';
 export type GitHubSessionIdentity = z.infer<typeof GitHubSessionIdentitySchema>;
+export type GitHubCommitSigningClaim = z.infer<typeof GitHubCommitSigningClaimSchema>;
 export type GitHubSessionCapabilitySubject = {
   userId: string;
   outboundContainerId: string;
+  readOnly?: true;
   permissionScope?: 'repository';
+  taskGrant?: GitHubTaskGrant;
+  /** Sealed only on a personal, non-task-scoped v2 capability. */
+  signing?: GitHubCommitSigningClaim;
   orgId?: string;
   integrationId?: string;
   accessPurpose?: 'workflow' | 'agent';
   owner: string;
   repo: string;
+  repositoryId?: number;
   source: GitHubAuthSource;
   identity: GitHubSessionIdentity;
 };
@@ -121,28 +189,36 @@ export class GitHubSessionCapabilityCodec {
       throw new GitHubSessionCapabilityError('capability_configuration_error');
     }
     const issuedAt = Date.now();
+    const { taskGrant, signing, ...boundSubject } = subject;
+    const version = taskGrant ? 3 : 2;
     const parsed = GitHubSessionCapabilityClaimsSchema.safeParse({
       purpose: CAPABILITY_PURPOSE,
-      version: 2,
-      ...subject,
+      version,
+      ...boundSubject,
+      ...(taskGrant ? { taskGrant } : {}),
+      ...(!taskGrant && signing !== undefined ? { signing } : {}),
       issuedAt,
       expiresAt: issuedAt + MAX_GITHUB_SCM_SESSION_CAPABILITY_LIFETIME_MS,
     });
     if (!parsed.success) throw new GitHubSessionCapabilityError('invalid_capability');
 
     try {
-      return `${BOUND_CAPABILITY_PREFIX}${encryptWithSymmetricKey(JSON.stringify(parsed.data), this.encryptionKey)}`;
+      const prefix = version === 3 ? TASK_CAPABILITY_PREFIX : BOUND_CAPABILITY_PREFIX;
+      return `${prefix}${encryptWithSymmetricKey(JSON.stringify(parsed.data), this.encryptionKey)}`;
     } catch {
       throw new GitHubSessionCapabilityError('capability_configuration_error');
     }
   }
 
   decode(capability: string): GitHubSessionCapabilityClaims {
-    if (!capability.startsWith(BOUND_CAPABILITY_PREFIX)) {
-      throw new GitHubSessionCapabilityError('invalid_capability');
-    }
+    const format = capability.startsWith(TASK_CAPABILITY_PREFIX)
+      ? { prefix: TASK_CAPABILITY_PREFIX, version: 3 as const }
+      : capability.startsWith(BOUND_CAPABILITY_PREFIX)
+        ? { prefix: BOUND_CAPABILITY_PREFIX, version: 2 as const }
+        : null;
+    if (!format) throw new GitHubSessionCapabilityError('invalid_capability');
 
-    const encrypted = capability.slice(BOUND_CAPABILITY_PREFIX.length);
+    const encrypted = capability.slice(format.prefix.length);
     if (!hasCanonicalEncryptedValueFormat(encrypted)) {
       throw new GitHubSessionCapabilityError('invalid_capability');
     }
@@ -160,7 +236,7 @@ export class GitHubSessionCapabilityCodec {
       throw new GitHubSessionCapabilityError('invalid_capability');
     }
     const parsed = GitHubSessionCapabilityClaimsSchema.safeParse(value);
-    if (!parsed.success) {
+    if (!parsed.success || parsed.data.version !== format.version) {
       throw new GitHubSessionCapabilityError('invalid_capability');
     }
     if (parsed.data.expiresAt <= Date.now()) {

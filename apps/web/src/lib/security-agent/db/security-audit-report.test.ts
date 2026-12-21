@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { kilocode_users, security_audit_log } from '@kilocode/db/schema';
@@ -11,7 +11,6 @@ import {
   defaultSecurityAgentAuditReportInput,
   getSecurityAgentAuditReport,
   normalizeSecurityAgentAuditReportPeriod,
-  resolveSecurityAgentAuditReliableCoverageStart,
   SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS,
   SECURITY_AGENT_AUDIT_REPORT_MAX_SERIALIZED_BYTES,
   SECURITY_AGENT_AUDIT_REPORT_PAGE_SIZE,
@@ -23,8 +22,6 @@ import {
 } from './security-audit-report';
 
 type AuditReportRow = Parameters<typeof buildSecurityAgentAuditReportFromRows>[0]['rows'][number];
-
-process.env.SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START = '2026-06-17T12:00:00.000Z';
 
 const period = normalizeSecurityAgentAuditReportPeriod(
   { startDate: '2026-06-01', endDate: '2026-06-12' },
@@ -154,26 +151,6 @@ function row(overrides: Partial<AuditReportRow>): AuditReportRow {
   };
 }
 
-describe('resolveSecurityAgentAuditReliableCoverageStart', () => {
-  it('requires and normalizes deployment-time coverage configuration', () => {
-    expect(resolveSecurityAgentAuditReliableCoverageStart('2026-06-17T14:00:00+02:00')).toBe(
-      '2026-06-17T12:00:00.000Z'
-    );
-    expect(() => resolveSecurityAgentAuditReliableCoverageStart('')).toThrow(
-      'SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START is required'
-    );
-    expect(() => resolveSecurityAgentAuditReliableCoverageStart('')).toThrow(
-      SecurityAgentAuditReportQueryError
-    );
-    expect(() => resolveSecurityAgentAuditReliableCoverageStart('2026-06-17')).toThrow(
-      'SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START must be an ISO timestamp'
-    );
-    expect(() => resolveSecurityAgentAuditReliableCoverageStart('2026-06-17')).toThrow(
-      SecurityAgentAuditReportQueryError
-    );
-  });
-});
-
 describe('defaultSecurityAgentAuditReportInput', () => {
   it('defaults to 90 UTC calendar days ending on the current day', () => {
     expect(defaultSecurityAgentAuditReportInput(new Date('2026-06-16T21:08:07+02:00'))).toEqual({
@@ -279,10 +256,13 @@ describe('getSecurityAgentAuditReport', () => {
     const owner = await createIntegrationOwner();
     const fixedFindingId = randomUUID();
     const deletedFindingId = randomUUID();
+    const nullSnapshotDeletedFindingId = randomUUID();
     const fixedInitialEventId = randomUUID();
     const deletedInitialEventId = randomUUID();
+    const nullSnapshotDeletedInitialEventId = randomUUID();
     const fixedEventId = randomUUID();
     const deletedEventId = randomUUID();
+    const nullSnapshotDeletedEventId = randomUUID();
     const inPeriodAt = new Date();
     inPeriodAt.setUTCDate(inPeriodAt.getUTCDate() - 2);
     inPeriodAt.setUTCHours(10, 0, 0, 0);
@@ -322,6 +302,21 @@ describe('getSecurityAgentAuditReport', () => {
         },
       },
       {
+        id: nullSnapshotDeletedInitialEventId,
+        owned_by_user_id: owner.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingCreated,
+        resource_type: 'security_finding',
+        resource_id: nullSnapshotDeletedFindingId,
+        finding_id: nullSnapshotDeletedFindingId,
+        occurred_at: inPeriodAt.toISOString(),
+        finding_snapshot: {
+          ...findingSnapshot(nullSnapshotDeletedFindingId),
+          fixed_at: null,
+          sla_due_at: deadline,
+        },
+      },
+      {
         id: fixedEventId,
         owned_by_user_id: owner.id,
         actor_type: SecurityAuditLogActorType.System,
@@ -352,6 +347,17 @@ describe('getSecurityAgentAuditReport', () => {
           sla_due_at: deadline,
         },
       },
+      {
+        id: nullSnapshotDeletedEventId,
+        owned_by_user_id: owner.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingDeleted,
+        resource_type: 'security_finding',
+        resource_id: nullSnapshotDeletedFindingId,
+        finding_id: nullSnapshotDeletedFindingId,
+        occurred_at: afterPeriodAt.toISOString(),
+        finding_snapshot: null,
+      },
     ]);
 
     const report = await getSecurityAgentAuditReport({
@@ -364,8 +370,11 @@ describe('getSecurityAgentAuditReport', () => {
     });
     const fixedFinding = report.findings.find(finding => finding.findingId === fixedFindingId);
     const deletedFinding = report.findings.find(finding => finding.findingId === deletedFindingId);
+    const nullSnapshotDeletedFinding = report.findings.find(
+      finding => finding.findingId === nullSnapshotDeletedFindingId
+    );
 
-    expect(report.summary.activityCount).toBe(2);
+    expect(report.summary.activityCount).toBe(3);
     expect(fixedFinding).toMatchObject({
       status: 'fixed',
       deleted: false,
@@ -386,6 +395,18 @@ describe('getSecurityAgentAuditReport', () => {
       },
     });
     expect(deletedFinding?.events.map(event => event.id)).toEqual([deletedInitialEventId]);
+    expect(nullSnapshotDeletedFinding).toMatchObject({
+      status: 'open',
+      deleted: true,
+      sla: {
+        status: 'unknown',
+        deadline,
+        reason: 'deleted_without_terminal_timestamp',
+      },
+    });
+    expect(nullSnapshotDeletedFinding?.events.map(event => event.id)).toEqual([
+      nullSnapshotDeletedInitialEventId,
+    ]);
   });
 
   it('excludes an event committed after its snapshot and includes it in a fresh report', async () => {
@@ -468,6 +489,51 @@ describe('getSecurityAgentAuditReport', () => {
       lockClient.release();
       if (firstReportPromise) await firstReportPromise.catch(() => undefined);
     }
+  }, 20_000);
+
+  it('keeps stored evidence to the fields that an action records', async () => {
+    const owner = await createIntegrationOwner();
+    const findingId = randomUUID();
+    const occurredAt = new Date(Date.now() - 1_000).toISOString();
+
+    await db.insert(security_audit_log).values({
+      id: randomUUID(),
+      owned_by_user_id: owner.id,
+      actor_type: SecurityAuditLogActorType.System,
+      action: SecurityAuditLogAction.RemediationPrOpened,
+      resource_type: 'security_finding',
+      resource_id: findingId,
+      finding_id: findingId,
+      occurred_at: occurredAt,
+      finding_snapshot: findingSnapshot(findingId),
+      before_state: { remediation_status: { apiKey: 'a', attempt: 1 } },
+      metadata: {
+        origin: 'manual',
+        pr_url: 'https://example.test/pr/41',
+        validation_count: { private_key: 'b', pat: 'c', passphrase: 'd', key: 'e', attempt: 2 },
+      },
+      after_state: { remediation_status: 'opened', pr_number: 41 },
+    });
+
+    const report = await getSecurityAgentAuditReport({
+      owner,
+      input: { startDate: dateOnly(occurredAt), endDate: dateOnly(occurredAt) },
+      isRequestingUserKiloAdmin: false,
+    });
+
+    expect(report.summary.activityCount).toBe(1);
+    expect(report.findings[0].events[0].metadata).toEqual({
+      origin: 'manual',
+      pr_url: 'https://example.test/pr/41',
+      validation_count: { attempt: 2 },
+    });
+    expect(report.findings[0].events[0].beforeState).toEqual({
+      remediation_status: { attempt: 1 },
+    });
+    expect(report.findings[0].events[0].afterState).toEqual({
+      remediation_status: 'opened',
+      pr_number: 41,
+    });
   }, 20_000);
 
   it.each([
@@ -1155,6 +1221,52 @@ describe('buildSecurityAgentAuditReportFromRows', () => {
     expect(report.findings[0].events[0].metadata).not.toHaveProperty('remediation_model_slug');
   });
 
+  it('reports only the evidence fields that an action records', () => {
+    const report = buildSecurityAgentAuditReportFromRows({
+      owner: {
+        type: 'organization',
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        displayName: 'Acme',
+      },
+      period,
+      generatedAt: '2026-06-12T15:00:00.000Z',
+      dataThrough: '2026-06-12T15:00:00.000Z',
+      isRequestingUserKiloAdmin: false,
+      rows: [
+        row({
+          action: SecurityAuditLogAction.RemediationPrOpened,
+          metadata: {
+            origin: 'manual',
+            pr_url: 'https://example.test/pr/1',
+            validation_count: {
+              apiKey: 'a',
+              private_key: 'b',
+              pat: 'c',
+              passphrase: 'd',
+              key: 'e',
+              api2Key: 'f',
+              private_2_key: 'g',
+              key2: 'h',
+              key2Id: 'kept',
+              keys2Count: 3,
+              attempt: 2,
+            },
+          },
+          before_state: { remediation_status: { accessKey: 'f', attempt: 1 }, status: 'queued' },
+        }),
+      ],
+    });
+
+    expect(report.findings[0].events[0].metadata).toEqual({
+      origin: 'manual',
+      pr_url: 'https://example.test/pr/1',
+      validation_count: { key2Id: 'kept', keys2Count: 3, attempt: 2 },
+    });
+    expect(report.findings[0].events[0].beforeState).toEqual({
+      remediation_status: { attempt: 1 },
+    });
+  });
+
   it('builds a max-event report under the serialized byte budget without truncation', () => {
     const rows = Array.from({ length: SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS }, (_, index) => {
       const occurredAt = new Date(Date.UTC(2026, 5, 1, 0, 0, index)).toISOString();
@@ -1229,6 +1341,131 @@ describe('buildSecurityAgentAuditReportFromRows', () => {
       deadline: '2026-06-08T08:00:00.000Z',
       reason: 'ignored_or_superseded_without_terminal_time',
     });
+  });
+});
+
+describe('securityAgentAuditReportSerializedByteLength', () => {
+  it('matches Buffer.byteLength(JSON.stringify(report)) across JSON edge cases', () => {
+    const report = {
+      ascii: 'plain text',
+      escaped: 'quote " backslash \\ newline\n tab\t carriage\r backspace\b formfeed\f',
+      controls: '\u0000\u0001\u001f',
+      unicode: 'héllo 世界 🚀',
+      surrogatePair: '\ud83d\ude80',
+      loneHighSurrogate: '\ud800',
+      loneLowSurrogate: '\udfff',
+      numbers: [0, -0, 1.5, -1e-7, 1e21, Number.NaN, Infinity, -Infinity],
+      booleans: [true, false, null],
+      omitted: { undefinedValue: undefined, fn: () => 1, symbol: Symbol('x'), kept: 'yes' },
+      arrayValues: [undefined, () => 1, Symbol('x'), null],
+      toJSON: {
+        toJSON(key: string) {
+          return { key, nested: { toJSON: () => 'inner' } };
+        },
+      },
+      keyEscape: { 'a"\\\n\u0001': 'value' },
+    };
+
+    for (const value of [report, 'text', 42, null, true]) {
+      expect(
+        securityAgentAuditReportSerializedByteLength(value as unknown as SecurityAgentAuditReport)
+      ).toBe(Buffer.byteLength(JSON.stringify(value), 'utf8'));
+    }
+  });
+
+  it('enforces byte budget without JSON.stringify or traversing past the limit', () => {
+    let laterReads = 0;
+    const report = {
+      payload: 'x'.repeat(SECURITY_AGENT_AUDIT_REPORT_MAX_SERIALIZED_BYTES),
+      get later() {
+        laterReads += 1;
+        return 'never reached';
+      },
+    } as unknown as SecurityAgentAuditReport;
+
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    try {
+      let thrown: unknown;
+      try {
+        assertSecurityAgentAuditReportSerializedByteBudget(report);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(SecurityAgentAuditReportQueryError);
+      expect((thrown as SecurityAgentAuditReportQueryError).stage).toBe('budget');
+      expect(stringifySpy).not.toHaveBeenCalled();
+      expect(laterReads).toBe(0);
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
+});
+
+describe('audit report evidence selection', () => {
+  it('does not traverse evidence subtrees for actions without allowed fields', () => {
+    const beforeState = new Proxy({} as Record<string, unknown>, {
+      ownKeys() {
+        throw new Error('before_state should not be traversed');
+      },
+      getOwnPropertyDescriptor() {
+        throw new Error('before_state should not be traversed');
+      },
+      get() {
+        throw new Error('before_state should not be traversed');
+      },
+    });
+
+    const report = buildSecurityAgentAuditReportFromRows({
+      owner: {
+        type: 'organization',
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        displayName: 'Acme',
+      },
+      period,
+      generatedAt: '2026-06-12T15:00:00.000Z',
+      dataThrough: '2026-06-12T15:00:00.000Z',
+      isRequestingUserKiloAdmin: false,
+      rows: [
+        row({
+          action: SecurityAuditLogAction.FindingCreated,
+          before_state: beforeState,
+        }),
+      ],
+    });
+
+    expect(report.findings[0].events[0].beforeState).toBeNull();
+  });
+
+  it('ignores discarded evidence properties when selecting allowed fields', () => {
+    let discardedReads = 0;
+    const beforeState = {
+      status: 'open',
+      get discarded() {
+        discardedReads += 1;
+        return { secret: 'traversed' };
+      },
+    };
+
+    const report = buildSecurityAgentAuditReportFromRows({
+      owner: {
+        type: 'organization',
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        displayName: 'Acme',
+      },
+      period,
+      generatedAt: '2026-06-12T15:00:00.000Z',
+      dataThrough: '2026-06-12T15:00:00.000Z',
+      isRequestingUserKiloAdmin: false,
+      rows: [
+        row({
+          action: SecurityAuditLogAction.FindingStatusChange,
+          before_state: beforeState,
+        }),
+      ],
+    });
+
+    expect(report.findings[0].events[0].beforeState).toEqual({ status: 'open' });
+    expect(discardedReads).toBe(0);
   });
 });
 

@@ -1,12 +1,10 @@
 import 'server-only';
+import { STS_SECURITY_SYNC_MANUAL_SYNC } from '@kilocode/sts-contracts';
 import {
   postSecurityWorkerCommand,
   type AcceptedSecurityWorkerCommand,
 } from './security-sync-worker-client';
-
-type ManualSecuritySyncOwner =
-  | { organizationId: string; userId?: never }
-  | { userId: string; organizationId?: never };
+import type { SecurityReviewOwner } from '../core/types';
 
 type ManualSecuritySyncActor = {
   id: string;
@@ -15,7 +13,7 @@ type ManualSecuritySyncActor = {
 };
 
 type SubmitManualSecuritySyncParams = {
-  owner: ManualSecuritySyncOwner;
+  owner: SecurityReviewOwner;
   actor: ManualSecuritySyncActor;
   repoFullName?: string;
   origin?: 'manual' | 'dashboard_refresh' | 'enable_initial_sync';
@@ -28,6 +26,7 @@ export async function submitManualSecuritySync(
 ): Promise<AcceptedSecurityWorkerCommand> {
   return postSecurityWorkerCommand({
     path: '/internal/manual-sync',
+    scope: STS_SECURITY_SYNC_MANUAL_SYNC,
     service: 'sync',
     disabledRoutingError: 'Manual sync Worker routing is disabled',
     body: {

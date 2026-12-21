@@ -1,63 +1,82 @@
-import { NextResponse } from 'next/server';
+import type { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
-import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import {
-  getDirectByokCatalogModelIds,
-  getDirectByokModelsForUser,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
-import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
-import {
-  addDirectByokCatalogAvailability,
-  addUserByokAvailability,
-  getUserByokProviderIds,
-} from '@kilocode/web-shared/lib/ai-gateway/byok';
-import { tagOpenAiChatGptByokModels } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
+import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/catalog-visibility';
+import { getGatewayCatalogAuth, resolveGatewayBearer } from './gateway-bearer';
+import { authorizeBotCatalog } from './bot-catalog-auth';
+import { organizationMemberCatalog } from './organization-catalog';
+import { preparePersonalModelList } from './personal-catalog';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import {
-  addAutoRoutingModels,
-  addCustomRouterModels,
-} from '@kilocode/web-shared/lib/ai-gateway/auto-routing-models';
-import { listUsableCustomRouters } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
+import type { ModelStatsLoadClient } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
+import { addAutoRoutingModels } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-models';
 import { appendLocalFakeDeterministicCatalogModels } from '@kilocode/web-shared/lib/ai-gateway/local-fake-llm';
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import {
+  enkryptSnapshotRevision,
   getEnkryptBenchmarks,
   publishEnkryptModels,
 } from '@kilocode/web-shared/lib/model-stats/enkrypt';
+import {
+  catalogJsonResponse,
+  catalogRevisionKey,
+  hasNonAnonymousAuthorization,
+  privateBaselineCatalogJsonResponse,
+  withoutHeadBody,
+  type CatalogCacheScope,
+} from '@kilocode/web-shared/lib/ai-gateway/handlers/catalog-cache-headers';
 
-async function modelResponse(response: OpenRouterModelsResponse) {
-  const snapshot = await getEnkryptBenchmarks({ fromDb: readDb });
-  return NextResponse.json({
-    ...response,
-    data: publishEnkryptModels(response.data, snapshot),
-  });
+async function modelResponse(
+  request: Request,
+  response: OpenRouterModelsResponse,
+  cacheScope: CatalogCacheScope,
+  fromDb: ModelStatsLoadClient,
+  revisionParts?: readonly unknown[]
+) {
+  const snapshot = await getEnkryptBenchmarks({ fromDb });
+  // A caller that does not pass the stable input snapshots gets the response
+  // itself as its revision, never an empty list that would collide.
+  const stableParts = revisionParts && revisionParts.length > 0 ? revisionParts : [response];
+  const revisionKey =
+    cacheScope === 'shared' || cacheScope === 'sharedByCountry'
+      ? catalogRevisionKey(
+          'openrouter/models',
+          ...stableParts,
+          snapshot,
+          enkryptSnapshotRevision(snapshot)
+        )
+      : undefined;
+  return catalogJsonResponse(
+    request,
+    {
+      ...response,
+      data: publishEnkryptModels(response.data, snapshot),
+    },
+    { cacheScope, cacheRoute: 'openrouter/models', revisionKey }
+  );
 }
 
-async function usableCustomRouters(params: { userId: string; organizationId: string | null }) {
-  try {
-    return await listUsableCustomRouters(params);
-  } catch (error) {
-    captureException(error, {
-      tags: { endpoint: 'openrouter/models' },
-      extra: { action: 'listing_custom_routers', ...params },
-    });
-    return [];
-  }
-}
-
-async function tryGetUserFromAuth() {
-  try {
-    return await getUserFromAuth({
-      adminOnly: false,
-      expectedAudience: KILO_GATEWAY_AUDIENCE,
-    });
-  } catch (e) {
-    console.error('[tryGetUserFromAuth] failed to get user from auth', e);
-    return { user: null, organizationId: null };
-  }
+/**
+ * The personal catalog for a signed-in caller: the enhanced model list with the
+ * auto-routing entries, that caller's BYOK availability and their usable custom
+ * routers, and the Enkrypt benchmarks folded in.
+ *
+ * Both transports answer from here — this module's REST handler and the
+ * `models.selectorList` query — so a page gets the same list whether it reads
+ * the catalog over `/api/openrouter/models` or over tRPC. The app shell needs
+ * that: its session cookie only covers `/app-shell`, so its pages read the list
+ * through `/app-shell/api/trpc`.
+ */
+export async function getPersonalModelList(params: {
+  user: { id: string };
+  countryCode: string | null;
+  fromDb?: ModelStatsLoadClient;
+  endpoint?: string;
+}): Promise<OpenRouterModelsResponse> {
+  const prepared = await preparePersonalModelList(params);
+  if (prepared.kind === 'passthrough') return prepared.response;
+  const snapshot = await getEnkryptBenchmarks({ fromDb: params.fromDb ?? readDb });
+  return { data: publishEnkryptModels(prepared.models, snapshot) };
 }
 
 /**
@@ -67,59 +86,102 @@ async function tryGetUserFromAuth() {
 export async function handleModelsRequest(
   request: Request
 ): Promise<NextResponse<{ error: string; message?: string } | OpenRouterModelsResponse>> {
-  const auth = await tryGetUserFromAuth();
+  const bot = await authorizeBotCatalog(request, { kind: 'gateway' });
+  if (bot.kind === 'refused') return withoutHeadBody(request, bot.response);
+  const bearer = bot.kind === 'bot' ? null : await resolveGatewayBearer(request.headers);
+  const auth =
+    bot.kind === 'bot'
+      ? {
+          authFailedResponse: null,
+          user: { id: bot.userId },
+          organizationId: bot.organizationId,
+        }
+      : await getGatewayCatalogAuth(request.headers, bearer ?? undefined);
+  if (auth?.authFailedResponse) return withoutHeadBody(request, auth.authFailedResponse);
   const countryCode = requestCountryCode(request.headers);
   try {
-    const result =
-      auth?.organizationId && auth.user
-        ? await getAvailableModelsForOrganization(
-            auth.organizationId,
-            { type: 'member', kiloUserId: auth.user.id },
-            'member',
-            { fromDb: readDb, countryCode }
-          )
-        : null;
-    if (result && auth.user && auth.organizationId) {
-      const [models, customRouters] = await Promise.all([
-        addAutoRoutingModels(result.data),
-        usableCustomRouters({ userId: auth.user.id, organizationId: auth.organizationId }),
-      ]);
-      return await modelResponse({
-        ...result,
-        data: addCustomRouterModels(models, customRouters),
-      });
+    if (auth?.organizationId && auth.user) {
+      return await modelResponse(
+        request,
+        await organizationMemberCatalog({
+          organizationId: auth.organizationId,
+          kiloUserId: auth.user.id,
+          countryCode,
+          endpoint: 'openrouter/models',
+          organizationBot: bearer?.kind === 'uts-org-bot' && bearer.botUserId === undefined,
+        }),
+        'perCaller',
+        readDb
+      );
     }
 
-    const data = await getEnhancedOpenRouterModels({ countryCode, fromDb: readDb });
-    if (!Array.isArray(data.data)) {
-      return NextResponse.json(data);
-    }
-    const models = await addAutoRoutingModels(data.data);
     if (!auth?.user) {
-      return await modelResponse({
-        data: appendLocalFakeDeterministicCatalogModels(models),
+      const publicScope: CatalogCacheScope = hasNonAnonymousAuthorization(request.headers)
+        ? 'perCaller'
+        : 'sharedByCountry';
+      const data = await getEnhancedOpenRouterModels({
+        countryCode,
+        fromDb: readDb,
+        includeEnkrypt: false,
       });
+      if (!Array.isArray(data.data)) {
+        // The passed-through body belongs to the catalog for this request
+        // country, so it carries the same directive as the catalog response.
+        return catalogJsonResponse(request, data, {
+          cacheScope: publicScope,
+          cacheRoute: 'openrouter/models',
+          revisionKey:
+            publicScope === 'perCaller' ? undefined : catalogRevisionKey('openrouter/models', data),
+        });
+      }
+      const revisionParts: unknown[] = [];
+      const visibleModels = await withoutUnservableByokOnlyModels(
+        data.data,
+        undefined,
+        revisionParts
+      );
+      const models = await addAutoRoutingModels(visibleModels, revisionParts);
+      return await modelResponse(
+        request,
+        {
+          data: appendLocalFakeDeterministicCatalogModels(models),
+        },
+        publicScope,
+        readDb,
+        [data.data, ...revisionParts]
+      );
     }
 
-    const [byokModels, enabledByokProviderIds, directByokCatalogModelIds, customRouters] =
-      await Promise.all([
-        getDirectByokModelsForUser(auth.user.id),
-        getUserByokProviderIds(readDb, auth.user.id),
-        getDirectByokCatalogModelIds({ type: 'user', id: auth.user.id }),
-        usableCustomRouters({ userId: auth.user.id, organizationId: null }),
-      ]);
-    const modelsWithByokAvailability = await tagOpenAiChatGptByokModels(
-      { kiloUserId: auth.user.id, organizationId: null },
-      addDirectByokCatalogAvailability(
-        await addUserByokAvailability(models, enabledByokProviderIds),
-        directByokCatalogModelIds
-      )
-    );
-    return await modelResponse({
-      data: appendLocalFakeDeterministicCatalogModels(
-        addCustomRouterModels(modelsWithByokAvailability.concat(byokModels), customRouters)
-      ),
+    const prepared = await preparePersonalModelList({
+      user: auth.user,
+      countryCode,
+      fromDb: readDb,
+      endpoint: 'openrouter/models',
     });
+    if (prepared.kind === 'passthrough') {
+      return catalogJsonResponse(request, prepared.response, { cacheScope: 'perCaller' });
+    }
+    const snapshot = await getEnkryptBenchmarks({ fromDb: readDb });
+    if (prepared.kind === 'unpersonalized') {
+      const revisionKey = catalogRevisionKey(
+        'openrouter/models:personal-base',
+        prepared.catalog,
+        ...prepared.revisionParts,
+        snapshot,
+        enkryptSnapshotRevision(snapshot)
+      );
+      return privateBaselineCatalogJsonResponse(request, {
+        revisionKey,
+        buildBody: () => ({ data: publishEnkryptModels(prepared.models, snapshot) }),
+      });
+    }
+    // A body derived for the calling user: it must never populate a shared
+    // cache entry.
+    return catalogJsonResponse(
+      request,
+      { data: publishEnkryptModels(prepared.models, snapshot) },
+      { cacheScope: 'perCaller' }
+    );
   } catch (error) {
     captureException(error, {
       tags: { endpoint: 'openrouter/models' },
@@ -129,9 +191,10 @@ export async function handleModelsRequest(
         organizationId: auth?.organizationId,
       },
     });
-    return NextResponse.json(
+    return catalogJsonResponse(
+      request,
       { error: 'Failed to fetch models', message: 'Error from OpenRouter API' },
-      { status: 500 }
+      { cacheScope: 'perCaller', status: 500 }
     );
   }
 }

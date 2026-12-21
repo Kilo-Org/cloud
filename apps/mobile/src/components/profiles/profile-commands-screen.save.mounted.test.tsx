@@ -59,6 +59,7 @@ vi.mock('expo-router', () => ({
       }
       h.back();
     },
+    canGoBack: () => true,
   }),
   usePreventRemove: (enabled: boolean, handler: (options: { repeat: () => void }) => void) => {
     h.guard.enabled = enabled;
@@ -78,34 +79,27 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'ScrollView' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
-vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
+vi.mock('@/components/empty-state', () => ({
+  EmptyState: 'EmptyState',
+  StateAction: 'StateAction',
+}));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/form-field', async () => {
   // vi.mock factories are hoisted above the module's imports, so the React
   // helpers must be loaded inside the factory.
   const { createElement, useRef } = await import('react');
   return {
-    FormField: (props: {
-      defaultValue?: string;
-      labelAccessory?: unknown;
-      onChangeText?: (value: string) => void;
-    }) => {
+    FormField: (props: { defaultValue?: string; onChangeText?: (value: string) => void }) => {
       // Native uncontrolled text only accepts defaultValue when mounted.
       const nativeText = useRef(props.defaultValue);
-      // The real field renders its label accessory beside the label, so the
-      // caller's row controls are children of the mocked field too.
-      return createElement(
-        'FormField',
-        {
-          ...props,
-          nativeText: nativeText.current,
-          onChangeText: (value: string) => {
-            nativeText.current = value;
-            props.onChangeText?.(value);
-          },
+      return createElement('FormField', {
+        ...props,
+        nativeText: nativeText.current,
+        onChangeText: (value: string) => {
+          nativeText.current = value;
+          props.onChangeText?.(value);
         },
-        props.labelAccessory as never
-      );
+      });
     },
   };
 });
@@ -147,6 +141,40 @@ describe('ProfileCommandsScreen Back', () => {
     expect(h.mutations.setCommands.mutateAsync).toHaveBeenCalledWith({
       profileId: 'profile-1',
       commands: ['git fetch --tags'],
+    });
+    expect(h.back).not.toHaveBeenCalled();
+
+    await act(async () => {
+      pending.resolve({ success: true });
+      await pending.promise;
+    });
+
+    await waitFor(() => h.back.mock.calls.length > 0);
+    expect(h.back).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('saves a multi-line edit typed without blurring when Back is pressed', async () => {
+    h.query.data = testCommands(['git fetch']);
+    h.query.isPending = false;
+    const pending = Promise.withResolvers<{ success: boolean }>();
+    h.mutations.setCommands.mutateAsync.mockReturnValueOnce(pending.promise);
+    const { renderer, unmount } = await mountScreen();
+    const script = [
+      'if [ -f pnpm-lock.yaml ]; then',
+      '  pnpm install --frozen-lockfile',
+      'fi',
+    ].join('\n');
+
+    // The field keeps focus while the whole script sits in the row, line
+    // breaks included; Back persists exactly that text.
+    changeRowText(renderer.root, 0, script);
+    pressBack(renderer.root);
+
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+    expect(h.mutations.setCommands.mutateAsync).toHaveBeenCalledWith({
+      profileId: 'profile-1',
+      commands: [script],
     });
     expect(h.back).not.toHaveBeenCalled();
 

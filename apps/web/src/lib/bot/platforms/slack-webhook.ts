@@ -1,11 +1,12 @@
 import crypto from 'node:crypto';
-import type { Chat, WebhookOptions } from 'chat';
+import type { Chat } from 'chat';
 import type { SlackAdapter } from '@chat-adapter/slack';
 import { captureException } from '@sentry/nextjs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import { deleteInstallationByTeamId } from '@/lib/integrations/slack-service';
-import { SLACK_SIGNING_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { createSignedWebhookHandler } from '@/lib/bot/platforms/signed-webhook';
 
 const SLACK_SIGNATURE_VERSION = 'v0';
 const SLACK_SIGNATURE_TOLERANCE_SECONDS = 60 * 5;
@@ -18,7 +19,7 @@ type SlackAppUninstalledPayload = {
   };
 };
 
-function verifySlackSignature(body: string, request: Request): boolean {
+async function verifySlackSignature(body: string, request: Request): Promise<boolean> {
   const timestamp = request.headers.get('x-slack-request-timestamp');
   const signature = request.headers.get('x-slack-signature');
 
@@ -32,9 +33,12 @@ function verifySlackSignature(body: string, request: Request): boolean {
     return false;
   }
 
+  const signingSecret = await readServerSecret('SLACK_SIGNING_SECRET');
+  if (!signingSecret) return false;
+
   const signatureBaseString = `${SLACK_SIGNATURE_VERSION}:${timestamp}:${body}`;
   const expectedSignature = `${SLACK_SIGNATURE_VERSION}=${crypto
-    .createHmac('sha256', SLACK_SIGNING_SECRET)
+    .createHmac('sha256', signingSecret)
     .update(signatureBaseString)
     .digest('hex')}`;
 
@@ -79,50 +83,39 @@ async function handleSlackAppUninstalled(
   }
 }
 
-function cloneSlackRequest(request: Request, body: BodyInit): Request {
-  return new Request(request.url, {
-    method: request.method,
-    headers: request.headers,
-    body,
-  });
-}
-
 /**
  * Returns a webhook handler that verifies the Slack signature, peels off the
  * `app_uninstalled` event for our own cleanup, and forwards everything else to
  * the Slack adapter.
  */
 export function createSlackWebhookHandler(chat: Chat, slackAdapter: SlackAdapter) {
-  return async (request: Request, options?: WebhookOptions): Promise<Response> => {
-    const body = await request.text();
+  return createSignedWebhookHandler(
+    verifySlackSignature,
+    async (body, request, options): Promise<Response> => {
+      await chat.initialize();
 
-    if (!verifySlackSignature(body, request)) {
-      return new Response('Invalid signature', { status: 401 });
-    }
-
-    await chat.initialize();
-
-    let payload: unknown;
-    try {
-      payload = JSON.parse(body);
-    } catch {
-      return slackAdapter.handleWebhook(cloneSlackRequest(request, body), options);
-    }
-
-    if (isSlackAppUninstalledPayload(payload)) {
+      let payload: unknown;
       try {
-        await handleSlackAppUninstalled(payload.team_id, chat, slackAdapter);
-      } catch (error) {
-        console.error('[Bot] Failed to handle Slack app_uninstalled event:', error);
-        captureException(error, {
-          tags: { component: 'kilo-bot', op: 'slack-app-uninstalled' },
-          extra: { teamId: payload.team_id },
-        });
+        payload = JSON.parse(body);
+      } catch {
+        return slackAdapter.handleWebhook(request, options);
       }
 
-      return new Response('ok', { status: 200 });
-    }
+      if (isSlackAppUninstalledPayload(payload)) {
+        try {
+          await handleSlackAppUninstalled(payload.team_id, chat, slackAdapter);
+        } catch (error) {
+          console.error('[Bot] Failed to handle Slack app_uninstalled event:', error);
+          captureException(error, {
+            tags: { component: 'kilo-bot', op: 'slack-app-uninstalled' },
+            extra: { teamId: payload.team_id },
+          });
+        }
 
-    return slackAdapter.handleWebhook(cloneSlackRequest(request, body), options);
-  };
+        return new Response('ok', { status: 200 });
+      }
+
+      return slackAdapter.handleWebhook(request, options);
+    }
+  );
 }

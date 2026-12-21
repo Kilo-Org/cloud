@@ -1,7 +1,19 @@
 import { nextAuthHttpHandler } from '@/lib/user/next-auth-options';
+import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import { getUserFromSession } from '@kilocode/web-shared/lib/user/server';
 import { getAccountLinkingSession } from '@/lib/account-linking-session';
 import { SSO_SIGNIN_PATH } from '@kilocode/web-shared/lib/auth/constants';
+import {
+  legacyOAuthAttemptOptions,
+  withLegacyBrowserAttempt,
+} from '@/lib/auth/legacy-browser-attempt';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { OPENAI_REDIRECT_PATH } from '@kilocode/web-shared/lib/auth/openai/config';
+import { browserSessionResponse } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
+import { withAfterSignInAttributionProof } from '@/lib/auth/after-sign-in-attribution-proof-response';
+import { handleStandaloneOpenAiConnectCallback } from '@/lib/auth/openai/connect-callback';
+import { isMatchingStandaloneOpenAiConnectCallback } from '@/lib/auth/openai/connect-oauth';
 import { NextRequest, NextResponse } from 'next/server';
 
 /**
@@ -52,6 +64,50 @@ const NEXT_AUTH_SIGNIN_PATH = '/api/auth/signin';
  * (`next-auth/core/routes/callback.js`).
  */
 const DEFAULT_CALLBACK_FAILURE_CODE = 'OAuthCallback';
+
+async function scopedCallback(request: NextRequest): Promise<Response> {
+  if (request.nextUrl.pathname !== OPENAI_REDIRECT_PATH)
+    return browserSessionResponse({ status: 503 });
+  const url = request.nextUrl.clone();
+  url.pathname = NEXT_AUTH_CALLBACK_PATH;
+  for (const key of new Set(url.searchParams.keys())) {
+    if (!['code', 'state', 'iss', 'error', 'error_description'].includes(key))
+      url.searchParams.delete(key);
+  }
+  const rewritten = new NextRequest(url, request);
+  return withAfterSignInAttributionProof(request, () =>
+    withLegacyBrowserAttempt(
+      rewritten,
+      ['callback', 'openai'],
+      async (attempt, secure = false) => {
+        if (!attempt) return browserSessionResponse({ status: 503 });
+        const response = await nextAuthHttpHandler(rewritten, NEXT_AUTH_CALLBACK_CONTEXT, options =>
+          legacyOAuthAttemptOptions(options, attempt, secure)
+        );
+        const location = response.headers.get('location');
+        if (attempt.openAiLink?.kind !== 'connect' || location === null) return response;
+        const failure = new URL(location, request.url);
+        if (
+          failure.pathname !== NEXT_AUTH_ERROR_PATH &&
+          failure.pathname !== NEXT_AUTH_SIGNIN_PATH &&
+          failure.pathname !== SSO_SIGNIN_PATH
+        )
+          return response;
+        const headers = new Headers(response.headers);
+        headers.set(
+          'location',
+          `${attempt.returnPath}?openai_error=${DEFAULT_CALLBACK_FAILURE_CODE}`
+        );
+        return new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        });
+      },
+      'link'
+    )
+  );
+}
 
 async function redirectToByok(request: NextRequest, errorCode: string): Promise<NextResponse> {
   // An organization connect returns to the organization's BYOK page. The
@@ -128,6 +184,20 @@ async function redirectCallbackFailureToByok(
 }
 
 async function handler(request: NextRequest, _context: unknown) {
+  const secure = NEXTAUTH_URL.startsWith('https://');
+  if (
+    isMatchingStandaloneOpenAiConnectCallback(
+      request.headers.get('cookie'),
+      request.nextUrl.searchParams.get('state'),
+      secure
+    )
+  ) {
+    return withAfterSignInAttributionProof(request, () =>
+      handleStandaloneOpenAiConnectCallback(request, secure)
+    );
+  }
+  if (servesUtsBrowserSignIn()) return scopedCallback(request);
+
   const errorCode = request.nextUrl.searchParams.get('error');
 
   // A declined or failed connect should return a signed-in person to the BYOK
@@ -143,12 +213,15 @@ async function handler(request: NextRequest, _context: unknown) {
 
   const rewrittenUrl = request.nextUrl.clone();
   rewrittenUrl.pathname = NEXT_AUTH_CALLBACK_PATH;
-  const response = await nextAuthHttpHandler(
-    new NextRequest(rewrittenUrl, request),
-    NEXT_AUTH_CALLBACK_CONTEXT
-  );
-  const failure = await redirectCallbackFailureToByok(response, request);
-  return failure ?? response;
+  return withAfterSignInAttributionProof(request, async () => {
+    // A sign-in completed here sets the browser device cookie, as on the
+    // NextAuth route.
+    const response = await withWebSignInDevice(request, () =>
+      nextAuthHttpHandler(new NextRequest(rewrittenUrl, request), NEXT_AUTH_CALLBACK_CONTEXT)
+    );
+    const failure = await redirectCallbackFailureToByok(response, request);
+    return failure ?? response;
+  });
 }
 
 export { handler as GET };

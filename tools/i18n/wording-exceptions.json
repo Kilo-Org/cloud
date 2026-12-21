@@ -1,8 +1,19 @@
 {
-  "af": ["commit", "open", "open pull request", "receipt", "review", "starting"],
+  "af": [
+    "commit",
+    "open",
+    "open pull request",
+    "plan",
+    "receipt",
+    "review",
+    "starting",
+    "terms of service",
+    "token"
+  ],
   "am": ["github connection expired", "open", "open pull request"],
   "ar": [
     "commit",
+    "expired",
     "file",
     "files",
     "high",
@@ -11,7 +22,8 @@
     "open",
     "open pull request",
     "plan",
-    "reactions"
+    "reactions",
+    "token"
   ],
   "az": [
     "block",
@@ -20,6 +32,7 @@
     "merge",
     "open",
     "open pull request",
+    "plan",
     "reactions",
     "review",
     "security agent",
@@ -33,7 +46,6 @@
     "commit",
     "copied",
     "deleted",
-    "disconnect",
     "edit",
     "files",
     "open",
@@ -41,9 +53,11 @@
     "personal",
     "privacy policy",
     "receipt",
+    "terms of service",
     "tokens",
     "truncated",
-    "unknown"
+    "unknown",
+    "disconnect"
   ],
   "bg": [
     "added",
@@ -51,8 +65,8 @@
     "copied",
     "critical",
     "deleted",
-    "disconnect",
     "edit",
+    "expired",
     "fixed",
     "high",
     "medium",
@@ -60,8 +74,10 @@
     "open pull request",
     "receipt",
     "search models",
+    "terms of service",
     "tokens",
-    "unknown"
+    "unknown",
+    "disconnect"
   ],
   "bn": [
     "check your connection and try again",
@@ -81,6 +97,7 @@
     "plan",
     "pr opened",
     "reactions",
+    "terms of service",
     "tokens"
   ],
   "ca": [
@@ -89,27 +106,30 @@
     "closed",
     "comment",
     "deleted",
+    "expired",
     "merge",
     "open",
     "open pull request",
     "pr opened",
     "receipt",
     "remediation failed",
-    "review"
+    "review",
+    "token"
   ],
   "ckb": [
     "added",
     "cancelled",
     "commit",
     "deleted",
-    "disconnect",
     "dismissed",
     "files",
     "no changes needed",
     "open",
     "pr opened",
     "remediation blocked",
-    "superseded"
+    "superseded",
+    "terms of service",
+    "disconnect"
   ],
   "cs": [
     "comment",
@@ -126,6 +146,7 @@
     "receipt",
     "recommended",
     "remediation blocked",
+    "terms of service",
     "tokens",
     "unknown"
   ],
@@ -146,12 +167,14 @@
   "da": [
     "analysis failed",
     "commit",
-    "disconnect",
     "manual review",
     "open",
     "open pull request",
     "plan",
-    "review"
+    "review",
+    "terms of service",
+    "token",
+    "disconnect"
   ],
   "de": [
     "block",
@@ -159,11 +182,12 @@
     "no changes needed",
     "open",
     "open pull request",
+    "plan",
     "pr opened",
-    "receipt"
+    "receipt",
+    "token"
   ],
   "el": [
-    "{{count}} open",
     "archived ({{count}})",
     "balanced",
     "completed ({{count}})",
@@ -175,6 +199,8 @@
     "pr opened",
     "remediation blocked",
     "review",
+    "terms of service",
+    "{{count}} open",
     "{{displaycount}} failed",
     "{{displaycount}} passed",
     "{{displaycount}} skipped",
@@ -195,12 +221,15 @@
     "none",
     "open",
     "open pull request",
+    "plan",
     "pr opened",
     "receipt",
     "recommended",
     "remediation failed",
     "review",
-    "superseded"
+    "superseded",
+    "terms of service",
+    "token"
   ],
   "et": [
     "analysis failed",
@@ -222,6 +251,7 @@
     "search sessions",
     "session exited",
     "starting",
+    "token",
     "tokens"
   ],
   "eu": [
@@ -239,6 +269,7 @@
     "remediation blocked",
     "review",
     "superseded",
+    "token",
     "tokens"
   ],
   "fa": [
@@ -257,13 +288,16 @@
     "reactions",
     "remediation blocked",
     "superseded",
+    "terms of service",
     "tokens"
   ],
   "fi": [
+    "archived ({{count}})",
     "block",
     "cancelled",
     "comment",
     "commit",
+    "completed ({{count}})",
     "dismissed",
     "edit",
     "files",
@@ -274,10 +308,10 @@
     "plan",
     "reactions",
     "review",
+    "terms of service",
+    "token",
     "tokens",
-    "{{count}} open",
-    "archived ({{count}})",
-    "completed ({{count}})"
+    "{{count}} open"
   ],
   "fil": [
     "cancelled",
@@ -288,13 +322,15 @@
     "pr opened",
     "remediation blocked",
     "review",
-    "superseded"
+    "superseded",
+    "token"
   ],
   "fr": [
     "all",
     "block",
     "cancelled",
     "closed",
+    "expired",
     "failed",
     "high",
     "manual review",
@@ -320,7 +356,8 @@
     "open pull request",
     "remediation blocked",
     "reply",
-    "superseded"
+    "superseded",
+    "token"
   ],
   "gl": [
     "analysis failed",
@@ -330,10 +367,13 @@
     "none",
     "open",
     "open pull request",
+    "plan",
     "pr opened",
     "receipt",
     "remediation failed",
-    "review"
+    "review",
+    "terms of service",
+    "token"
   ],
   "gu": [
     "a security finding needs attention",
@@ -347,6 +387,7 @@
     "only adding {{accepted}} of {{total}} files (max {{max}})",
     "open",
     "open pull request",
+    "plan",
     "pr opened",
     "remediation blocked",
     "remediation failed",
@@ -357,17 +398,18 @@
   ],
   "ha": [
     "analysis failed",
-    "disconnect",
     "dismissed",
     "manual review",
     "no changes needed",
     "receipt",
-    "remediation blocked"
+    "remediation blocked",
+    "terms of service",
+    "token",
+    "disconnect"
   ],
   "he": [
     "completed",
     "created",
-    "disconnect",
     "dismissed",
     "high",
     "low",
@@ -379,10 +421,13 @@
     "open pull request",
     "plan",
     "pr opened",
-    "receipt"
+    "receipt",
+    "token",
+    "disconnect"
   ],
   "hi": [
     "analysis failed",
+    "block",
     "cancelled",
     "deleted",
     "dismissed",
@@ -390,9 +435,11 @@
     "merge",
     "open",
     "open pull request",
+    "plan",
     "pr opened",
     "remediation blocked",
     "remediation failed",
+    "search repositories",
     "sign out",
     "superseded"
   ],
@@ -408,25 +455,36 @@
     "pr opened",
     "reactions",
     "receipt",
+    "terms of service",
     "tokens"
   ],
-  "ht": ["no changes needed", "pr opened", "remediation blocked", "remediation failed"],
+  "ht": [
+    "no changes needed",
+    "plan",
+    "pr opened",
+    "remediation blocked",
+    "remediation failed",
+    "terms of service",
+    "token"
+  ],
   "hu": [
     "analysis failed",
-    "disconnect",
     "dismissed",
     "files",
     "manual review",
     "no changes needed",
     "open",
     "open pull request",
+    "plan",
     "reactions",
     "receipt",
     "review",
     "search sessions",
     "stopped",
     "superseded",
-    "tokens"
+    "terms of service",
+    "tokens",
+    "disconnect"
   ],
   "hy": [
     "analysis failed",
@@ -447,15 +505,15 @@
     "search repositories",
     "stopped",
     "superseded",
+    "terms of service",
     "tokens"
   ],
-  "id": ["open", "open pull request", "remediation blocked"],
+  "id": ["open", "open pull request", "plan", "remediation blocked"],
   "ig": [
     "analysis failed",
     "cancelled",
     "commit",
     "deleted",
-    "disconnect",
     "dismissed",
     "manual review",
     "no changes needed",
@@ -465,7 +523,10 @@
     "remediation blocked",
     "remediation failed",
     "superseded",
-    "tokens"
+    "terms of service",
+    "token",
+    "tokens",
+    "disconnect"
   ],
   "is": [
     "dismissed",
@@ -474,7 +535,9 @@
     "open pull request",
     "pr opened",
     "remediation blocked",
-    "superseded"
+    "superseded",
+    "terms of service",
+    "token"
   ],
   "it": [
     "block",
@@ -520,6 +583,7 @@
     "reactions",
     "remediation blocked",
     "remediation failed",
+    "terms of service",
     "tokens"
   ],
   "kk": [
@@ -534,16 +598,19 @@
   ],
   "km": [
     "cancelled",
-    "disconnect",
     "dismissed",
     "github connection expired",
     "manual review",
     "no changes needed",
     "open pull request",
+    "plan",
     "pr opened",
     "remediation failed",
     "review",
-    "superseded"
+    "superseded",
+    "terms of service",
+    "token",
+    "disconnect"
   ],
   "kn": [
     "cancelled",
@@ -578,15 +645,18 @@
     "receipt",
     "remediation blocked",
     "review",
-    "superseded"
+    "superseded",
+    "terms of service"
   ],
   "lt": [
     "analysis failed",
+    "block",
+    "cancelled",
     "commit",
-    "disconnect",
     "edit",
     "files",
     "manual review",
+    "merge",
     "open",
     "open pull request",
     "outdated",
@@ -595,7 +665,11 @@
     "reactions",
     "receipt",
     "remediation failed",
-    "superseded"
+    "superseded",
+    "terms of service",
+    "token",
+    "disconnect",
+    "delete {{name}}?"
   ],
   "lv": [
     "cancelled",
@@ -606,44 +680,55 @@
     "open pull request",
     "pr opened",
     "receipt",
-    "review"
+    "review",
+    "terms of service",
+    "token"
   ],
   "mg": [
     "analysis failed",
     "block",
-    "disconnect",
     "dismissed",
     "manual review",
     "no changes needed",
     "open",
     "open pull request",
-    "receipt"
+    "receipt",
+    "terms of service",
+    "token",
+    "disconnect"
   ],
   "mi": [
     "analysis failed",
     "commit",
-    "disconnect",
     "dismissed",
     "files",
     "manual review",
+    "merge",
     "no changes needed",
     "open",
     "open pull request",
     "pr opened",
     "receipt",
     "remediation blocked",
-    "remediation failed"
+    "remediation failed",
+    "terms of service",
+    "token",
+    "tokens",
+    "disconnect",
+    "local"
   ],
   "mk": [
     "analysis failed",
     "commit",
     "edit",
+    "expired",
     "manual review",
     "open",
     "open pull request",
     "receipt",
     "remediation blocked",
-    "remediation failed"
+    "remediation failed",
+    "terms of service"
   ],
   "ml": [
     "comment",
@@ -680,6 +765,7 @@
     "none",
     "open",
     "open pull request",
+    "plan",
     "pr opened",
     "remediation blocked",
     "remediation failed",
@@ -697,7 +783,8 @@
     "open pull request",
     "pr opened",
     "remediation blocked",
-    "superseded"
+    "superseded",
+    "token"
   ],
   "my": [
     "analysis failed",
@@ -705,7 +792,6 @@
     "cancelled",
     "commit",
     "deleted",
-    "disconnect",
     "dismissed",
     "files",
     "github connection expired",
@@ -720,15 +806,26 @@
     "remediation requested",
     "review",
     "superseded",
-    "unavailable"
+    "terms of service",
+    "unavailable",
+    "disconnect"
   ],
-  "nb": ["analysis failed", "no changes needed", "open", "open pull request", "review"],
+  "nb": [
+    "analysis failed",
+    "no changes needed",
+    "open",
+    "open pull request",
+    "plan",
+    "review",
+    "terms of service"
+  ],
   "ne": [
     "block",
     "github connection expired",
     "merge",
     "open",
     "open pull request",
+    "plan",
     "pr opened",
     "remediation blocked",
     "remediation failed",
@@ -737,18 +834,20 @@
   "nl": [
     "all",
     "block",
-    "disconnect",
     "manual review",
     "open",
     "open pull request",
+    "plan",
     "pr opened",
-    "receipt"
+    "receipt",
+    "terms of service",
+    "token",
+    "disconnect"
   ],
   "om": [
     "analysis failed",
     "cancelled",
     "deleted",
-    "disconnect",
     "dismissed",
     "manual review",
     "no changes needed",
@@ -757,7 +856,9 @@
     "receipt",
     "remediation blocked",
     "remediation failed",
-    "superseded"
+    "superseded",
+    "token",
+    "disconnect"
   ],
   "or": [
     "analysis failed",
@@ -766,7 +867,6 @@
     "close",
     "cost",
     "deleted",
-    "disconnect",
     "dismissed",
     "edit",
     "files",
@@ -776,7 +876,9 @@
     "pr opened",
     "reactions",
     "remediation blocked",
-    "superseded"
+    "superseded",
+    "token",
+    "disconnect"
   ],
   "pa": [
     "analysis failed",
@@ -791,6 +893,7 @@
     "no changes needed",
     "open",
     "open pull request",
+    "plan",
     "pr opened",
     "remediation blocked",
     "remediation failed",
@@ -802,7 +905,6 @@
     "comment",
     "commit",
     "connected",
-    "disconnect",
     "dismissed",
     "files",
     "high",
@@ -818,8 +920,10 @@
     "reactions",
     "remediation blocked",
     "superseded",
+    "terms of service",
     "tokens",
-    "unknown"
+    "unknown",
+    "disconnect"
   ],
   "ps": [
     "analysis failed",
@@ -843,7 +947,6 @@
     "commit",
     "completed",
     "created",
-    "disconnect",
     "dismissed",
     "no changes needed",
     "open",
@@ -853,9 +956,12 @@
     "pr opened",
     "receipt",
     "review",
-    "superseded"
+    "superseded",
+    "token",
+    "disconnect"
   ],
   "pt-BR": [
+    "choose a repository",
     "comment",
     "created",
     "critical",
@@ -867,7 +973,8 @@
     "open pull request",
     "pr opened",
     "receipt",
-    "review"
+    "review",
+    "token"
   ],
   "ro": [
     "cancelled",
@@ -881,7 +988,8 @@
     "open pull request",
     "pr opened",
     "receipt",
-    "superseded"
+    "superseded",
+    "terms of service"
   ],
   "ru": [
     "analysis failed",
@@ -889,7 +997,6 @@
     "closed",
     "commit",
     "critical",
-    "disconnect",
     "files",
     "high",
     "low",
@@ -901,7 +1008,9 @@
     "pr opened",
     "receipt",
     "remediation failed",
-    "tokens"
+    "terms of service",
+    "tokens",
+    "disconnect"
   ],
   "si": [
     "analysis failed",
@@ -914,7 +1023,8 @@
     "open pull request",
     "remediation blocked",
     "remediation failed",
-    "superseded"
+    "superseded",
+    "token"
   ],
   "sk": [
     "dismissed",
@@ -928,6 +1038,7 @@
     "privacy policy",
     "receipt",
     "review",
+    "terms of service",
     "tokens"
   ],
   "sl": [
@@ -939,20 +1050,22 @@
     "reactions",
     "retry loading more",
     "superseded",
+    "terms of service",
     "tokens"
   ],
   "so": [
     "a security finding needs attention",
     "cancelled",
     "deleted",
-    "disconnect",
     "dismissed",
     "manual review",
     "no changes needed",
     "open",
     "open pull request",
     "reactions",
-    "superseded"
+    "superseded",
+    "token",
+    "disconnect"
   ],
   "sq": [
     "added",
@@ -988,6 +1101,7 @@
     "reactions",
     "receipt",
     "starting…",
+    "terms of service",
     "tokens"
   ],
   "sv": [
@@ -999,6 +1113,7 @@
     "edit",
     "open",
     "open pull request",
+    "plan",
     "remediation blocked",
     "remediation failed",
     "review",
@@ -1019,16 +1134,17 @@
   ],
   "ta": ["disconnect", "dismissed", "open", "open pull request", "pr opened", "superseded"],
   "te": [
+    "block",
     "cancelled",
     "commit",
     "deleted",
     "dismissed",
+    "edit",
     "open",
     "open pull request",
     "pr opened",
-    "remediation blocked",
+    "search repositories",
     "sign out",
-    "superseded",
     "unknown"
   ],
   "th": ["completed", "disconnect", "no kiloclaw instances", "plan", "receipt"],
@@ -1040,6 +1156,7 @@
     "no changes needed",
     "open",
     "open pull request",
+    "plan",
     "pr opened",
     "reactions",
     "receipt",
@@ -1049,7 +1166,6 @@
   ],
   "uk": [
     "commit",
-    "disconnect",
     "files",
     "open",
     "open pull request",
@@ -1057,7 +1173,9 @@
     "privacy policy",
     "reactions",
     "receipt",
-    "remediation failed"
+    "remediation failed",
+    "terms of service",
+    "disconnect"
   ],
   "ur": [
     "analysis failed",
@@ -1072,25 +1190,28 @@
     "no changes needed",
     "open",
     "open pull request",
+    "plan",
     "pr opened",
     "remediation blocked",
     "remediation failed",
-    "superseded"
+    "superseded",
+    "terms of service"
   ],
   "uz": [
     "block",
     "deleted",
-    "disconnect",
     "dismissed",
     "files",
     "manual review",
     "no changes needed",
     "open",
     "open pull request",
+    "plan",
     "pr opened",
     "reactions",
     "receipt",
-    "remediation blocked"
+    "remediation blocked",
+    "disconnect"
   ],
   "vi": [
     "dismissed",
@@ -1100,13 +1221,13 @@
     "plan",
     "pr opened",
     "receipt",
-    "superseded"
+    "superseded",
+    "token"
   ],
   "yo": [
     "analysis failed",
     "commit",
     "deleted",
-    "disconnect",
     "dismissed",
     "draft",
     "files",
@@ -1118,7 +1239,10 @@
     "remediation blocked",
     "remediation failed",
     "remediation requested",
-    "superseded"
+    "superseded",
+    "terms of service",
+    "token",
+    "disconnect"
   ],
   "zh-Hans": [
     "block",
@@ -1128,25 +1252,29 @@
     "manual review",
     "open",
     "open pull request",
+    "plan",
     "pr opened",
     "reactions",
     "receipt",
     "remediation blocked",
-    "superseded"
+    "superseded",
+    "token"
   ],
   "zh-Hant": [
     "commit",
     "created",
-    "disconnect",
     "file",
     "files",
     "manual review",
     "open",
     "open pull request",
+    "plan",
     "pr opened",
     "reactions",
     "receipt",
-    "remediation blocked"
+    "remediation blocked",
+    "token",
+    "disconnect"
   ],
   "zu": [
     "analysis failed",

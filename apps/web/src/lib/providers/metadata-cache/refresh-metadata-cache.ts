@@ -3,7 +3,6 @@ import 'server-only';
 import pLimit from 'p-limit';
 import { inArray, sql } from 'drizzle-orm';
 import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   fetchMetadata,
@@ -16,40 +15,59 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { openRouterEmbeddingModelsMetadataSource } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
 import { openAiServedModelsMetadataSource } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models';
-import { OPENAI_CHATGPT_API_KEY_ENV } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/upstream';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import {
   gatewayModelEndpointsSource,
-  gatewayModelEndpointsUrl,
   openRouterGatewayModelsSource,
   vercelGatewayModelsSource,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
+import { openRouterZdrSource } from '@/lib/providers/openrouter/endpoint-retention';
 import { openRouterProviderModelsSource } from '@/lib/providers/openrouter/fetch-provider-models';
-import { modelsDevCatalogSource } from '@/lib/providers/direct-byok/models-dev';
-import { directByokMetadataSources } from '@/lib/providers/direct-byok/sync-direct-byok';
-import { parseIsoTimestamp } from '@/lib/providers/openrouter/sync-providers-stale-alert';
 import {
-  METADATA_CACHE_STALE_AFTER_MS,
-  alertIfMetadataCacheStale,
-  type StaleMetadataEntry,
-} from '@/lib/providers/metadata-cache/metadata-cache-stale-alert';
+  invalidateModelsDevPricingCatalogCache,
+  modelsDevCatalogSource,
+  modelsDevPricingSource,
+} from '@/lib/providers/direct-byok/models-dev';
+import {
+  invalidateModelsDevCanonicalIdIndexCache,
+  invalidateModelsDevCatalogCache,
+  invalidateModelsDevProviderSummariesCache,
+} from '@/lib/byok/private-provider-models-dev';
+import { directByokMetadataSources } from '@/lib/providers/direct-byok/sync-direct-byok';
+import { parseIsoTimestamp } from '@/lib/providers/sync-state';
 
 const SOURCE_CONCURRENCY = 4;
 const PROVIDER_MODELS_CONCURRENCY = 3;
 const MODEL_ENDPOINTS_CONCURRENCY_PER_GATEWAY = 8;
 const REFRESH_BUDGET_MS = 180_000;
 const ESCAPED_NUL_PATTERN = /(?:^|[^\\])(?:\\\\)*\\u0000/;
+const MAX_UPSERT_BATCH_ROWS = 50;
+const MAX_UPSERT_BATCH_BYTES = 2 * 1024 * 1024;
+export const METADATA_CACHE_STALE_AFTER_MS = 24 * 60 * 60 * 1000;
+const MAX_LOGGED_STALE_ENTRIES = 10;
 
 const GATEWAY_MODEL_LISTS = [
   { gateway: OPENROUTER, modelsSource: openRouterGatewayModelsSource },
   { gateway: VERCEL_AI_GATEWAY, modelsSource: vercelGatewayModelsSource },
 ];
 
+type StaleMetadataEntry = {
+  url: string;
+  updatedAt: Date | null;
+};
+
 type ModelEndpointsGroup = {
-  urlPattern: string;
   sources: MetadataSource<unknown>[];
+};
+
+type RefreshedMetadataEntry = {
+  url: string;
+  data: unknown;
+  payloadBytes: number;
 };
 
 function catalogSources(): MetadataSource<unknown>[] {
@@ -60,10 +78,14 @@ function catalogSources(): MetadataSource<unknown>[] {
     openRouterGatewayModelsSource,
     vercelGatewayModelsSource,
     openRouterProvidersSource,
+    openRouterZdrSource,
     modelsDevCatalogSource,
     ...directByokMetadataSources,
   ];
-  if (getEnvVariable(OPENAI_CHATGPT_API_KEY_ENV).trim()) {
+  if (
+    serverSecretFromSts('OPENAI_CHATGPT_API_KEY') ||
+    getEnvVariable('OPENAI_CHATGPT_API_KEY').trim()
+  ) {
     sources.push(openAiServedModelsMetadataSource);
   }
   return [...new Map(sources.map(source => [source.url, source])).values()];
@@ -91,22 +113,53 @@ async function orderOldestFirst<T extends MetadataSource<unknown>>(sources: T[])
 async function refreshSource(
   source: MetadataSource<unknown>,
   signal: AbortSignal
-): Promise<boolean> {
-  if (signal.aborted) return false;
-  let raw: unknown;
+): Promise<RefreshedMetadataEntry | null> {
+  if (signal.aborted) return null;
   try {
-    ({ raw } = await fetchMetadata(source, { signal }));
+    const { raw } = await fetchMetadata(source, { signal });
+    const serialized = JSON.stringify(raw);
     // jsonb rejects NUL characters, so such a payload would fail the write on every run.
-    if (ESCAPED_NUL_PATTERN.test(JSON.stringify(raw))) {
-      throw new Error(`${source.url} returned a NUL character, which jsonb cannot store`);
+    if (ESCAPED_NUL_PATTERN.test(serialized)) {
+      console.error(
+        `[refresh-metadata-cache] ${source.url} returned a NUL character, which jsonb cannot store`
+      );
+      return null;
     }
-  } catch (error) {
-    console.error(`[refresh-metadata-cache] refreshing ${source.url} failed`, error);
-    return false;
+    return { url: source.url, data: raw, payloadBytes: Buffer.byteLength(serialized) };
+  } catch {
+    console.error(`[refresh-metadata-cache] refreshing ${source.url} failed`);
+    return null;
   }
+}
+
+function batchRefreshedEntries(entries: RefreshedMetadataEntry[]): RefreshedMetadataEntry[][] {
+  const byUrl = new Map(entries.map(entry => [entry.url, entry]));
+  const sorted = [...byUrl.values()].sort((a, b) => a.url.localeCompare(b.url));
+  const batches: RefreshedMetadataEntry[][] = [];
+  let batch: RefreshedMetadataEntry[] = [];
+  let batchBytes = 0;
+  for (const entry of sorted) {
+    if (
+      batch.length > 0 &&
+      (batch.length >= MAX_UPSERT_BATCH_ROWS ||
+        batchBytes + entry.payloadBytes > MAX_UPSERT_BATCH_BYTES)
+    ) {
+      batches.push(batch);
+      batch = [];
+      batchBytes = 0;
+    }
+    batch.push(entry);
+    batchBytes += entry.payloadBytes;
+  }
+  if (batch.length > 0) batches.push(batch);
+  return batches;
+}
+
+async function writeMetadataBatch(batch: RefreshedMetadataEntry[]): Promise<void> {
+  if (batch.length === 0) return;
   await db
     .insert(ai_gateway_metadata_cache)
-    .values({ url: source.url, data: raw })
+    .values(batch.map(entry => ({ url: entry.url, data: entry.data })))
     .onConflictDoUpdate({
       target: ai_gateway_metadata_cache.url,
       // Keeping the stored value when it is unchanged reuses its TOAST data instead of rewriting
@@ -116,7 +169,14 @@ async function refreshSource(
         updated_at: sql`now()`,
       },
     });
-  return true;
+  if (batch.some(entry => entry.url === modelsDevCatalogSource.url)) {
+    invalidateModelsDevCatalogCache();
+    invalidateModelsDevProviderSummariesCache();
+    invalidateModelsDevCanonicalIdIndexCache();
+  }
+  if (batch.some(entry => entry.url === modelsDevPricingSource.url)) {
+    invalidateModelsDevPricingCatalogCache();
+  }
 }
 
 // Settle every task before rethrowing a write failure, so no queued write outlives the run.
@@ -137,7 +197,9 @@ async function refreshSources(
   const refreshed = await settleAll(
     ordered.map(source => limit(() => refreshSource(source, signal)))
   );
-  return ordered.filter((_source, index) => !refreshed[index]).map(source => source.url);
+  const entries = refreshed.filter((entry): entry is RefreshedMetadataEntry => entry !== null);
+  await settleAll(batchRefreshedEntries(entries).map(batch => writeMetadataBatch(batch)));
+  return ordered.filter((_source, index) => refreshed[index] === null).map(source => source.url);
 }
 
 async function readModelEndpointsGroups(): Promise<ModelEndpointsGroup[]> {
@@ -145,7 +207,6 @@ async function readModelEndpointsGroups(): Promise<ModelEndpointsGroup[]> {
     GATEWAY_MODEL_LISTS.map(async ({ gateway, modelsSource }) => {
       const models = await readStoredMetadata(modelsSource, db);
       return {
-        urlPattern: gatewayModelEndpointsUrl(gateway, '{id}'),
         sources: (models?.data ?? []).map(model => gatewayModelEndpointsSource(gateway, model.id)),
       };
     })
@@ -164,16 +225,84 @@ async function findStaleEntries(failedUrls: string[], now: Date): Promise<StaleM
 }
 
 // sync-providers fetches a model's endpoints live until they are first stored, and new models
-// appear often, so a failed first fetch is not stale: it would otherwise alert on a single error.
+// appear often, so a failed first fetch is not stale: it would otherwise warn on a single error.
 async function findStaleModelEndpointsEntries(
-  urlPattern: string,
   failedUrls: string[],
   now: Date
 ): Promise<StaleMetadataEntry[]> {
   const entries = await findStaleEntries(failedUrls, now);
-  return entries
-    .filter(entry => entry.updatedAt !== null)
-    .map(entry => ({ ...entry, group: urlPattern }));
+  return entries.filter(entry => entry.updatedAt !== null);
+}
+
+function warnAboutStaleEntries(staleEntries: StaleMetadataEntry[]) {
+  if (staleEntries.length === 0) return;
+  const listed = staleEntries
+    .slice(0, MAX_LOGGED_STALE_ENTRIES)
+    .map(entry => `${entry.url} (last updated ${entry.updatedAt?.toISOString() ?? 'never'})`);
+  const remaining = staleEntries.length - listed.length;
+  const sources = staleEntries.length === 1 ? '1 source' : `${staleEntries.length} sources`;
+  console.warn(
+    `[refresh-metadata-cache] ${sources} failed to refresh and more than a day out of date: ${listed.join(', ')}${remaining > 0 ? `, and ${remaining} more` : ''}`
+  );
+}
+
+export type StaleMetadataCacheSources = {
+  count: number;
+  oldestUpdatedAt: Date | null;
+  sources: StaleMetadataEntry[];
+};
+
+// Rows of sources the refresh no longer fetches, such as the endpoints of a removed model, are
+// never updated again, so staleness is only reported for sources the next refresh will fetch.
+// Like the refresh, a catalog or provider-models source without a row is stale, but a model's
+// endpoints source without one is not.
+async function currentSourceUrls() {
+  const providers = (await readStoredMetadata(openRouterProvidersSource, db)) ?? [];
+  const groups = await readModelEndpointsGroups();
+  return {
+    required: [
+      ...catalogSources().map(source => source.url),
+      ...providers.map(provider => openRouterProviderModelsSource(provider.name).url),
+    ],
+    optional: groups.flatMap(group => group.sources.map(source => source.url)),
+  };
+}
+
+export async function findStaleMetadataCacheSources(
+  now: Date,
+  limit: number
+): Promise<StaleMetadataCacheSources> {
+  const [rows, current] = await Promise.all([
+    db
+      .select({
+        url: ai_gateway_metadata_cache.url,
+        updated_at: ai_gateway_metadata_cache.updated_at,
+      })
+      .from(ai_gateway_metadata_cache),
+    currentSourceUrls(),
+  ]);
+  const updatedAtByUrl = new Map(rows.map(row => [row.url, parseIsoTimestamp(row.updated_at)]));
+  const isStale = (updatedAt: Date | null | undefined) =>
+    !updatedAt || now.getTime() - updatedAt.getTime() >= METADATA_CACHE_STALE_AFTER_MS;
+
+  const stale: StaleMetadataEntry[] = [
+    ...current.required.map(url => ({ url, updatedAt: updatedAtByUrl.get(url) ?? null })),
+    ...current.optional.flatMap(url => {
+      const updatedAt = updatedAtByUrl.get(url);
+      return updatedAt ? [{ url, updatedAt }] : [];
+    }),
+  ]
+    .filter(entry => isStale(entry.updatedAt))
+    .toSorted(
+      (a, b) =>
+        (a.updatedAt?.getTime() ?? Number.NEGATIVE_INFINITY) -
+          (b.updatedAt?.getTime() ?? Number.NEGATIVE_INFINITY) || a.url.localeCompare(b.url)
+    );
+  return {
+    count: stale.length,
+    oldestUpdatedAt: stale.find(entry => entry.updatedAt)?.updatedAt ?? null,
+    sources: stale.slice(0, limit),
+  };
 }
 
 export async function refreshMetadataCache() {
@@ -202,15 +331,13 @@ export async function refreshMetadataCache() {
 
   const now = new Date();
   const staleModelEndpointsEntries = await Promise.all(
-    modelEndpointsResults.map(result =>
-      findStaleModelEndpointsEntries(result.group.urlPattern, result.failedUrls, now)
-    )
+    modelEndpointsResults.map(result => findStaleModelEndpointsEntries(result.failedUrls, now))
   );
   const staleEntries = [
     ...(await findStaleEntries(failedUrls, now)),
     ...staleModelEndpointsEntries.flat(),
   ];
-  await alertIfMetadataCacheStale(staleEntries);
+  warnAboutStaleEntries(staleEntries);
 
   const sum = (counts: number[]) => counts.reduce((total, count) => total + count, 0);
   return {

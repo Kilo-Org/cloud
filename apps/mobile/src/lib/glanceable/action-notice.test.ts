@@ -1,0 +1,108 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import {
+  buildOpaqueScopeKey,
+  type GlanceableAgentsSnapshot,
+} from '@kilocode/app-shared/glanceable-agents-snapshot';
+
+import {
+  _resetActionNoticeForTests,
+  getActionNotice,
+  isActionApproving,
+  pruneActionNotice,
+  setGlanceableActionApproving,
+  setGlanceableActionNotice,
+} from './action-notice';
+import { _resetWaitingAskForTests, recordWaitingAsk, type WaitingAsk } from './waiting-ask';
+
+const NOW = 1_750_000_000_000;
+const CTX = { userId: 'u1', organizationId: null };
+
+function ask(overrides: Partial<WaitingAsk> = {}): WaitingAsk {
+  return {
+    kiloSessionId: 'session-1',
+    status: 'permission',
+    isCloudAgent: true,
+    scopeKey: buildOpaqueScopeKey(CTX),
+    organizationId: null,
+    userId: 'u1',
+    recordedAt: NOW,
+    statusUpdatedAt: null,
+    boundPermissionId: 'perm_1',
+    ...overrides,
+  };
+}
+
+function snapshot(needsInput: number): Pick<GlanceableAgentsSnapshot, 'needsInput'> {
+  // Pruning only reads the count; keep the fixture minimal and deterministic.
+  return { needsInput };
+}
+
+beforeEach(() => {
+  _resetActionNoticeForTests();
+  _resetWaitingAskForTests();
+  recordWaitingAsk(ask());
+});
+
+afterEach(() => {
+  _resetActionNoticeForTests();
+  _resetWaitingAskForTests();
+});
+
+describe('glanceable action notice', () => {
+  it('starts idle', () => {
+    expect(isActionApproving()).toBe(false);
+    expect(getActionNotice()).toBeNull();
+  });
+
+  it('clears a prior failure notice when a retry starts approving', () => {
+    setGlanceableActionNotice('Approval failed');
+    expect(getActionNotice()).toBe('Approval failed');
+
+    setGlanceableActionApproving(true);
+
+    expect(isActionApproving()).toBe(true);
+    expect(getActionNotice()).toBeNull();
+  });
+
+  it('preserves an active failure notice when approving is cleared', () => {
+    setGlanceableActionApproving(true);
+    setGlanceableActionApproving(false);
+    expect(isActionApproving()).toBe(false);
+
+    setGlanceableActionNotice('Approval failed');
+    setGlanceableActionApproving(false);
+
+    expect(isActionApproving()).toBe(false);
+    expect(getActionNotice()).toBe('Approval failed');
+  });
+
+  it('clears approving and notice state when no work needs input', () => {
+    setGlanceableActionApproving(true);
+    pruneActionNotice(snapshot(0));
+    expect(isActionApproving()).toBe(false);
+
+    setGlanceableActionNotice('Approval failed');
+    pruneActionNotice(snapshot(0));
+    expect(getActionNotice()).toBeNull();
+  });
+
+  it('keeps state while work still needs input for the same ask', () => {
+    setGlanceableActionApproving(true);
+    pruneActionNotice(snapshot(1));
+    expect(isActionApproving()).toBe(true);
+
+    setGlanceableActionNotice('Approval failed');
+    pruneActionNotice(snapshot(1));
+    expect(getActionNotice()).toBe('Approval failed');
+  });
+
+  it('drops a notice when the recorded ask changes', () => {
+    setGlanceableActionNotice('Approval failed');
+
+    recordWaitingAsk(ask({ kiloSessionId: 'session-2' }));
+    pruneActionNotice(snapshot(1));
+
+    expect(getActionNotice()).toBeNull();
+  });
+});

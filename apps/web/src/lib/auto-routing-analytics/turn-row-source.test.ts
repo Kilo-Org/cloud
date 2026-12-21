@@ -2251,6 +2251,7 @@ describe('continuations closed before their turn', () => {
       const rows = await read(period);
       expect(rows.closedTurns).toHaveLength(turns);
       expect(rows.usage).toHaveLength(turns);
+      expect(rows.cutOffCountAvailable).toBe(true);
       const cutOff = rows.closedTurns.filter(turn => turn.usageCutOff);
       expect(cutOff).toHaveLength(turns / 10);
       expect(cutOff.every(turn => Number(turn.turnMessageId.slice(2)) % 10 === 0)).toBe(true);

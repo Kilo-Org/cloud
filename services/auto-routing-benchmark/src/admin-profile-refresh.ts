@@ -7,6 +7,7 @@ import {
 import { zodJsonValidator } from '@kilocode/worker-utils';
 import type { Context, Hono } from 'hono';
 import type { z } from 'zod';
+import { GOVERNED_ROUTE_MANIFEST } from './auth';
 import { getBenchmarkConfig } from './config';
 import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
 import type { HonoEnv } from './hono-env';
@@ -60,8 +61,10 @@ async function refreshProfiles(
 }
 
 export function registerProfileRefreshRoute(app: Hono<HonoEnv>): void {
-  app.post(
-    '/admin/registry/refresh',
+  const refresh = GOVERNED_ROUTE_MANIFEST.adminRegistryRefresh;
+  app.on(
+    refresh.method,
+    refresh.path,
     zodJsonValidator(RefreshBenchmarkProfilesRequestSchema, {
       errorMessage: 'Invalid profile refresh request',
     }),
@@ -69,8 +72,10 @@ export function registerProfileRefreshRoute(app: Hono<HonoEnv>): void {
   );
   // A dedicated re-admit route lets a promoted web deploy reach the atomic readmit
   // transition on a Worker that has it, and fall back to `/refresh` on one that does not.
-  app.post(
-    '/admin/registry/readmit',
+  const readmit = GOVERNED_ROUTE_MANIFEST.adminRegistryReadmit;
+  app.on(
+    readmit.method,
+    readmit.path,
     zodJsonValidator(RefreshBenchmarkProfilesRequestSchema, {
       errorMessage: 'Invalid profile refresh request',
     }),

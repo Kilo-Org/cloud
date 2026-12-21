@@ -1,24 +1,30 @@
 import {
   BENCHMARK_CASE_ADMIT_PATH,
-  CUSTOM_ROUTER_EVAL_CASE_PATH,
+  BENCHMARK_CASE_INFERENCE_PATH,
+  BenchmarkInferenceApiSchema,
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
-  CUSTOM_ROUTER_EVAL_RESULT_PATH,
   PAID_BENCHMARK_ADMIN_ROUTING_TABLE_PATH,
 } from '@kilocode/auto-routing-contracts';
 import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { registerAdminRoutes } from './admin';
 import {
   AUTO_ROUTING_BENCHMARK_STS_AUDIENCE,
+  GOVERNED_ROUTE_MANIFEST,
   GOVERNED_ROUTES,
+  RESOURCE_METADATA_PATH,
   ROUTE_CONTRACTS,
   createAuthMiddleware,
   routeFamily,
   type RouteFamily,
 } from './auth';
+import { registerCaseInferenceRoutes } from './case-inference';
+import { registerClientEvalRoutes } from './client-eval';
 import type { HonoEnv } from './hono-env';
 import { app as workerApp } from './index';
+import { registerPaidBenchmarkRoutes } from './paid-benchmark';
 import { stsBinding } from './test-support/sts-bundle';
 import {
   serviceClaims,
@@ -50,11 +56,16 @@ const FAMILY_WORKLOAD: Record<RouteFamily, string> = {
   clientEval: 'auto-routing',
 };
 const ADMIN_FAMILIES = ['routingTablesRead', 'adminRead', 'adminWrite'] as const;
-const CLIENT_EVAL_PATHS = [
-  CUSTOM_ROUTER_EVAL_PLAN_PATH,
-  CUSTOM_ROUTER_EVAL_CASE_PATH,
-  CUSTOM_ROUTER_EVAL_RESULT_PATH,
-];
+const CLIENT_EVAL_PATHS = GOVERNED_ROUTES.filter(route => route.family === 'clientEval').map(
+  route => route.path
+);
+/** The routes that answer without STS admission, so the parity check can require the rest. */
+const PUBLIC_ROUTES = new Set([
+  'GET /health',
+  `GET ${RESOURCE_METADATA_PATH}`,
+  'POST /container/case-result',
+  ...BenchmarkInferenceApiSchema.options.map(api => `POST ${BENCHMARK_CASE_INFERENCE_PATH}/${api}`),
+]);
 
 let signer: TestSigner;
 let logs: string[];
@@ -486,18 +497,43 @@ describe('STS token checks', () => {
 });
 
 describe('route table', () => {
+  it('registers every governed route from its manifest entry', () => {
+    const manifest = GOVERNED_ROUTE_MANIFEST as unknown as Record<
+      string,
+      { method: string; path: string }
+    >;
+    const keys = [
+      'adminRoutingTable',
+      'adminRegistryRefresh',
+      'caseAdmit',
+      'clientEvalPlan',
+      'paidBenchmark',
+    ] as const;
+    const original = new Map(keys.map(key => [key, { ...manifest[key] }]));
+    for (const key of keys) manifest[key].path = `/__manifest_probe_/${key}`;
+    try {
+      const probe = new Hono<HonoEnv>();
+      registerAdminRoutes(probe);
+      registerCaseInferenceRoutes(probe);
+      registerClientEvalRoutes(probe);
+      registerPaidBenchmarkRoutes(probe);
+      const registered = new Set(probe.routes.map(r => `${r.method} ${r.path}`));
+      for (const key of keys) {
+        expect(registered.has(`${manifest[key].method} ${manifest[key].path}`)).toBe(true);
+      }
+    } finally {
+      for (const key of keys) Object.assign(manifest[key], original.get(key));
+    }
+  });
+
   it('names every registered STS route, and nothing else', () => {
-    // Hono lists one entry per handler, so a route with a validator appears twice.
+    // Hono lists one entry per handler, so a route with a validator appears twice. Every
+    // registered route outside the explicit public set must be governed by the manifest, so a
+    // route registered without its manifest entry fails here instead of serving unauthenticated.
     const registered = [
       ...new Set(
         workerApp.routes
-          .filter(
-            r =>
-              r.method !== 'ALL' &&
-              (r.path.startsWith('/admin/') ||
-                r.path === BENCHMARK_CASE_ADMIT_PATH ||
-                CLIENT_EVAL_PATHS.includes(r.path))
-          )
+          .filter(r => r.method !== 'ALL' && !PUBLIC_ROUTES.has(`${r.method} ${r.path}`))
           .map(r => `${r.method} ${r.path}`)
       ),
     ].sort();

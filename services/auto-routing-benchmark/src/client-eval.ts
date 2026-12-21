@@ -1,8 +1,5 @@
 import {
   CUSTOM_ROUTER_ERROR_HTTP_STATUS,
-  CUSTOM_ROUTER_EVAL_CASE_PATH,
-  CUSTOM_ROUTER_EVAL_PLAN_PATH,
-  CUSTOM_ROUTER_EVAL_RESULT_PATH,
   InternalClientEvalCaseRequestSchema,
   InternalClientEvalPlanRequestSchema,
   InternalClientEvalResultRequestSchema,
@@ -31,6 +28,7 @@ import { formatError } from '@kilocode/worker-utils';
 import type { LlmUsageWriteOutcome } from '@kilocode/worker-utils/usage-writer-client';
 import type { Hono } from 'hono';
 import type * as z from 'zod';
+import { GOVERNED_ROUTE_MANIFEST, type GovernedRoute } from './auth';
 import { DECIDER_CLI_TIMEOUT_MS, deciderCliPrompt } from './cli-runner';
 import {
   claimClientCaseGrading,
@@ -439,11 +437,11 @@ function errorBody(
 
 export function registerClientEvalRoutes(app: Hono<HonoEnv>): void {
   const route = <S extends z.ZodType, R>(
-    path: string,
+    governed: GovernedRoute,
     schema: S,
     handle: (env: Env, request: z.infer<S>, ctx?: SecretsExecutionContext) => Promise<R> | R
   ) =>
-    app.post(path, async c => {
+    app.on(governed.method, governed.path, async c => {
       const parsed = schema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) {
         return c.json(errorBody('invalid_request', 'Invalid client eval request'), 400);
@@ -457,21 +455,32 @@ export function registerClientEvalRoutes(app: Hono<HonoEnv>): void {
             CUSTOM_ROUTER_ERROR_HTTP_STATUS[error.code]
           );
         }
-        console.error(JSON.stringify({ event: 'client_eval_failed', path, ...formatError(error) }));
+        console.error(
+          JSON.stringify({
+            event: 'client_eval_failed',
+            path: governed.path,
+            ...formatError(error),
+          })
+        );
         return c.json(errorBody('internal_error', 'Client eval request failed'), 500);
       }
     });
 
-  route(CUSTOM_ROUTER_EVAL_PLAN_PATH, InternalClientEvalPlanRequestSchema, async (env, request) =>
-    planClientEval(env.BENCH_DB, await requireConfig(env.BENCH_DB, request.baseRouter), request, {
-      catalogEnv: env,
-    })
-  );
-  route(CUSTOM_ROUTER_EVAL_CASE_PATH, InternalClientEvalCaseRequestSchema, (_env, request) =>
-    clientEvalCase(request)
+  route(
+    GOVERNED_ROUTE_MANIFEST.clientEvalPlan,
+    InternalClientEvalPlanRequestSchema,
+    async (env, request) =>
+      planClientEval(env.BENCH_DB, await requireConfig(env.BENCH_DB, request.baseRouter), request, {
+        catalogEnv: env,
+      })
   );
   route(
-    CUSTOM_ROUTER_EVAL_RESULT_PATH,
+    GOVERNED_ROUTE_MANIFEST.clientEvalCase,
+    InternalClientEvalCaseRequestSchema,
+    (_env, request) => clientEvalCase(request)
+  );
+  route(
+    GOVERNED_ROUTE_MANIFEST.clientEvalResult,
     InternalClientEvalResultRequestSchema,
     async (env, request, ctx) =>
       gradeClientEvalResult(

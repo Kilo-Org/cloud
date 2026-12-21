@@ -69,9 +69,12 @@ test('uses numeric loopback by default without proxy settings', () => {
 });
 
 test('sends the classifier case requested model in the replay payload', () => {
+  const fixture = CLASSIFIER_CASES[0];
   const result = runReplay();
   const bodyLine = result.stdout.split('\n').find(line => line.startsWith('fetch body: '));
   expect(bodyLine).toBeDefined();
   const payload = JSON.parse(bodyLine!.slice('fetch body: '.length));
-  expect(payload.input.requestedModel).toBe(CLASSIFIER_CASES[0].input.requestedModel);
+  expect(payload.input.requestedModel).toBe(fixture.input.requestedModel);
+  expect(payload.input.systemPromptPrefix).toBe(fixture.input.systemPromptPrefix);
+  expect(payload.input.userPromptPrefix).toBe(fixture.input.userPromptPrefix);
 });

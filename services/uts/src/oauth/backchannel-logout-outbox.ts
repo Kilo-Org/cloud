@@ -1,15 +1,6 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
-import {
-  type IdentityStore,
-  type UtsDb,
-  type WaitUntil,
-  withIdentityStore,
-} from '../db/client';
-import {
-  backchannelLogoutOutbox,
-  thirdPartyClients,
-  thirdPartyGrantFamilies,
-} from '../db/schema';
+import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
+import { backchannelLogoutOutbox, thirdPartyClients, thirdPartyGrantFamilies } from '../db/schema';
 import type { UtsConfig } from '../env';
 import { backchannelLogoutUriOfDocument } from '../third-party/metadata';
 import type { LogoutTokenSignerAccess } from '../token/mint';

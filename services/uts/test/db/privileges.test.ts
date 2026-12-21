@@ -1802,6 +1802,7 @@ describe('functions', () => {
       'uts.guard_audit_watermark()',
       'uts.guard_authority_credential_delete()',
       'uts.guard_authorization_code_delete()',
+      'uts.guard_backchannel_logout_outbox_delete()',
       'uts.guard_bot_key_keep_deadline()',
       'uts.guard_browser_insert_sso_proof()',
       'uts.guard_browser_selected_sso_proof()',

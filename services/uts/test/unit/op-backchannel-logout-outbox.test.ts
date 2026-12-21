@@ -21,15 +21,65 @@ const config = {
 
 describe('OIDC OP Back-Channel Logout durable outbox sweeper', () => {
   it('classifies retryable vs permanent failures and computes exponential backoff', () => {
-    expect(isRetryableBackchannelLogoutFailure({ clientId: CLIENT_ID, status: 'sent', httpStatus: 200 })).toBe(false);
-    expect(isRetryableBackchannelLogoutFailure({ clientId: CLIENT_ID, status: 'refused', reason: 'names a private host' })).toBe(false);
-    expect(isRetryableBackchannelLogoutFailure({ clientId: CLIENT_ID, status: 'failed', reason: 'http_400' })).toBe(false);
-    expect(isRetryableBackchannelLogoutFailure({ clientId: CLIENT_ID, status: 'failed', reason: 'http_404' })).toBe(false);
-    expect(isRetryableBackchannelLogoutFailure({ clientId: CLIENT_ID, status: 'failed', reason: 'http_500' })).toBe(true);
-    expect(isRetryableBackchannelLogoutFailure({ clientId: CLIENT_ID, status: 'failed', reason: 'http_503' })).toBe(true);
-    expect(isRetryableBackchannelLogoutFailure({ clientId: CLIENT_ID, status: 'failed', reason: 'http_429' })).toBe(true);
-    expect(isRetryableBackchannelLogoutFailure({ clientId: CLIENT_ID, status: 'failed', reason: 'network_error' })).toBe(true);
-    expect(isRetryableBackchannelLogoutFailure({ clientId: CLIENT_ID, status: 'failed', reason: 'unavailable' })).toBe(true);
+    expect(
+      isRetryableBackchannelLogoutFailure({ clientId: CLIENT_ID, status: 'sent', httpStatus: 200 })
+    ).toBe(false);
+    expect(
+      isRetryableBackchannelLogoutFailure({
+        clientId: CLIENT_ID,
+        status: 'refused',
+        reason: 'names a private host',
+      })
+    ).toBe(false);
+    expect(
+      isRetryableBackchannelLogoutFailure({
+        clientId: CLIENT_ID,
+        status: 'failed',
+        reason: 'http_400',
+      })
+    ).toBe(false);
+    expect(
+      isRetryableBackchannelLogoutFailure({
+        clientId: CLIENT_ID,
+        status: 'failed',
+        reason: 'http_404',
+      })
+    ).toBe(false);
+    expect(
+      isRetryableBackchannelLogoutFailure({
+        clientId: CLIENT_ID,
+        status: 'failed',
+        reason: 'http_500',
+      })
+    ).toBe(true);
+    expect(
+      isRetryableBackchannelLogoutFailure({
+        clientId: CLIENT_ID,
+        status: 'failed',
+        reason: 'http_503',
+      })
+    ).toBe(true);
+    expect(
+      isRetryableBackchannelLogoutFailure({
+        clientId: CLIENT_ID,
+        status: 'failed',
+        reason: 'http_429',
+      })
+    ).toBe(true);
+    expect(
+      isRetryableBackchannelLogoutFailure({
+        clientId: CLIENT_ID,
+        status: 'failed',
+        reason: 'network_error',
+      })
+    ).toBe(true);
+    expect(
+      isRetryableBackchannelLogoutFailure({
+        clientId: CLIENT_ID,
+        status: 'failed',
+        reason: 'unavailable',
+      })
+    ).toBe(true);
 
     expect(backchannelLogoutBackoffSeconds(1)).toBe(60);
     expect(backchannelLogoutBackoffSeconds(2)).toBe(120);
@@ -125,7 +175,8 @@ describe('OIDC OP Back-Channel Logout durable outbox sweeper', () => {
             row.attempts < BACKCHANNEL_LOGOUT_MAX_ATTEMPTS &&
             isRetryableBackchannelLogoutFailure(outcome)
           ) {
-            row.nextAttemptAt = now.getTime() + backchannelLogoutBackoffSeconds(row.attempts) * 1000;
+            row.nextAttemptAt =
+              now.getTime() + backchannelLogoutBackoffSeconds(row.attempts) * 1000;
             row.lastError = outcome.reason;
             return { status: 'pending' };
           }

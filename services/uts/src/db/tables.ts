@@ -1445,7 +1445,10 @@ export const backchannelLogoutOutbox = uts.table(
       'backchannel_logout_outbox_last_error_check',
       sql`((last_error IS NULL) OR (length(last_error) <= 128))`
     ),
-    check('backchannel_logout_outbox_claim_shape', sql`((claimed_at IS NULL) = (claim_id IS NULL))`),
+    check(
+      'backchannel_logout_outbox_claim_shape',
+      sql`((claimed_at IS NULL) = (claim_id IS NULL))`
+    ),
     check(
       'backchannel_logout_outbox_status_shape',
       sql`(((status = 'pending'::text) AND (completed_at IS NULL)) OR ((status = ANY (ARRAY['sent'::text, 'failed'::text])) AND (completed_at IS NOT NULL) AND (claimed_at IS NULL) AND (claim_id IS NULL)))`

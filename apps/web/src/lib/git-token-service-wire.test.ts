@@ -58,6 +58,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   }),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session-config'),
   isBrowserSessionBindingCurrent: (binding: string, current: string) => binding === current,
   utsBrowserSessionServingEnvironment: () => mockServingEnvironment,
 }));

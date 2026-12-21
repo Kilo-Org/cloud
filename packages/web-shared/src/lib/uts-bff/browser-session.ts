@@ -37,6 +37,7 @@ import {
   bumpBrowserSessionReadEpoch,
   cookieValues,
   isBrowserSessionBindingCurrent,
+  isLiveRequestSession,
   MAX_RETIRED_HANDLES,
   NEXTAUTH_SESSION_COOKIE,
   utsBrowserSessionEnvironment,
@@ -381,7 +382,7 @@ export async function mintFromRequestSession(
   const setup = input.setup === undefined ? existingBrowserSessionSetup() : input.setup;
   if (setup === null) return { kind: 'refused', reason: 'unavailable' };
   const session = input.session;
-  if (session === undefined || session.generation === null || session.reservationLive) {
+  if (!isLiveRequestSession(session)) {
     return { kind: 'invalid_session' };
   }
   if (input.signal?.aborted) {
@@ -541,7 +542,7 @@ export async function startUtsBrowserMethodAdd(input: {
   const setup = input.setup === undefined ? existingBrowserSessionSetup() : input.setup;
   if (setup === null) return { kind: 'unavailable' };
   const session = input.session;
-  if (session === undefined || session.generation === null || session.reservationLive) {
+  if (!isLiveRequestSession(session)) {
     return { kind: 'invalid_session' };
   }
   const started = await setup.client.startMethodAdd(session.handle, {

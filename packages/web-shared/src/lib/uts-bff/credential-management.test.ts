@@ -197,6 +197,22 @@ it('requires UTS browser authority, without crossing into a legacy session', asy
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it('rejects every action from an expired browser session before reading authority', async () => {
+  mockAuth.mockResolvedValue({
+    ...fixtureAuth,
+    utsBrowserSession: {
+      ...fixtureAuth.utsBrowserSession,
+      expiresAt: Math.floor(Date.now() / 1000) - 1,
+    },
+  });
+  const response = await manage(request(), pat, list);
+  expect(response.status).toBe(401);
+  expect(await response.json()).toEqual({ error: 'uts_session_stale' });
+  expect(mockMint).not.toHaveBeenCalled();
+  expect(mockBrowserAuthority).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it('rejects every action from a card rendered before a replacement account signed in', async () => {
   mockAuth.mockResolvedValue({
     ...fixtureAuth,

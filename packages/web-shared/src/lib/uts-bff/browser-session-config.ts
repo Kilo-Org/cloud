@@ -101,6 +101,26 @@ export type RequestSessionMintSession = {
   sso: { connection: string; organization: string | null } | null;
 };
 
+/** A resolved request session that passes {@link isLiveRequestSession}. */
+export type LiveRequestSession = RequestSessionMintSession & { generation: string };
+
+/**
+ * The single liveness rule for a resolved scoped UTS browser session: the session exists, its
+ * generation is scoped and non-null, no authority reservation is live, and its hard expiry (Unix
+ * seconds) is still ahead. Every credential-minting path uses this predicate.
+ */
+export function isLiveRequestSession(
+  session: RequestSessionMintSession | undefined,
+  nowMs: number = Date.now()
+): session is LiveRequestSession {
+  return (
+    session !== undefined &&
+    session.generation !== null &&
+    !session.reservationLive &&
+    session.expiresAt > Math.floor(nowMs / 1000)
+  );
+}
+
 /**
  * Over HTTPS both cookies carry the `__Host-` prefix, so the browser accepts them only Secure, on
  * `Path=/`, without `Domain`, from a secure origin: a sibling subdomain or a plain-HTTP response

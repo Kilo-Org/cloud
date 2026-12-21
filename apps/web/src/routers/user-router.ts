@@ -50,6 +50,7 @@ import {
   utsProviderIdForWebProvider,
 } from '@kilocode/web-shared/lib/auth/constants';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import { pushRegistrationVersionMatchesSql, pushRegistrationVersionSql } from '@kilocode/db';
 import {
   consumeSignInMethodChangeCode,
   createSignInMethodChangeCode,
@@ -2667,7 +2668,7 @@ export const userRouter = createTRPCRouter({
           })
           .returning({
             id: user_push_tokens.id,
-            updatedAt: sql<string>`extract(epoch from ${user_push_tokens.updated_at})::text`,
+            updatedAt: pushRegistrationVersionSql,
           });
       });
 
@@ -2705,7 +2706,7 @@ export const userRouter = createTRPCRouter({
             and(
               eq(user_push_tokens.user_id, ctx.user.id),
               eq(user_push_tokens.id, input.registration.id),
-              sql`extract(epoch from ${user_push_tokens.updated_at})::text = ${input.registration.updatedAt}`
+              pushRegistrationVersionMatchesSql(input.registration.updatedAt)
             )
           )
           .returning({ id: user_push_tokens.id });
@@ -3067,7 +3068,7 @@ export const userRouter = createTRPCRouter({
           : db
               .select({
                 id: user_push_tokens.id,
-                updatedAt: sql<string>`extract(epoch from ${user_push_tokens.updated_at})::text`,
+                updatedAt: pushRegistrationVersionSql,
               })
               .from(user_push_tokens)
               .where(

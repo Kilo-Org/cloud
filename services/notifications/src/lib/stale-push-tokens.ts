@@ -1,6 +1,7 @@
+import { pushRegistrationVersionMatchesSql } from '@kilocode/db';
 import type { WorkerDb } from '@kilocode/db/client';
 import { user_push_tokens } from '@kilocode/db/schema';
-import { and, eq, or, sql } from 'drizzle-orm';
+import { and, eq, or } from 'drizzle-orm';
 import type { TicketTokenPair } from './expo-push';
 
 /**
@@ -58,7 +59,7 @@ export async function deleteStalePushRegistrations(
       and(
         eq(user_push_tokens.id, registration.registrationId),
         eq(user_push_tokens.token, registration.token),
-        sql`extract(epoch from ${user_push_tokens.updated_at})::text = ${registration.registrationUpdatedAt}`
+        pushRegistrationVersionMatchesSql(registration.registrationUpdatedAt)
       )
     );
     // Bounded batches: each chunk is one DELETE matching every registration's own observed version.

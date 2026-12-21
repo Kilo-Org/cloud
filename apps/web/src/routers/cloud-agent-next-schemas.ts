@@ -1,4 +1,14 @@
 import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script';
+import {
+  MAX_AGENT_NAME_LENGTH,
+  MAX_AGENT_SLUG_LENGTH,
+  MAX_PROFILE_AGENTS,
+  MAX_PROFILE_SKILLS,
+  MAX_SESSION_ENV_VAR_KEY_LENGTH,
+  MAX_SESSION_ENV_VAR_VALUE_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
+  MAX_SKILL_NAME_LENGTH,
+} from '@kilocode/app-shared/agent-profile';
 import * as z from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
@@ -239,12 +249,12 @@ const mcpRemoteServerConfigSchema = z
   .strict();
 
 // Runtime skill input (materialized to SKILL.md + companion files in the sandbox)
-const runtimeSkillSchemaMax = 100_000;
+const runtimeSkillSchemaMax = MAX_SKILL_MARKDOWN_LENGTH;
 export const runtimeSkillInputSchema = z.object({
   name: z
     .string()
     .min(1)
-    .max(100)
+    .max(MAX_SKILL_NAME_LENGTH)
     .regex(/^[a-z0-9][a-z0-9-]*$/, 'Skill name must be a slug'),
   rawMarkdown: z.string().min(1).max(runtimeSkillSchemaMax),
   /** Companion files keyed by relative path, excluding SKILL.md. */
@@ -280,9 +290,9 @@ export const runtimeAgentInputSchema = z.object({
   slug: z
     .string()
     .min(1)
-    .max(50)
+    .max(MAX_AGENT_SLUG_LENGTH)
     .regex(/^[a-z][a-z0-9-]*$/, 'Agent slug must start with a letter'),
-  name: z.string().min(1).max(100),
+  name: z.string().min(1).max(MAX_AGENT_NAME_LENGTH),
   config: z
     .object({
       prompt: z.string().max(50_000).optional(),
@@ -317,7 +327,7 @@ export const runtimeAgentInputSchema = z.object({
 export const agentSessionModeSchema = z
   .string()
   .min(1)
-  .max(50)
+  .max(MAX_AGENT_SLUG_LENGTH)
   .regex(/^[a-z][a-z0-9-]*$/, 'Mode must be a slug');
 
 /**
@@ -443,15 +453,18 @@ const PrepareSessionSharedFields = {
 
   // Optional configuration
   envVars: z
-    .record(z.string().max(256), z.string().max(256))
+    .record(
+      z.string().max(MAX_SESSION_ENV_VAR_KEY_LENGTH),
+      z.string().max(MAX_SESSION_ENV_VAR_VALUE_LENGTH)
+    )
     .refine(envVars => Object.keys(envVars).length <= MAX_ENV_VARS, {
       message: `Maximum ${MAX_ENV_VARS} environment variables allowed`,
     })
     .optional(),
   setupCommands: setupCommandsSchema.optional(),
   mcpServers: mcpServersRecordSchema(mcpServerConfigNextSchema).optional(),
-  runtimeSkills: z.array(runtimeSkillInputSchema).max(50).optional(),
-  runtimeAgents: z.array(runtimeAgentInputSchema).max(20).optional(),
+  runtimeSkills: z.array(runtimeSkillInputSchema).max(MAX_PROFILE_SKILLS).optional(),
+  runtimeAgents: z.array(runtimeAgentInputSchema).max(MAX_PROFILE_AGENTS).optional(),
   upstreamBranch: z.string().optional(),
   /** Start the new working branch from an existing pushed branch instead of the default. */
   baseBranch: z.string().min(1).max(256).optional(),

@@ -1,13 +1,10 @@
-/* eslint-disable eslint-plugin-import/no-nodejs-modules, eslint-plugin-unicorn/prefer-module -- this test reads the server cap constants off disk, which is the only place a mobile mirror that drifted from them is observable */
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
 import { describe, expect, it } from 'vitest';
+import * as shared from '@kilocode/app-shared/agent-profile';
 
 import {
   addCommand,
   cleanVariableKey,
+  isReservedVariableKey,
   isValidVariableKey,
   MAX_PROFILE_AGENTS,
   MAX_PROFILE_KILO_COMMANDS,
@@ -261,36 +258,44 @@ describe('setup command list operations', () => {
 });
 
 describe('profile list caps', () => {
-  // The mobile bundle cannot import the server packages, so each cap is a mirror.
-  // These assertions read the server source, so raising a server cap fails here
-  // in the same change instead of leaving a screen that disables the add early.
-  // The path resolves from this test file, so a runner launched from any working
-  // directory reads the same checkout's server packages.
-  const serverCap = (file: string, name: string): number => {
-    const fromHere = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', file);
-    const source = readFileSync(fromHere, 'utf8');
-    const match = new RegExp(`export const ${name} = (\\d+);`).exec(source);
-    if (match === null) {
-      throw new Error(`${name} is not declared in ${file}`);
-    }
-    return Number(match[1]);
-  };
+  it('re-exports the shared profile caps instead of mirroring them', () => {
+    expect(MAX_PROFILE_AGENTS).toBe(shared.MAX_PROFILE_AGENTS);
+    expect(MAX_PROFILE_MCP_SERVERS).toBe(shared.MAX_PROFILE_MCP_SERVERS);
+    expect(MAX_PROFILE_KILO_COMMANDS).toBe(shared.MAX_PROFILE_KILO_COMMANDS);
+    expect(MAX_SETUP_COMMANDS).toBe(shared.MAX_PROFILE_COMMANDS);
+    expect(SKILL_NAME_MAX_LENGTH).toBe(shared.MAX_SKILL_NAME_LENGTH);
+  });
+});
 
-  it('mirrors the agent, MCP server and slash command caps', () => {
-    expect(MAX_PROFILE_AGENTS).toBe(
-      serverCap('packages/cloud-agent-profile/src/contracts/agents.ts', 'MAX_PROFILE_AGENTS')
-    );
-    expect(MAX_PROFILE_MCP_SERVERS).toBe(
-      serverCap(
-        'packages/cloud-agent-profile/src/profile-mcp-service.ts',
-        'MAX_PROFILE_MCP_SERVERS'
-      )
-    );
-    expect(MAX_PROFILE_KILO_COMMANDS).toBe(
-      serverCap(
-        'packages/cloud-agent-profile/src/contracts/kilo-commands.ts',
-        'MAX_PROFILE_KILO_COMMANDS'
-      )
-    );
+describe('isReservedVariableKey', () => {
+  it('rejects every key the sandbox runtime owns', () => {
+    for (const key of [
+      'HOME',
+      'SESSION_ID',
+      'SESSION_HOME',
+      'SANDBOX_CONTROL_CREDENTIAL',
+      'SANDBOX_CONTROL_URL',
+      'PROVIDER_INSTANCE_ID',
+      'CONTROL_LOG_UPLOAD_URL',
+      'CONTROL_LOG_UPLOAD_GRANT',
+      'CONTROL_WRAPPER_INSTANCE_ID',
+      'CLOUD_AGENT_SENTRY_DSN',
+      'CLOUD_AGENT_SENTRY_ENVIRONMENT',
+      'SANDBOX_TRANSFER_URL',
+      'SANDBOX_TRANSFER_GRANT',
+      'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE',
+    ]) {
+      expect(isReservedVariableKey(key), key).toBe(true);
+      expect(isReservedVariableKey(key.toLowerCase()), `${key} normalized`).toBe(true);
+    }
+    for (const key of ['XDG_DATA_HOME', 'KILO_PLATFORM', 'OPENCODE_CONFIG_CONTENT']) {
+      expect(isReservedVariableKey(key), key).toBe(true);
+    }
+  });
+
+  it('keeps PNPM_CONFIG_STORE_DIR accepted because the shared list is case-sensitive', () => {
+    expect(isReservedVariableKey('PNPM_CONFIG_STORE_DIR')).toBe(false);
+    expect(isReservedVariableKey('pnpm_config_store_dir')).toBe(false);
+    expect(isReservedVariableKey('GH_TOKEN')).toBe(false);
   });
 });

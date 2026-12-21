@@ -1,4 +1,9 @@
 import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script';
+import {
+  MAX_PROFILE_VARS,
+  MAX_SESSION_ENV_VAR_KEY_LENGTH,
+  MAX_SESSION_ENV_VAR_VALUE_LENGTH,
+} from '@kilocode/app-shared/agent-profile';
 import type { AttachmentsSchema } from '@kilocode/worker-utils/cloud-agent-attachments';
 export {
   AttachmentsSchema,
@@ -236,9 +241,12 @@ export type InitialExecutionPayload = z.infer<typeof InitialExecutionPayloadSche
  */
 const SharedSessionProfileFields = {
   envVars: z
-    .record(z.string().max(256), z.string().max(256))
-    .refine(obj => Object.keys(obj).length <= 50, {
-      message: 'Maximum 50 environment variables allowed',
+    .record(
+      z.string().max(MAX_SESSION_ENV_VAR_KEY_LENGTH),
+      z.string().max(MAX_SESSION_ENV_VAR_VALUE_LENGTH)
+    )
+    .refine(obj => Object.keys(obj).length <= MAX_PROFILE_VARS, {
+      message: `Maximum ${MAX_PROFILE_VARS} environment variables allowed`,
     })
     .optional(),
   encryptedSecrets: StoredEncryptedSecretsSchema.optional(),

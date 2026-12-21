@@ -1,4 +1,10 @@
 import * as z from 'zod';
+import {
+  MAX_IMPORT_INSTRUCTION_LENGTH,
+  MAX_IMPORT_INSTRUCTION_NAME_LENGTH,
+  MAX_PROFILE_INSTRUCTIONS,
+  RESERVED_INSTRUCTION_NAMES,
+} from '@kilocode/app-shared/agent-profile';
 import { overLimitMessage } from '../contracts/limit-copy';
 
 /**
@@ -6,11 +12,13 @@ import { overLimitMessage } from '../contracts/limit-copy';
  * next to the Cloud-Agent-owned `cloud-agent.md`, so the derived name must be
  * a filesystem-safe slug and must not shadow that reserved file.
  */
-export const MAX_IMPORT_INSTRUCTIONS = 50;
-export const MAX_IMPORT_INSTRUCTION_LENGTH = 100_000;
-export const MAX_IMPORT_INSTRUCTION_NAME_LENGTH = 100;
+export const MAX_IMPORT_INSTRUCTIONS = MAX_PROFILE_INSTRUCTIONS;
 
-export const RESERVED_INSTRUCTION_NAMES = new Set(['cloud-agent']);
+export {
+  MAX_IMPORT_INSTRUCTION_LENGTH,
+  MAX_IMPORT_INSTRUCTION_NAME_LENGTH,
+  RESERVED_INSTRUCTION_NAMES,
+};
 
 /** Prefix of a derived name whose path has no ASCII letters left to keep. */
 const EMPTY_NAME_PREFIX = 'instruction';

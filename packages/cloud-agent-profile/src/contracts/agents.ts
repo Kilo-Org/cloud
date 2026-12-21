@@ -2,14 +2,13 @@ import {
   AGENT_SLUG_PATTERN,
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
+  MAX_PROFILE_AGENTS,
   RESERVED_AGENT_SLUGS,
 } from '@kilocode/app-shared/agent-profile';
 import { AgentConfigSchema } from '@kilocode/db/schema-types';
 import * as z from 'zod';
 
-export { MAX_AGENT_NAME_LENGTH, MAX_AGENT_SLUG_LENGTH };
-
-export const MAX_PROFILE_AGENTS = 20;
+export { MAX_AGENT_NAME_LENGTH, MAX_AGENT_SLUG_LENGTH, MAX_PROFILE_AGENTS };
 
 /**
  * Agent ids reserved by the CLI itself. A profile agent uses an id of its own,

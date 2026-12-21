@@ -173,3 +173,62 @@ export function mergePermissions(
   }
   return Object.keys(base).length > 0 ? base : undefined;
 }
+
+/**
+ * Profile collection caps and validation bounds shared by the server
+ * contracts, session schemas, and the web and mobile editors, so a caller
+ * rejects the same payloads the server accepts.
+ */
+export const MAX_PROFILE_NAME_LENGTH = 100;
+export const MAX_PROFILE_DESCRIPTION_LENGTH = 500;
+export const MAX_PROFILE_VARIABLE_KEY_LENGTH = 128;
+export const MAX_PROFILE_VARS = 50;
+export const MAX_PROFILE_COMMANDS = 20;
+export const MAX_PROFILE_COMMAND_LENGTH = 500;
+export const MAX_PROFILE_SKILLS = 50;
+export const MAX_SKILL_NAME_LENGTH = 100;
+export const MAX_SKILL_MARKDOWN_LENGTH = 100_000;
+export const MAX_PROFILE_AGENTS = 20;
+export const MAX_PROFILE_MCP_SERVERS = 20;
+export const MAX_PROFILE_INSTRUCTIONS = 50;
+export const MAX_PROFILE_KILO_COMMANDS = 50;
+export const MAX_IMPORT_INSTRUCTION_NAME_LENGTH = 100;
+export const MAX_IMPORT_INSTRUCTION_LENGTH = 100_000;
+export const MAX_SESSION_ENV_VAR_KEY_LENGTH = 256;
+export const MAX_SESSION_ENV_VAR_VALUE_LENGTH = 256;
+export const RESERVED_INSTRUCTION_NAMES: ReadonlySet<string> = new Set(['cloud-agent']);
+
+/**
+ * Keys the sandbox runtime owns. Mirrors `RESERVED_ENV_VARS`,
+ * `CONTROL_RUNTIME_RESERVED_ENV_VARS`, and the runtime-owned prefixes in
+ * `services/cloud-agent-next/src/shared/runtime-environment.ts`; the wrapper
+ * cannot import from that service, so `reserved-env-vars.test.ts` guards the
+ * mirror against drift. Matching is exact and case-sensitive.
+ */
+export const RESERVED_ENV_VAR_NAMES: ReadonlySet<string> = new Set([
+  'HOME',
+  'SESSION_ID',
+  'SESSION_HOME',
+  'pnpm_config_store_dir',
+  'SANDBOX_CONTROL_CREDENTIAL',
+  'SANDBOX_CONTROL_URL',
+  'PROVIDER_INSTANCE_ID',
+  'CONTROL_LOG_UPLOAD_URL',
+  'CONTROL_LOG_UPLOAD_GRANT',
+  'CONTROL_WRAPPER_INSTANCE_ID',
+  'CLOUD_AGENT_SENTRY_DSN',
+  'CLOUD_AGENT_SENTRY_ENVIRONMENT',
+  'SANDBOX_TRANSFER_URL',
+  'SANDBOX_TRANSFER_GRANT',
+  'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE',
+]);
+
+export const RESERVED_ENV_VAR_PREFIXES = ['XDG_', 'KILO', 'OPENCODE'] as const;
+
+/** Whether the sandbox runtime owns this key. */
+export function isReservedEnvironmentKey(key: string): boolean {
+  return (
+    RESERVED_ENV_VAR_NAMES.has(key) ||
+    RESERVED_ENV_VAR_PREFIXES.some(prefix => key.startsWith(prefix))
+  );
+}

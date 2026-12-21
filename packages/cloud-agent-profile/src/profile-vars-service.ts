@@ -6,19 +6,16 @@ import { buildAgentProfileNetworkSecretAad, buildAgentProfileVarAad } from '@kil
 import { sealSecret, sealsWithKms, type SecretEncryption } from './secret-sealing';
 import type { ProfileOwner, ProfileVarResponse } from './types';
 import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
-import { ENVIRONMENT_LIMITS, assertValidEnvironmentKey } from './environment-contracts';
+import { assertValidEnvironmentKey } from './environment-contracts';
 import {
   assertNetworkSecretKeySpace,
   networkSecretColumns,
   validateNetworkSecretChanges,
 } from './network-secret-storage';
 import type { NetworkSecretInput } from '@kilocode/worker-utils/network-secrets';
+import { MAX_PROFILE_VARS } from '@kilocode/app-shared/agent-profile';
 
-/**
- * A profile's variable cap, shared with the repository-environment variable cap
- * so a profile contributes no more rows than one environment may hold.
- */
-export const MAX_PROFILE_VARS = ENVIRONMENT_LIMITS.MAX_VARS;
+export { MAX_PROFILE_VARS };
 
 /**
  * A network secret's policy, without the key and value the caller also passes.

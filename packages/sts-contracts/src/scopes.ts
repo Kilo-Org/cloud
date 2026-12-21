@@ -686,6 +686,12 @@ export const STS_AUTO_ROUTING_ADMIN_WRITE = stsScope('auto-routing', 'admin.writ
 /** The AI Gateway asks Auto Routing for a routing decision. Only the `ai-gateway` workload may send it. */
 export const STS_AUTO_ROUTING_DECIDE = stsScope('auto-routing', 'decide');
 
+/**
+ * The Auto Routing Worker's production origin. The Worker route, its STS receiver, the shared
+ * senders, the decide replay script, and the UTS resource-origin mapping derive from it.
+ */
+export const AUTO_ROUTING_PRODUCTION_ORIGIN = 'https://auto-routing.kiloapps.io';
+
 /** Auto Routing reads the gateway's organization model policy for a member. */
 export const STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ = stsScope(
   'ai-gateway',

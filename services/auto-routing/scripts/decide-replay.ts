@@ -10,6 +10,7 @@ import {
   normalizeClassifierInput,
   type MirrorPayload,
 } from '@kilocode/auto-routing-contracts';
+import { AUTO_ROUTING_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import {
   CLASSIFIER_CASES,
   type ClassifierCase,
@@ -126,7 +127,7 @@ async function main(): Promise<void> {
   if (values.help) {
     console.log(
       'Usage: pnpm --filter auto-routing replay --user-id <dev-user-id> [--url http://127.0.0.1:8810] [--sessions 36] [--concurrency 3] [--turn-gap-ms 1000] [--out replay.json]\n' +
-        'Set AUTO_ROUTING_DECIDE_STS_TOKEN to an AI Gateway STS service token scoped to auto-routing:decide. Use https://auto-routing.kiloapps.io or a numeric loopback origin without proxy settings. Each session sends cold, warm_new_turn, and exact_repeat requests in order, waiting between turns outside the timed region. Requests time out after 30 seconds. An auth refusal aborts the run without writing a report.'
+        `Set AUTO_ROUTING_DECIDE_STS_TOKEN to an AI Gateway STS service token scoped to auto-routing:decide. Use ${AUTO_ROUTING_PRODUCTION_ORIGIN} or a numeric loopback origin without proxy settings. Each session sends cold, warm_new_turn, and exact_repeat requests in order, waiting between turns outside the timed region. Requests time out after 30 seconds. An auth refusal aborts the run without writing a report.`
     );
     return;
   }
@@ -145,14 +146,14 @@ async function main(): Promise<void> {
     (url.protocol === 'http:' || url.protocol === 'https:') &&
     (url.hostname === '127.0.0.1' || url.hostname === '[::1]');
   if (
-    (!loopback && url.origin !== 'https://auto-routing.kiloapps.io') ||
+    (!loopback && url.origin !== AUTO_ROUTING_PRODUCTION_ORIGIN) ||
     url.username ||
     url.password ||
     url.pathname !== '/' ||
     url.search ||
     url.hash
   ) {
-    throw new Error('--url must be https://auto-routing.kiloapps.io or a numeric loopback origin');
+    throw new Error(`--url must be ${AUTO_ROUTING_PRODUCTION_ORIGIN} or a numeric loopback origin`);
   }
   if (
     loopback &&

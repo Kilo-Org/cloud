@@ -1,3 +1,4 @@
+import { AUTO_ROUTING_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts/scopes';
 import { z } from 'zod';
 import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
 import {
@@ -120,7 +121,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
   production: {
     'https://app.kilo.ai': KILO_API_AUDIENCE,
     [UTS_ENDPOINTS.production.issuer]: UTS_ACCOUNT_AUDIENCE,
-    'https://auto-routing.kiloapps.io': AUTO_ROUTING_UTS_AUDIENCE,
+    [AUTO_ROUTING_PRODUCTION_ORIGIN]: AUTO_ROUTING_UTS_AUDIENCE,
     'https://ai-attribution.kiloapps.io': 'ai-attribution',
     'https://session-sync.kiloapps.io': 'session-sync',
     'https://notifications.kiloapps.io': 'notifications',

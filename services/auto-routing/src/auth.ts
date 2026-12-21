@@ -1,4 +1,5 @@
 import {
+  AUTO_ROUTING_PRODUCTION_ORIGIN,
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_DECIDE,
@@ -81,7 +82,7 @@ function createReceiver() {
     receiver: RECEIVER,
     audience: AUTO_ROUTING_STS_AUDIENCE,
     routes: Object.values(RECEIVER_ROUTES),
-    resourceOrigins: { production: 'https://auto-routing.kiloapps.io' },
+    resourceOrigins: { production: AUTO_ROUTING_PRODUCTION_ORIGIN },
     localOrigin: 'http://localhost:8810',
   });
 }

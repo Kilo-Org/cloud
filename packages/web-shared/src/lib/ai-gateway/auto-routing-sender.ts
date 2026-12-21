@@ -1,3 +1,5 @@
+import { AUTO_ROUTING_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
+
 /**
  * The credential the shared auto-routing clients (`auto-routing-decision.ts`,
  * `auto-routing-admin-client.ts`, `auto-routing-benchmark-admin-client.ts`) present to the
@@ -32,7 +34,7 @@ export type AutoRoutingSenderRoute =
  * to the local Worker on loopback, whose dev-stack port carries the worktree's offset.
  */
 const RECEIVER_PRODUCTION_ORIGINS = {
-  'auto-routing': 'https://auto-routing.kiloapps.io',
+  'auto-routing': AUTO_ROUTING_PRODUCTION_ORIGIN,
   'auto-routing-benchmark': 'https://auto-routing-benchmark.kiloapps.io',
 } as const;
 

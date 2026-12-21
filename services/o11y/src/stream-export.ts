@@ -1,3 +1,7 @@
+import type { MetricsStream } from './metrics-stream-schemas';
+
+export type { MetricsStream } from './metrics-stream-schemas';
+
 /**
  * How long a Pipelines send may run before it is reported. A healthy send finishes in
  * milliseconds; several seconds means Pipelines is applying backpressure.
@@ -37,8 +41,6 @@ const SAFE_ERROR_CLASSES = [
   'AbortError',
   'TimeoutError',
 ] as const;
-
-export type MetricsStream = 'api_metrics' | 'session_metrics';
 
 interface StreamPipeline {
   send(records: unknown[]): Promise<unknown>;

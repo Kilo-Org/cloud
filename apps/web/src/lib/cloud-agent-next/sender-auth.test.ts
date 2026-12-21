@@ -2,6 +2,8 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
+import { CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
+import { CLOUD_AGENT_NEXT_CANONICAL_URL } from './sender-auth';
 import type * as StsTokens from '@kilocode/web-shared/lib/sts-service-tokens';
 import type * as LegacyCredential from '@kilocode/web-shared/lib/internal-api-secret';
 import type * as Trpc from './cloud-agent-client';
@@ -69,6 +71,11 @@ function wireRequest(fetch: jest.SpiedFunction<typeof globalThis.fetch>) {
 }
 
 describe('Cloud Agent Next Web sender', () => {
+  it('derives the canonical URL from the shared production origin contract', () => {
+    expect(CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN).toBe(base);
+    expect(CLOUD_AGENT_NEXT_CANONICAL_URL).toBe(CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN);
+  });
+
   const prepare = (client: Trpc.CloudAgentNextClient) =>
     client.prepareSession({
       prompt: 'fixture',

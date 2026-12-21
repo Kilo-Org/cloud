@@ -19,6 +19,7 @@ import {
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import type * as UtsContracts from '@kilocode/uts-contracts';
+import { CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { clientServedIn, identifyClient, isRegisteredRedirect } from '../../src/oauth/clients';
 import {
@@ -132,11 +133,12 @@ describe('request parameters', () => {
         cancelled = true;
       },
     });
-    const request = new Request('http://localhost/token', {
+    const request = new Request('https://example.test/token', {
       method: 'POST',
       body: endless,
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    });
+      duplex: 'half',
+    } as RequestInit & { duplex: 'half' });
     expect(request.headers.get('Content-Length')).toBeNull();
     expect(await readForm(request)).toEqual({
       status: 'invalid',
@@ -150,7 +152,7 @@ describe('request parameters', () => {
   it('count UTF-8 bytes, not characters, against the 16 KiB limit', async () => {
     // 6,000 characters of 3 UTF-8 bytes each: under 16 Ki characters, over 16 KiB.
     const body = new TextEncoder().encode(`a=${'€'.repeat(6000)}`);
-    const request = new Request('http://localhost/token', {
+    const request = new Request('https://example.test/token', {
       method: 'POST',
       body: new ReadableStream<Uint8Array>({
         start(controller) {
@@ -159,7 +161,8 @@ describe('request parameters', () => {
         },
       }),
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    });
+      duplex: 'half',
+    } as RequestInit & { duplex: 'half' });
     expect(await readForm(request)).toMatchObject({ status: 'invalid' });
   });
 
@@ -407,6 +410,16 @@ describe('request parameters', () => {
     for (const origin of Object.keys(UTS_RESOURCE_ORIGINS.development)) {
       expect(origin).toMatch(/^http:\/\/localhost:\d+(\/mcp)?$/);
     }
+  });
+
+  it('derive the Cloud Agent Next production origin from the shared contract', () => {
+    expect(CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN).toBe('https://cloud-agent-next.kilosessions.ai');
+    expect(resourceOriginOf('production', 'cloud-agent-next')).toBe(
+      CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN
+    );
+    expect(audienceOfResource(CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN, 'production')).toBe(
+      'cloud-agent-next'
+    );
   });
 
   it('refuse prototype keys and other loopback forms', () => {

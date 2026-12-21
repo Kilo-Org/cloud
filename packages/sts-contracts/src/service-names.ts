@@ -9,6 +9,13 @@ import { z } from 'zod';
 export const UTS_SERVICE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
 export const UTS_SCOPE_PATTERN = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
 
+/**
+ * The production origin of Cloud Agent Next, shared by the UTS resource-origin table, the
+ * code-review-infra production URL guard, and the web sender so STS minting and receiver checks
+ * cannot drift apart.
+ */
+export const CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN = 'https://cloud-agent-next.kilosessions.ai';
+
 /** RFC 9964 public key. ML-DSA-87 has a 2592-byte public key (3456 base64url characters). */
 export const MlDsa87PublicJwkSchema = z.strictObject({
   kty: z.literal('AKP'),

@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import {
+  CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import { createCloudAgentNextCaller } from './cloud-agent-next-caller-auth';
 import type { Env } from './types';
 
@@ -77,6 +81,12 @@ describe('Cloud Agent Next caller transport', () => {
     expect(() => createCloudAgentNextCaller(env)).toThrow(/STS service binding/);
     expect(urlFetch).not.toHaveBeenCalled();
     expect(secretRead).not.toHaveBeenCalled();
+  });
+
+  it('guards the production origin shared with the UTS resource-origin contract', () => {
+    expect(CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN).toBe(PRODUCTION_URL);
+    const { env } = harness('production', CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN);
+    expect(() => createCloudAgentNextCaller(env)).not.toThrow();
   });
 
   it('mints the prepare scope for prepareSession over HTTP', async () => {

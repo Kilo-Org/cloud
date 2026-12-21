@@ -76,6 +76,21 @@ describe('sendAdminSlackNotification', () => {
     expect(readEnv).not.toHaveBeenCalled();
   });
 
+  it('uses a supplied webhook URL without reading the secret again', async () => {
+    const read = jest.fn(async () => {
+      throw new Error('secret should not be read');
+    });
+    installServerSecretRead(read);
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(new Response('ok', { status: 200 }));
+
+    await sendAdminSlackNotification({ text: 'Test' }, { webhookUrl: WEBHOOK_URL });
+
+    expect(read).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledWith(WEBHOOK_URL, expect.anything());
+  });
+
   it('logs a warning and skips delivery when the webhook is not configured', async () => {
     const fetchSpy = jest.spyOn(global, 'fetch');
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   isOpenAiModelServed,
   lookupOpenAiModelSupport,
@@ -187,6 +188,25 @@ describe('isOpenAiModelServed', () => {
     await isOpenAiModelServed('gpt-5.6-luna');
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses a supplied partner key without reading the secret again', async () => {
+    await db.insert(ai_gateway_metadata_cache).values({
+      url: openAiServedModelsMetadataSource.url,
+      data: { object: 'list', data: [{ id: 'gpt-5.6-luna' }] },
+    });
+    const read = jest.fn(async () => {
+      throw new Error('secret should not be read');
+    });
+    installServerSecretRead(read);
+    try {
+      await expect(lookupOpenAiModelSupport('gpt-5.6-luna', 'partner-key')).resolves.toBe(true);
+      await expect(lookupOpenAiModelSupport('gpt-5.6-luna', null)).resolves.toBeNull();
+    } finally {
+      delete (globalThis as { __kilocodeServerSecretRead?: unknown }).__kilocodeServerSecretRead;
+    }
+
+    expect(read).not.toHaveBeenCalled();
   });
 
   it('keeps the route without a key, and does not call OpenAI', async () => {

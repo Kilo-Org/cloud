@@ -346,7 +346,8 @@ async function readServableStoredConnection(
  */
 async function eligibleUpstreamModelForOwner(
   input: OpenAiChatGptRoutingInput,
-  owner: OpenAiChatGptOwner
+  owner: OpenAiChatGptOwner,
+  partnerKey: string
 ): Promise<
   | { kind: 'eligible'; upstreamModel: string; stored: OpenAiChatGptStoredConnection }
   | { kind: 'unreadable' }
@@ -359,7 +360,7 @@ async function eligibleUpstreamModelForOwner(
   );
   if (!upstreamModel) return null;
 
-  if (!(await isOpenAiModelServed(upstreamModel))) {
+  if (!(await isOpenAiModelServed(upstreamModel, partnerKey))) {
     return null;
   }
 
@@ -391,12 +392,15 @@ export type OpenAiChatGptByokEligibility =
       tagModels<T extends ByokTagModel>(models: T[]): Promise<T[]>;
     };
 
-function servedModelIdsForCandidates(candidateModelIds: readonly string[]): Promise<Set<string>> {
+function servedModelIdsForCandidates(
+  candidateModelIds: readonly string[],
+  partnerKey: string
+): Promise<Set<string>> {
   return Promise.all(
     candidateModelIds.map(async modelId => {
       const upstreamModel = await resolveOpenAiChatGptUpstreamModel(modelId);
       if (!upstreamModel) return null;
-      return (await isOpenAiModelServed(upstreamModel)) ? modelId : null;
+      return (await isOpenAiModelServed(upstreamModel, partnerKey)) ? modelId : null;
     })
   ).then(tagged => new Set(tagged.filter((id): id is string => id !== null)));
 }
@@ -419,15 +423,17 @@ function tagModelsWithServedModelIds<T extends ByokTagModel>(
  * so it tags nothing: automatic routing reads these ids as servable and must
  * not pick a model only that connection serves.
  */
-function activeOpenAiChatGptByokEligibility(): Extract<
-  OpenAiChatGptByokEligibility,
-  { kind: 'active' }
-> {
+function activeOpenAiChatGptByokEligibility(
+  partnerKey: string
+): Extract<OpenAiChatGptByokEligibility, { kind: 'active' }> {
   return {
     kind: 'active',
-    servedModelIds: servedModelIdsForCandidates,
+    servedModelIds: candidateModelIds => servedModelIdsForCandidates(candidateModelIds, partnerKey),
     async tagModels(models) {
-      const byokModelIds = await servedModelIdsForCandidates(models.map(model => model.id));
+      const byokModelIds = await servedModelIdsForCandidates(
+        models.map(model => model.id),
+        partnerKey
+      );
       return tagModelsWithServedModelIds(models, byokModelIds);
     },
   };
@@ -438,12 +444,13 @@ export async function prepareOpenAiChatGptByokEligibility(
 ): Promise<OpenAiChatGptByokEligibility> {
   // Same order as routing: an unconfigured deployment cannot tag anything, so it
   // must not read and decrypt the stored row to find that out.
-  if ((await readOpenAiChatGptPartnerKey()) === null) return { kind: 'inactive' };
+  const partnerKey = await readOpenAiChatGptPartnerKey();
+  if (partnerKey === null) return { kind: 'inactive' };
 
   const ownerKey = openAiChatGptOwnerKey(owner);
   const cached = readOpenAiChatGptByokEligibilityCache(ownerKey);
   if (cached !== null) {
-    return cached ? activeOpenAiChatGptByokEligibility() : { kind: 'inactive' };
+    return cached ? activeOpenAiChatGptByokEligibility(partnerKey) : { kind: 'inactive' };
   }
 
   const generation = openAiChatGptByokEligibilityCacheGeneration();
@@ -455,7 +462,7 @@ export async function prepareOpenAiChatGptByokEligibility(
   const active = stored !== null && !('kind' in stored);
   writeOpenAiChatGptByokEligibilityCache(ownerKey, active, generation);
   // A connection that cannot serve tags nothing, like a missing one.
-  return active ? activeOpenAiChatGptByokEligibility() : { kind: 'inactive' };
+  return active ? activeOpenAiChatGptByokEligibility(partnerKey) : { kind: 'inactive' };
 }
 
 /**
@@ -762,7 +769,7 @@ export async function checkOpenAiChatGptByok(
     if (state === 'disabled') return { kind: 'unservable', reason: 'disabled' };
 
     // Only a confirmed miss permits ordinary billing. An outage must not bypass fallback-off.
-    const served = await lookupOpenAiModelSupport(model);
+    const served = await lookupOpenAiModelSupport(model, apiKey);
     if (served === false) return null;
     return {
       kind: 'unservable',
@@ -772,7 +779,7 @@ export async function checkOpenAiChatGptByok(
   let unservable: OpenAiChatGptUnservableReason | undefined;
 
   for (const owner of candidates) {
-    const eligibility = await eligibleUpstreamModelForOwner(input, owner);
+    const eligibility = await eligibleUpstreamModelForOwner(input, owner, apiKey);
     if (!eligibility) continue;
     // A connection that cannot serve lets a later candidate (the caller's own connection after the
     // organization's shared one) take the request: that is one BYOK route failing over to another.

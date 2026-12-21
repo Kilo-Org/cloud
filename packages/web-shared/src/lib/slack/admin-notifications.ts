@@ -65,15 +65,21 @@ export const AdminSlackNotificationError =
  * `options.webhookName` selects another incoming-webhook secret, for a caller
  * that owns a separate channel (see `admin-actions-feed.ts`). It defaults to
  * `SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL`; the failure kinds are the same.
+ *
+ * `options.webhookUrl` supplies an already-resolved webhook address, so a
+ * caller that read its own secret does not read it twice. When omitted, the
+ * secret named by `options.webhookName` is read.
  */
 export async function sendAdminSlackNotification(
   notification: AdminSlackNotification,
-  options: { requireConfigured?: boolean; webhookName?: string } = {}
+  options: { requireConfigured?: boolean; webhookName?: string; webhookUrl?: string } = {}
 ): Promise<void> {
   const webhookName = options.webhookName ?? 'SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL';
-  const webhookUrl = await readServerSecret(webhookName).catch(() => {
-    throw new AdminSlackNotificationError('configuration');
-  });
+  const webhookUrl =
+    options.webhookUrl ??
+    (await readServerSecret(webhookName).catch(() => {
+      throw new AdminSlackNotificationError('configuration');
+    }));
   if (!webhookUrl) {
     if (options.requireConfigured) {
       throw new AdminSlackNotificationError('configuration');

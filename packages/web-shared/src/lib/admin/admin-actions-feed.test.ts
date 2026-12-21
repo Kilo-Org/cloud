@@ -244,6 +244,19 @@ describe('sendAdminActionsFeed', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
+  test('reads the webhook secret once per post', async () => {
+    const read = jest.fn(async (_name: string, envValue: string) => envValue);
+    installServerSecretRead(read);
+    try {
+      await sendAdminActionsFeed(adminActionsFeedPayload(input()));
+    } finally {
+      delete (globalThis as { __kilocodeServerSecretRead?: unknown }).__kilocodeServerSecretRead;
+    }
+
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(globalThis.fetch).toHaveBeenCalledWith(WEBHOOK_URL, expect.anything());
+  });
+
   test('swallows a Slack 500 without throwing', async () => {
     const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
     globalThis.fetch = jest.fn(

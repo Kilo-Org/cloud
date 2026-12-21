@@ -577,6 +577,23 @@ describe('startEnkryptInputGuardrail', () => {
     expect(mockedRedisSet.mock.calls).toEqual(allowWrites(partKeys(scan)));
   });
 
+  it('reads the Enkrypt API key once across the blocking and log-only scans', async () => {
+    const readKey = jest.fn(async () => 'test-enkrypt-key');
+    installServerSecretRead(readKey);
+    mockedScanRequest.mockImplementation(async resolved => ({
+      verdict: { action: 'allow' },
+      report: { ...scanReport, part: partOf(resolved) },
+      usageRecords: [],
+    }));
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(mixedScan), signal);
+    await guardrail.report();
+    await runAfterTasks();
+
+    expect(readKey).toHaveBeenCalledTimes(1);
+    expect(readKey).toHaveBeenCalledWith('ENKRYPT_API_KEY', 'test-enkrypt-key');
+  });
+
   it('caches the blocking and log-only scans under separate keys', async () => {
     mockedScanRequest.mockResolvedValue({
       verdict: { action: 'allow' },

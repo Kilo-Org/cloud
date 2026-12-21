@@ -129,13 +129,24 @@ async function fetchServedModelIds(): Promise<Set<string> | null> {
  * `REQUEST_TIMEOUT_MS` only when no usable row exists; the metadata cache is the
  * only request path.
  */
-export async function isOpenAiModelServed(modelId: string): Promise<boolean> {
-  return (await lookupOpenAiModelSupport(modelId)) ?? true;
+export async function isOpenAiModelServed(
+  modelId: string,
+  partnerKey?: string | null
+): Promise<boolean> {
+  return (await lookupOpenAiModelSupport(modelId, partnerKey)) ?? true;
 }
 
-/** Null means the list is unavailable. A billing decision must distinguish that from a match. */
-export async function lookupOpenAiModelSupport(modelId: string): Promise<boolean | null> {
-  if ((await readOpenAiChatGptPartnerKey()) === null) return null;
+/**
+ * Null means the list is unavailable. A billing decision must distinguish that from a match.
+ * A supplied `partnerKey` is used as-is, avoiding a secret read per candidate; when it is
+ * omitted the partner key is read once here.
+ */
+export async function lookupOpenAiModelSupport(
+  modelId: string,
+  partnerKey?: string | null
+): Promise<boolean | null> {
+  const key = partnerKey === undefined ? await readOpenAiChatGptPartnerKey() : partnerKey;
+  if (key === null || key.length === 0) return null;
 
   if (!cachedModelIds || Date.now() >= cacheExpiresAt) {
     if (Date.now() < failureExpiresAt) return null;

@@ -529,29 +529,29 @@ describe('SSF transmitter configuration and discovery', () => {
       [RISC_SESSIONS_REVOKED, {}],
       [RISC_IDENTIFIER_CHANGED, { 'new-value': 'new@example.com' }],
     ] as const) {
-      const store = fakeStore(['acc-risc']);
+      const h = harness({ accounts: ['acc-risc'] });
       const token = await signSet({
         sub_id: { format: 'opaque', id: 'ext-1' },
         events: { [eventType]: payload },
       });
-      const res = await handleSsfEvents(setRequest(token), deps(store));
+      const res = await handleSsfEvents(post(token), h.deps);
       expect(res.status).toBe(202);
-      expect(store.applied.map(op => op.operation)).toEqual([
+      expect(h.applied.map(op => op.operation)).toEqual([
         'end-browser-sessions',
         'end-device-sessions',
       ]);
     }
 
     // Empty claims object on token-claims-change is rejected as 400 invalid_request.
-    const badClaimsStore = fakeStore(['acc-risc']);
+    const badClaims = harness({ accounts: ['acc-risc'] });
     const badClaimsToken = await signSet({
       sub_id: { format: 'opaque', id: 'ext-1' },
       events: { [CAEP_TOKEN_CLAIMS_CHANGE]: { claims: {} } },
     });
-    const badClaimsRes = await handleSsfEvents(setRequest(badClaimsToken), deps(badClaimsStore));
+    const badClaimsRes = await handleSsfEvents(post(badClaimsToken), badClaims.deps);
     expect(badClaimsRes.status).toBe(400);
     expect(await badClaimsRes.json()).toMatchObject({ err: 'invalid_request' });
-    expect(badClaimsStore.applied).toHaveLength(0);
+    expect(badClaims.applied).toHaveLength(0);
   });
 
   it('publishes receiver metadata at /ssf/receiver (not transmitter /.well-known/ssf-configuration) with CAEP + RISC events', () => {

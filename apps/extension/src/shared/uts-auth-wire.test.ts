@@ -587,7 +587,20 @@ describe('rfc 9449 dpop server nonce', () => {
   });
 });
 
-describe('DPoP P-384 upgrade with legacy P-256 compatibility', () => {
+const dpopHeaderSchema = z.object({
+  alg: z.string(),
+  jwk: z.object({
+    crv: z.string(),
+    kty: z.string(),
+    // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+    x: z.string(),
+    // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+    y: z.string(),
+  }),
+  typ: z.string(),
+});
+
+describe('dpop p-384 upgrade with legacy p-256 compatibility', () => {
   const refresh: Parameters<typeof mintTokens>[2] = {
     fields: { grant_type: 'refresh_token', refresh_token: canonical },
     scopes: REQUESTED_SCOPES,
@@ -602,14 +615,12 @@ describe('DPoP P-384 upgrade with legacy P-256 compatibility', () => {
     });
     await mintTokens(dev, keys, refresh);
     const [encodedHeader = '', encodedClaims = '', encodedSig = ''] = capturedProof.split('.');
-    const header = JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedHeader))) as {
-      alg: string;
-      typ: string;
-      jwk: Record<'kty' | 'crv' | 'x' | 'y', string>;
-    };
+    const header = dpopHeaderSchema.parse(
+      JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedHeader)))
+    );
     const hash = header.jwk.crv === 'P-384' ? 'SHA-384' : 'SHA-256';
     const verified = await crypto.subtle.verify(
-      { name: 'ECDSA', hash },
+      { hash, name: 'ECDSA' },
       keys.publicKey,
       decodeBase64Url(encodedSig),
       new TextEncoder().encode(`${encodedHeader}.${encodedClaims}`)
@@ -617,7 +628,7 @@ describe('DPoP P-384 upgrade with legacy P-256 compatibility', () => {
     return { header, verified };
   }
 
-  it('generates P-384 keys by default and signs verifiable ES384 DPoP proofs', async () => {
+  it('generates p-384 keys by default and signs verifiable es384 dpop proofs', async () => {
     const keys = await generateDeviceKey();
     const { header, verified } = await captureAndVerifyProof(keys);
     expect(header.alg).toBe('ES384');
@@ -628,7 +639,7 @@ describe('DPoP P-384 upgrade with legacy P-256 compatibility', () => {
     expect(verified).toBe(true);
   });
 
-  it('continues signing verifiable ES256 DPoP proofs for already-enrolled P-256 device keys', async () => {
+  it('continues signing verifiable es256 dpop proofs for already-enrolled p-256 device keys', async () => {
     const legacyKeys = await crypto.subtle.generateKey(
       { name: 'ECDSA', namedCurve: 'P-256' },
       false,

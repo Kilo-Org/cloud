@@ -15,8 +15,14 @@ jest.mock(
 );
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { organization_group_policy_settings, platform_integrations } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import {
+  kilocode_users,
+  organization_group_policy_settings,
+  organization_memberships,
+  organizations,
+  platform_integrations,
+} from '@kilocode/db/schema';
+import { inArray } from 'drizzle-orm';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -28,7 +34,7 @@ const ALLOWED_MODEL = 'test-org/allowed-model';
 const OUTSIDE_MODEL = 'test-org/outside-model';
 
 const createdOrganizationIds: string[] = [];
-let createdUserId: string | null = null;
+const createdUserIds: string[] = [];
 
 async function seedPolicy(orgId: string, allowList: string[]) {
   await db.insert(organization_group_policy_settings).values({
@@ -62,6 +68,7 @@ async function seedInstallation(owner: Owner, modelSlug: string) {
 describe('Discord getModel organization policy resolution', () => {
   it('keeps a stored organization model the current policy still allows', async () => {
     const owner = await insertTestUser();
+    createdUserIds.push(owner.id);
     const organization = await createTestOrganization('Discord Policy Allowed', owner.id, 0);
     createdOrganizationIds.push(organization.id);
     await seedPolicy(organization.id, [ALLOWED_MODEL]);
@@ -73,6 +80,7 @@ describe('Discord getModel organization policy resolution', () => {
 
   it('falls back to the allowed default when the policy no longer allows the stored model', async () => {
     const owner = await insertTestUser();
+    createdUserIds.push(owner.id);
     const organization = await createTestOrganization('Discord Policy Narrowed', owner.id, 0);
     createdOrganizationIds.push(organization.id);
     await seedPolicy(organization.id, [ALLOWED_MODEL]);
@@ -84,7 +92,7 @@ describe('Discord getModel organization policy resolution', () => {
 
   it('keeps the stored model of a user-owned installation', async () => {
     const owner = await insertTestUser();
-    createdUserId = owner.id;
+    createdUserIds.push(owner.id);
     const userOwner: Owner = { type: 'user', id: owner.id };
     await seedInstallation(userOwner, OUTSIDE_MODEL);
 
@@ -92,18 +100,23 @@ describe('Discord getModel organization policy resolution', () => {
   });
 
   afterAll(async () => {
-    for (const orgId of createdOrganizationIds) {
+    if (createdOrganizationIds.length > 0) {
       await db
         .delete(platform_integrations)
-        .where(eq(platform_integrations.owned_by_organization_id, orgId));
+        .where(inArray(platform_integrations.owned_by_organization_id, createdOrganizationIds));
       await db
         .delete(organization_group_policy_settings)
-        .where(eq(organization_group_policy_settings.organization_id, orgId));
+        .where(inArray(organization_group_policy_settings.organization_id, createdOrganizationIds));
+      await db
+        .delete(organization_memberships)
+        .where(inArray(organization_memberships.organization_id, createdOrganizationIds));
+      await db.delete(organizations).where(inArray(organizations.id, createdOrganizationIds));
     }
-    if (createdUserId) {
+    if (createdUserIds.length > 0) {
       await db
         .delete(platform_integrations)
-        .where(eq(platform_integrations.owned_by_user_id, createdUserId));
+        .where(inArray(platform_integrations.owned_by_user_id, createdUserIds));
+      await db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
     }
   });
 });

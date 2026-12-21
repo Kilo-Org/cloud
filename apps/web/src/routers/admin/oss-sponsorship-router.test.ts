@@ -46,6 +46,14 @@ function existingOrgInput(organizationId: string) {
 async function cleanupOssData(organizationIds: string[], userIds: string[] = []) {
   if (organizationIds.length > 0) {
     await db
+      .delete(kiloclaw_instances)
+      .where(inArray(kiloclaw_instances.organization_id, organizationIds));
+  }
+  if (userIds.length > 0) {
+    await db.delete(kiloclaw_instances).where(inArray(kiloclaw_instances.user_id, userIds));
+  }
+  if (organizationIds.length > 0) {
+    await db
       .delete(credit_transactions)
       .where(inArray(credit_transactions.organization_id, organizationIds));
     await db
@@ -66,14 +74,13 @@ async function cleanupOssData(organizationIds: string[], userIds: string[] = [])
     await db.delete(organizations).where(inArray(organizations.id, organizationIds));
   }
   if (userIds.length > 0) {
-    await db.delete(kiloclaw_instances).where(inArray(kiloclaw_instances.user_id, userIds));
     await db.delete(kilocode_users).where(inArray(kilocode_users.id, userIds));
   }
 }
 
 describe('OSS sponsorship router', () => {
   beforeEach(() => {
-    jest.clearAllMocks();
+    jest.resetAllMocks();
   });
   it('denies both enrollment mutations to staff without credit management access', async () => {
     const caller = await createStaffCaller(false);
@@ -117,7 +124,7 @@ describe('OSS sponsorship router', () => {
         .where(eq(organization_invitations.organization_id, data.organizationId));
       sawCommittedOrganization = organization !== undefined;
       sawCommittedInvitation = invitation !== undefined;
-      return { success: true } as Awaited<ReturnType<typeof sendOssInviteNewUserEmail>>;
+      return { sent: true };
     });
 
     try {
@@ -161,7 +168,7 @@ describe('OSS sponsorship router', () => {
         .where(eq(organization_memberships.organization_id, data.organizationId));
       sawCommittedOrganization = organization !== undefined;
       sawCommittedMembership = membership !== undefined;
-      return { success: true } as Awaited<ReturnType<typeof sendOssInviteExistingUserEmail>>;
+      return { sent: true };
     });
 
     try {
@@ -181,6 +188,52 @@ describe('OSS sponsorship router', () => {
     } finally {
       const orgIds = committedOrganizationId ? [committedOrganizationId] : [];
       await cleanupOssData(orgIds, [existingUser.id]);
+    }
+  });
+
+  it('reports a committed enrollment when the invite email fails after commit', async () => {
+    const caller = await createStaffCaller(true);
+    const email = `${repoName}-email-failure@example.com`;
+    const orgName = `${repoName}-email-failure-repo`;
+    let committedOrganizationId: string | null = null;
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    jest.mocked(sendOssInviteNewUserEmail).mockImplementation(async data => {
+      committedOrganizationId = data.organizationId;
+      throw new Error('Mailgun API key is unavailable');
+    });
+
+    try {
+      const [result] = await caller.processOssCsv([
+        {
+          ...csvRow,
+          githubUrl: `https://github.com/example/${orgName}`,
+          email,
+        },
+      ]);
+
+      expect(result).toMatchObject({
+        success: true,
+        orgId: expect.any(String),
+        emailError: 'Mailgun API key is unavailable',
+      });
+      expect(committedOrganizationId).toBe(result.orgId);
+      expect(sendOssInviteNewUserEmail).toHaveBeenCalledTimes(1);
+
+      const [organization] = await db
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(eq(organizations.id, result.orgId!));
+      expect(organization?.id).toBe(result.orgId);
+      const invitation = await db
+        .select({ id: organization_invitations.id })
+        .from(organization_invitations)
+        .where(eq(organization_invitations.organization_id, result.orgId!));
+      expect(invitation).toHaveLength(1);
+    } finally {
+      consoleErrorSpy.mockRestore();
+      const orgIds = committedOrganizationId ? [committedOrganizationId] : [];
+      await cleanupOssData(orgIds);
     }
   });
 

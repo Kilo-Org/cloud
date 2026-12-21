@@ -74,6 +74,7 @@ type ProcessOssCsvResult = {
   orgId: string | null;
   success: boolean;
   error?: string;
+  emailError?: string;
 };
 
 async function processOssRow(
@@ -212,9 +213,23 @@ async function processOssRow(
       return { organization, sendInviteEmail };
     });
 
-    await result.sendInviteEmail();
+    let emailError: string | undefined;
+    try {
+      await result.sendInviteEmail();
+    } catch (error) {
+      emailError = error instanceof Error ? error.message : 'Unknown error';
+      console.error(
+        `[oss-sponsorship] Failed to send invite email for committed organization ${result.organization.id}:`,
+        error
+      );
+    }
 
-    return { email, orgId: result.organization.id, success: true };
+    return {
+      email,
+      orgId: result.organization.id,
+      success: true,
+      ...(emailError ? { emailError } : {}),
+    };
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
     return { email, orgId: null, success: false, error: errorMessage };
@@ -282,77 +297,39 @@ export const ossSponsorshipRouter = createTRPCRouter({
 
     const orgIds = ossOrgs.map(org => org.id);
 
-    const ownerInvitations = await db
-      .selectDistinctOn([organization_invitations.organization_id], {
-        organization_id: organization_invitations.organization_id,
-        email: organization_invitations.email,
-      })
-      .from(organization_invitations)
-      .where(
-        and(
-          inArray(organization_invitations.organization_id, orgIds),
-          eq(organization_invitations.role, 'owner')
-        )
-      )
-      .orderBy(organization_invitations.organization_id);
-    const ownerInvitationByOrg = new Map(
-      ownerInvitations.map(invitation => [invitation.organization_id, invitation])
-    );
-
-    const ownerMemberships = await db
-      .selectDistinctOn([organization_memberships.organization_id], {
-        organization_id: organization_memberships.organization_id,
-        kilo_user_id: organization_memberships.kilo_user_id,
-      })
-      .from(organization_memberships)
-      .where(
-        and(
-          inArray(organization_memberships.organization_id, orgIds),
-          eq(organization_memberships.role, 'owner')
-        )
-      )
-      .orderBy(organization_memberships.organization_id);
-    const ownerMembershipByOrg = new Map(
-      ownerMemberships.map(membership => [membership.organization_id, membership])
-    );
-
-    const invitationEmails = [...new Set(ownerInvitations.map(invitation => invitation.email))];
-    const membershipUserIds = [
-      ...new Set(
-        ossOrgs.flatMap(org => {
-          if (ownerInvitationByOrg.has(org.id)) return [];
-          const kiloUserId = ownerMembershipByOrg.get(org.id)?.kilo_user_id;
-          return kiloUserId ? [kiloUserId] : [];
+    const [
+      ownerInvitations,
+      ownerMemberships,
+      githubIntegrationOrgs,
+      codeReviewConfigOrgs,
+      latestCodeReviews,
+    ] = await Promise.all([
+      db
+        .selectDistinctOn([organization_invitations.organization_id], {
+          organization_id: organization_invitations.organization_id,
+          email: organization_invitations.email,
         })
-      ),
-    ];
-
-    const [invitedUsers, membershipUsers] = await Promise.all([
-      invitationEmails.length > 0
-        ? db
-            .select({
-              id: kilocode_users.id,
-              google_user_email: kilocode_users.google_user_email,
-            })
-            .from(kilocode_users)
-            .where(inArray(kilocode_users.google_user_email, invitationEmails))
-        : Promise.resolve([]),
-      membershipUserIds.length > 0
-        ? db
-            .select({
-              id: kilocode_users.id,
-              google_user_email: kilocode_users.google_user_email,
-            })
-            .from(kilocode_users)
-            .where(inArray(kilocode_users.id, membershipUserIds))
-        : Promise.resolve([]),
-    ]);
-    const invitedUserByEmail = new Map(invitedUsers.map(user => [user.google_user_email, user.id]));
-    const membershipUserById = new Map(
-      membershipUsers.map(user => [user.id, user.google_user_email])
-    );
-
-    const [githubIntegrationOrgs, codeReviewConfigOrgs, latestCodeReviews] = await Promise.all([
+        .from(organization_invitations)
+        .where(
+          and(
+            inArray(organization_invitations.organization_id, orgIds),
+            eq(organization_invitations.role, 'owner')
+          )
+        )
+        .orderBy(organization_invitations.organization_id),
+      db
+        .selectDistinctOn([organization_memberships.organization_id], {
+          organization_id: organization_memberships.organization_id,
+          kilo_user_id: organization_memberships.kilo_user_id,
+        })
+        .from(organization_memberships)
+        .where(
+          and(
+            inArray(organization_memberships.organization_id, orgIds),
+            eq(organization_memberships.role, 'owner')
+          )
+        )
+        .orderBy(organization_memberships.organization_id),
       db
         .selectDistinct({
           organization_id: platform_integrations.owned_by_organization_id,
@@ -396,6 +373,49 @@ export const ossSponsorshipRouter = createTRPCRouter({
           desc(cloud_agent_code_reviews.completed_at)
         ),
     ]);
+    const ownerInvitationByOrg = new Map(
+      ownerInvitations.map(invitation => [invitation.organization_id, invitation])
+    );
+    const ownerMembershipByOrg = new Map(
+      ownerMemberships.map(membership => [membership.organization_id, membership])
+    );
+
+    const invitationEmails = [...new Set(ownerInvitations.map(invitation => invitation.email))];
+    const membershipUserIds = [
+      ...new Set(
+        ossOrgs.flatMap(org => {
+          if (ownerInvitationByOrg.has(org.id)) return [];
+          const kiloUserId = ownerMembershipByOrg.get(org.id)?.kilo_user_id;
+          return kiloUserId ? [kiloUserId] : [];
+        })
+      ),
+    ];
+
+    const [invitedUsers, membershipUsers] = await Promise.all([
+      invitationEmails.length > 0
+        ? db
+            .select({
+              id: kilocode_users.id,
+              google_user_email: kilocode_users.google_user_email,
+            })
+            .from(kilocode_users)
+            .where(inArray(kilocode_users.google_user_email, invitationEmails))
+        : Promise.resolve([]),
+      membershipUserIds.length > 0
+        ? db
+            .select({
+              id: kilocode_users.id,
+              google_user_email: kilocode_users.google_user_email,
+            })
+            .from(kilocode_users)
+            .where(inArray(kilocode_users.id, membershipUserIds))
+        : Promise.resolve([]),
+    ]);
+    const invitedUserByEmail = new Map(invitedUsers.map(user => [user.google_user_email, user.id]));
+    const membershipUserById = new Map(
+      membershipUsers.map(user => [user.id, user.google_user_email])
+    );
+
     const githubIntegrationOrgIds = new Set(
       githubIntegrationOrgs.flatMap(row => (row.organization_id ? [row.organization_id] : []))
     );

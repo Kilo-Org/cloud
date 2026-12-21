@@ -117,7 +117,8 @@ describe('signer keys', () => {
       expect(tables).toEqual([]);
     });
     const stored = await storedState();
-    expect(stored.current.privateJwk.d.length).toBeGreaterThan(0);
+    const priv = stored.current.privateJwk;
+    expect((priv.kty === 'AKP' ? priv.priv : priv.d).length).toBeGreaterThan(0);
   });
 
   it('keeps its keys across a restart', async () => {

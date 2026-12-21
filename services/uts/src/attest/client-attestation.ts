@@ -246,9 +246,10 @@ export async function verifyClientAttestation(
     return invalid('client attestation PoP challenge');
   }
   if (
+    input.challenge == null &&
     popClaims.data.challenge !== undefined &&
-    input.verifyChallenge !== undefined &&
-    !(await input.verifyChallenge(popClaims.data.challenge))
+    (input.verifyChallenge === undefined ||
+      !(await input.verifyChallenge(popClaims.data.challenge)))
   ) {
     return invalid('client attestation PoP challenge');
   }

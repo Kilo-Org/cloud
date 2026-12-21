@@ -486,6 +486,30 @@ describe('clientAttestationRefusal', () => {
     );
     expect(badChRes?.status).toBe(401);
 
+    // A PoP carrying a challenge claim fails closed when no challenge verifier is configured.
+    const unverifiedChallengePop = await new SignJWT({
+      jti: crypto.randomUUID(),
+      challenge: chBody.attestation_challenge,
+    })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation-pop+jwt' })
+      .setAudience(ISSUER)
+      .setIssuedAt(now)
+      .sign(instance.privateKey);
+    const unverifiedChRes = await clientAttestationRefusal(
+      new Request(`${ISSUER}/token`, {
+        method: 'POST',
+        headers: {
+          [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: attJwt,
+          [UTS_CLIENT_ATTESTATION_HEADERS.pop]: unverifiedChallengePop,
+        },
+      }),
+      params,
+      ISSUER,
+      () => attesters,
+      { grants }
+    );
+    expect(unverifiedChRes?.status).toBe(401);
+
     // POST /device_authorization refuses invalid client attestation headers with 401.
     const deviceRes = await handleDeviceAuthorization(
       new Request(`${ISSUER}/device_authorization`, {

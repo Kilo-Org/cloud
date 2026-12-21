@@ -148,7 +148,11 @@ import type {
   OrganizationPlan,
   BillingCycle,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
+import {
+  SEAT_PRICE_IDS,
+  isPaidSeatInvoiceLine,
+  isSeatLineItem,
+} from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { annualTotal, seatPrice } from '@kilocode/web-shared/lib/organizations/constants';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { observeStripeEarlyFraudWarningCreated } from '@/lib/stripe/early-fraud-warning';
@@ -1211,8 +1215,7 @@ function mapStripeInvoicesToUnified(invoices: Stripe.Invoice[]): UnifiedInvoice[
       invoice.lines?.data?.some(line => {
         const hasSeatsMetadata =
           line.metadata != null && Object.prototype.hasOwnProperty.call(line.metadata, 'seats');
-        const priceId = line.pricing?.price_details?.price;
-        const hasSeatPriceId = priceId != null && KNOWN_SEAT_PRICE_IDS.has(priceId);
+        const hasSeatPriceId = isPaidSeatInvoiceLine(line);
         return hasSeatsMetadata || hasSeatPriceId;
       }) ?? false;
 
@@ -2503,12 +2506,7 @@ export function getPriceIdForPlanAndCycle(
 }
 
 /** All known paid seat price IDs across plans and billing cycles. */
-export const KNOWN_SEAT_PRICE_IDS = new Set([
-  STRIPE_TEAMS_MONTHLY_PRICE_ID,
-  STRIPE_TEAMS_ANNUAL_PRICE_ID,
-  STRIPE_ENTERPRISE_MONTHLY_PRICE_ID,
-  STRIPE_ENTERPRISE_ANNUAL_PRICE_ID,
-]);
+export const KNOWN_SEAT_PRICE_IDS = SEAT_PRICE_IDS;
 
 /** Derive the plan tier from a Stripe price ID. Returns null for unknown prices. */
 export function getPlanForPriceId(priceId: string): OrganizationPlan | null {

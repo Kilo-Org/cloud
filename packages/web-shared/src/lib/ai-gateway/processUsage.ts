@@ -1826,6 +1826,7 @@ export async function parseMicrodollarUsageFromStream(
     generation_time: timing.generation_time,
     streamed: true,
     cancelled: null,
+    wasAborted,
     status_code: effectiveStatusCode,
   };
 

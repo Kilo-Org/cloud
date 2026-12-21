@@ -530,6 +530,8 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
       expect(result.model).toBe('anthropic/claude-3-5-sonnet');
       expect(result.responseContent).toBe('Hello world');
       expect(result.hasError).toBe(true);
+      expect(result.wasAborted).toBe(true);
+      expect(result.cancelled).toBeNull();
     }
   );
 

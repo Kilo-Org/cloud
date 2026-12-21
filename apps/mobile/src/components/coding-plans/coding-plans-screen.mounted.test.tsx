@@ -323,4 +323,34 @@ describe('CodingPlansListView', () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
     unmount();
   });
+
+  it('renders non-monthly and fractional credit pricing', async () => {
+    const quarterly = subscription({
+      id: 'sub-quarterly',
+      billingPeriodDays: 90,
+      costKiloCredits: 20,
+    });
+    const fractional = subscription({
+      id: 'sub-fractional',
+      planName: 'Token Plan Max',
+      billingPeriodDays: 30,
+      costKiloCredits: 12.5,
+    });
+    const state = deriveCodingPlansListState({
+      isPending: false,
+      isError: false,
+      data: [quarterly, fractional],
+    });
+    const { renderer, unmount } = await renderView({ state });
+
+    const rendered = texts(renderer);
+    const joined = rendered.join(' ');
+    expect(rendered).toContain(i18n.t('codingPlans.priceForDays', { amount: '$20', days: 90 }));
+    expect(joined).toContain('$20 every 90 days');
+    expect(joined).not.toContain('$20 per month');
+    expect(rendered).toContain(i18n.t('codingPlans.priceMonthly', { amount: '$12.50' }));
+    expect(joined).toContain('$12.50 per month');
+    expect(joined).not.toContain('$12.5 per month');
+    unmount();
+  });
 });

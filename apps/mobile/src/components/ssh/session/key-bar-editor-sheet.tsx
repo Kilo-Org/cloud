@@ -132,7 +132,7 @@ export function KeyBarEditorSheet({ visible, state, onClose }: KeyBarEditorSheet
     body = (
       <View className="gap-2">
         {[0, 1, 2].map(row => (
-          <Skeleton key={row} className="h-12 rounded-lg" />
+          <Skeleton key={row} className="h-15 rounded-xl" />
         ))}
       </View>
     );
@@ -208,13 +208,12 @@ export function KeyBarEditorSheet({ visible, state, onClose }: KeyBarEditorSheet
         variant="close"
         underHandle
         topInset="never"
+        surfaceClassName="bg-card"
         onDone={onClose}
       />
       <View className="gap-4 px-4 pt-3" style={{ paddingBottom: bottom + FOOTER_CLEARANCE_DP }}>
         {state.status === 'ready' ? (
-          <Text className="text-center text-xs text-muted-foreground">
-            {t('ssh.keyBar.subtitle')}
-          </Text>
+          <Text className="text-xs text-muted-foreground">{t('ssh.keyBar.subtitle')}</Text>
         ) : null}
         {body}
         <View className="h-px bg-border" />

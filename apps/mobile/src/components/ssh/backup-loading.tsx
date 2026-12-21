@@ -24,23 +24,23 @@ export function SshBackupLoading({ exporting }: { exporting: boolean }) {
         </Card>
       ) : (
         <View className="gap-1.5">
-          <Skeleton className="h-12 rounded-md" />
+          <Skeleton className="h-14 rounded-md" />
           <Skeleton className="h-10 w-3/4" />
         </View>
       )}
       <View className="gap-1.5">
         <Skeleton className="h-5 w-28" />
-        <Skeleton className="h-11 rounded-md" />
+        <Skeleton className="h-13 rounded-md" />
         <Skeleton className={exporting ? 'h-10 w-3/4' : 'h-5 w-3/4'} />
       </View>
       {exporting ? (
         <View className="gap-1.5">
           <Skeleton className="h-5 w-36" />
-          <Skeleton className="h-11 rounded-md" />
+          <Skeleton className="h-13 rounded-md" />
           <Skeleton className="h-5 w-3/4" />
         </View>
       ) : null}
-      <Skeleton className="h-12 rounded-md" />
+      <Skeleton className="h-14 rounded-md" />
     </DetailScreenScrollView>
   );
 }

@@ -6,6 +6,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { z } from 'zod';
 import {
+  CLOUD_AGENT_CONNECTION_ID,
+  type ActiveSessionListRow,
+} from '@kilocode/cloud-agent-sdk/active-session-wire';
+import {
   AlertTriangle,
   Bot,
   Cloud,
@@ -251,18 +255,16 @@ interface ActiveSessionRow {
  * Extracted so tests can assert the `connectionId === 'cloud-agent'`
  * marker and gitUrl/gitBranch/status field access.
  */
-export function mapActiveSessionRow(params: {
-  id: string;
-  title: string;
-  status: string;
-  connectionId: string;
-  gitUrl?: string;
-  gitBranch?: string;
-}): ActiveSessionRow {
+export function mapActiveSessionRow(
+  params: Pick<
+    ActiveSessionListRow,
+    'id' | 'title' | 'status' | 'connectionId' | 'gitUrl' | 'gitBranch'
+  >
+): ActiveSessionRow {
   return {
     gitBranch: params.gitBranch ?? null,
     id: params.id,
-    isCloudAgent: params.connectionId === 'cloud-agent',
+    isCloudAgent: params.connectionId === CLOUD_AGENT_CONNECTION_ID,
     repository: params.gitUrl ?? null,
     status: params.status,
     title: params.title ?? null,

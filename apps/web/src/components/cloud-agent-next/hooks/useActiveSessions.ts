@@ -5,12 +5,12 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
+import { type ActiveSessionListRow } from '@kilocode/cloud-agent-sdk/active-session-wire';
 import {
   cliConnectionDataSchema,
   heartbeatDataSchema,
   sessionEventPayloadSchema,
   sessionsListDataSchema,
-  type ActiveSessionWithConnectionData,
   type SessionEventPayload,
 } from '@kilocode/cloud-agent-sdk/schemas';
 import { useUserWebConnection } from '../CloudAgentProvider';
@@ -22,17 +22,7 @@ import { activeSessionsListOptions } from '../active-sessions-query';
  * payload carries none of them, so the merge below keeps the enriched copy —
  * the live-row filters read `createdOnPlatform` and `organizationId`.
  */
-export type ActiveSession = ActiveSessionWithConnectionData & {
-  worktreeId?: string;
-  createdOnPlatform?: string;
-  organizationId?: string | null;
-  createdAt?: string;
-  updatedAt?: string;
-  lastActivityAt?: string;
-  statusUpdatedAt?: string;
-  scopedRosterWorktreeId?: string | null;
-  scopedRosterFence?: string;
-};
+export type ActiveSession = ActiveSessionListRow;
 
 type CliConnectionPayload = {
   connectionId: string;

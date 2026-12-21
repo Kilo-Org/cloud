@@ -14,6 +14,7 @@ import { PREPARATION_MAX_DETAIL_LENGTH, preparationStepSchema } from './preparat
 import { mutationCursorSchema } from './cloud-conversation-schemas';
 import { sortRemoteModelCatalogProviders } from './remote-model-order';
 import type { KiloSessionId, SlashCommandCatalogStatus } from './types';
+import { activeSessionSchema } from './active-session-wire';
 
 export * from './cloud-conversation-schemas';
 export { PREPARATION_MAX_DETAIL_LENGTH, preparationStepSchema } from './preparation-step';
@@ -497,56 +498,25 @@ export const webInboundMessageSchema = z.discriminatedUnion('type', [
 ]);
 export type WebInboundMessage = z.infer<typeof webInboundMessageSchema>;
 
-export const activeSessionCapabilitiesSchema = z
-  .object({
-    attachments: z.boolean().optional(),
-  })
-  .optional();
-export type ActiveSessionCapabilities = z.infer<typeof activeSessionCapabilitiesSchema>;
-
-export const activeSessionSchema = z
-  .object({
-    id: z.string(),
-    status: z.string(),
-    title: z.string(),
-    gitUrl: z.string().optional(),
-    gitBranch: z.string().optional(),
-    parentSessionId: z.string().optional(),
-    /**
-     * ISO-8601 wake time for a `scheduled` session, as advertised by the
-     * owning CLI in its `sessions.list` / `sessions.heartbeat` payload. Absent
-     * when the CLI reports `scheduled` without a wake time, and an explicit
-     * null from a producer that serializes the absent field reads the same way.
-     * Declared here so typed consumers (the mobile session list) can read it
-     * without a cast.
-     */
-    scheduledAt: z.string().optional().catch(undefined),
-    /**
-     * Per-session capabilities advertised by the owning CLI in its
-     * `sessions.heartbeat` / `sessions.list` payload. Only an explicit
-     * `attachments: false` closes the remote-CLI attachment path; absent
-     * (the CLI predates the capability or has not yet reported it) is
-     * treated as supported.
-     *
-     * Declared here (rather than relying on `.passthrough()`) so typed
-     * consumers can reason about the shape without an extra `as` cast. The
-     * surrounding `activeSessionSchema` is `.passthrough()` so older
-     * forward-compatible fields continue to be preserved verbatim.
-     */
-    capabilities: activeSessionCapabilitiesSchema,
-  })
-  .passthrough();
-export type ActiveSessionData = z.infer<typeof activeSessionSchema>;
-
-export const activeSessionWithConnectionSchema = activeSessionSchema.extend({
-  connectionId: z.string(),
-});
-export type ActiveSessionWithConnectionData = z.infer<typeof activeSessionWithConnectionSchema>;
-
-export const sessionsListDataSchema = z.object({
-  sessions: z.array(activeSessionWithConnectionSchema),
-});
-export type SessionsListData = z.infer<typeof sessionsListDataSchema>;
+export {
+  activeSessionCapabilitiesSchema,
+  activeSessionSchema,
+  activeSessionWithConnectionSchema,
+  sessionsListDataSchema,
+  activeSessionListRowSchema,
+  activeSessionsResponseSchema,
+  CLOUD_AGENT_CONNECTION_ID,
+  isAttentionSessionStatus,
+  resolveActiveSessionStatus,
+} from './active-session-wire';
+export type {
+  ActiveSessionCapabilities,
+  ActiveSessionData,
+  ActiveSessionWithConnectionData,
+  ActiveSessionListRow,
+  ActiveSessionsResponse,
+  SessionsListData,
+} from './active-session-wire';
 
 export const heartbeatDataSchema = z.object({
   connectionId: z.string(),

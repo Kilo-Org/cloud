@@ -24,6 +24,12 @@
 
 import { parseTimestamp } from '@kilocode/app-shared/utils';
 import {
+  type ActiveSessionData,
+  CLOUD_AGENT_CONNECTION_ID,
+  isAttentionSessionStatus,
+  resolveActiveSessionStatus,
+} from '@kilocode/cloud-agent-sdk/active-session-wire';
+import {
   type CliConnectionData,
   cliConnectionDataSchema,
   type HeartbeatData,
@@ -38,13 +44,7 @@ import {
 import { buildActiveSessionsInput } from '@/lib/agent-session-input';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 
-/**
- * Sentinel `connectionId` for cloud-agent rows merged into `activeSessions.list`
- * when `includeCloudAgentSessions` is on. Must match the router contract in
- * `apps/web/src/routers/active-sessions-router.ts`. Real CLI connection ids are
- * generated and never equal this literal.
- */
-export const CLOUD_AGENT_CONNECTION_ID = 'cloud-agent';
+export { CLOUD_AGENT_CONNECTION_ID, isAttentionSessionStatus };
 
 /**
  * Tray list input: the org context plus the cloud-merge opt-in. The live-sync
@@ -56,22 +56,7 @@ export function buildActiveSessionsTrayInput(organizationId: string | null | und
 }
 
 /** Incoming WS row; carries `parentSessionId` for the root filter. */
-type IncomingWsSession = {
-  id: string;
-  status: string;
-  title: string;
-  gitUrl?: string;
-  gitBranch?: string;
-  parentSessionId?: string;
-  connectionId?: string;
-  capabilities?: { attachments?: boolean };
-  /**
-   * ISO-8601 wake time. Only a `scheduled` row carries one, and even then the
-   * CLI may omit it. Declared so a heartbeat / sessions.list cannot drop the
-   * field the glanceable snapshot reads for the soonest wake.
-   */
-  scheduledAt?: string;
-};
+type IncomingWsSession = ActiveSessionData & { connectionId?: string };
 
 /** Cached active session (tRPC output); enrichment fields preserved across WS. */
 export type CachedActiveSession = ActiveSession;
@@ -83,10 +68,7 @@ export type CachedActiveSessionsData = {
 /** The three fields that mark a row as having been through a tRPC fetch. */
 const ENRICHMENT_FIELDS = ['createdOnPlatform', 'createdAt', 'updatedAt'] as const;
 
-/** Structured question/permission — the Active Now "NEEDS INPUT" badge. */
-export function isAttentionStatus(status: string | null | undefined): boolean {
-  return status === 'question' || status === 'permission';
-}
+export const isAttentionStatus = isAttentionSessionStatus;
 
 /**
  * Prefer stored attention over live idle/busy so released-CLI heartbeats
@@ -96,10 +78,7 @@ export function effectiveStatus(
   live: string | null | undefined,
   stored: string | null | undefined
 ): string {
-  if (isAttentionStatus(stored) && stored != null) {
-    return stored;
-  }
-  return live ?? '';
+  return resolveActiveSessionStatus(live ?? '', stored);
 }
 
 function isRootWsSession(session: IncomingWsSession): boolean {
@@ -233,10 +212,8 @@ function readEnrichment(current: CachedActiveSession | undefined): PreservedFiel
   };
 }
 
-type WithoutConnectionId<T> = Omit<T, 'connectionId'>;
-
 function withEnrichmentAndConnectionId(
-  row: WithoutConnectionId<IncomingWsSession>,
+  row: IncomingWsSession,
   current: CachedActiveSession | undefined,
   connectionId: string
 ): CachedActiveSession {

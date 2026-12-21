@@ -1,4 +1,5 @@
 import {
+  activeSessionListRowSchema,
   activeSessionSchema,
   autocommitCompletedDataSchema,
   cloudAgentEventSchema,
@@ -12,6 +13,7 @@ import {
   isValidCloudAgentEvent,
   parseCustomerBillingFailure,
   remoteCommandCatalogV1Schema,
+  resolveActiveSessionStatus,
   sessionEventPayloadSchema,
   sessionEventV2RowSchema,
   sessionStatusDataSchema,
@@ -19,6 +21,24 @@ import {
 } from './schemas';
 import { stubUserMessage } from './test-helpers';
 import type { AssociatedPrData, CloudSessionSnapshotPage, FetchedSessionData } from './types';
+
+describe('activeSessionListRowSchema', () => {
+  it('reads null and malformed scheduledAt as absent, matching the CLI wire schema', () => {
+    const base = { id: 's1', status: 'scheduled', title: 'Test', connectionId: 'cli-1' };
+    expect(
+      activeSessionListRowSchema.parse({ ...base, scheduledAt: null }).scheduledAt
+    ).toBeUndefined();
+    expect(
+      activeSessionListRowSchema.parse({ ...base, scheduledAt: { nested: true } }).scheduledAt
+    ).toBeUndefined();
+  });
+
+  it('overlays stored attention statuses onto live statuses', () => {
+    expect(resolveActiveSessionStatus('busy', 'question')).toBe('question');
+    expect(resolveActiveSessionStatus('idle', 'permission')).toBe('permission');
+    expect(resolveActiveSessionStatus('busy', 'idle')).toBe('busy');
+  });
+});
 
 describe('cloudSessionMetadataSchema', () => {
   it('preserves safe environment, PR, spend, and origin metadata without exposing unprojected fields', () => {

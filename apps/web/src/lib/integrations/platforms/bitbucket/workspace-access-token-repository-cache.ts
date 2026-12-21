@@ -33,10 +33,11 @@ import {
   BitbucketWorkspaceAccessTokenMetadataSchema,
   hasBitbucketWorkspaceDisconnectingMetadata,
 } from './metadata';
+import { fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome } from './token-service-client';
 import {
-  BitbucketRepositorySchema,
-  fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome,
-} from './token-service-client';
+  BitbucketWorkspaceAccessTokenRepositoryListResultSchema,
+  type BitbucketWorkspaceAccessTokenRepositoryListResult,
+} from './repository-schema';
 import type { ForgeBrowserSession } from './forge-token-mint';
 import {
   BitbucketWorkspaceAccessTokenOrganizationAuthorizationError,
@@ -57,27 +58,8 @@ import {
 const WorkspaceSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/);
 const InvalidationReasonSchema = z.enum(BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS);
 
-export const BitbucketWorkspaceAccessTokenRepositoryListResultSchema = z.discriminatedUnion(
-  'status',
-  [
-    z
-      .object({
-        status: z.literal('available'),
-        repositories: z.array(BitbucketRepositorySchema).max(BITBUCKET_MAX_REPOSITORY_ITEMS),
-        syncedAt: z.iso.datetime(),
-      })
-      .strict(),
-    z.object({ status: z.literal('not_connected') }).strict(),
-    z.object({ status: z.literal('reconnect_required') }).strict(),
-    z.object({ status: z.literal('insufficient_permissions') }).strict(),
-    z.object({ status: z.literal('temporarily_unavailable') }).strict(),
-    z.object({ status: z.literal('invalid_request') }).strict(),
-  ]
-);
-
-export type BitbucketWorkspaceAccessTokenRepositoryListResult = z.infer<
-  typeof BitbucketWorkspaceAccessTokenRepositoryListResultSchema
->;
+export { BitbucketWorkspaceAccessTokenRepositoryListResultSchema };
+export type { BitbucketWorkspaceAccessTokenRepositoryListResult };
 
 type ReadCachedRepositoriesInput = {
   organizationId: string;

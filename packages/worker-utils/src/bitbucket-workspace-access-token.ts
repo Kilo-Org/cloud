@@ -17,6 +17,28 @@ export const BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX = 'ATCT';
  */
 export const BITBUCKET_MAX_REPOSITORY_ITEMS = 5000;
 
+/**
+ * One repository row persisted in `platform_integrations.repositories`.
+ * Every reader and writer of the Bitbucket repository cache validates rows
+ * through this schema so the same stored row cannot parse differently across
+ * OAuth, workspace access token, review, webhook, and runtime flows.
+ */
+export const BitbucketCachedRepositoryRowSchema = z
+  .object({
+    id: z.uuid(),
+    name: z.string().min(1),
+    full_name: z.string().min(3),
+    private: z.boolean(),
+    default_branch: z.string().min(1).optional(),
+  })
+  .strict();
+
+export type BitbucketCachedRepositoryRow = z.infer<typeof BitbucketCachedRepositoryRowSchema>;
+
+export const BitbucketCachedRepositoryListSchema = z
+  .array(BitbucketCachedRepositoryRowSchema)
+  .max(BITBUCKET_MAX_REPOSITORY_ITEMS);
+
 /** Metadata keys written to `platform_integrations.metadata` for a bound workspace grant. */
 export const BITBUCKET_WORKSPACE_GRANT_ID_KEY = 'workflowGrantId';
 export const BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY = 'workflowGrantSubjectId';

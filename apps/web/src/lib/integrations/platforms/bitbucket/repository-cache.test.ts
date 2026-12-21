@@ -249,6 +249,27 @@ describe('Bitbucket repository cache', () => {
     expect(updated?.repositories).toEqual([CACHED_REPOSITORY]);
   });
 
+  it('refreshes when a stored repository row fails the canonical schema', async () => {
+    await insertActiveIntegration(user.id, {
+      repositories: [{ ...CACHED_REPOSITORY, id: 'not-a-uuid' }],
+    });
+    mockFetchBitbucketRepositoriesFromTokenService.mockResolvedValue({
+      status: 'available',
+      repositories: [LIVE_REPOSITORY],
+    });
+
+    await expect(
+      listBitbucketRepositories({
+        owner: { type: 'user', id: user.id },
+        kiloUserId: user.id,
+      })
+    ).resolves.toMatchObject({
+      status: 'available',
+      repositories: [LIVE_REPOSITORY],
+    });
+    expect(mockFetchBitbucketRepositoriesFromTokenService).toHaveBeenCalledTimes(1);
+  });
+
   it('fetches and persists repositories when the cache is uninitialized', async () => {
     const integration = await insertActiveIntegration(user.id, {
       repositories: null,

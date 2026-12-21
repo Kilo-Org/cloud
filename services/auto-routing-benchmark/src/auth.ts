@@ -18,11 +18,8 @@ import {
   PLATFORM_MEASUREMENTS_PATH,
 } from '@kilocode/auto-routing-contracts';
 import {
-  STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
-  STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE,
-  STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
-  STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
-  STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
+  AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
+  AUTO_ROUTING_ROUTE_CONTRACTS,
 } from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
@@ -41,7 +38,8 @@ import { requestContext } from './secrets';
  */
 
 /** The STS audience of this Worker; all of its route scopes belong to it. */
-export const AUTO_ROUTING_BENCHMARK_STS_AUDIENCE = STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.audience;
+export const AUTO_ROUTING_BENCHMARK_STS_AUDIENCE =
+  AUTO_ROUTING_ROUTE_CONTRACTS.benchmarkAdminRead.request.audience;
 
 /** The counter's receiver label (`INTERNAL_CALLERS`). */
 const RECEIVER = 'auto-routing-benchmark';
@@ -67,24 +65,25 @@ export type RouteFamily =
  */
 export type RouteContract = { scope: string; workloads: readonly string[] };
 
+function routeContract(contract: {
+  readonly request: { readonly scope: string };
+  readonly workloads: readonly string[];
+}): RouteContract {
+  return { scope: contract.request.scope, workloads: contract.workloads };
+}
+
 export const ROUTE_CONTRACTS: Readonly<Record<RouteFamily, RouteContract>> = {
   /**
    * The routing tables the serving path reads: the auto-routing Worker (over its benchmark
    * binding), the AI gateway's model resolution and the web app's model lists and pool editor.
    */
-  routingTablesRead: {
-    scope: STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope,
-    workloads: ['ai-gateway', 'auto-routing', 'web'],
-  },
+  routingTablesRead: routeContract(AUTO_ROUTING_ROUTE_CONTRACTS.benchmarkRoutingTablesRead),
   /** The web admin console and custom-router pages read configuration, runs and status. */
-  adminRead: { scope: STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope, workloads: ['web'] },
+  adminRead: routeContract(AUTO_ROUTING_ROUTE_CONTRACTS.benchmarkAdminRead),
   /** The same web pages, and the catalog alias sync, change configuration and start work. */
-  adminWrite: { scope: STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope, workloads: ['web'] },
-  caseAdmit: { scope: STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope, workloads: ['ai-gateway'] },
-  clientEval: {
-    scope: STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope,
-    workloads: ['auto-routing'],
-  },
+  adminWrite: routeContract(AUTO_ROUTING_ROUTE_CONTRACTS.benchmarkAdminWrite),
+  caseAdmit: routeContract(AUTO_ROUTING_ROUTE_CONTRACTS.benchmarkCaseAdmit),
+  clientEval: routeContract(AUTO_ROUTING_ROUTE_CONTRACTS.benchmarkClientEval),
 };
 
 /** The receiver contract of each family, under the item-9 counter labels main already writes. */
@@ -199,7 +198,7 @@ const receiver = createInternalServiceReceiver({
   receiver: RECEIVER,
   audience: AUTO_ROUTING_BENCHMARK_STS_AUDIENCE,
   routes: Object.values(RECEIVER_ROUTES),
-  resourceOrigins: { production: 'https://auto-routing-benchmark.kiloapps.io' },
+  resourceOrigins: { production: AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN },
   localOrigin: 'http://localhost:8814',
 });
 

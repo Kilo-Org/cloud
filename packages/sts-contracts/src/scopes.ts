@@ -948,6 +948,47 @@ export const STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ = stsScope(
   'pages-auth.organization-members.read'
 );
 
+/** The production origin of the auto-routing Worker, one STS receiver. */
+export const AUTO_ROUTING_PRODUCTION_ORIGIN = 'https://auto-routing.kiloapps.io';
+
+/** The production origin of the auto-routing benchmark Worker, the other STS receiver. */
+export const AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN =
+  'https://auto-routing-benchmark.kiloapps.io';
+
+/** Each auto-routing receiver's production origin, keyed by receiver name. */
+export const AUTO_ROUTING_RECEIVER_PRODUCTION_ORIGINS = {
+  'auto-routing': AUTO_ROUTING_PRODUCTION_ORIGIN,
+  'auto-routing-benchmark': AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
+} as const;
+export type AutoRoutingReceiver = keyof typeof AUTO_ROUTING_RECEIVER_PRODUCTION_ORIGINS;
+
+/**
+ * Every auto-routing route family's one STS scope request and admitted workloads. Both senders
+ * derive the scope they mint from this table, and both receivers derive their `ROUTE_CONTRACTS`
+ * from it. Benchmark families carry the sender's `benchmark` prefix so the two receivers' shared
+ * family names (`adminRead`, `adminWrite`) never collide.
+ */
+export const AUTO_ROUTING_ROUTE_CONTRACTS = {
+  decide: { request: STS_AUTO_ROUTING_DECIDE, workloads: ['ai-gateway'] },
+  adminRead: { request: STS_AUTO_ROUTING_ADMIN_READ, workloads: ['web'] },
+  adminWrite: { request: STS_AUTO_ROUTING_ADMIN_WRITE, workloads: ['web'] },
+  benchmarkRoutingTablesRead: {
+    request: STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
+    workloads: ['ai-gateway', 'auto-routing', 'web'],
+  },
+  benchmarkAdminRead: { request: STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ, workloads: ['web'] },
+  benchmarkAdminWrite: { request: STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE, workloads: ['web'] },
+  benchmarkCaseAdmit: {
+    request: STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
+    workloads: ['ai-gateway'],
+  },
+  benchmarkClientEval: {
+    request: STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
+    workloads: ['auto-routing'],
+  },
+} as const;
+export type AutoRoutingRouteFamily = keyof typeof AUTO_ROUTING_ROUTE_CONTRACTS;
+
 /**
  * The pilot pair (decision D6c): usage-ingest's canary calls the web app and the web app calls
  * usage-ingest back, each with a token of the other's canary scope. `canary` holds only the

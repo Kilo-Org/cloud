@@ -1,7 +1,6 @@
 import {
-  STS_AUTO_ROUTING_ADMIN_READ,
-  STS_AUTO_ROUTING_ADMIN_WRITE,
-  STS_AUTO_ROUTING_DECIDE,
+  AUTO_ROUTING_PRODUCTION_ORIGIN,
+  AUTO_ROUTING_ROUTE_CONTRACTS,
 } from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
@@ -19,7 +18,7 @@ import { requestContext } from './secrets';
  */
 
 /** The STS audience of this Worker; all three auto-routing scopes belong to it. */
-export const AUTO_ROUTING_STS_AUDIENCE = STS_AUTO_ROUTING_DECIDE.audience;
+export const AUTO_ROUTING_STS_AUDIENCE = AUTO_ROUTING_ROUTE_CONTRACTS.decide.request.audience;
 
 /** The counter's receiver label (`INTERNAL_CALLERS`). */
 const RECEIVER = 'auto-routing';
@@ -33,13 +32,20 @@ export type RouteFamily = 'adminRead' | 'adminWrite' | 'decide';
  */
 export type RouteContract = { scope: string; workloads: readonly string[] };
 
+function routeContract(contract: {
+  readonly request: { readonly scope: string };
+  readonly workloads: readonly string[];
+}): RouteContract {
+  return { scope: contract.request.scope, workloads: contract.workloads };
+}
+
 export const ROUTE_CONTRACTS: Readonly<Record<RouteFamily, RouteContract>> = {
   /** The web admin pages and the web routing-mode API read the classifier and routing settings. */
-  adminRead: { scope: STS_AUTO_ROUTING_ADMIN_READ.scope, workloads: ['web'] },
+  adminRead: routeContract(AUTO_ROUTING_ROUTE_CONTRACTS.adminRead),
   /** The same web routes change them. */
-  adminWrite: { scope: STS_AUTO_ROUTING_ADMIN_WRITE.scope, workloads: ['web'] },
+  adminWrite: routeContract(AUTO_ROUTING_ROUTE_CONTRACTS.adminWrite),
   /** The AI gateway's LLM proxy asks for a routing decision. */
-  decide: { scope: STS_AUTO_ROUTING_DECIDE.scope, workloads: ['ai-gateway'] },
+  decide: routeContract(AUTO_ROUTING_ROUTE_CONTRACTS.decide),
 };
 
 /**
@@ -81,7 +87,7 @@ function createReceiver() {
     receiver: RECEIVER,
     audience: AUTO_ROUTING_STS_AUDIENCE,
     routes: Object.values(RECEIVER_ROUTES),
-    resourceOrigins: { production: 'https://auto-routing.kiloapps.io' },
+    resourceOrigins: { production: AUTO_ROUTING_PRODUCTION_ORIGIN },
     localOrigin: 'http://localhost:8810',
   });
 }

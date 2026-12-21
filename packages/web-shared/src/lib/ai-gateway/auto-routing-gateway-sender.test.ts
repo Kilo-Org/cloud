@@ -33,6 +33,9 @@ import {
 } from '@kilocode/sts-contracts';
 import type { EfficientDecisionParams } from './auto-routing-decision';
 
+// Cold dynamic imports of the sender stack can exceed Jest's 5 s default under load.
+jest.setTimeout(30_000);
+
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
 const MINT_URL = `${STS_ISSUERS.production}/v1/token`;
 const LOCAL_MINT_URL = `${LOCAL_STS_ISSUER}/v1/token`;

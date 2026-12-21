@@ -46,6 +46,12 @@ import {
   SECRET_CHANGE_REQUEST_STATUSES,
   SecretCrudResultSchema,
 } from './secret-crud';
+import {
+  AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
+  AUTO_ROUTING_PRODUCTION_ORIGIN,
+  AUTO_ROUTING_RECEIVER_PRODUCTION_ORIGINS,
+  AUTO_ROUTING_ROUTE_CONTRACTS,
+} from './scopes';
 import { MintResultSchema } from './token';
 import {
   FEED_HEAD_TYPE,
@@ -420,5 +426,56 @@ describe('secret CRUD lifecycle contract', () => {
         SECRET_CHANGE_REQUEST_STATUSES.includes(status)
       )
     ).toBe(true);
+  });
+});
+
+describe('auto-routing route contracts', () => {
+  it('pins every route family to its canonical scope and admitted workloads', () => {
+    const request = (audience: string, scope: string) => ({ audience, scope });
+    expect(AUTO_ROUTING_ROUTE_CONTRACTS).toEqual({
+      decide: {
+        request: request('auto-routing', 'auto-routing:decide'),
+        workloads: ['ai-gateway'],
+      },
+      adminRead: {
+        request: request('auto-routing', 'auto-routing:admin.read'),
+        workloads: ['web'],
+      },
+      adminWrite: {
+        request: request('auto-routing', 'auto-routing:admin.write'),
+        workloads: ['web'],
+      },
+      benchmarkRoutingTablesRead: {
+        request: request('auto-routing-benchmark', 'auto-routing-benchmark:routing-tables.read'),
+        workloads: ['ai-gateway', 'auto-routing', 'web'],
+      },
+      benchmarkAdminRead: {
+        request: request('auto-routing-benchmark', 'auto-routing-benchmark:admin.read'),
+        workloads: ['web'],
+      },
+      benchmarkAdminWrite: {
+        request: request('auto-routing-benchmark', 'auto-routing-benchmark:admin.write'),
+        workloads: ['web'],
+      },
+      benchmarkCaseAdmit: {
+        request: request('auto-routing-benchmark', 'auto-routing-benchmark:case-inference'),
+        workloads: ['ai-gateway'],
+      },
+      benchmarkClientEval: {
+        request: request('auto-routing-benchmark', 'auto-routing-benchmark:client-eval.execute'),
+        workloads: ['auto-routing'],
+      },
+    });
+  });
+
+  it('pins both receiver production origins from one map', () => {
+    expect(AUTO_ROUTING_PRODUCTION_ORIGIN).toBe('https://auto-routing.kiloapps.io');
+    expect(AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN).toBe(
+      'https://auto-routing-benchmark.kiloapps.io'
+    );
+    expect(AUTO_ROUTING_RECEIVER_PRODUCTION_ORIGINS).toEqual({
+      'auto-routing': AUTO_ROUTING_PRODUCTION_ORIGIN,
+      'auto-routing-benchmark': AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
+    });
   });
 });

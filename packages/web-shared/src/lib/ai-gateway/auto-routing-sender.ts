@@ -13,28 +13,27 @@
  * tests) sends nothing: only a sender can mint the token, and nothing falls back to the secret.
  */
 
-/**
- * The route families of both receivers, as their `GOVERNED_ROUTES` name them (the benchmark's
- * prefixed `benchmark`); each maps to one scope (`auto-routing-sender-scopes.ts`).
- */
-export type AutoRoutingSenderRoute =
-  | 'decide'
-  | 'adminRead'
-  | 'adminWrite'
-  | 'benchmarkRoutingTablesRead'
-  | 'benchmarkAdminRead'
-  | 'benchmarkAdminWrite';
+import {
+  AUTO_ROUTING_RECEIVER_PRODUCTION_ORIGINS,
+  type AutoRoutingRouteFamily,
+} from '@kilocode/sts-contracts';
 
 /**
- * Each receiver's production origin, its `RESOURCE_ORIGINS`
- * (`services/auto-routing/src/auth.ts`, `services/auto-routing-benchmark/src/auth.ts`): the only
- * place either app's sender sends a production STS token. In development the sender only talks
- * to the local Worker on loopback, whose dev-stack port carries the worktree's offset.
+ * The route families both senders serve, as their receivers' `GOVERNED_ROUTES` name them (the
+ * benchmark's prefixed `benchmark`); each maps to one canonical scope request
+ * (`auto-routing-sender-scopes.ts`).
  */
-const RECEIVER_PRODUCTION_ORIGINS = {
-  'auto-routing': 'https://auto-routing.kiloapps.io',
-  'auto-routing-benchmark': 'https://auto-routing-benchmark.kiloapps.io',
-} as const;
+export type AutoRoutingSenderRoute = Exclude<
+  AutoRoutingRouteFamily,
+  'benchmarkCaseAdmit' | 'benchmarkClientEval'
+>;
+
+/**
+ * Each receiver's production origin is the canonical receiver origin both receivers use as their
+ * `RESOURCE_ORIGIN`: the only place either app's sender sends a production STS token. In
+ * development the sender only talks to the local Worker on loopback, whose dev-stack port carries
+ * the worktree's offset.
+ */
 
 /** The STS environments the receivers serve. */
 export type AutoRoutingReceiverEnvironment = 'production' | 'development';
@@ -56,7 +55,7 @@ export function isAutoRoutingReceiverOrigin(
 ): boolean {
   if (environment === 'development') return isLoopbackOrigin(url);
   const receiver = route.startsWith('benchmark') ? 'auto-routing-benchmark' : 'auto-routing';
-  return url.origin === RECEIVER_PRODUCTION_ORIGINS[receiver];
+  return url.origin === AUTO_ROUTING_RECEIVER_PRODUCTION_ORIGINS[receiver];
 }
 
 export type AutoRoutingCredential =

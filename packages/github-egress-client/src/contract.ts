@@ -4,10 +4,15 @@
  * hosts. Every name here is shared with the egress service, which p3 adds.
  */
 
+import {
+  STS_GITHUB_EGRESS_GIT_AUDIENCE,
+  STS_GITHUB_EGRESS_REST_AUDIENCE,
+} from '@kilocode/service-token-client';
+
 /** Authorizes REST and GraphQL calls to `api.github.com`. */
-export const GITHUB_EGRESS_REST_AUDIENCE = 'github-egress-rest';
+export const GITHUB_EGRESS_REST_AUDIENCE = STS_GITHUB_EGRESS_REST_AUDIENCE;
 /** Authorizes git smart-HTTP calls to `github.com`. */
-export const GITHUB_EGRESS_GIT_AUDIENCE = 'github-egress-git';
+export const GITHUB_EGRESS_GIT_AUDIENCE = STS_GITHUB_EGRESS_GIT_AUDIENCE;
 
 export type GitHubEgressAudience =
   | typeof GITHUB_EGRESS_REST_AUDIENCE

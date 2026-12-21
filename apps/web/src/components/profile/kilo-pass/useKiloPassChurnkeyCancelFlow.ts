@@ -10,6 +10,7 @@ import { useConfirm } from '@/components/ui/confirm';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 
 import { createKiloPassChurnkeyCancelFlow } from './kiloPassChurnkeyCancelFlow';
+import { invalidateKiloPassSubscriptionCache } from './kiloPassSubscriptionCache';
 
 type KiloPassChurnkeyCancelFlowCoordinator = ReturnType<typeof createKiloPassChurnkeyCancelFlow>;
 
@@ -70,12 +71,10 @@ export function useKiloPassChurnkeyCancelFlow(params: UseKiloPassChurnkeyCancelF
       getChurnkeyAuthHash: () => trpcClient.kiloPass.getChurnkeyAuthHash.query(),
       showCancelFlow,
       cancelSubscription: () => trpcClient.kiloPass.cancelSubscription.mutate(),
-      invalidateKiloPassState: () =>
-        queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getState.queryKey() }),
-      invalidateKiloPassScheduledChange: () =>
-        queryClient.invalidateQueries({
-          queryKey: trpc.kiloPass.getScheduledChange.queryKey(),
-        }),
+      // The shared helper refreshes state, scheduled change, billing, and credit history;
+      // the coordinator awaits both callbacks, so only one needs to perform the work.
+      invalidateKiloPassState: () => invalidateKiloPassSubscriptionCache({ queryClient, trpc }),
+      invalidateKiloPassScheduledChange: () => undefined,
       fallbackCancelSubscription,
       confirmFallbackCancel: () =>
         confirm({

@@ -22,6 +22,7 @@ import { useTRPC } from '@/lib/trpc/utils';
 
 import { getTierName } from './utils';
 import { getPlanChangeBlockedReason } from './kiloPassPlanChange.logic';
+import { invalidateKiloPassSubscriptionCache } from './kiloPassSubscriptionCache';
 import { useKiloPassSubscriptionInfo } from './useKiloPassSubscriptionInfo';
 import { useKiloPassChurnkeyCancelFlow } from './useKiloPassChurnkeyCancelFlow';
 import {
@@ -220,10 +221,7 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
       });
       toast(`Change scheduled for ${formatIsoDateString_UsaDateOnlyFormat(result.effectiveAt)}`);
       closeModal();
-      await queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getState.queryKey() });
-      await queryClient.invalidateQueries({
-        queryKey: trpc.kiloPass.getScheduledChange.queryKey(),
-      });
+      await invalidateKiloPassSubscriptionCache({ queryClient, trpc });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to schedule change';
       toast.error(message);
@@ -237,10 +235,7 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
     try {
       await cancelScheduledChange.mutateAsync();
       toast('Scheduled change canceled');
-      await queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getState.queryKey() });
-      await queryClient.invalidateQueries({
-        queryKey: trpc.kiloPass.getScheduledChange.queryKey(),
-      });
+      await invalidateKiloPassSubscriptionCache({ queryClient, trpc });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to cancel scheduled change';
       toast.error(message);

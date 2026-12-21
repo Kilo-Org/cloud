@@ -149,13 +149,13 @@ export type KiloPassInlineConfirmationDetails = {
   confirmLabel: string;
   pendingLabel: string;
   confirmVariant: 'default';
-  action: () => Promise<void>;
+  action: () => Promise<boolean | void>;
 };
 
 export function getKiloPassInlineConfirmationDetails(params: {
   confirmationAction: KiloPassInlineConfirmationAction | null;
-  onResume: () => Promise<void>;
-  onResumePaused: () => Promise<void>;
+  onResume: () => Promise<boolean | void>;
+  onResumePaused: () => Promise<boolean | void>;
 }): KiloPassInlineConfirmationDetails | null {
   if (params.confirmationAction === 'resume') {
     return {

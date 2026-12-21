@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 
 import { KiloPassChurnkeyCancelFlowProvider } from './useKiloPassChurnkeyCancelFlow';
+import { invalidateKiloPassSubscriptionCache } from './kiloPassSubscriptionCache';
 import { deriveKiloPassSubscriptionInfoView } from './kiloPassSubscriptionInfoView';
 import type { KiloPassSubscriptionInfoView } from './kiloPassSubscriptionInfoView';
 import type { KiloPassSubscription } from './kiloPassSubscription';
@@ -22,8 +23,8 @@ export type KiloPassSubscriptionInfo = {
     isOpeningCustomerPortal: boolean;
     cancelSubscription: (params?: { onSuccess?: () => void }) => void;
     isCancelingSubscription: boolean;
-    resumeCancelledSubscription: () => void;
-    resumePausedSubscription: () => void;
+    resumeCancelledSubscription: () => Promise<boolean>;
+    resumePausedSubscription: () => Promise<boolean>;
     isResumingSubscription: boolean;
   };
 };
@@ -73,10 +74,7 @@ export function KiloPassSubscriptionInfoProvider(props: {
         try {
           await trpcClient.kiloPass.cancelSubscription.mutate();
           toast('Cancellation scheduled');
-          void queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getState.queryKey() });
-          await queryClient.invalidateQueries({
-            queryKey: trpc.kiloPass.getScheduledChange.queryKey(),
-          });
+          await invalidateKiloPassSubscriptionCache({ queryClient, trpc });
           params?.onSuccess?.();
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Failed to cancel subscription';
@@ -89,41 +87,36 @@ export function KiloPassSubscriptionInfoProvider(props: {
     [isCancelingSubscription, queryClient, trpc, trpcClient]
   );
 
-  const resumeCancelledSubscription = useCallback(() => {
-    if (isResumingSubscription) return;
-    setIsResumingSubscription(true);
+  const runResume = useCallback(
+    async (resume: () => Promise<unknown>): Promise<boolean> => {
+      if (isResumingSubscription) return false;
+      setIsResumingSubscription(true);
 
-    void (async () => {
       try {
-        await trpcClient.kiloPass.resumeCancelledSubscription.mutate();
-        toast('Subscription resumed');
-        void queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getState.queryKey() });
+        await resume();
+        toast.success('Subscription resumed');
+        await invalidateKiloPassSubscriptionCache({ queryClient, trpc });
+        return true;
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Failed to resume subscription';
         toast.error(message);
+        return false;
       } finally {
         setIsResumingSubscription(false);
       }
-    })();
-  }, [isResumingSubscription, queryClient, trpc, trpcClient]);
+    },
+    [isResumingSubscription, queryClient, trpc]
+  );
 
-  const resumePausedSubscription = useCallback(() => {
-    if (isResumingSubscription) return;
-    setIsResumingSubscription(true);
+  const resumeCancelledSubscription = useCallback(
+    () => runResume(() => trpcClient.kiloPass.resumeCancelledSubscription.mutate()),
+    [runResume, trpcClient]
+  );
 
-    void (async () => {
-      try {
-        await trpcClient.kiloPass.resumePausedSubscription.mutate();
-        toast('Subscription resumed');
-        void queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getState.queryKey() });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'Failed to resume subscription';
-        toast.error(message);
-      } finally {
-        setIsResumingSubscription(false);
-      }
-    })();
-  }, [isResumingSubscription, trpcClient, queryClient, trpc]);
+  const resumePausedSubscription = useCallback(
+    () => runResume(() => trpcClient.kiloPass.resumePausedSubscription.mutate()),
+    [runResume, trpcClient]
+  );
 
   const view = useMemo(() => deriveKiloPassSubscriptionInfoView(subscription), [subscription]);
 

@@ -2990,7 +2990,7 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
 
     const deviceCodeHash = randomBytes(32);
     const userCodeHash = randomBytes(32);
-    const resources = ['https://api.kilo.ai', 'https://mcp.kilo.ai'];
+    const resources = ['urn:kilo:service:kilo-gateway', 'urn:kilo:service:kilo-mcp'];
     const authorizationDetails = [
       {
         type: 'kilo_mcp_tool' as const,

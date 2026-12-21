@@ -2,6 +2,7 @@ export * from './schema';
 export * from './schema-types';
 export * from './kiloclaw-pricing-catalog';
 export * from './kiloclaw-commit-retirement';
+export * from './usage-rollup';
 export {
   findLatestPreCutoffUserCommitSwitchQualification,
   type CommitSwitchQualificationRepository,

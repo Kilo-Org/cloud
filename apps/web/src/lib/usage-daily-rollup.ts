@@ -1,11 +1,15 @@
 import { sql } from 'drizzle-orm';
 
+import {
+  USAGE_HOURLY_START,
+  USAGE_HOURS_PER_DAY,
+  buildUsageDailyDaysToBuildQuery,
+  buildUsageDailyDeleteQuery,
+  buildUsageDailyLockQuery,
+  buildUsageDailyRebuildQuery,
+} from '@kilocode/db';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-const HOURS_PER_DAY = 24;
 
 // A busy day is ~360k `usage_hourly` rows that fold into ~120k daily rows. Reading
 // them took about 2.3s cold on production, and the whole build is one statement.
@@ -16,41 +20,6 @@ const DAY_WORK_MEM = '128MB';
 // would likely outlast the run is left to the next one.
 export const MIN_DAY_START_BUDGET_MS = 15_000;
 
-const MEASURES = [
-  'input_tokens',
-  'output_tokens',
-  'cache_write_tokens',
-  'cache_hit_tokens',
-  'cost_microdollars',
-  'market_cost_microdollars',
-  'latency_ms_sum',
-  'generation_time_ms_sum',
-  'request_count',
-  'error_count',
-  'cancelled_count',
-  'latency_count',
-  'generation_time_count',
-] as const;
-
-const DIMENSIONS = [
-  'user_numeric_id',
-  'organization_numeric_id',
-  'model_id',
-  'requested_model_id',
-  'auto_model_id',
-  'provider_id',
-  'inference_provider_id',
-  'feature_id',
-  'mode_id',
-  'project_id',
-  'is_user_byok',
-  'is_free',
-] as const;
-
-const DIMENSION_COLUMNS = sql.raw(DIMENSIONS.join(', '));
-const MEASURE_COLUMNS = sql.raw(MEASURES.join(', '));
-const MEASURE_SUMS = sql.raw(MEASURES.map(name => `sum(${name})`).join(', '));
-
 /**
  * The UTC days to build, newest first, as `YYYY-MM-DD`: the days from
  * `USAGE_HOURLY_START` with all 24 hours recorded in `usage_hourly_hours` that
@@ -58,19 +27,9 @@ const MEASURE_SUMS = sql.raw(MEASURES.map(name => `sum(${name})`).join(', '));
  * rebuilt.
  */
 export async function usageDailyDaysToBuild(db: DrizzleDatabase): Promise<string[]> {
-  const result = await db.execute<{ day: string }>(sql`
-    SELECT to_char(hours.day, 'YYYY-MM-DD') AS day
-    FROM (
-      SELECT (hour AT TIME ZONE 'UTC')::date AS day, count(*) AS hours, max(built_at) AS built_at
-      FROM usage_hourly_hours
-      WHERE hour >= ${USAGE_HOURLY_START}::timestamptz
-      GROUP BY 1
-    ) AS hours
-    LEFT JOIN usage_daily_days AS days ON days.day = hours.day
-    WHERE hours.hours = ${HOURS_PER_DAY}
-      AND (days.day IS NULL OR days.hours_built_at < hours.built_at)
-    ORDER BY hours.day DESC
-  `);
+  const result = await db.execute<{ day: string }>(
+    buildUsageDailyDaysToBuildQuery({ from: USAGE_HOURLY_START })
+  );
   return result.rows.map(row => row.day);
 }
 
@@ -89,9 +48,6 @@ export async function rebuildUsageDailyDay(
   { db }: { db: DrizzleDatabase }
 ): Promise<UsageDailyDayBuild> {
   const startedAt = Date.now();
-  const dayStart = new Date(`${day}T00:00:00.000Z`);
-  const dayEnd = new Date(dayStart.getTime() + DAY_MS).toISOString();
-  const start = dayStart.toISOString();
   try {
     const rows = await db.transaction(async tx => {
       await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${DAY_STATEMENT_TIMEOUT_MS}'`));
@@ -101,44 +57,22 @@ export async function rebuildUsageDailyDay(
       // Hourly writes hold the same lock shared, so this waits for those in
       // flight and none of the day's hours is recorded while the day is read.
       // The key is the day number since the epoch.
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtext('usage_daily'), (${day}::date - '1970-01-01'::date))`
-      );
+      await tx.execute(buildUsageDailyLockQuery(day));
       // The delete always runs, even for a day without a `usage_daily_days`
       // row, so a missing row cannot make a rebuild duplicate the day. On a
       // first build it matches nothing and, through the BRIN index on `day`,
       // only scans the partition's not yet summarized tail.
-      await tx.execute(sql`DELETE FROM usage_daily WHERE day = ${day}::date`);
+      await tx.execute(buildUsageDailyDeleteQuery(day));
       // Reads are scoped by organization or user. Inserting in that order keeps
       // a scope's rows from one day on few heap pages, instead of scattered
       // among every other scope's.
-      const result = await tx.execute<{ rows: number }>(sql`
-        WITH inserted AS (
-          INSERT INTO usage_daily (day, ${DIMENSION_COLUMNS}, ${MEASURE_COLUMNS})
-          SELECT ${day}::date, ${DIMENSION_COLUMNS}, ${MEASURE_SUMS}
-          FROM usage_hourly
-          WHERE hour >= ${start}::timestamptz AND hour < ${dayEnd}::timestamptz
-          GROUP BY ${DIMENSION_COLUMNS}
-          ORDER BY organization_numeric_id NULLS FIRST, user_numeric_id
-          RETURNING 1
-        ),
-        hours AS (
-          SELECT count(*) AS hours, max(built_at) AS built_at
-          FROM usage_hourly_hours
-          WHERE hour >= ${start}::timestamptz AND hour < ${dayEnd}::timestamptz
-        )
-        INSERT INTO usage_daily_days (day, rows, hours_built_at)
-        SELECT ${day}::date, (SELECT count(*) FROM inserted), hours.built_at
-        FROM hours
-        WHERE hours.hours = ${HOURS_PER_DAY}
-        ON CONFLICT (day) DO UPDATE
-          SET rows = excluded.rows, hours_built_at = excluded.hours_built_at, built_at = now()
-        RETURNING rows
-      `);
+      const result = await tx.execute<{ rows: number }>(buildUsageDailyRebuildQuery(day));
       const [recordedDay] = result.rows;
       if (!recordedDay) {
         // Rolls back the rows inserted above.
-        throw new Error(`usage_hourly_hours does not have all ${HOURS_PER_DAY} hours of ${day}`);
+        throw new Error(
+          `usage_hourly_hours does not have all ${USAGE_HOURS_PER_DAY} hours of ${day}`
+        );
       }
       return Number(recordedDay.rows);
     });

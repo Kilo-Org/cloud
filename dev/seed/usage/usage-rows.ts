@@ -1,6 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import {
+  DAY_MS,
+  HOUR_MS,
+  USAGE_HOURLY_SETTLE_MS,
+  USAGE_HOURLY_START,
+  buildUsageDailyDaysToBuildQuery,
+  buildUsageDailyDeleteQuery,
+  buildUsageDailyLockQuery,
+  buildUsageDailyPartitionDefinition,
+  buildUsageDailyRebuildQuery,
+  buildUsageHourlyPartitionDefinition,
+} from '@kilocode/db';
+import {
   auto_model,
   feature,
   kilocode_users,
@@ -28,12 +40,7 @@ const MEMBER_NAME = 'Usage lab member';
 const OWNER_ORGANIZATION_NAME = 'Usage lab org';
 const MEMBER_ORGANIZATION_NAME = 'Usage lab member org';
 
-// Mirrors `USAGE_HOURLY_START` and `HOUR_SETTLE_MS` in
-// apps/web/src/lib/usage-hourly-rollup.ts, which a seed cannot import.
-const USAGE_HOURLY_START_MS = Date.parse('2025-04-01T00:00:00.000Z');
-const HOUR_SETTLE_MS = 5 * 60 * 1000;
-const HOUR_MS = 60 * 60 * 1000;
-const DAY_MS = 24 * HOUR_MS;
+const USAGE_HOURLY_START_MS = Date.parse(USAGE_HOURLY_START);
 const INSERT_BATCH_SIZE = 1_000;
 
 // Mirrors packages/auto-routing-contracts/src/benchmark-project.ts.
@@ -722,55 +729,13 @@ async function ensureMonthlyPartitions(fromMs: number, toMs: number): Promise<nu
   while (month <= lastMonth) {
     const start = new Date(month);
     const next = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1));
-    const suffix = start.toISOString().slice(0, 7).replace('-', '_');
-    await db.execute(
-      sql.raw(
-        `CREATE TABLE IF NOT EXISTS "public"."usage_hourly_${suffix}" PARTITION OF "public"."usage_hourly" FOR VALUES FROM ('${start.toISOString()}') TO ('${next.toISOString()}')`
-      )
-    );
-    await db.execute(
-      sql.raw(
-        `CREATE TABLE IF NOT EXISTS "public"."usage_daily_${suffix}" PARTITION OF "public"."usage_daily" FOR VALUES FROM ('${start.toISOString().slice(0, 10)}') TO ('${next.toISOString().slice(0, 10)}')`
-      )
-    );
+    await db.execute(sql.raw(buildUsageHourlyPartitionDefinition(start).statement));
+    await db.execute(sql.raw(buildUsageDailyPartitionDefinition(start).statement));
     count += 2;
     month = next.getTime();
   }
   return count;
 }
-
-// Mirrors `DIMENSIONS` and `MEASURES` in apps/web/src/lib/usage-daily-rollup.ts.
-const DAILY_DIMENSIONS = sql.raw(
-  [
-    'user_numeric_id',
-    'organization_numeric_id',
-    'model_id',
-    'requested_model_id',
-    'auto_model_id',
-    'provider_id',
-    'inference_provider_id',
-    'feature_id',
-    'mode_id',
-    'project_id',
-    'is_user_byok',
-    'is_free',
-  ].join(', ')
-);
-const DAILY_MEASURES = [
-  'input_tokens',
-  'output_tokens',
-  'cache_write_tokens',
-  'cache_hit_tokens',
-  'cost_microdollars',
-  'market_cost_microdollars',
-  'latency_ms_sum',
-  'generation_time_ms_sum',
-  'request_count',
-  'error_count',
-  'cancelled_count',
-  'latency_count',
-  'generation_time_count',
-];
 
 /**
  * Builds `usage_daily` for the UTC days in `[fromDay, toDay)` that have all 24
@@ -782,50 +747,21 @@ const DAILY_MEASURES = [
  */
 async function buildUsageDailyDays(fromDay: string, toDay: string): Promise<number> {
   const db = getSeedDb();
-  const toBuild = await db.execute<{ day: string }>(sql`
-    SELECT to_char(hours.day, 'YYYY-MM-DD') AS day
-    FROM (
-      SELECT (hour AT TIME ZONE 'UTC')::date AS day, count(*) AS hours, max(built_at) AS built_at
-      FROM usage_hourly_hours
-      WHERE hour >= ${fromDay}::date::timestamp AT TIME ZONE 'UTC'
-        AND hour < ${toDay}::date::timestamp AT TIME ZONE 'UTC'
-      GROUP BY 1
-    ) AS hours
-    LEFT JOIN usage_daily_days AS days ON days.day = hours.day
-    WHERE hours.hours = 24
-      AND (days.day IS NULL OR days.hours_built_at < hours.built_at)
-    ORDER BY hours.day
-  `);
-  const measureColumns = sql.raw(DAILY_MEASURES.join(', '));
-  const measureSums = sql.raw(DAILY_MEASURES.map(name => `sum(${name})`).join(', '));
+  const toBuild = await db.execute<{ day: string }>(
+    buildUsageDailyDaysToBuildQuery({
+      from: `${fromDay}T00:00:00.000Z`,
+      to: `${toDay}T00:00:00.000Z`,
+      order: 'asc',
+    })
+  );
   for (const { day } of toBuild.rows) {
     await db.transaction(async tx => {
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtext('usage_daily'), (${day}::date - '1970-01-01'::date))`
-      );
-      await tx.execute(sql`DELETE FROM usage_daily WHERE day = ${day}::date`);
-      await tx.execute(sql`
-        WITH inserted AS (
-          INSERT INTO usage_daily (day, ${DAILY_DIMENSIONS}, ${measureColumns})
-          SELECT ${day}::date, ${DAILY_DIMENSIONS}, ${measureSums}
-          FROM usage_hourly
-          WHERE hour >= ${day}::date::timestamp AT TIME ZONE 'UTC'
-            AND hour < (${day}::date + 1)::timestamp AT TIME ZONE 'UTC'
-          GROUP BY ${DAILY_DIMENSIONS}
-          RETURNING 1
-        ),
-        hours AS (
-          SELECT max(built_at) AS built_at
-          FROM usage_hourly_hours
-          WHERE hour >= ${day}::date::timestamp AT TIME ZONE 'UTC'
-            AND hour < (${day}::date + 1)::timestamp AT TIME ZONE 'UTC'
-        )
-        INSERT INTO usage_daily_days (day, rows, hours_built_at)
-        SELECT ${day}::date, (SELECT count(*) FROM inserted), hours.built_at
-        FROM hours
-        ON CONFLICT (day) DO UPDATE
-          SET rows = excluded.rows, hours_built_at = excluded.hours_built_at, built_at = now()
-      `);
+      await tx.execute(buildUsageDailyLockQuery(day));
+      await tx.execute(buildUsageDailyDeleteQuery(day));
+      const result = await tx.execute<{ rows: number }>(buildUsageDailyRebuildQuery(day));
+      if (result.rows.length === 0) {
+        throw new Error(`usage_hourly_hours does not have all 24 hours of ${day}`);
+      }
     });
   }
   return toBuild.rows.length;
@@ -966,7 +902,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   const now = Date.now();
   // The rollup builds an hour once it has settled; the last one it can build starts an
   // hour before the settled boundary.
-  const lastHourMs = Math.floor((now - HOUR_SETTLE_MS) / HOUR_MS) * HOUR_MS - HOUR_MS;
+  const lastHourMs = Math.floor((now - USAGE_HOURLY_SETTLE_MS) / HOUR_MS) * HOUR_MS - HOUR_MS;
   if (lastHourMs < USAGE_HOURLY_START_MS) {
     throw new Error(
       `The usage rollup starts at ${new Date(USAGE_HOURLY_START_MS).toISOString()}; no hour has settled yet.`

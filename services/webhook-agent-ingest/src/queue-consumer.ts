@@ -18,7 +18,11 @@ import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS,
   GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE,
 } from '@kilocode/worker-utils/github-authorization';
-import { CALLBACK_CAPABILITY_HEADER, issueCallbackCapability } from './util/callback-capability';
+import {
+  CALLBACK_CAPABILITY_EXPIRY_HEADER,
+  CALLBACK_CAPABILITY_HEADER,
+  issueCallbackCapability,
+} from './util/callback-capability';
 import {
   isSelectableSandboxAllocation,
   normalizeSandboxAllocation,
@@ -433,7 +437,7 @@ async function processWebhookMessage(
         headers: {
           ...(callbackToken === null ? {} : { 'X-Callback-Token': callbackToken }),
           [CALLBACK_CAPABILITY_HEADER]: callbackCapability.value,
-          'x-webhook-callback-capability-expires-at': String(callbackCapability.expiresAt),
+          [CALLBACK_CAPABILITY_EXPIRY_HEADER]: String(callbackCapability.expiresAt),
           'x-webhook-namespace': webhook.namespace,
           'x-webhook-trigger-id': webhook.triggerId,
           'x-webhook-request-id': webhook.requestId,

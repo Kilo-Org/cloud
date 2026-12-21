@@ -1,4 +1,9 @@
-import { buildFeatureAdoptionChecks } from './feature-adoption';
+import {
+  buildFeatureAdoptionChecks,
+  deriveOrganizationFeatureContext,
+  type OrganizationAgentConfigRow,
+  type OrganizationIntegrationRow,
+} from './feature-adoption';
 
 const organizationId = '00000000-0000-4000-8000-000000000001';
 
@@ -82,5 +87,127 @@ describe('buildFeatureAdoptionChecks', () => {
     const checks = buildFeatureAdoptionChecks(organizationId, buildState());
 
     expect(checks.every(check => check.actionUrl.includes(organizationId))).toBe(true);
+  });
+});
+
+function integration(
+  overrides: Partial<OrganizationIntegrationRow> = {}
+): OrganizationIntegrationRow {
+  return {
+    platform: 'github',
+    integration_status: 'active',
+    auth_invalid_at: null,
+    suspended_at: null,
+    github_app_type: 'standard',
+    metadata: {},
+    ...overrides,
+  };
+}
+
+function agentConfig(
+  overrides: Partial<OrganizationAgentConfigRow> = {}
+): OrganizationAgentConfigRow {
+  return {
+    agent_type: 'code_review',
+    platform: 'github',
+    is_enabled: true,
+    config: {},
+    ...overrides,
+  };
+}
+
+describe('deriveOrganizationFeatureContext', () => {
+  it('treats active integrations with invalid auth or a suspension timestamp as broken', () => {
+    const context = deriveOrganizationFeatureContext(
+      [
+        integration({ platform: 'github', auth_invalid_at: '2026-01-01T00:00:00Z' }),
+        integration({ platform: 'gitlab', suspended_at: '2026-01-01T00:00:00Z' }),
+        integration({ platform: 'slack', integration_status: 'suspended' }),
+      ],
+      [],
+      false
+    );
+
+    expect(context.state.sourceControlConnected).toBe(false);
+    expect(context.state.githubConnected).toBe(false);
+    expect(context.state.linearConnected).toBe(false);
+    expect(context.state.teamIntegrationConnected).toBe(false);
+    expect(context.state.brokenIntegrationPlatforms.sort()).toEqual(['github', 'gitlab', 'slack']);
+  });
+
+  it('derives source control, GitHub app type, Linear bot, and team integration state', () => {
+    const liteContext = deriveOrganizationFeatureContext(
+      [
+        integration({ platform: 'github', github_app_type: 'lite' }),
+        integration({ platform: 'linear', metadata: { bot_enabled: true } }),
+      ],
+      [],
+      true
+    );
+
+    expect(liteContext.state).toMatchObject({
+      sourceControlConnected: true,
+      githubConnected: true,
+      githubLiteApp: true,
+      linearConnected: true,
+      linearBotEnabled: true,
+      teamIntegrationConnected: true,
+      cloudAgentUsed: true,
+    });
+
+    const standardWithSlack = deriveOrganizationFeatureContext(
+      [
+        integration({ platform: 'github', github_app_type: 'standard' }),
+        integration({ platform: 'slack' }),
+      ],
+      [],
+      false
+    );
+
+    expect(standardWithSlack.state.githubLiteApp).toBe(false);
+    expect(standardWithSlack.state.teamIntegrationConnected).toBe(true);
+
+    const linearBotOff = deriveOrganizationFeatureContext(
+      [integration({ platform: 'linear', metadata: { bot_enabled: false } })],
+      [],
+      false
+    );
+
+    expect(linearBotOff.state.linearConnected).toBe(true);
+    expect(linearBotOff.state.linearBotEnabled).toBe(false);
+    expect(linearBotOff.state.teamIntegrationConnected).toBe(false);
+  });
+
+  it('derives agent enablement once and exposes only canonical enabled configs', () => {
+    const enabledCodeReview = agentConfig({ platform: 'gitlab' });
+    const disabledCodeReview = agentConfig({
+      platform: 'github',
+      is_enabled: false,
+    });
+    const unsupportedPlatform = agentConfig({ platform: 'bitbucket' });
+    const enabledSecurity = agentConfig({ agent_type: 'security_scan', platform: 'github' });
+    const gitlabSecurity = agentConfig({ agent_type: 'security_scan', platform: 'gitlab' });
+
+    const context = deriveOrganizationFeatureContext(
+      [],
+      [enabledCodeReview, disabledCodeReview, unsupportedPlatform, enabledSecurity, gitlabSecurity],
+      false
+    );
+
+    expect(context.state.codeReviewerEnabled).toBe(true);
+    expect(context.state.securityAgentEnabled).toBe(true);
+    expect(context.enabledCodeReviewConfigs).toEqual([enabledCodeReview]);
+    expect(context.enabledSecurityConfigs).toEqual([enabledSecurity]);
+
+    const noneEnabled = deriveOrganizationFeatureContext(
+      [],
+      [disabledCodeReview, unsupportedPlatform, gitlabSecurity],
+      false
+    );
+
+    expect(noneEnabled.state.codeReviewerEnabled).toBe(false);
+    expect(noneEnabled.state.securityAgentEnabled).toBe(false);
+    expect(noneEnabled.enabledCodeReviewConfigs).toEqual([]);
+    expect(noneEnabled.enabledSecurityConfigs).toEqual([]);
   });
 });

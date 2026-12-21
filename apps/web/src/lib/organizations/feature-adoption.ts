@@ -1,5 +1,5 @@
-import { organizations } from '@kilocode/db/schema';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { agent_configs, organizations, platform_integrations } from '@kilocode/db/schema';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
 
@@ -32,12 +32,34 @@ export type FeatureAdoptionState = {
   cloudAgentUsed: boolean;
 };
 
-type FeatureAdoptionStateRow = {
-  source_control_connected: boolean;
-  code_reviewer_enabled: boolean;
-  security_agent_enabled: boolean;
-  team_integration_connected: boolean;
-  cloud_agent_used: boolean;
+export type OrganizationIntegrationRow = {
+  platform: string;
+  integration_status: string | null;
+  auth_invalid_at: string | null;
+  suspended_at: string | null;
+  github_app_type: 'standard' | 'lite' | null;
+  metadata: unknown;
+};
+
+export type OrganizationAgentConfigRow = {
+  agent_type: string;
+  platform: string;
+  is_enabled: boolean;
+  config: unknown;
+};
+
+export type OrganizationFeatureState = FeatureAdoptionState & {
+  githubConnected: boolean;
+  githubLiteApp: boolean;
+  linearConnected: boolean;
+  linearBotEnabled: boolean;
+  brokenIntegrationPlatforms: string[];
+};
+
+export type OrganizationFeatureContext = {
+  state: OrganizationFeatureState;
+  enabledCodeReviewConfigs: OrganizationAgentConfigRow[];
+  enabledSecurityConfigs: OrganizationAgentConfigRow[];
 };
 
 export function buildFeatureAdoptionChecks(
@@ -101,45 +123,107 @@ export function buildFeatureAdoptionChecks(
   ];
 }
 
-export async function getFeatureAdoptionState(
+export function isBrokenIntegration(row: OrganizationIntegrationRow): boolean {
+  return (
+    row.integration_status === INTEGRATION_STATUS.SUSPENDED ||
+    row.auth_invalid_at !== null ||
+    row.suspended_at !== null
+  );
+}
+
+export function isActiveIntegration(row: OrganizationIntegrationRow): boolean {
+  return row.integration_status === INTEGRATION_STATUS.ACTIVE && !isBrokenIntegration(row);
+}
+
+function isEnabledCodeReviewConfig(row: OrganizationAgentConfigRow): boolean {
+  return (
+    row.agent_type === 'code_review' &&
+    row.is_enabled &&
+    (row.platform === 'github' || row.platform === 'gitlab')
+  );
+}
+
+function isEnabledSecurityConfig(row: OrganizationAgentConfigRow): boolean {
+  return row.agent_type === 'security_scan' && row.is_enabled && row.platform === 'github';
+}
+
+function metadataFlagEnabled(metadata: unknown, key: string): boolean {
+  if (!metadata || typeof metadata !== 'object' || !(key in metadata)) {
+    return false;
+  }
+  return (metadata as Record<string, unknown>)[key] === true;
+}
+
+export function deriveOrganizationFeatureContext(
+  integrationRows: OrganizationIntegrationRow[],
+  agentConfigRows: OrganizationAgentConfigRow[],
+  cloudAgentUsed: boolean
+): OrganizationFeatureContext {
+  const activeIntegrations = integrationRows.filter(isActiveIntegration);
+  const activeGithub = activeIntegrations.filter(row => row.platform === 'github');
+  const activeLinear = activeIntegrations.filter(row => row.platform === 'linear');
+  const enabledCodeReviewConfigs = agentConfigRows.filter(isEnabledCodeReviewConfig);
+  const enabledSecurityConfigs = agentConfigRows.filter(isEnabledSecurityConfig);
+  const githubConnected = activeGithub.length > 0;
+
+  return {
+    state: {
+      sourceControlConnected: activeIntegrations.some(
+        row => row.platform === 'github' || row.platform === 'gitlab'
+      ),
+      codeReviewerEnabled: enabledCodeReviewConfigs.length > 0,
+      securityAgentEnabled: enabledSecurityConfigs.length > 0,
+      teamIntegrationConnected: activeIntegrations.some(
+        row =>
+          row.platform === 'slack' ||
+          row.platform === 'discord' ||
+          (row.platform === 'linear' && metadataFlagEnabled(row.metadata, 'bot_enabled'))
+      ),
+      cloudAgentUsed,
+      githubConnected,
+      githubLiteApp: githubConnected && activeGithub.every(row => row.github_app_type === 'lite'),
+      linearConnected: activeLinear.length > 0,
+      linearBotEnabled: activeLinear.some(row => metadataFlagEnabled(row.metadata, 'bot_enabled')),
+      brokenIntegrationPlatforms: Array.from(
+        new Set(integrationRows.filter(isBrokenIntegration).map(row => row.platform))
+      ),
+    },
+    enabledCodeReviewConfigs,
+    enabledSecurityConfigs,
+  };
+}
+
+export async function getOrganizationFeatureContext(
   organizationId: string
-): Promise<FeatureAdoptionState> {
-  const result = await readDb.execute(sql`
-    SELECT
-      EXISTS (
-        SELECT 1 FROM platform_integrations
-        WHERE owned_by_organization_id = ${organizationId}
-          AND platform IN ('github', 'gitlab')
-          AND integration_status = ${INTEGRATION_STATUS.ACTIVE}
-          AND suspended_at IS NULL
-          AND auth_invalid_at IS NULL
-      ) AS source_control_connected,
-      EXISTS (
-        SELECT 1 FROM agent_configs
-        WHERE owned_by_organization_id = ${organizationId}
-          AND agent_type = 'code_review'
-          AND platform IN ('github', 'gitlab')
-          AND is_enabled = true
-      ) AS code_reviewer_enabled,
-      EXISTS (
-        SELECT 1 FROM agent_configs
-        WHERE owned_by_organization_id = ${organizationId}
-          AND agent_type = 'security_scan'
-          AND platform = 'github'
-          AND is_enabled = true
-      ) AS security_agent_enabled,
-      EXISTS (
-        SELECT 1 FROM platform_integrations
-        WHERE owned_by_organization_id = ${organizationId}
-          AND integration_status = ${INTEGRATION_STATUS.ACTIVE}
-          AND suspended_at IS NULL
-          AND auth_invalid_at IS NULL
-          AND (
-            platform IN ('slack', 'discord') OR
-            (platform = 'linear' AND metadata -> 'bot_enabled' = 'true'::jsonb)
-          )
-      ) AS team_integration_connected,
-      (
+): Promise<OrganizationFeatureContext> {
+  const [agentConfigRows, integrationRows, cloudAgentRows] = await Promise.all([
+    readDb
+      .select({
+        agent_type: agent_configs.agent_type,
+        platform: agent_configs.platform,
+        is_enabled: agent_configs.is_enabled,
+        config: agent_configs.config,
+      })
+      .from(agent_configs)
+      .where(
+        and(
+          eq(agent_configs.owned_by_organization_id, organizationId),
+          inArray(agent_configs.agent_type, ['code_review', 'security_scan'])
+        )
+      ),
+    readDb
+      .select({
+        platform: platform_integrations.platform,
+        integration_status: platform_integrations.integration_status,
+        auth_invalid_at: platform_integrations.auth_invalid_at,
+        suspended_at: platform_integrations.suspended_at,
+        github_app_type: platform_integrations.github_app_type,
+        metadata: platform_integrations.metadata,
+      })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, organizationId)),
+    readDb.execute(sql`
+      SELECT (
         EXISTS (
           SELECT 1 FROM cli_sessions_v2
           WHERE organization_id = ${organizationId}
@@ -150,15 +234,20 @@ export async function getFeatureAdoptionState(
             AND cloud_agent_session_id IS NOT NULL
         )
       ) AS cloud_agent_used
-  `);
-  const row = result.rows[0] as FeatureAdoptionStateRow | undefined;
-  return {
-    sourceControlConnected: row?.source_control_connected ?? false,
-    codeReviewerEnabled: row?.code_reviewer_enabled ?? false,
-    securityAgentEnabled: row?.security_agent_enabled ?? false,
-    teamIntegrationConnected: row?.team_integration_connected ?? false,
-    cloudAgentUsed: row?.cloud_agent_used ?? false,
-  };
+    `),
+  ]);
+
+  const cloudAgentUsed = Boolean(
+    (cloudAgentRows.rows[0] as { cloud_agent_used?: boolean } | undefined)?.cloud_agent_used
+  );
+  return deriveOrganizationFeatureContext(integrationRows, agentConfigRows, cloudAgentUsed);
+}
+
+export async function getFeatureAdoptionState(
+  organizationId: string
+): Promise<FeatureAdoptionState> {
+  const context = await getOrganizationFeatureContext(organizationId);
+  return context.state;
 }
 
 export async function getOrganizationFeatureAdoption(organizationId: string): Promise<{

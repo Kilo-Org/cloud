@@ -179,7 +179,7 @@ export function ProviderDetailsDialog({
           <DataPrivacyLegend />
 
           <div className="relative overflow-x-auto">
-            <Table>
+            <Table className="[&_td]:p-2 [&_th]:h-10 [&_th]:px-2 [&_tr]:h-10">
               <TableHeader>
                 <TableRow>
                   <TableHead>Enabled</TableHead>

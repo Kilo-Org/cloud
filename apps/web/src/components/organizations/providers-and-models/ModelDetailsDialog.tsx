@@ -119,7 +119,7 @@ export function ModelDetailsDialog({
           <DataPrivacyLegend />
 
           <div className="relative overflow-x-auto">
-            <Table className="max-lg:[&_td]:px-2 max-lg:[&_th]:px-2">
+            <Table className="[&_td]:p-2 [&_th]:h-10 [&_th]:px-2 [&_tr]:h-10">
               <TableHeader>
                 <TableRow>
                   <TableHead>Enabled</TableHead>

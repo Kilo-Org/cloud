@@ -2,6 +2,7 @@ import { afterEach, beforeAll, describe, expect, jest, test } from '@jest/global
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { PENDING_LINK_FAILURE_REASONS } from '@kilocode/app-shared/auth';
 import type {
   PendingLinkForm as PendingLinkFormComponent,
   pendingLinkErrorMessage as PendingLinkErrorMessageFn,
@@ -224,6 +225,18 @@ describe('pendingLinkErrorMessage', () => {
     expect(message).not.toBe(pendingLinkErrorMessage('SOMETHING-UNKNOWN'));
   });
 
+  test.each(PENDING_LINK_FAILURE_REASONS)(
+    'maps the canonical pending-link failure reason %s to a distinct message',
+    code => {
+      const message = pendingLinkErrorMessage(code);
+      expect(message.length).toBeGreaterThan(0);
+      expect(message).not.toBe(pendingLinkErrorMessage('SOMETHING-UNKNOWN'));
+      for (const other of PENDING_LINK_FAILURE_REASONS) {
+        if (other !== code) expect(message).not.toBe(pendingLinkErrorMessage(other));
+      }
+    }
+  );
+
   test('falls back to a generic retryable message for unknown codes', () => {
     expect(pendingLinkErrorMessage('SOMETHING-UNKNOWN')).toContain('Try again');
   });
@@ -256,6 +269,16 @@ describe('PendingLinkForm proof gating', () => {
     expect(text).toContain('You signed in with a different account.');
     expect(text).toContain('account this request belongs to');
     expect(text).not.toContain('owner@example.com');
+  });
+
+  test('a terminal linking error renders the terminal screen', async () => {
+    const { container } = await mountForm(stagedSummary, {
+      initialError: 'ACCOUNT-ALREADY-LINKED',
+    });
+    const text = container.textContent ?? '';
+
+    expect(text).toContain('This method cannot be added');
+    expect(text).toContain('This account is already linked to another user.');
   });
 
   test('confirm with a staged summary renders the pre-proof view, not the confirmation', async () => {

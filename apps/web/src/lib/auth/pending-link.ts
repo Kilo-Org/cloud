@@ -27,7 +27,10 @@ import {
   settleExpiredUtsAuthHandoffs,
 } from '@/lib/auth/uts-account-import';
 import { hashOpaqueSecret } from './secret-hash';
-import type { PendingLinkFailureReason } from '@kilocode/app-shared/auth';
+import {
+  PENDING_LINK_FAILURE_FALLBACK,
+  type PendingLinkFailureReason,
+} from '@kilocode/app-shared/auth';
 
 const useSecureCookies = NEXTAUTH_URL?.startsWith('https://') ?? false;
 export const PENDING_LINK_COOKIE = useSecureCookies
@@ -341,7 +344,7 @@ async function completePendingLinkByHash(
     if (live.kilo_user_id !== resolvedUserId) {
       return { status: 'failed', reason: 'WRONG_ACCOUNT' };
     }
-    return { status: 'failed', reason: 'LINKING-FAILED' };
+    return { status: 'failed', reason: PENDING_LINK_FAILURE_FALLBACK };
   }
 
   const restoreClaim = async () => {
@@ -410,7 +413,7 @@ async function completePendingLinkByHash(
       linkResult.error === 'ACCOUNT-ALREADY-LINKED' ||
       linkResult.error === 'PROVIDER-ALREADY-LINKED'
         ? linkResult.error
-        : 'LINKING-FAILED';
+        : PENDING_LINK_FAILURE_FALLBACK;
     return { status: 'failed', reason };
   }
   await recordAcceptedUtsAccountImport(
@@ -431,7 +434,7 @@ async function completeFailClosed(
   try {
     return await complete();
   } catch {
-    return { status: 'failed', reason: 'LINKING-FAILED' };
+    return { status: 'failed', reason: PENDING_LINK_FAILURE_FALLBACK };
   }
 }
 

@@ -1,3 +1,4 @@
+import { AUTH_ERROR_CODES } from '@kilocode/app-shared/auth';
 import { canonicalAuthErrorCode, classifyAuthError } from './auth-error-classification';
 
 describe('classifyAuthError', () => {
@@ -58,6 +59,17 @@ describe('classifyAuthError', () => {
         kind: 'failed',
         specificGuidance: false,
         retryable: true,
+      });
+    }
+  );
+
+  test.each(AUTH_ERROR_CODES.filter(code => code !== 'BLOCKED'))(
+    'gives the canonical app error %s specific guidance',
+    code => {
+      expect(classifyAuthError(code)).toEqual({
+        kind: 'failed',
+        specificGuidance: true,
+        retryable: expect.any(Boolean),
       });
     }
   );

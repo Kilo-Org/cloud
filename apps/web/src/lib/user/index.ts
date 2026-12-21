@@ -3748,11 +3748,10 @@ export async function getWorkOSOrganization(domain: string) {
   return null;
 }
 
-type LinkAuthErrors =
-  | 'ACCOUNT-ALREADY-LINKED'
-  | 'PROVIDER-ALREADY-LINKED'
-  | 'LINKING-FAILED'
-  | 'SIGNUP-UNAVAILABLE';
+type LinkAuthErrors = Extract<
+  AuthErrorType,
+  'ACCOUNT-ALREADY-LINKED' | 'PROVIDER-ALREADY-LINKED' | 'LINKING-FAILED' | 'SIGNUP-UNAVAILABLE'
+>;
 /** `linkedAt` is when the link row was written, or null when the identical account was already linked. */
 export type LinkAuthProviderResult = Result<{ linkedAt: string | null }, LinkAuthErrors>;
 

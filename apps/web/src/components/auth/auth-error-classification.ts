@@ -1,5 +1,7 @@
+import type { AuthErrorType } from '@kilocode/app-shared/auth';
+
 /** App errors with specific guidance; `true` marks the ones a fresh attempt can clear. */
-const APP_ERROR_RETRYABLE: Readonly<Record<string, boolean>> = {
+const APP_ERROR_RETRYABLE: Readonly<Record<Exclude<AuthErrorType, 'BLOCKED'>, boolean>> = {
   'DIFFERENT-OAUTH': false,
   'ACCOUNT-ALREADY-LINKED': false,
   'PROVIDER-ALREADY-LINKED': false,
@@ -20,6 +22,10 @@ const APP_ERROR_RETRYABLE: Readonly<Record<string, boolean>> = {
   'EMAIL-REQUIRED': false,
   'SIGN-IN-METHOD-SSO-REQUIRED': false,
 };
+
+function isAppErrorCode(code: string): code is keyof typeof APP_ERROR_RETRYABLE {
+  return Object.hasOwn(APP_ERROR_RETRYABLE, code);
+}
 
 /** Provider and UTS refusals that carry no specific guidance but cannot clear on a retry. */
 const NON_RETRYABLE_FLOW_ERRORS: Readonly<Record<string, true>> = {
@@ -43,7 +49,7 @@ export type AuthErrorClass =
 export function canonicalAuthErrorCode(errorCode: string): string {
   const upper = errorCode.toUpperCase();
   return upper === 'BLOCKED' ||
-    Object.hasOwn(APP_ERROR_RETRYABLE, upper) ||
+    isAppErrorCode(upper) ||
     Object.hasOwn(NON_RETRYABLE_FLOW_ERRORS, upper)
     ? upper
     : errorCode;
@@ -53,7 +59,7 @@ export function canonicalAuthErrorCode(errorCode: string): string {
 export function classifyAuthError(rawErrorCode: string): AuthErrorClass {
   const errorCode = canonicalAuthErrorCode(rawErrorCode);
   if (errorCode === 'BLOCKED') return { kind: 'blocked' };
-  if (Object.hasOwn(APP_ERROR_RETRYABLE, errorCode)) {
+  if (isAppErrorCode(errorCode)) {
     return { kind: 'failed', specificGuidance: true, retryable: APP_ERROR_RETRYABLE[errorCode] };
   }
   return {

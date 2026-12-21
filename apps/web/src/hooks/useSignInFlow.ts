@@ -11,6 +11,7 @@ import { shouldDiscardSsoHintOnError } from '@/lib/auth/sign-in-hint-recovery';
 import { SignInDiscoveryResponseSchema } from '@/lib/schemas/sso-organizations';
 import { orderNewAccountProviders, resolveSignInMethods } from '@/lib/auth/sign-in-methods';
 import { TURNSTILE_VERIFICATION_TTL_SECONDS } from '@/lib/auth/turnstile-verification';
+import { AUTH_ERROR_CODES } from '@kilocode/app-shared/auth';
 
 /**
  * How long after a Turnstile verification a provider choice still uses it. A magic link posts the
@@ -23,21 +24,11 @@ const REDIRECT_TURNSTILE_REUSE_WINDOW_MS = (TURNSTILE_VERIFICATION_TTL_SECONDS -
 export type FlowState = 'landing' | 'provider-select' | 'magic-link-sent' | 'redirecting';
 export type Tier = 'returning' | 'new' | 'invite';
 
-const callbackAuthErrors = new Set([
-  'BLOCKED',
-  'DIFFERENT-OAUTH',
-  'ACCOUNT-ALREADY-LINKED',
-  'PROVIDER-ALREADY-LINKED',
-  'LINKING-FAILED',
-  'SIGNUP-RATE-LIMITED',
-  'SIGNUP-STEP-UP',
-  'SIGNUP-UNAVAILABLE',
-  'EMAIL-ALREADY-USED',
-  'EMAIL-SIGNUP-DISABLED',
+const callbackAuthErrors = new Set<string>([
+  ...AUTH_ERROR_CODES,
   'EMAIL-INVALID-FORMAT',
   'EMAIL-MUST-BE-LOWERCASE',
   'EMAIL-CANNOT-CONTAIN-PLUS',
-  'EMAIL-REQUIRED',
 ]);
 
 function getInitialCallbackError(error: string | undefined): string {

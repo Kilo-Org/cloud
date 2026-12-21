@@ -31,6 +31,7 @@ export const USER_ONLY_SOURCES: ReadonlySet<string> = new Set([
   'audiences',
   'user_auth_provider',
   'orb_customer',
+  'user_feedback',
 ]);
 
 export type SourcePage = { records: ExportRecord[]; nextCursor: ExportCursor | null };
@@ -697,6 +698,29 @@ FROM audiences
 WHERE ${SCOPE_COLUMNS.user} = $1
 ORDER BY email
 LIMIT $2`;
+
+/** Every field of a submitted feedback row exported to its author. */
+const USER_FEEDBACK_FIELDS: Record<string, (value: unknown) => string | null> = {
+  feedback_text: warehouseText,
+  feedback_for: warehouseText,
+  feedback_batch: warehouseText,
+  source: warehouseText,
+  context_json: jsonValue,
+};
+
+/** Cursor first, then the declared fields. */
+const USER_FEEDBACK_COLUMNS = ['id', ...Object.keys(USER_FEEDBACK_FIELDS)];
+
+/**
+ * User-authored feedback content. User-only: the table has no organization column and
+ * account erasure deletes rows by `kilo_user_id`, so there is no organization reading.
+ * See `USER_ONLY_SOURCES`.
+ */
+const userFeedbackQuery = singleKeyPageQuery({
+  table: 'user_feedback',
+  columns: USER_FEEDBACK_COLUMNS.join(', '),
+  scope: 'user',
+});
 
 /**
  * Where a usage row was attributed to, geographically: the project it belonged to and the
@@ -2291,6 +2315,40 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         };
       },
     },
+    {
+      name: 'user_feedback',
+      warehouseTable: 'user_feedback',
+      async readPage(input): Promise<SourcePage> {
+        if (input.subject.type !== 'user') {
+          throw new Error('user_feedback has no organization scope');
+        }
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows = await warehouseQuery(userFeedbackQuery, [
+          subjectScopeValue(input.subject),
+          after,
+          input.limit,
+        ]).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            fields: Object.entries(USER_FEEDBACK_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            row.fields.map(({ field, value }) => ({
+              source: 'user_feedback',
+              id: row.id,
+              field,
+              value,
+            }))
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
   ];
 }
 
@@ -2423,6 +2481,8 @@ const warehouseSourceDefinitions = {
   usageDailyOrgQuery: { query: usageDailyQueries.organization, scope: 'organization_id = $1' },
   // No org counterpart, deliberately. See `userAuthProviderQuery` and `USER_ONLY_SOURCES`.
   userAuthProviderUserQuery: { query: userAuthProviderQuery, scope: 'kilo_user_id = $1' },
+  // No org counterpart: user-authored feedback has no organization owner.
+  userFeedbackUserQuery: { query: userFeedbackQuery, scope: 'kilo_user_id = $1' },
 } as const satisfies Record<string, SourceQueryDefinition>;
 
 /**
@@ -2581,6 +2641,10 @@ export const WAREHOUSE_SOURCE_COLUMNS: Record<string, readonly string[]> = {
   // column the query started reading. The scope column `kilo_user_id` is added per
   // subject below; the cursor pair needs no addition, being two of the fields already.
   user_auth_provider: [...USER_AUTH_PROVIDER_COLUMNS],
+  // Derived from the same constant the SELECT list is, so the probe cannot fall behind a
+  // column the query started reading. The scope column `kilo_user_id` is added per
+  // subject below.
+  user_feedback: [...USER_FEEDBACK_COLUMNS],
 };
 
 /**

@@ -181,6 +181,7 @@ describe('warehouse scoping guard', () => {
     'audienceUserQuery',
     'userAuthProviderUserQuery',
     'orbCustomerUserQuery',
+    'userFeedbackUserQuery',
   ];
   it('pairs every warehouse source with both subject variants', () => {
     const names = Object.keys(warehouseQueries).filter(
@@ -376,6 +377,7 @@ describe('warehouse availability probe', () => {
       'audiences',
       'enrichment_data',
       'user_auth_provider',
+      'user_feedback',
     ]);
   });
 
@@ -443,6 +445,7 @@ describe('source adapters', () => {
       'audiences',
       'enrichment_data',
       'user_auth_provider',
+      'user_feedback',
     ]);
   });
 
@@ -2466,4 +2469,69 @@ describe('composite position journal queries', () => {
       }
     }
   );
+});
+
+describe('user_feedback source', () => {
+  const FEEDBACK_ROW = {
+    id: 'feedback-1',
+    feedback_text: 'CANARY_USER_FEEDBACK_TEXT',
+    feedback_for: 'cloud-agent',
+    feedback_batch: 'batch-1',
+    source: 'web',
+    context_json: { marker: 'CANARY_USER_FEEDBACK_CONTEXT' },
+  };
+
+  it('exports every feedback field owned by the requesting user', async () => {
+    const { adapters, warehouseCalls } = harness([FEEDBACK_ROW]);
+
+    const page = await requireAdapter(adapters, 'user_feedback').readPage?.(READ_PAGE_INPUT);
+
+    expect(page?.records).toEqual([
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'feedback_text',
+        value: 'CANARY_USER_FEEDBACK_TEXT',
+      },
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'feedback_for',
+        value: 'cloud-agent',
+      },
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'feedback_batch',
+        value: 'batch-1',
+      },
+      { source: 'user_feedback', id: 'feedback-1', field: 'source', value: 'web' },
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'context_json',
+        value: JSON.stringify(FEEDBACK_ROW.context_json),
+      },
+    ]);
+    expect(warehouseCalls[0].text).toContain('FROM user_feedback');
+    expect(warehouseCalls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0].text).toContain('ORDER BY id');
+    expect(warehouseCalls[0].values).toEqual(['owner-user', null, 100]);
+  });
+
+  it('pages deterministically by id and refuses organization reads', async () => {
+    const { adapters, warehouseCalls } = harness([FEEDBACK_ROW]);
+    const adapter = requireAdapter(adapters, 'user_feedback');
+
+    const page = await adapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: 1,
+      cursor: { key: ['feedback-0'] },
+    });
+
+    expect(page?.nextCursor).toEqual({ key: ['feedback-1'] });
+    expect(warehouseCalls[0].text).toContain('AND ($2::text IS NULL OR id > $2::text)');
+    expect(warehouseCalls[0].values).toEqual(['owner-user', 'feedback-0', 1]);
+    await expect(adapter.readPage?.(ORG_READ_PAGE_INPUT)).rejects.toThrow('no organization scope');
+  });
 });

@@ -9159,19 +9159,30 @@ describe('User', () => {
       expect(otherUserRun.data.requirements).toBe('Other user requirements.');
     });
 
-    it('should nullify user_feedback FK', async () => {
+    it('should delete user_feedback rows and their content on erasure', async () => {
       const user = await insertTestUser();
-      await db.insert(user_feedback).values({
-        kilo_user_id: user.id,
-        feedback_text: 'Great product!',
-      });
+      const otherUser = await insertTestUser();
+      await db.insert(user_feedback).values([
+        {
+          kilo_user_id: user.id,
+          feedback_text: 'CANARY_USER_FEEDBACK_TEXT',
+          context_json: { marker: 'CANARY_USER_FEEDBACK_CONTEXT' },
+        },
+        {
+          kilo_user_id: otherUser.id,
+          feedback_text: 'Other user feedback',
+        },
+      ]);
 
       await softDeleteUser(user.id);
 
       const feedback = await db.select().from(user_feedback);
       expect(feedback).toHaveLength(1);
-      expect(feedback[0].kilo_user_id).toBeNull();
-      expect(feedback[0].feedback_text).toBe('Great product!');
+      expect(feedback[0].kilo_user_id).toBe(otherUser.id);
+      expect(feedback[0].feedback_text).toBe('Other user feedback');
+      expect(feedback[0].context_json).not.toEqual({
+        marker: 'CANARY_USER_FEEDBACK_CONTEXT',
+      });
     });
 
     it('should nullify cloud_agent_feedback FK', async () => {

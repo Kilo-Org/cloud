@@ -13,7 +13,7 @@ import { getPostgresErrorCode } from '@/lib/db-errors';
 import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 
 // About six months.
-const RETENTION_DAYS = 183;
+const DEFAULT_RETENTION_DAYS = 183;
 const BATCH_SIZE = 2_500;
 // The cron routes allow 300 s. No batch starts after this budget, and each
 // batch's statements are bounded by what is left of it, so the last one ends
@@ -78,6 +78,7 @@ export function auditLogRetentionCron(params: {
   jobName: string;
   deletedCountField: string;
   source: AuditLogRetentionTable;
+  retentionDays?: number;
 }): (request: Request) => Promise<Response> {
   return async function GET(request: Request) {
     const refusal = await cronAuthorizationRefusal(request);
@@ -90,7 +91,8 @@ export function auditLogRetentionCron(params: {
 
     try {
       const startedAt = Date.now();
-      const cutoffDate = new Date(startedAt - RETENTION_DAYS * 24 * 60 * 60 * 1_000).toISOString();
+      const retentionDays = params.retentionDays ?? DEFAULT_RETENTION_DAYS;
+      const cutoffDate = new Date(startedAt - retentionDays * 24 * 60 * 60 * 1_000).toISOString();
       const deadline = startedAt + TIME_BUDGET_MS;
 
       let deletedCount = 0;

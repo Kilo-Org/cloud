@@ -27,21 +27,51 @@ export function createConnectionTicket(
   };
 }
 
-/** Resolve a ticket from `createConnectionTicket`, or null for a malformed ticket. */
-export function resolveConnectionTicket(namespace: ConnectionTicketNamespace, ticket: string) {
+const OBJECT_ID_FORMAT = /^[0-9a-f]{64}$/;
+const SECRET_FORMAT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+type ParsedConnectionTicket = {
+  objectId: string;
+  secret: string;
+  subscriptionOnly: boolean;
+};
+
+/** Split a ticket into its parts without validating the id against a namespace. */
+function splitConnectionTicket(ticket: string): ParsedConnectionTicket | null {
   const [objectId, key, suffix, ...rest] = ticket.split('.');
   if (!objectId || !key || rest.length > 0) return null;
   const subscriptionOnly = key === 'subscription' && Boolean(suffix);
   if (suffix !== undefined && !subscriptionOnly) return null;
+  return {
+    objectId,
+    secret: subscriptionOnly ? `${key}.${suffix}` : key,
+    subscriptionOnly,
+  };
+}
+
+/** Whether a ticket matches the format emitted by `createConnectionTicket`. */
+export function isConnectionTicketFormat(ticket: string): boolean {
+  const parsed = splitConnectionTicket(ticket);
+  if (!parsed || !OBJECT_ID_FORMAT.test(parsed.objectId)) return false;
+  const secret = parsed.subscriptionOnly
+    ? parsed.secret.slice('subscription.'.length)
+    : parsed.secret;
+  return SECRET_FORMAT.test(secret);
+}
+
+/** Resolve a ticket from `createConnectionTicket`, or null for a malformed ticket. */
+export function resolveConnectionTicket(namespace: ConnectionTicketNamespace, ticket: string) {
+  const parsed = splitConnectionTicket(ticket);
+  if (!parsed) return null;
   let id: DurableObjectId;
   try {
-    id = namespace.idFromString(objectId);
+    id = namespace.idFromString(parsed.objectId);
   } catch {
     return null;
   }
   return {
-    secret: subscriptionOnly ? `${key}.${suffix}` : key,
-    subscriptionOnly,
+    secret: parsed.secret,
+    subscriptionOnly: parsed.subscriptionOnly,
     stub: namespace.get(id),
   };
 }

@@ -2,7 +2,11 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { getTenantConnection } from '../dos/TenantConnectionDO';
-import { createConnectionTicket, resolveConnectionTicket } from '../dos/connection-ticket';
+import {
+  createConnectionTicket,
+  isConnectionTicketFormat,
+  resolveConnectionTicket,
+} from '../dos/connection-ticket';
 import type { Env } from '../env';
 import type { KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
 import { readInterruptFence } from '../services/live-roster';
@@ -15,7 +19,7 @@ const interruptTicketRequestSchema = rosterSelectionSchema.extend({
 });
 const interruptSelectionSchema = interruptTicketRequestSchema;
 const interruptRequestSchema = z.strictObject({
-  ticket: z.string().regex(/^[\da-f]{64}\.[\da-f-]{36}$/u),
+  ticket: z.string().refine(isConnectionTicketFormat, { message: 'Invalid connection ticket' }),
 });
 
 type InterruptContext = Context<{ Bindings: Env; Variables: KiloJwtAuthVariables }>;

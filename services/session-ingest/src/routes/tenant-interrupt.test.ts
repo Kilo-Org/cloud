@@ -158,6 +158,29 @@ describe('scoped interrupt dispatch', () => {
     expect(dispatchInterrupt).toHaveBeenCalledWith(ticket);
   });
 
+  it('redeems a subscription-marked legacy interrupt ticket', async () => {
+    const secret = `subscription.${crypto.randomUUID()}`;
+    const ticket = {
+      secret,
+      expiresAt: Date.now() + 5_000,
+      grant: {
+        sub: USER,
+        sid: SID,
+        issuedAt: 1,
+        expiresAt: Math.floor(Date.now() / 1000) + 60,
+        organizationId: ORGANIZATION,
+      },
+      target: { ...selection, instanceId: INSTANCE },
+    };
+    consumeInterrupt.mockResolvedValue(ticket);
+
+    const response = await interrupt({ ticket: `${'a'.repeat(64)}.${secret}` });
+
+    expect(response.status).toBe(204);
+    expect(consumeInterrupt).toHaveBeenCalledWith(secret);
+    expect(dispatchInterrupt).toHaveBeenCalledWith(ticket);
+  });
+
   it('rejects a stale roster selection before dispatching', async () => {
     readInterruptFence.mockResolvedValue(null);
     expect((await interrupt()).status).toBe(409);

@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createConnectionTicket, resolveConnectionTicket } from './connection-ticket';
+import {
+  createConnectionTicket,
+  isConnectionTicketFormat,
+  resolveConnectionTicket,
+} from './connection-ticket';
 
 const OBJECT_ID = 'a'.repeat(64);
 
@@ -39,6 +43,26 @@ describe('createConnectionTicket', () => {
     created.getStub();
     expect(namespace.get).toHaveBeenCalledWith(OBJECT_ID);
     expect(stub).toBeDefined();
+  });
+});
+
+describe('isConnectionTicketFormat', () => {
+  it.each([
+    ['plain', `${OBJECT_ID}.${crypto.randomUUID()}`],
+    ['subscription-only', `${OBJECT_ID}.subscription.${crypto.randomUUID()}`],
+  ])('accepts the %s format emitted by createConnectionTicket', (_name, ticket) => {
+    expect(isConnectionTicketFormat(ticket)).toBe(true);
+  });
+
+  it.each([
+    'not-a-ticket',
+    `${OBJECT_ID}.`,
+    `${OBJECT_ID}.secret`,
+    `${OBJECT_ID}.subscription.`,
+    `${OBJECT_ID}.secret.extra`,
+    `${'a'.repeat(63)}.${crypto.randomUUID()}`,
+  ])('rejects malformed ticket %s', ticket => {
+    expect(isConnectionTicketFormat(ticket)).toBe(false);
   });
 });
 

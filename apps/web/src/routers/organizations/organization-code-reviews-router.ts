@@ -101,6 +101,10 @@ import {
 } from '@/lib/integrations/platforms/bitbucket/manual-code-review-trigger';
 import {
   applyCodeReviewConfigPatch,
+  CODE_REVIEW_PLATFORMS,
+  GATE_THRESHOLDS,
+  REVIEW_STYLES,
+  type GateThreshold,
   type CodeReviewFieldMergePatch,
   type CodeReviewStoredConfig,
 } from '@kilocode/app-shared/code-review';
@@ -112,7 +116,7 @@ import {
   storedExclusionFieldsForWrite,
 } from '@/lib/code-reviews/core/branch-exclusion-config';
 
-const PlatformSchema = z.enum(['github', 'gitlab', 'bitbucket']).default('github');
+const PlatformSchema = z.enum(CODE_REVIEW_PLATFORMS).default('github');
 
 const ManuallyAddedRepositoryInputSchema = z.object({
   id: z.number(),
@@ -161,7 +165,7 @@ function rejectDuplicateRepositoryModelOverrides(
 
 const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   platform: PlatformSchema,
-  reviewStyle: z.enum(['strict', 'balanced', 'lenient', 'roast']),
+  reviewStyle: z.enum(REVIEW_STYLES),
   focusAreas: z.array(z.string()),
   customInstructions: z.string().optional(),
   modelSlug: z.string(),
@@ -182,7 +186,7 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   skipBotPullRequests: z.boolean().optional(),
   // Default off. Offered only on a platform whose adapter can prove ownership.
   autoResolveFixedThreads: z.boolean().optional(),
-  gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+  gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
   // Org-level council config (specialists + governance), shared by every council-enabled repo.
   // `null`/absent leaves council unset. Persisted only for entitled orgs (checked in the handler).
   council: CodeReviewCouncilConfigSchema.nullable().optional(),
@@ -208,7 +212,7 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
 // partial update can't smuggle in values the full save would reject.
 const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   platform: PlatformSchema,
-  reviewStyle: z.enum(['strict', 'balanced', 'lenient', 'roast']).optional(),
+  reviewStyle: z.enum(REVIEW_STYLES).optional(),
   focusAreas: z.array(z.string()).optional(),
   customInstructions: z.string().optional(),
   modelSlug: z.string().optional(),
@@ -237,7 +241,7 @@ const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   skipBotPullRequests: z.boolean().optional(),
   // Default off. Omission preserves the stored value (field-merge).
   autoResolveFixedThreads: z.boolean().optional(),
-  gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+  gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
   council: CodeReviewCouncilConfigSchema.nullable().optional(),
   councilEnabledRepositoryIds: z.array(z.union([z.number(), z.string()])).optional(),
   // Compute allocation this platform's reviews run on. `null` clears to the
@@ -1228,9 +1232,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         // as the full save.
         const repositorySelectionMode: 'all' | 'selected' =
           isBitbucket || isGitLab ? 'selected' : (merged.repositorySelectionMode ?? 'all');
-        const gateThreshold: 'off' | 'all' | 'warning' | 'critical' = isBitbucket
-          ? 'off'
-          : (merged.gateThreshold ?? 'off');
+        const gateThreshold: GateThreshold = isBitbucket ? 'off' : (merged.gateThreshold ?? 'off');
         const disableReviewMd = isBitbucket ? true : (merged.disableReviewMd ?? true);
         const manuallyAddedRepositories: typeof merged.manuallyAddedRepositories = isBitbucket
           ? []

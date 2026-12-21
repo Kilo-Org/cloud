@@ -28,9 +28,12 @@ import { toast } from 'sonner';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import {
+  GATE_THRESHOLDS,
   REVIEW_FOCUS_AREAS,
   REVIEW_STYLES as REVIEW_STYLE_VALUES,
   supportsAutoResolveFixedThreads,
+  type GateThreshold,
+  type PersonalCodeReviewPlatform,
   type ReviewFocusArea,
   type ReviewStyle,
 } from '@kilocode/app-shared/code-review';
@@ -92,7 +95,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 
-type Platform = 'github' | 'gitlab';
+type Platform = PersonalCodeReviewPlatform;
 
 /** GitHub and GitLab repository IDs are numeric; Bitbucket UUIDs never reach this form. */
 type NumericBranchExclusionEntry = {
@@ -160,6 +163,18 @@ const REVIEW_STYLE_COPY: Record<ReviewStyle, { label: string; description: strin
 export const REVIEW_STYLES = REVIEW_STYLE_VALUES.map(value => ({
   value,
   ...REVIEW_STYLE_COPY[value],
+}));
+
+const GATE_THRESHOLD_COPY: Record<GateThreshold, string> = {
+  off: 'Off',
+  all: 'All findings',
+  warning: 'Warnings and above',
+  critical: 'Critical issues only',
+};
+
+const GATE_THRESHOLD_OPTIONS = GATE_THRESHOLDS.map(value => ({
+  value,
+  label: GATE_THRESHOLD_COPY[value],
 }));
 
 const NON_RETRYABLE_ERROR_CODES = new Set([
@@ -323,9 +338,7 @@ export function ReviewConfigForm({
   );
 
   const [isEnabled, setIsEnabled] = useState(false);
-  const [reviewStyle, setReviewStyle] = useState<'strict' | 'balanced' | 'lenient' | 'roast'>(
-    'balanced'
-  );
+  const [reviewStyle, setReviewStyle] = useState<ReviewStyle>('balanced');
   const [focusAreas, setFocusAreas] = useState<string[]>([]);
   const [customInstructions, setCustomInstructions] = useState('');
   // Custom Instructions is deprecated in favour of REVIEW.md. The field is only
@@ -335,7 +348,7 @@ export function ReviewConfigForm({
   const [conversionDialogOpen, setConversionDialogOpen] = useState(false);
   const [selectedModel, setSelectedModel] = useState(PRIMARY_DEFAULT_MODEL);
   const [thinkingEffort, setThinkingEffort] = useState<string | null>(null);
-  const [gateThreshold, setGateThreshold] = useState<'off' | 'all' | 'warning' | 'critical'>('off');
+  const [gateThreshold, setGateThreshold] = useState<GateThreshold>('off');
   const [repositorySelectionMode, setRepositorySelectionMode] = useState<'all' | 'selected'>('all');
   const [selectedRepositoryIds, setSelectedRepositoryIds] = useState<number[]>([]);
   const [repositoryModelOverrides, setRepositoryModelOverrides] = useState<
@@ -2010,17 +2023,18 @@ export function ReviewConfigForm({
               <Label>PR Gate Threshold</Label>
               <Select
                 value={gateThreshold}
-                onValueChange={v => setGateThreshold(v as 'off' | 'all' | 'warning' | 'critical')}
+                onValueChange={v => setGateThreshold(v as GateThreshold)}
                 disabled={!canManage}
               >
                 <SelectTrigger className="min-h-11 w-full sm:min-h-9">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="off">Off</SelectItem>
-                  <SelectItem value="all">All findings</SelectItem>
-                  <SelectItem value="warning">Warnings and above</SelectItem>
-                  <SelectItem value="critical">Critical issues only</SelectItem>
+                  {GATE_THRESHOLD_OPTIONS.map(option => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
               <p className="text-muted-foreground text-sm">
@@ -2033,9 +2047,7 @@ export function ReviewConfigForm({
               <Label>Review Style</Label>
               <RadioGroup
                 value={reviewStyle}
-                onValueChange={value =>
-                  setReviewStyle(value as 'strict' | 'balanced' | 'lenient' | 'roast')
-                }
+                onValueChange={value => setReviewStyle(value as ReviewStyle)}
                 disabled={!canManage}
               >
                 {REVIEW_STYLES.map(style => (

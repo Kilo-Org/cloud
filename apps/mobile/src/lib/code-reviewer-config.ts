@@ -2,6 +2,7 @@ import {
   type CodeReviewActionRequiredState,
   type CodeReviewConfigPatch,
   type CodeReviewPlatform,
+  type PersonalCodeReviewPlatform,
   type RepositoryModelOverrideInput,
 } from '@kilocode/app-shared/code-review';
 
@@ -11,6 +12,7 @@ import { parseParam } from '@/lib/route-params';
 
 export {
   GATE_THRESHOLDS,
+  PERSONAL_CODE_REVIEW_PLATFORMS,
   REVIEW_FOCUS_AREAS,
   REVIEW_STYLES,
 } from '@kilocode/app-shared/code-review';
@@ -89,7 +91,7 @@ export function reviewerPlatformLabel(platform: string): string {
  * `github | gitlab`, so a personal+bitbucket object is not representable.
  */
 export type ReviewerScopePlatform =
-  | { kind: 'personal'; platform: 'github' | 'gitlab' }
+  | { kind: 'personal'; platform: PersonalCodeReviewPlatform }
   | { kind: 'org'; organizationId: string; platform: ReviewerPlatform };
 
 /**
@@ -126,7 +128,7 @@ export function parseReviewerPlatform(
  * rejects it upstream), so it throws rather than silently read or mutate
  * another platform's config.
  */
-export function toPersonalPlatform(platform: ReviewerPlatform): 'github' | 'gitlab' {
+export function toPersonalPlatform(platform: ReviewerPlatform): PersonalCodeReviewPlatform {
   if (platform === 'bitbucket') {
     throw new Error('Bitbucket is not available for personal code review');
   }

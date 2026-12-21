@@ -18,6 +18,7 @@ import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { i18n } from '@/i18n';
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
 import {
   bitbucketRowStatus,
@@ -44,7 +45,7 @@ const PLATFORM_ICONS = {
   bitbucket: GitPullRequest,
 } satisfies Record<ReviewerPlatform, typeof GitBranch>;
 
-const ALL_PLATFORMS = ['github', 'gitlab', 'bitbucket'] as const;
+const ALL_PLATFORMS = CODE_REVIEW_PLATFORMS;
 
 function connectionSubtitle(status: {
   isLoading: boolean;

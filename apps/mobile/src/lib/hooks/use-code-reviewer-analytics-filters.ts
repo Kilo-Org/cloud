@@ -1,3 +1,4 @@
+import { type PersonalCodeReviewPlatform } from '@kilocode/app-shared/code-review';
 import { useCallback, useSyncExternalStore } from 'react';
 
 /**
@@ -18,7 +19,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 
 export type CodeReviewerAnalyticsPeriod = 7 | 30 | 90;
 
-export type CodeReviewerAnalyticsPlatform = 'github' | 'gitlab';
+export type CodeReviewerAnalyticsPlatform = PersonalCodeReviewPlatform;
 
 /** One organization's analytics filters, as the screen reads them. */
 export type CodeReviewerAnalyticsSelection = {

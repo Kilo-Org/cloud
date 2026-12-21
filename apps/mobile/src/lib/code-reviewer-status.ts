@@ -1,3 +1,4 @@
+import { type PersonalCodeReviewPlatform } from '@kilocode/app-shared/code-review';
 import {
   canManageOrganization,
   canManageOrganizationBilling,
@@ -105,7 +106,7 @@ export type PermissionState =
  * also connect. A personal scope carries both capabilities.
  */
 export function canConnectProvider(
-  platform: 'github' | 'gitlab',
+  platform: PersonalCodeReviewPlatform,
   capabilities: { canEdit: boolean; canManage: boolean }
 ): boolean {
   return platform === 'gitlab' ? capabilities.canEdit : capabilities.canManage;

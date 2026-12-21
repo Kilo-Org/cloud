@@ -1,3 +1,4 @@
+import { GATE_THRESHOLDS, PERSONAL_CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import { environmentReferenceSchema } from '../environment-build/reference.js';
 import { hostedGitHubRepositoriesSchema } from './hosted-github-repositories.js';
 import * as z from 'zod';
@@ -227,7 +228,7 @@ const MetadataRepositorySchema = z.preprocess(
         .object({
           type: z.literal('git'),
           url: z.string(),
-          platform: z.enum(['github', 'gitlab']).optional(),
+          platform: z.enum(PERSONAL_CODE_REVIEW_PLATFORMS).optional(),
           ...RepositoryCommonSchema,
         })
         .strip(),
@@ -278,7 +279,7 @@ const MetadataFinalizationSchema = z
     autoCommit: z.boolean().optional(),
     autoBranch: z.boolean().optional(),
     condenseOnComplete: z.boolean().optional(),
-    gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+    gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
   })
   .strip();
 

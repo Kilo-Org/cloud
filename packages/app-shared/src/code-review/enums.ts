@@ -28,3 +28,8 @@ export type GateThreshold = (typeof GATE_THRESHOLDS)[number];
 // same direction as REVIEW_STYLES / GATE_THRESHOLDS above.
 export const CODE_REVIEW_PLATFORMS = ['github', 'gitlab', 'bitbucket'] as const;
 export type CodeReviewPlatform = (typeof CODE_REVIEW_PLATFORMS)[number];
+
+// Personal-scope platforms: Bitbucket is organization-only, so personal
+// review config and analytics accept this subset of CODE_REVIEW_PLATFORMS.
+export const PERSONAL_CODE_REVIEW_PLATFORMS = ['github', 'gitlab'] as const;
+export type PersonalCodeReviewPlatform = (typeof PERSONAL_CODE_REVIEW_PLATFORMS)[number];

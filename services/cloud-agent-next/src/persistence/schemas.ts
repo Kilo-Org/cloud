@@ -1,3 +1,4 @@
+import { GATE_THRESHOLDS, PERSONAL_CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script';
 import type { AttachmentsSchema } from '@kilocode/worker-utils/cloud-agent-attachments';
 export {
@@ -298,7 +299,7 @@ export const MetadataSchema = z.object({
   githubAppType: z.enum(['standard', 'lite']).optional(),
   gitUrl: z.string().optional(),
   gitToken: z.string().optional(),
-  platform: z.enum(['github', 'gitlab']).optional(),
+  platform: z.enum(PERSONAL_CODE_REVIEW_PLATFORMS).optional(),
   gitlabTokenManaged: z.boolean().optional(),
   /**
    * Profile-derived configuration (envVars, encryptedSecrets, MCP servers,
@@ -323,7 +324,7 @@ export const MetadataSchema = z.object({
   condenseOnComplete: z.boolean().optional(),
   appendSystemPrompt: z.string().max(10000).optional(),
   shallow: z.boolean().optional(),
-  gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+  gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
 
   // Lifecycle
   preparedAt: z.number().optional(),

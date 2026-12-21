@@ -7,11 +7,12 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
 import { timedUsageQuery } from '@/lib/usage-query';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { PERSONAL_CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
 
-const PlatformSchema = z.enum(['github', 'gitlab']);
+const PlatformSchema = z.enum(PERSONAL_CODE_REVIEW_PLATFORMS);
 const AnalyticsPeriodDaysSchema = z.union([z.literal(7), z.literal(30), z.literal(90)]);
 
 const GetDashboardInputSchema = z.object({

@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import { applyCodeReviewConfigPatch, type CodeReviewStoredConfig } from './config';
+import {
+  CODE_REVIEW_PLATFORMS,
+  GATE_THRESHOLDS,
+  PERSONAL_CODE_REVIEW_PLATFORMS,
+  REVIEW_STYLES,
+} from './enums';
 
 // Stored config snapshot covering every field the helper knows about, so each
 // test can assert "this field is preserved" cleanly.
@@ -44,6 +50,22 @@ const stored: CodeReviewStoredConfig = {
   },
   councilEnabledRepositoryIds: [101, 202],
 };
+
+describe('code review enums', () => {
+  it('keeps personal platforms as an ordered github/gitlab subset of all platforms', () => {
+    expect(PERSONAL_CODE_REVIEW_PLATFORMS).toEqual(['github', 'gitlab']);
+    expect(new Set(PERSONAL_CODE_REVIEW_PLATFORMS).size).toBe(
+      PERSONAL_CODE_REVIEW_PLATFORMS.length
+    );
+    expect(PERSONAL_CODE_REVIEW_PLATFORMS.every(p => CODE_REVIEW_PLATFORMS.includes(p))).toBe(true);
+    expect(CODE_REVIEW_PLATFORMS).toEqual(['github', 'gitlab', 'bitbucket']);
+  });
+
+  it('keeps the canonical review style and gate threshold vocabularies intact', () => {
+    expect(REVIEW_STYLES).toEqual(['strict', 'balanced', 'lenient', 'roast']);
+    expect(GATE_THRESHOLDS).toEqual(['off', 'all', 'warning', 'critical']);
+  });
+});
 
 describe('applyCodeReviewConfigPatch', () => {
   it('preserves omitted guideline sources and accepts replacing or clearing the allowlist', () => {

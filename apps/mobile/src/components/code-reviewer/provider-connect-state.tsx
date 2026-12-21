@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
+import { type PersonalCodeReviewPlatform } from '@kilocode/app-shared/code-review';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { GitHubIcon } from '@/components/icons/github-icon';
 import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
@@ -59,7 +60,7 @@ export function ProviderConnectState<T>({
   onConnected,
 }: Readonly<{
   scope: string;
-  platform: 'github' | 'gitlab';
+  platform: PersonalCodeReviewPlatform;
   /** This reader's role cannot connect the provider: no action, neutral title. */
   refused?: boolean;
   onConnected: () => Promise<T>;

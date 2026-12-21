@@ -4,6 +4,8 @@
  * groups, and the start-failure copy all key off this one tuple, so adding a
  * platform is a single edit that the compiler then checks everywhere.
  */
-export const MANUAL_REVIEW_PLATFORMS = ['github', 'gitlab'] as const;
+import { PERSONAL_CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
+
+export const MANUAL_REVIEW_PLATFORMS = PERSONAL_CODE_REVIEW_PLATFORMS;
 
 export type ManualReviewPlatform = (typeof MANUAL_REVIEW_PLATFORMS)[number];

@@ -25,6 +25,11 @@ import {
 import { z } from 'zod';
 
 export const WEB_AUTHORITY_BATCH_SIZE = 16;
+/** Urgent due rows inspected for preemption on each cron claim tick. */
+const AUTHORITY_URGENT_WINDOW_SIZE = WEB_AUTHORITY_BATCH_SIZE * 8;
+/** Bounded due-index windows walked when a subject prefix cannot be claimed. */
+const AUTHORITY_CLAIM_WINDOW_SIZE = WEB_AUTHORITY_BATCH_SIZE * 4;
+const AUTHORITY_CLAIM_MAX_WINDOWS = 8;
 /** Ceiling for any one durable retry delay, upstream-supplied or computed. */
 const MAX_RETRY_DELAY_SECONDS = 3600;
 const claimedRow = z.object({
@@ -56,8 +61,12 @@ export type WebAuthorityScope =
  * decides whether an older row still holds its subject back: a straggler is
  * written after the discard ran, so it must never gate a later event.
  */
-export function retiredWebAuthorityRow(alias: 'q' | 'previous' | 'retired') {
+export function retiredWebAuthorityRow(alias: 'q' | 'previous' | 'retired' | 'w') {
   return sql`(${sql.identifier(alias)}.stream = 'organization' OR ${sql.identifier(alias)}.kind IN ('membership', 'sso-organization'))`;
+}
+
+function urgentWebAuthorityRow(alias: 'q' | 'previous' | 'w') {
+  return sql`(${sql.identifier(alias)}.kind = 'revoke' AND coalesce(${sql.identifier(alias)}.body->>'reason' IN ('account_deleted', 'access_block'), false))`;
 }
 
 function knownKind(kind: string): kind is keyof typeof webAuthorityPayloads {
@@ -258,7 +267,7 @@ function authorityCandidates(subjects: SQL) {
       lane.urgent
     FROM ${uts_web_authority_outbox} q
     CROSS JOIN LATERAL (SELECT
-      q.kind = 'revoke' AND coalesce(q.body->>'reason' IN ('account_deleted', 'access_block'), false) AS urgent,
+      ${urgentWebAuthorityRow('q')} AS urgent,
       q.stream = 'user' AND (
         (q.kind = 'revoke' AND coalesce(q.body->>'reason' IN ('account_recovery', 'account_reset'), false))
         OR q.kind IN ('credential-removal', 'credential-reset', 'workos-relink', 'end-browser-sessions', 'end-device-sessions', 'revoke-api-credentials', 'membership-removed')
@@ -275,7 +284,7 @@ function authorityCandidates(subjects: SQL) {
           AND (previous.dead_reason IS NULL OR (${webAccountCopyEnabled()} AND q.kind = 'unblock'
             AND previous.kind = 'revoke' AND previous.body->>'reason' = 'access_block'))
           AND CASE WHEN lane.urgent THEN
-            previous.kind = 'revoke' AND previous.body->>'reason' IN ('account_deleted', 'access_block')
+            ${urgentWebAuthorityRow('previous')}
           WHEN lane.security_effect THEN NOT (
             previous.kind = 'email' AND previous.body @> '{"move":{"kind":"unconfirmed"}}'::jsonb
             AND previous.attempts > 0 AND previous.lease_id IS NULL
@@ -312,17 +321,145 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
     `);
     // Two invocations can otherwise choose different rows of one subject using different snapshots.
     // Hold the version rows before rechecking eligibility in a fresh statement and taking leases.
-    const locked = await tx.execute<{ operation_id: string }>(sql`
-      SELECT candidate.operation_id FROM (${authorityCandidates(subjects)}) candidate
-      JOIN ${uts_web_authority_versions} v USING (stream, subject)
-      WHERE candidate.due_at <= now()
-      ${targets}
-      ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
-      LIMIT ${WEB_AUTHORITY_BATCH_SIZE} FOR UPDATE OF v SKIP LOCKED
-    `);
-    if (locked.rows.length === 0) return [];
+    const locked: { stream: string; subject: string; operation_id: string }[] = [];
+    const excludedSubjects = (alias: 'candidate' | 'w') =>
+      locked.length === 0
+        ? sql``
+        : sql`AND NOT EXISTS (
+            SELECT 1 FROM (VALUES ${sql.join(
+              locked.map(row => sql`(${row.stream}::text, ${row.subject}::text)`),
+              sql`, `
+            )}) AS locked(stream, subject)
+            WHERE locked.stream = ${sql.identifier(alias)}.stream
+              AND locked.subject = ${sql.identifier(alias)}.subject
+          )`;
+    if (targetIds !== undefined) {
+      const rows = await tx.execute<{
+        stream: string;
+        subject: string;
+        operation_id: string;
+      }>(sql`
+        SELECT candidate.stream, candidate.subject, candidate.operation_id
+        FROM (${authorityCandidates(subjects)}) candidate
+        JOIN ${uts_web_authority_versions} v USING (stream, subject)
+        WHERE candidate.due_at <= now()
+        ${targets}
+        ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
+        LIMIT ${WEB_AUTHORITY_BATCH_SIZE} FOR UPDATE OF v SKIP LOCKED
+      `);
+      locked.push(...rows.rows);
+    } else {
+      // Urgent revokes preempt the FIFO due scan regardless of how old the non-urgent backlog is.
+      // The partial urgent index bounds this scan to urgent rows instead of the whole backlog.
+      const urgent = await tx.execute<{
+        stream: string;
+        subject: string;
+        operation_id: string;
+      }>(sql`
+        WITH urgent_rows AS MATERIALIZED (
+          SELECT w.stream, w.subject
+          FROM ${uts_web_authority_outbox} w
+          WHERE w.dead_reason IS NULL AND w.due_at <= now()
+            AND NOT ${retiredWebAuthorityRow('w')}
+            AND ${urgentWebAuthorityRow('w')}
+          ORDER BY w.due_at, w.operation_id
+          LIMIT ${AUTHORITY_URGENT_WINDOW_SIZE}
+        ), urgent_subjects AS MATERIALIZED (
+          SELECT DISTINCT stream, subject FROM urgent_rows
+        )
+        SELECT candidate.stream, candidate.subject, candidate.operation_id
+        FROM urgent_subjects s
+        JOIN LATERAL (${authorityCandidates(
+          sql`(q.stream, q.subject) = (s.stream, s.subject)`
+        )}) candidate ON true
+        JOIN ${uts_web_authority_versions} v
+          ON v.stream = candidate.stream AND v.subject = candidate.subject
+        WHERE candidate.urgent AND candidate.due_at <= now()
+        ORDER BY candidate.due_at, candidate.operation_id
+        LIMIT ${WEB_AUTHORITY_BATCH_SIZE} FOR UPDATE OF v SKIP LOCKED
+      `);
+      locked.push(...urgent.rows);
+      // Walk bounded due-index windows with a microsecond-preserving keyset cursor until the
+      // batch is full or the bounded window budget is exhausted. Each window restricts the
+      // optimized candidate query to its distinct subjects, so a long blocked prefix or a
+      // busy subject cannot force a full-backlog scan or starve later ready subjects.
+      let cursorDueAt: string | undefined;
+      let cursorOperationId: string | undefined;
+      for (
+        let window = 0;
+        window < AUTHORITY_CLAIM_MAX_WINDOWS && locked.length < WEB_AUTHORITY_BATCH_SIZE;
+        window++
+      ) {
+        if (window > 0 && cursorDueAt === undefined) break;
+        const remaining = WEB_AUTHORITY_BATCH_SIZE - locked.length;
+        const after = cursorDueAt
+          ? sql`AND (w.due_at, w.operation_id) > (${cursorDueAt}::timestamptz, ${cursorOperationId}::uuid)`
+          : sql``;
+        const rows = await tx.execute<{
+          stream: string | null;
+          subject: string | null;
+          operation_id: string | null;
+          next_due_at: string | null;
+          next_operation_id: string | null;
+          window_count: number;
+        }>(sql`
+          WITH due_window AS MATERIALIZED (
+            SELECT w.stream, w.subject, w.operation_id, w.due_at
+            FROM ${uts_web_authority_outbox} w
+            WHERE w.dead_reason IS NULL AND w.due_at <= now()
+              AND NOT ${retiredWebAuthorityRow('w')}
+              ${after}
+              ${excludedSubjects('w')}
+            ORDER BY w.due_at, w.operation_id
+            LIMIT ${AUTHORITY_CLAIM_WINDOW_SIZE}
+          ), window_subjects AS MATERIALIZED (
+            SELECT DISTINCT stream, subject FROM due_window
+          ), candidates AS MATERIALIZED (
+            SELECT candidate.stream, candidate.subject, candidate.operation_id,
+              candidate.due_at, candidate.urgent
+            FROM window_subjects s
+            JOIN LATERAL (${authorityCandidates(
+              sql`(q.stream, q.subject) = (s.stream, s.subject)`
+            )}) candidate ON true
+          ), picked AS (
+            SELECT candidate.stream, candidate.subject, candidate.operation_id
+            FROM candidates candidate
+            JOIN ${uts_web_authority_versions} v
+              ON v.stream = candidate.stream AND v.subject = candidate.subject
+            WHERE candidate.due_at <= now()
+              ${excludedSubjects('candidate')}
+            ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
+            LIMIT ${remaining} FOR UPDATE OF v SKIP LOCKED
+          ), bounds AS (
+            SELECT w.due_at::text AS next_due_at, w.operation_id::text AS next_operation_id,
+              (SELECT count(*)::int FROM due_window) AS window_count
+            FROM due_window w
+            ORDER BY w.due_at DESC, w.operation_id DESC
+            LIMIT 1
+          )
+          SELECT picked.stream, picked.subject, picked.operation_id,
+            bounds.next_due_at, bounds.next_operation_id, bounds.window_count
+          FROM bounds
+          LEFT JOIN picked ON true
+        `);
+        const boundary = rows.rows[0];
+        for (const row of rows.rows) {
+          if (row.operation_id !== null && row.stream !== null && row.subject !== null) {
+            locked.push({
+              stream: row.stream,
+              subject: row.subject,
+              operation_id: row.operation_id,
+            });
+          }
+        }
+        if (!boundary || boundary.window_count < AUTHORITY_CLAIM_WINDOW_SIZE) break;
+        cursorDueAt = boundary.next_due_at ?? undefined;
+        cursorOperationId = boundary.next_operation_id ?? undefined;
+      }
+    }
+    if (locked.length === 0) return [];
     const ids = sql.join(
-      locked.rows.map(row => sql`${row.operation_id}::uuid`),
+      locked.map(row => sql`${row.operation_id}::uuid`),
       sql`, `
     );
     const result = await tx.execute(sql`

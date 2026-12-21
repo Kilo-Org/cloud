@@ -10,7 +10,7 @@ import {
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser as seedUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   advanceUserAuthorityVersion,
@@ -25,6 +25,7 @@ import {
 import {
   createWebAuthoritySender,
   drainWebAuthority,
+  WEB_AUTHORITY_BATCH_SIZE,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { blockUser } from './block';
 
@@ -646,5 +647,311 @@ describe('Web lifecycle authority outbox', () => {
         .delete(internal_read_proxy_revocations)
         .where(eq(internal_read_proxy_revocations.user_id, user.id));
     }
+  });
+
+  it('claims a ready subject behind more than a bounded blocked prefix', async () => {
+    const blockedSubjects = Array.from({ length: 65 }, () => `blocked-${randomUUID()}`);
+    const claimable = `claimable-${randomUUID()}`;
+    fixtureIds.push(...blockedSubjects, claimable);
+    await db.insert(uts_web_authority_versions).values([
+      ...blockedSubjects.map(subject => ({
+        stream: 'user',
+        subject,
+        source_version: 2,
+      })),
+      { stream: 'user', subject: claimable, source_version: 1 },
+    ]);
+    const claimableOperation = randomUUID();
+    await db.insert(uts_web_authority_outbox).values([
+      ...blockedSubjects.flatMap(subject => [
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 1,
+          kind: 'email',
+          body: { actor, primary_email: 'blocked@example.invalid' },
+          due_at: sql`now() + interval '1 hour'`,
+        },
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 2,
+          kind: 'email',
+          body: { actor, primary_email: 'blocked@example.invalid' },
+          due_at: sql`now() - interval '2 minutes'`,
+        },
+      ]),
+      {
+        operation_id: claimableOperation,
+        stream: 'user',
+        subject: claimable,
+        source_version: 1,
+        kind: 'email',
+        body: { actor, primary_email: 'claimable@example.invalid' },
+        due_at: sql`now() - interval '1 minute'`,
+      },
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ claimed: 1, done: 1 });
+    expect(sent).toEqual([claimableOperation]);
+  });
+
+  it('does not let a subject with many due rows starve another subject', async () => {
+    const busy = `busy-${randomUUID()}`;
+    const other = `other-${randomUUID()}`;
+    fixtureIds.push(busy, other);
+    const busyOperation = randomUUID();
+    const otherOperation = randomUUID();
+    await db.insert(uts_web_authority_versions).values([
+      { stream: 'user', subject: busy, source_version: 70 },
+      { stream: 'user', subject: other, source_version: 1 },
+    ]);
+    await db.insert(uts_web_authority_outbox).values([
+      ...Array.from({ length: 70 }, (_, index) => ({
+        operation_id: index === 0 ? busyOperation : randomUUID(),
+        stream: 'user',
+        subject: busy,
+        source_version: index + 1,
+        kind: 'email',
+        body: { actor, primary_email: 'busy@example.invalid' },
+        due_at: sql`now() - interval '2 minutes'`,
+      })),
+      {
+        operation_id: otherOperation,
+        stream: 'user',
+        subject: other,
+        source_version: 1,
+        kind: 'email',
+        body: { actor, primary_email: 'other@example.invalid' },
+        due_at: sql`now() - interval '1 minute'`,
+      },
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ claimed: 2, done: 2 });
+    expect(new Set(sent)).toEqual(new Set([busyOperation, otherOperation]));
+  });
+
+  it('claims the authoritative operation when its due row falls outside the preselected window', async () => {
+    const subjectCount = 513;
+    const subjects = Array.from({ length: subjectCount }, () => `deferred-${randomUUID()}`);
+    fixtureIds.push(...subjects);
+    await db
+      .insert(uts_web_authority_versions)
+      .values(subjects.map(subject => ({ stream: 'user', subject, source_version: 2 })));
+    const eligibleOperations = new Set<string>();
+    await db.insert(uts_web_authority_outbox).values(
+      subjects.flatMap(subject => {
+        const eligible = randomUUID();
+        eligibleOperations.add(eligible);
+        return [
+          {
+            operation_id: randomUUID(),
+            stream: 'user',
+            subject,
+            source_version: 2,
+            kind: 'email',
+            body: { actor, primary_email: 'blocked@example.invalid' },
+            due_at: sql`now() - interval '10 minutes'`,
+          },
+          {
+            operation_id: eligible,
+            stream: 'user',
+            subject,
+            source_version: 1,
+            kind: 'email',
+            body: { actor, primary_email: 'eligible@example.invalid' },
+            due_at: sql`now() - interval '5 minutes'`,
+          },
+        ];
+      })
+    );
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({
+      claimed: WEB_AUTHORITY_BATCH_SIZE,
+      done: WEB_AUTHORITY_BATCH_SIZE,
+    });
+    expect(sent).toHaveLength(WEB_AUTHORITY_BATCH_SIZE);
+    expect(sent.every(operationId => eligibleOperations.has(operationId))).toBe(true);
+  });
+
+  it('preempts a non-urgent backlog when an urgent revoke sits between older and newer due rows', async () => {
+    const olderSubjects = Array.from({ length: 512 }, () => `older-${randomUUID()}`);
+    const newerSubjects = Array.from({ length: 129 }, () => `newer-${randomUUID()}`);
+    const urgentSubject = `urgent-middle-${randomUUID()}`;
+    fixtureIds.push(...olderSubjects, ...newerSubjects, urgentSubject);
+    await db.insert(uts_web_authority_versions).values(
+      [...olderSubjects, ...newerSubjects, urgentSubject].map(subject => ({
+        stream: 'user',
+        subject,
+        source_version: 1,
+      }))
+    );
+    const urgentOperation = randomUUID();
+    await db.insert(uts_web_authority_outbox).values([
+      ...olderSubjects.map(subject => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: { actor, primary_email: 'older@example.invalid' },
+        due_at: sql`now() - interval '3 minutes'`,
+      })),
+      {
+        operation_id: urgentOperation,
+        stream: 'user',
+        subject: urgentSubject,
+        source_version: 1,
+        kind: 'revoke',
+        body: { actor, reason: 'account_deleted' },
+        due_at: sql`now() - interval '2 minutes'`,
+      },
+      ...newerSubjects.map(subject => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: { actor, primary_email: 'newer@example.invalid' },
+        due_at: sql`now() - interval '1 minute'`,
+      })),
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({
+      claimed: WEB_AUTHORITY_BATCH_SIZE,
+      done: WEB_AUTHORITY_BATCH_SIZE,
+    });
+    expect(sent).toContain(urgentOperation);
+  });
+
+  it('preempts an older non-urgent due backlog for a recent urgent revoke', async () => {
+    const backlog = Array.from(
+      { length: WEB_AUTHORITY_BATCH_SIZE + 1 },
+      () => `backlog-${randomUUID()}`
+    );
+    const urgentSubject = `urgent-${randomUUID()}`;
+    fixtureIds.push(...backlog, urgentSubject);
+    await db
+      .insert(uts_web_authority_versions)
+      .values([
+        ...backlog.map(subject => ({ stream: 'user', subject, source_version: 1 })),
+        { stream: 'user', subject: urgentSubject, source_version: 1 },
+      ]);
+    const urgentOperation = randomUUID();
+    await db.insert(uts_web_authority_outbox).values([
+      ...backlog.map(subject => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: { actor, primary_email: 'backlog@example.invalid' },
+        due_at: sql`now() - interval '2 minutes'`,
+      })),
+      {
+        operation_id: urgentOperation,
+        stream: 'user',
+        subject: urgentSubject,
+        source_version: 1,
+        kind: 'revoke',
+        body: { actor, reason: 'account_deleted' },
+        due_at: sql`now() - interval '1 minute'`,
+      },
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({
+      claimed: WEB_AUTHORITY_BATCH_SIZE,
+      done: WEB_AUTHORITY_BATCH_SIZE,
+    });
+    expect(sent).toContain(urgentOperation);
+  });
+
+  it('preselects cron candidates through the bounded due-index subject scan', async () => {
+    const queries: { text: string; values: unknown[] }[] = [];
+    const original = Client.prototype.query as unknown as (
+      this: InstanceType<typeof Client>,
+      ...args: unknown[]
+    ) => unknown;
+    const recordingQuery = function (
+      this: InstanceType<typeof Client>,
+      ...args: unknown[]
+    ): unknown {
+      const [config, values] = args;
+      const text =
+        typeof config === 'string' ? config : (config as { text?: unknown } | undefined)?.text;
+      if (typeof text === 'string') {
+        queries.push({ text, values: Array.isArray(values) ? values : [] });
+      }
+      return original.apply(this, args);
+    };
+    const subject = `scan-${randomUUID()}`;
+    fixtureIds.push(subject);
+    await db
+      .insert(uts_web_authority_versions)
+      .values({ stream: 'user', subject, source_version: 1 });
+    await db.insert(uts_web_authority_outbox).values({
+      operation_id: randomUUID(),
+      stream: 'user',
+      subject,
+      source_version: 1,
+      kind: 'email',
+      body: { actor, primary_email: 'scan@example.invalid' },
+      due_at: sql`now() - interval '1 minute'`,
+    });
+    const spy = jest
+      .spyOn(Client.prototype, 'query')
+      .mockImplementation(recordingQuery as unknown as typeof Client.prototype.query);
+    try {
+      await expect(
+        drainWebAuthority({ send: async () => ({ state: 'done' }) })
+      ).resolves.toMatchObject({ claimed: 1, done: 1 });
+    } finally {
+      spy.mockRestore();
+    }
+    const lockedQueries = queries.filter(query => /FOR UPDATE OF v SKIP LOCKED/i.test(query.text));
+    const dueScans = queries.filter(query => /due_window AS MATERIALIZED/i.test(query.text));
+    const dueScan = dueScans[0];
+    expect(dueScan).toBeDefined();
+    expect(dueScans).toHaveLength(1);
+    expect(dueScan?.text).toContain('(q.stream, q.subject) = (s.stream, s.subject)');
+    expect(dueScan?.text).not.toContain('USING (stream, subject, operation_id)');
+    expect(lockedQueries.every(query => !/WHERE true/i.test(query.text))).toBe(true);
   });
 });

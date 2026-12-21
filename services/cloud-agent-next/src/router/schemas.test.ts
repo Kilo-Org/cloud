@@ -6,6 +6,7 @@ import {
 import {
   AdoptWorktreeBaseInput,
   ExecutionResponse,
+  ExecutionStatusSchema,
   GetMessageResultInput,
   GetMessageResultOutput,
   GetSessionOutput,
@@ -1236,6 +1237,47 @@ describe('getMessageResult contract', () => {
       GetMessageResultInput.safeParse({ cloudAgentSessionId: validSessionId, unknown: true })
         .success
     ).toBe(false);
+  });
+
+  it('accepts every shared message lifecycle status and completion source', () => {
+    for (const status of ['queued', 'running', 'completed', 'failed', 'interrupted']) {
+      const output =
+        status === 'failed' || status === 'interrupted'
+          ? { ...baseOutput, status, failure }
+          : { ...baseOutput, status };
+      expect(GetMessageResultOutput.safeParse(output).success).toBe(true);
+    }
+    for (const completionSource of [
+      'assistant_message_event',
+      'manual_compact_summarize',
+      'idle_reconciliation',
+      'wrapper_failure',
+      'interrupt',
+      'delivery_failure',
+      'canceled',
+    ]) {
+      expect(
+        GetMessageResultOutput.safeParse({
+          ...baseOutput,
+          status: 'failed',
+          failure,
+          completionSource,
+        }).success
+      ).toBe(true);
+    }
+    for (const status of ['pending', 'running', 'completed', 'failed', 'interrupted']) {
+      expect(
+        ExecutionStatusSchema.safeParse({
+          id: 'msg_1',
+          status,
+          startedAt: 1,
+          lastHeartbeat: null,
+          processId: null,
+          error: null,
+          health: 'healthy',
+        }).success
+      ).toBe(true);
+    }
   });
 
   it('accepts public statuses and allowlisted structured result fields', () => {

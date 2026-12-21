@@ -10,6 +10,7 @@ import { generateMessageId } from '@kilocode/cloud-agent-sdk/message-id';
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
 import { errorShapeSchema } from '@kilocode/cloud-agent-sdk/schemas';
 import {
+  type CloudAgentMessageStatus,
   cloudAgentSessionIdSchema,
   cloudAgentWorktreeIdSchema,
   sessionIdSchema,
@@ -70,7 +71,7 @@ type ReviewTarget = {
 type ReviewMessageResult = {
   cloudAgentSessionId: string;
   messageId: string;
-  status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
+  status: CloudAgentMessageStatus;
   acceptedAt?: number;
 };
 

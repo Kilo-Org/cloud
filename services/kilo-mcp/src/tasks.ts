@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  cloudAgentExecutionStatusSchema,
+  cloudAgentMessageStatusSchema,
+} from '@kilocode/session-ingest-contracts';
 import { fetchCatalogCall } from './call';
 import {
   JsonRpcFailure,
@@ -79,7 +83,7 @@ const GetSessionOutputSchema = z.looseObject({
   execution: z
     .looseObject({
       id: z.string(),
-      status: z.enum(['pending', 'running', 'completed', 'failed', 'interrupted']),
+      status: cloudAgentExecutionStatusSchema,
       startedAt: z.number(),
       lastHeartbeat: z.number().nullable(),
       error: z.string().nullable(),
@@ -92,7 +96,7 @@ const GetSessionOutputSchema = z.looseObject({
 const GetMessageResultOutputSchema = z.looseObject({
   cloudAgentSessionId: z.string().min(1),
   messageId: z.string().min(1),
-  status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
+  status: cloudAgentMessageStatusSchema,
   createdAt: z.number().optional(),
   queuedAt: z.number().optional(),
   acceptedAt: z.number().optional(),

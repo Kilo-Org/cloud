@@ -37,6 +37,9 @@ import { GetEgressAuditInputSchema } from '@kilocode/worker-utils/egress-audit';
 import { selectableSandboxAllocationInputSchema } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   clientKiloSessionIdSchema,
+  cloudAgentExecutionStatusSchema,
+  cloudAgentMessageCompletionSourceSchema,
+  cloudAgentMessageStatusSchema,
   cloudAgentWorktreeIdSchema,
   MESSAGE_ID_PATTERN,
   sessionIdSchema as kiloSessionIdSchema,
@@ -754,28 +757,18 @@ export const baseGetMessageResultNextSchema = z.object({
   messageId: messageIdNextSchema,
 });
 
-const sessionMessageCompletionSourceNextSchema = z.enum([
-  'assistant_message_event',
-  'manual_compact_summarize',
-  'idle_reconciliation',
-  'wrapper_failure',
-  'interrupt',
-  'delivery_failure',
-  'canceled',
-]);
-
 // Mirrors the Worker's public result contract without duplicating its strict
 // validation. Non-strict here keeps a rolling deploy's reads forward
 // compatible; the Worker remains the authority for the full shape.
 export const baseGetMessageResultNextOutputSchema = z.object({
   cloudAgentSessionId: controlPlaneSessionIdNextSchema,
   messageId: messageIdNextSchema,
-  status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
+  status: cloudAgentMessageStatusSchema,
   createdAt: z.number(),
   queuedAt: z.number().optional(),
   acceptedAt: z.number().optional(),
   terminalAt: z.number().optional(),
-  completionSource: sessionMessageCompletionSourceNextSchema.optional(),
+  completionSource: cloudAgentMessageCompletionSourceSchema.optional(),
   failure: CloudAgentSafeFailureSchema.extend({ retryable: z.boolean() }).optional(),
   gateResult: z.enum(['pass', 'fail']).optional(),
   branch: z.string().optional(),
@@ -991,7 +984,7 @@ export const basePreviewOptionsNextOutputSchema = z.discriminatedUnion('enabled'
 export const executionStatusNextSchema = z
   .object({
     id: z.string(),
-    status: z.enum(['pending', 'running', 'completed', 'failed', 'interrupted']),
+    status: cloudAgentExecutionStatusSchema,
     startedAt: z.number(),
     lastHeartbeat: z.number().nullable(),
     processId: z.string().nullable(),

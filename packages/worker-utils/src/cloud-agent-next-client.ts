@@ -12,6 +12,7 @@ import {
   CODE_REVIEW_TERMINAL_REASONS,
   type CodeReviewTerminalReason as CloudAgentTerminalReason,
 } from '@kilocode/db/schema-types';
+import { cloudAgentExecutionStatusSchema } from '@kilocode/session-ingest-contracts';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
@@ -197,12 +198,7 @@ export type CloudAgentSandboxStatus = 'healthy' | 'destroyed' | 'unreachable' | 
 
 export type CloudAgentSessionExecutionHealth = 'healthy' | 'unknown' | 'stale' | 'none';
 
-export type CloudAgentActiveExecutionStatus =
-  | 'pending'
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'interrupted';
+export type CloudAgentActiveExecutionStatus = z.infer<typeof cloudAgentExecutionStatusSchema>;
 
 export type CloudAgentSessionHealthOutput = {
   cloudAgentSessionId: string;
@@ -313,13 +309,7 @@ function isCloudAgentSessionExecutionHealth(
 function isCloudAgentActiveExecutionStatus(
   value: unknown
 ): value is CloudAgentActiveExecutionStatus {
-  return (
-    value === 'pending' ||
-    value === 'running' ||
-    value === 'completed' ||
-    value === 'failed' ||
-    value === 'interrupted'
-  );
+  return cloudAgentExecutionStatusSchema.safeParse(value).success;
 }
 
 type SendRequest = (url: string, init: RequestInit) => Promise<Response>;

@@ -54,6 +54,10 @@ function debugEnabled(): boolean {
   return getEnvVariable(DEBUG_ENV) === 'true';
 }
 
+function captureCacheDependencies(): CacheDependencies {
+  return { env: process.env, secretRead: globalThis.__kilocodeServerSecretRead };
+}
+
 function cacheDependenciesMatch(entry: CacheDependencies): boolean {
   return entry.env === process.env && entry.secretRead === globalThis.__kilocodeServerSecretRead;
 }
@@ -99,8 +103,7 @@ export function aiProviderMetadataKey(usageId: string): string {
  * configured. Both halves are read only when an object is written or read.
  */
 export function aiProviderMetadataBucketName(logSource: string): string | undefined {
-  const env = process.env;
-  const secretRead = globalThis.__kilocodeServerSecretRead;
+  const dependencies = captureCacheDependencies();
   const now = Date.now();
   if (configCache && cacheDependenciesMatch(configCache) && configCache.expiresAt > now) {
     return configCache.bucket;
@@ -125,7 +128,7 @@ export function aiProviderMetadataBucketName(logSource: string): string | undefi
   } else {
     result = bucket;
   }
-  configCache = { env, secretRead, expiresAt: now + CACHE_TTL_MS, bucket: result };
+  configCache = { ...dependencies, expiresAt: now + CACHE_TTL_MS, bucket: result };
   return result;
 }
 
@@ -135,8 +138,7 @@ export function aiProviderMetadataBucketName(logSource: string): string | undefi
  * bundle snapshot, so a rotation takes effect without a redeploy and never mixes the pair.
  */
 async function readBucketCredentials(logSource: string): Promise<BucketCredentials | undefined> {
-  const env = process.env;
-  const secretRead = globalThis.__kilocodeServerSecretRead;
+  const dependencies = captureCacheDependencies();
   const now = Date.now();
   if (
     credentialsCache &&
@@ -171,8 +173,7 @@ async function readBucketCredentials(logSource: string): Promise<BucketCredentia
     const credentials = { accessKeyId, secretAccessKey };
     if (cacheEpoch === epoch) {
       credentialsCache = {
-        env,
-        secretRead,
+        ...dependencies,
         expiresAt: Date.now() + CACHE_TTL_MS,
         credentials,
       };
@@ -180,7 +181,7 @@ async function readBucketCredentials(logSource: string): Promise<BucketCredentia
     return credentials;
   })();
 
-  const inFlight = { env, secretRead, epoch, promise };
+  const inFlight = { ...dependencies, epoch, promise };
   inFlightCredentials = inFlight;
   try {
     return await promise;

@@ -13,6 +13,10 @@ import {
   reconcileWorkGrants,
 } from '@/lib/agent-config/db/unattended-work-grants';
 import {
+  clearCodeReviewActionRequiredRuntimeState,
+  lockAgentConfigForOwner,
+} from '@/lib/agent-config/db/agent-config-lock';
+import {
   eq,
   and,
   or,
@@ -3079,9 +3083,19 @@ export async function disableBitbucketCodeReviewerForIntegration(input: {
     const { cancelled, retirements } = await db.transaction(async tx => {
       const lockKey = bitbucketCodeReviewerLifecycleLockKey(input.integrationId);
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
+      await lockAgentConfigForOwner(
+        tx,
+        { type: 'org', id: input.organizationId },
+        'code_review',
+        'bitbucket'
+      );
       const [config] = await tx
         .update(agent_configs)
-        .set({ is_enabled: false, updated_at: new Date().toISOString() })
+        .set({
+          is_enabled: false,
+          runtime_state: clearCodeReviewActionRequiredRuntimeState(),
+          updated_at: new Date().toISOString(),
+        })
         .where(
           and(
             eq(agent_configs.owned_by_organization_id, input.organizationId),

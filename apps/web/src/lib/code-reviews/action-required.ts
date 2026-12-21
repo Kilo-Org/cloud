@@ -8,6 +8,7 @@ import { sendCodeReviewDisabledEmail } from '@kilocode/web-shared/lib/email';
 import { getOrganizationMembers } from '@kilocode/web-shared/lib/organizations/organizations';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { lockAgentConfigForOwner } from '@/lib/agent-config/db/agent-config-lock';
 import type { Owner } from '@/lib/code-reviews/core';
 import type { CodeReviewPlatform } from '@/lib/code-reviews/core/schemas';
 import {
@@ -63,11 +64,6 @@ type DisableCodeReviewForRepeatedCloneTimeoutsTodayArgs = {
   platform: CodeReviewPlatform;
   reviewId: string;
   errorMessage?: string | null;
-};
-
-type ClearCodeReviewActionRequiredStateArgs = {
-  owner: Owner;
-  platform: CodeReviewPlatform;
 };
 
 type MarkActionRequiredEmailSentArgs = {
@@ -282,9 +278,7 @@ async function sendActionRequiredEmailNotifications(
 
 async function markActionRequiredEmailSent(args: MarkActionRequiredEmailSentArgs): Promise<void> {
   await db.transaction(async tx => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`code-review-action-required:${args.owner.type}:${args.owner.id}:${args.platform}`}))`
-    );
+    await lockAgentConfigForOwner(tx, args.owner, 'code_review', args.platform);
 
     const conditions = ownerConditions(args.owner, args.platform);
     const [config] = await tx
@@ -316,9 +310,7 @@ async function persistActionRequiredDisable(
   const copy = getCodeReviewActionRequiredCopy(args.reason);
 
   return await db.transaction(async tx => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`code-review-action-required:${args.owner.type}:${args.owner.id}:${args.platform}`}))`
-    );
+    await lockAgentConfigForOwner(tx, args.owner, 'code_review', args.platform);
 
     const conditions = ownerConditions(args.owner, args.platform);
     const [config] = await tx
@@ -418,17 +410,4 @@ export async function disableCodeReviewForRepeatedCloneTimeoutsToday(
   // Temporarily disabled until after focus week: this is too sensitive to
   // GitHub clone outages and could disable many cloud reviews at once.
   return null;
-}
-
-export async function clearCodeReviewActionRequiredState(
-  args: ClearCodeReviewActionRequiredStateArgs
-): Promise<void> {
-  const conditions = ownerConditions(args.owner, args.platform);
-  await db
-    .update(agent_configs)
-    .set({
-      runtime_state: sql`COALESCE(${agent_configs.runtime_state}, '{}'::jsonb) - ${CODE_REVIEW_ACTION_REQUIRED_RUNTIME_STATE_KEY}`,
-      updated_at: new Date().toISOString(),
-    })
-    .where(and(...conditions));
 }

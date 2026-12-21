@@ -494,6 +494,7 @@ describe('STS scope registry', () => {
           'internal-read-proxy:db.explain',
           'internal-read-proxy:posthog.read',
           'internal-read-proxy:pylon.read',
+          'internal-read-proxy:perf-profile.read',
         ],
       },
 

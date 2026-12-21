@@ -1262,13 +1262,14 @@ export class TokenLedgerDO extends DurableObject<Env> {
 
   /**
    * Admits an STS workload execution on this service's ledger: expiry check, per-workload rate
-   * window (`workload:<name>:<service>`), concurrency lease (`workload-inflight:<name>`), and
+   * window (`workload:<name>:<service>`), concurrency lease (`workload-inflight:<name>`; one
+   * active lease for `perf-profile`, up to `MAX_IN_FLIGHT_PER_SUBJECT` for other services), and
    * optional `admittedEvent` outbox append in ONE synchronous transaction.
    */
   async admitWorkloadExecution(
     input: {
       workload: string;
-      service: 'axiom' | 'billing' | 'db' | 'posthog' | 'pylon' | 'sentry';
+      service: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
       notAfterMs?: number;
       admittedEvent?: AuditEvent;
       nowMs?: number;
@@ -1290,7 +1291,11 @@ export class TokenLedgerDO extends DurableObject<Env> {
         now
       );
       if (rateLimit !== null) return rateLimit;
-      const lease = this.#acquireLeaseSync(`workload-inflight:${input.workload}`, now);
+      const lease = this.#acquireLeaseSync(
+        `workload-inflight:${input.workload}`,
+        now,
+        input.service === 'perf-profile' ? 1 : MAX_IN_FLIGHT_PER_SUBJECT
+      );
       if (lease === null) return { status: 'rate_limited', retryAfterSeconds: 2 };
       if (input.admittedEvent !== undefined) {
         this.#outbox.appendSync(input.admittedEvent);
@@ -1307,7 +1312,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     input: {
       workload: string;
       leaseId: string;
-      service?: 'axiom' | 'billing' | 'db' | 'posthog' | 'pylon' | 'sentry';
+      service?: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
 
       outcomeEvent?: AuditEvent;
       notAfterMs?: number;
@@ -1509,14 +1514,15 @@ export class TokenLedgerDO extends DurableObject<Env> {
 
   #acquireLeaseSync(
     leaseKey: string,
-    now: number
+    now: number,
+    maxActive = MAX_IN_FLIGHT_PER_SUBJECT
   ): { leaseId: string; expiresAtMs: number } | null {
     const stored = this.ctx.storage.kv.get<Record<string, number>>(leaseKey) ?? {};
     const active: Record<string, number> = {};
     for (const [id, expiresAt] of Object.entries(stored)) {
       if (expiresAt > now) active[id] = expiresAt;
     }
-    if (Object.keys(active).length >= MAX_IN_FLIGHT_PER_SUBJECT) {
+    if (Object.keys(active).length >= maxActive) {
       this.ctx.storage.kv.put(leaseKey, active);
       return null;
     }

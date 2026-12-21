@@ -2212,6 +2212,11 @@ test('every Worker deploy job installs only the Worker closure and the root proj
     assert.equal(document.env.WORKER, directory);
     for (const [job, { steps }] of Object.entries(document.jobs)) {
       const installs = steps.filter(step => (step.run ?? '').includes('pnpm install'));
+      // The best-effort Axiom annotation job is an isolated bundle reader: it installs nothing.
+      if (job === 'annotate-deploy') {
+        assert.equal(installs.length, 0, `${file}/${job} installs nothing`);
+        continue;
+      }
       const fullInstalls = installs.filter(step => step.name !== 'Install pinned deploy tooling');
       assert.equal(fullInstalls.length, 1, `${file}/${job} installs once`);
       assert.equal(fullInstalls[0]['working-directory'], '${{ env.WORKER }}');
@@ -4784,7 +4789,8 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
       const dedicatedCall = file === workers && DEDICATED_DEPLOY_CALLS.includes(id);
       const bundleReader =
         (file === workers && id === 'upload-cloud-agent-sentry') ||
-        (file === mcpCatalog && id === 'catalog-merge');
+        (file === mcpCatalog && id === 'catalog-merge') ||
+        id === 'annotate-deploy';
       assert.equal(
         job.permissions?.['id-token'],
         sts || pinned || dedicatedCall || bundleReader ? 'write' : undefined,
@@ -5793,7 +5799,11 @@ test('Worker job selection runs only the pin path for a pin and still rejects em
     pinned_version_id: 'unused',
     pinned_reason: 'incident',
   };
-  assert.deepEqual(jobs('worker-version-deploy', selection, 'success'), [pinned]);
+  // A successful pin also runs the best-effort Axiom annotation job; a failed pin runs neither leg again.
+  assert.deepEqual(jobs('worker-version-deploy', selection, 'success'), [
+    pinned,
+    'annotate-deploy',
+  ]);
   assert.deepEqual(jobs('worker-version-deploy', selection, 'failure'), [pinned]);
   assert.deepEqual(jobs('deploy-workers', selection, 'skipped'), ['missing-selection']);
   // A pin for sts, uts, uts-feed, audit-relay, internal-read-proxy or cloud-agent-next never runs the shared pinned

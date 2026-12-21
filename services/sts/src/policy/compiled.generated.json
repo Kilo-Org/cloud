@@ -229,7 +229,9 @@
         "workflow_dispatch"
       ]
     },
-    "secrets": [],
+    "secrets": [
+      "AXIOM_ANNOTATION_TOKEN"
+    ],
     "dynamic": [
       {
         "grant": "github-app-token",
@@ -1594,7 +1596,8 @@
       ]
     },
     "secrets": [
-      "EXPO_TOKEN"
+      "EXPO_TOKEN",
+      "AXIOM_ANNOTATION_TOKEN"
     ],
     "dynamic": [
       {

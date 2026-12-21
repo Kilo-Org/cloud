@@ -36,6 +36,13 @@ import {
 
 const batch = 5000;
 const hourAgo = sql`now() - interval '1 hour'`;
+// Keep this expression aligned with the browser_sessions_cleanup_idx expression
+// index and the guard_browser_session_retention trigger predicate so the scan
+// uses the index and never selects a session the database guard rejects.
+// The coalesce(cleanup_kept_at, '-infinity') term enforces the 24-hour backoff:
+// a session kept for gate-pass provenance is stamped with now(), which the
+// browser_sessions_guard_retention_clock trigger accepts, and is skipped until
+// the next day.
 const sessionDue = sql`greatest(
   least(${browserSessions.idleExpiresAt}, ${browserSessions.expiresAt}, coalesce(${browserSessions.revokedAt}, 'infinity')),
   coalesce(${browserSessions.cleanupKeptAt}, '-infinity')
@@ -81,6 +88,9 @@ async function deleteStaleDeviceCodes(tx: UtsDb) {
 }
 
 function hasGatedProvenance(tx: UtsDb) {
+  // Keep this list aligned with every gate-pass foreign key and with
+  // guard_browser_session_retention so cleanup never attempts to delete a
+  // session that the FK or retention trigger refuses, aborting the batch.
   const references = [
     [passkeyCredentials, passkeyCredentials.gatePassId],
     [personalAccessTokens, personalAccessTokens.gatePassId],

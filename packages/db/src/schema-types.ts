@@ -3143,19 +3143,16 @@ export const OpenRouterPricing = z.object({
   prompt: z.string(),
   completion: z.string(),
   discount: z.number().optional(),
-  // Transcription uses `prompt` for its duration rate. Video cards only publish
-  // their per-second tiers and reference image charges in the display metadata.
+  // Provider cards use `prompt` for both token and duration rates. Keep the unit,
+  // not the duplicate (potentially discounted) prices in the display metadata.
   display_pricing: z
     .array(
       z.discriminatedUnion('kind', [
         z.object({ kind: z.literal('token') }),
         z.object({
           kind: z.literal('unit'),
-          unitLabel: z.enum(['/hour', '/second', '/image']),
+          unitLabel: z.enum(['/hour', '/second']),
           displayMultiplier: z.literal(1),
-          sku_label: z.string().optional(),
-          price: z.string().optional(),
-          tiers: z.array(z.object({ price: z.string() })).nullish(),
         }),
       ])
     )
@@ -4936,10 +4933,6 @@ export const EndpointPricingSchema = z.object({
   web_search: z.string().optional(),
   internal_reasoning: z.string().optional(),
   discount: z.number().optional(),
-  video_duration_pricing: z
-    .array(z.object({ cost_per_second: z.string() }))
-    .optional()
-    .catch(undefined),
   prompt_tiers: PriceTiersSchema,
   completion_tiers: PriceTiersSchema,
   input_cache_read_tiers: PriceTiersSchema,

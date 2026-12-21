@@ -263,53 +263,21 @@ function formatPrice(price: string, unit: string): string {
   return `$${perMillion.toFixed(perMillion >= 0.01 ? 2 : 6)}${unit}`;
 }
 
-function formatUnitAmount(price: number) {
-  return `$${price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 10 })}`;
-}
-
-function formatVideoPrices(pricing: OpenRouterPricing) {
-  const seconds: number[] = [];
-  const images: number[] = [];
-  let imageQualifier: string | undefined;
-  for (const rate of pricing.display_pricing ?? []) {
-    if (rate.kind !== 'unit') continue;
-    const prices = [rate.price, ...(rate.tiers ?? []).map(tier => tier.price)]
-      .map(Number)
-      .filter(price => Number.isFinite(price) && price > 0);
-    if (rate.unitLabel === '/second' && rate.sku_label !== 'Video Input') seconds.push(...prices);
-    if (rate.unitLabel === '/image') {
-      images.push(...prices);
-      // Keep free allowances such as “(first 5 free)” beside the per-image rate.
-      imageQualifier = rate.sku_label?.match(/\([^)]+\)$/)?.[0];
-    }
-  }
-  function range(prices: number[], unit: string) {
-    if (!prices.length) return '—';
-    const low = Math.min(...prices);
-    const high = Math.max(...prices);
-    return `${formatUnitAmount(low)}${high > low ? `–${formatUnitAmount(high)}` : ''}${unit}`;
-  }
-  const imagePrice = range(images, '/image');
-  return {
-    promptPrice: images.length && imageQualifier ? `${imagePrice} ${imageQualifier}` : imagePrice,
-    completionPrice: range(seconds, '/second'),
-  };
-}
-
 export function formatModelPrices(
   pricing: OpenRouterPricing,
   outputModalities: readonly string[],
   tokenUnit: '/1M tokens' | '/1M' = '/1M tokens'
 ) {
   const { prompt, completion } = pricing;
-  if (outputModalities.includes('video') && Number(prompt) === 0 && Number(completion) === 0) {
-    return formatVideoPrices(pricing);
-  }
   if (outputModalities.includes('transcription')) {
     const rate = pricing.display_pricing?.[0];
     const input = Number(prompt);
     if (rate?.kind === 'unit' && input > 0) {
-      return { promptPrice: `${formatUnitAmount(input)}${rate.unitLabel}`, completionPrice: '—' };
+      const amount = input.toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 10,
+      });
+      return { promptPrice: `$${amount}${rate.unitLabel}`, completionPrice: '—' };
     }
     // Older snapshots have no unit. A positive price could be per hour, second or token.
     if (!rate && input > 0) return { promptPrice: '—', completionPrice: '—' };

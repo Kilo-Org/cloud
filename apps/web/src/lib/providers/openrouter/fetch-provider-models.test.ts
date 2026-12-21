@@ -73,6 +73,23 @@ describe('fetchModelsForProvider', () => {
     expect(await fetchModelsForProvider(provider)).toEqual([]);
   });
 
+  it('excludes video-only output but keeps video input and mixed output models', async () => {
+    const videoOnly = { ...model('standard'), slug: 'vendor/video', output_modalities: ['video'] };
+    const videoInput = {
+      ...model('standard'),
+      slug: 'vendor/analyze',
+      input_modalities: ['video'],
+    };
+    const mixed = {
+      ...model('standard'),
+      slug: 'vendor/mixed',
+      output_modalities: ['video', 'text'],
+    };
+    mockModels([videoOnly, videoInput, mixed]);
+
+    expect(await fetchModelsForProvider(provider)).toEqual([videoInput, mixed]);
+  });
+
   it.each([undefined, null, 'free', 'extended'])('preserves variant %s', async variant => {
     const entry = model(variant);
     mockModels([entry]);

@@ -121,16 +121,6 @@ describe('mapModelIdToVercel', () => {
   });
 });
 
-it.each([
-  ['minimax/hailuo-3', 'minimax/minimax-h3'],
-  ['minimax/hailuo-3-max', 'minimax/minimax-h3-max'],
-  ['minimax/hailuo-2.3', 'minimax/hailuo-2.3'],
-  ['minimax/minimax-h3-image', 'minimax/minimax-h3-image'],
-])('round-trips %s through %s without generated overrides', (openRouterId, vercelId) => {
-  expect(mapResolvedModelIdToVercel(openRouterId, new Map())).toBe(vercelId);
-  expect(mapVercelModelIdToOpenRouter(vercelId, new Map())).toBe(openRouterId);
-});
-
 describe('mapVercelModelIdToOpenRouter', () => {
   const overrideMap = new Map(overrides.map(o => [o.openrouter_model_id, o.vercel_model_id]));
 

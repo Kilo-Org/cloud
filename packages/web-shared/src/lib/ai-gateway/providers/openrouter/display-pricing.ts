@@ -1,4 +1,4 @@
-import type { Endpoint, GatewayModel, OpenRouterPricing } from '@kilocode/db/schema-types';
+import type { Endpoint, GatewayModel } from '@kilocode/db/schema-types';
 
 export type EndpointPricing = NonNullable<Endpoint['pricing']>;
 
@@ -41,11 +41,6 @@ export function undoPricingDiscount(pricing: EndpointPricing): EndpointPricing {
   const factor = 1 - discount;
   if (factor <= 0) return prices;
   const result = { ...prices };
-  if (prices.video_duration_pricing) {
-    result.video_duration_pricing = prices.video_duration_pricing.map(tier => ({
-      cost_per_second: (Number(tier.cost_per_second) / factor).toFixed(12),
-    }));
-  }
   for (const key of PRICE_KEYS) {
     const value = prices[key];
     if (value !== undefined) {
@@ -53,23 +48,6 @@ export function undoPricingDiscount(pricing: EndpointPricing): EndpointPricing {
     }
   }
   return result;
-}
-
-/** Video rates are separate from both token prices, which are usually zero. */
-export function videoDisplayPricing(
-  pricing: OpenRouterPricing
-): OpenRouterPricing['display_pricing'] {
-  const discount = pricing.discount ?? 0;
-  if (discount <= 0 || discount >= 1) return pricing.display_pricing;
-  const listPrice = (price: string) => (Number(price) / (1 - discount)).toFixed(12);
-  return pricing.display_pricing?.map(rate => {
-    if (rate.kind !== 'unit') return rate;
-    return {
-      ...rate,
-      price: rate.price && listPrice(rate.price),
-      tiers: rate.tiers?.map(tier => ({ price: listPrice(tier.price) })),
-    };
-  });
 }
 
 /** Whether an `overrides` entry is a long-context surcharge rather than a time-of-day window. */

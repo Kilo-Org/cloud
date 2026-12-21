@@ -9,13 +9,6 @@ import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway
 
 export type VercelModelIdOverrides = ReadonlyMap<string, string>;
 
-// models.dev doesn't list OpenRouter's Hailuo video IDs, so canonical-ID matching misses them.
-const vercelVideoIds = new Map([
-  ['minimax/hailuo-3', 'minimax/minimax-h3'],
-  ['minimax/hailuo-3-max', 'minimax/minimax-h3-max'],
-]);
-const openRouterVideoIds = new Map([...vercelVideoIds].map(([key, value]) => [value, key]));
-
 const vercelModelPrefixMapping: Record<string, string | undefined> = {
   'bytedance-seed': 'bytedance',
   mistralai: 'mistral',
@@ -60,7 +53,7 @@ function replaceModelPrefix(
 /** The Vercel model ID derived from the built-in rules, ignoring admin overrides. */
 export function mapResolvedModelIdToVercelWithoutOverrides(modelId: string): string {
   const internalId = isAutoSmallFreeModel(modelId) ? AUTO_SMALL_FREE_MODEL_UPSTREAM_ID : modelId;
-  return vercelVideoIds.get(internalId) ?? replaceModelPrefix(internalId, vercelModelPrefixMapping);
+  return replaceModelPrefix(internalId, vercelModelPrefixMapping);
 }
 
 export function mapResolvedModelIdToVercel(
@@ -81,10 +74,7 @@ export function mapVercelModelIdToOpenRouter(
   const overriddenIds = [...overrides]
     .filter(([, overrideVercelModelId]) => overrideVercelModelId === vercelModelId)
     .map(([openRouterModelId]) => openRouterModelId);
-  const defaultId =
-    openRouterVideoIds.get(vercelModelId) ??
-    replaceModelPrefix(vercelModelId, openRouterModelPrefixMapping);
-  return [...overriddenIds, defaultId].find(
+  return [...overriddenIds, replaceModelPrefix(vercelModelId, openRouterModelPrefixMapping)].find(
     openRouterModelId => mapResolvedModelIdToVercel(openRouterModelId, overrides) === vercelModelId
   );
 }

@@ -25,7 +25,11 @@ export function openRouterProviderModelsSource(
     // under a provider carry another provider's endpoint, so they must not become snapshot rows.
     parse: raw =>
       OpenRouterSearchResponse.parse(raw).data.models.filter(
-        model => model.endpoint?.variant !== 'batch' && !isLatestAliasId(model.slug)
+        model =>
+          model.endpoint?.variant !== 'batch' &&
+          !isLatestAliasId(model.slug) &&
+          // Video-only models require the video generation API, which Kilo doesn't serve.
+          !(model.output_modalities.length === 1 && model.output_modalities[0] === 'video')
       ),
   };
 }

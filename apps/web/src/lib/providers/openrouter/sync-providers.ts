@@ -72,10 +72,7 @@ import { openRouterModelPolicy, openRouterZdrSource, type ZdrRoutes } from './en
 import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { TRAINING_POLICY_TTL_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
 import { MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
-import {
-  getModelDisplayPricing,
-  videoDisplayPricing,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
+import { getModelDisplayPricing } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import {
   getVercelModelIdOverrides,
@@ -163,17 +160,7 @@ export async function fetchGatewayModels(
 export function withDisplayPricing(model: OpenRouterModel): OpenRouterModel {
   if (!model.endpoint) return model;
   const pricing = getModelDisplayPricing(model.endpoint.pricing) ?? model.endpoint.pricing;
-  let displayPricing: typeof model.endpoint.pricing.display_pricing;
-  if (model.output_modalities.includes('video')) {
-    displayPricing = videoDisplayPricing(model.endpoint.pricing);
-  } else if (model.output_modalities.includes('transcription')) {
-    // The normalized prompt price already carries the audio rate. Only keep its unit.
-    displayPricing = model.endpoint.pricing.display_pricing?.map(rate => {
-      if (rate.kind === 'token') return rate;
-      const { kind, unitLabel, displayMultiplier } = rate;
-      return { kind, unitLabel, displayMultiplier };
-    });
-  }
+  const displayPricing = model.endpoint.pricing.display_pricing;
   return {
     ...model,
     endpoint: {
@@ -181,7 +168,10 @@ export function withDisplayPricing(model: OpenRouterModel): OpenRouterModel {
       pricing: {
         prompt: pricing.prompt,
         completion: pricing.completion,
-        ...(displayPricing && { display_pricing: displayPricing }),
+        ...(model.output_modalities.includes('transcription') &&
+          displayPricing && {
+            display_pricing: displayPricing,
+          }),
       },
     },
   };

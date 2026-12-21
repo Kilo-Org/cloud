@@ -60,36 +60,6 @@ describe('getOfferingPricing', () => {
     }
   );
 
-  test('uses the per-second tiers for H3 Max instead of zero token prices', () => {
-    const pricing = OpenRouterPricing.parse({
-      prompt: '0',
-      completion: '0',
-      display_pricing: [
-        {
-          kind: 'unit',
-          unitLabel: '/second',
-          displayMultiplier: 1,
-          price: '0.08',
-          tiers: [
-            { sku_label: '768p', price: '0.08' },
-            { sku_label: '480p', price: '0.05' },
-          ],
-        },
-      ],
-    });
-    expect(getOfferingPricing(pricing, ['video'])).toEqual({
-      promptPrice: '—',
-      completionPrice: '$0.05–$0.08/second',
-    });
-  });
-
-  test('does not infer free video from a snapshot without duration prices', () => {
-    expect(getOfferingPricing({ prompt: '0', completion: '0' }, ['video'])).toEqual({
-      promptPrice: '—',
-      completionPrice: '—',
-    });
-  });
-
   test('keeps token-priced transcription on per-million rates', () => {
     expect(
       getOfferingPricing(

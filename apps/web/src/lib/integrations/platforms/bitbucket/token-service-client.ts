@@ -1,8 +1,12 @@
 import 'server-only';
 
 import { z } from 'zod';
+import {
+  BitbucketRepositoryAvailableResultSchema,
+  BitbucketRepositorySchema,
+  BitbucketRepositoryStatusResultSchemas,
+} from '@kilocode/app-shared/cloud-agent';
 import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
-import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import type { GitTokenRoute } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
@@ -25,33 +29,18 @@ import {
 } from './forge-token-mint';
 
 export type { BitbucketCodeReviewWorkspaceIdentity };
-
-export const BitbucketRepositorySchema = z
-  .object({
-    id: z.uuid(),
-    workspaceUuid: z.uuid(),
-    name: z.string().min(1),
-    fullName: z.string().min(3),
-    private: z.boolean(),
-    defaultBranch: z.string().min(1).optional(),
-  })
-  .strict();
+export { BitbucketRepositorySchema };
+export type { BitbucketRepository } from '@kilocode/app-shared/cloud-agent';
 
 export const BitbucketRepositoryListResultSchema = z.discriminatedUnion('status', [
-  z
-    .object({
-      status: z.literal('available'),
-      repositories: z.array(BitbucketRepositorySchema).max(BITBUCKET_MAX_REPOSITORY_ITEMS),
-    })
-    .strict(),
-  z.object({ status: z.literal('invalid_request') }).strict(),
-  z.object({ status: z.literal('not_connected') }).strict(),
-  z.object({ status: z.literal('reconnect_required') }).strict(),
-  z.object({ status: z.literal('insufficient_permissions') }).strict(),
-  z.object({ status: z.literal('temporarily_unavailable') }).strict(),
+  BitbucketRepositoryAvailableResultSchema,
+  BitbucketRepositoryStatusResultSchemas.invalid_request,
+  BitbucketRepositoryStatusResultSchemas.not_connected,
+  BitbucketRepositoryStatusResultSchemas.reconnect_required,
+  BitbucketRepositoryStatusResultSchemas.insufficient_permissions,
+  BitbucketRepositoryStatusResultSchemas.temporarily_unavailable,
 ]);
 
-export type BitbucketRepository = z.infer<typeof BitbucketRepositorySchema>;
 export type BitbucketRepositoryListResult = z.infer<typeof BitbucketRepositoryListResultSchema>;
 
 /**

@@ -7,9 +7,11 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES,
   BitbucketOAuthCredentialRowSchema,
+  BitbucketRepositoryListStatusSchema,
   BitbucketWorkspaceAccessTokenCredentialRowSchema,
   BitbucketWorkspaceAccessTokenMetadataSchema,
   BitbucketWorkspaceWorkflowGrantMetadataSchema,
+  CachedBitbucketRepositorySchema,
   NonEmptyBitbucketMetadataStringSchema,
   buildBitbucketOrganizationCredentialLockKey,
   buildBitbucketWorkspaceAccessTokenAad,
@@ -22,6 +24,43 @@ import {
   normalizeBitbucketWorkspaceAccessTokenScopes,
   parseBitbucketWorkspaceWorkflowGrantMetadata,
 } from './bitbucket-workspace-access-token';
+
+describe('Bitbucket shared repository contract', () => {
+  const repositoryId = '123e4567-e89b-12d3-a456-426614174021';
+  const cachedRepository = {
+    id: repositoryId,
+    name: 'widgets',
+    full_name: 'acme/widgets',
+    private: true,
+    default_branch: 'main',
+  };
+
+  it('validates the persisted snake_case repository shape while tolerating legacy keys', () => {
+    const legacyRow = { ...cachedRepository, legacy_key: 'kept' };
+    expect(CachedBitbucketRepositorySchema.parse(legacyRow)).toEqual(legacyRow);
+  });
+
+  it('rejects a cached repository whose id is not a UUID', () => {
+    expect(
+      CachedBitbucketRepositorySchema.safeParse({ ...cachedRepository, id: 'not-a-uuid' }).success
+    ).toBe(false);
+  });
+
+  it('keeps the canonical seven-arm repository-list status vocabulary', () => {
+    for (const status of [
+      'available',
+      'not_connected',
+      'workspace_selection_required',
+      'reconnect_required',
+      'insufficient_permissions',
+      'temporarily_unavailable',
+      'invalid_request',
+    ]) {
+      expect(BitbucketRepositoryListStatusSchema.parse(status)).toBe(status);
+    }
+    expect(BitbucketRepositoryListStatusSchema.safeParse('unknown').success).toBe(false);
+  });
+});
 
 const aadInput = {
   credentialId: 'credential-1',

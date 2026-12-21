@@ -86,5 +86,6 @@ export const CLOUD_AGENT_FAILURE_RESPONSIBILITIES = [
 
 export type CloudAgentFailureResponsibility = (typeof CLOUD_AGENT_FAILURE_RESPONSIBILITIES)[number];
 
+export * from './bitbucket-repositories';
 export * from './pr-observations';
 export * from './session-associated-pr';

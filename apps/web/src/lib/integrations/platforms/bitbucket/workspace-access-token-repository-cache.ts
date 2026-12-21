@@ -1,6 +1,10 @@
 import 'server-only';
 
 import {
+  BitbucketRepositoryAvailableSyncedResultSchema,
+  BitbucketRepositoryStatusResultSchemas,
+} from '@kilocode/app-shared/cloud-agent';
+import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS,
@@ -33,10 +37,7 @@ import {
   BitbucketWorkspaceAccessTokenMetadataSchema,
   hasBitbucketWorkspaceDisconnectingMetadata,
 } from './metadata';
-import {
-  BitbucketRepositorySchema,
-  fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome,
-} from './token-service-client';
+import { fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome } from './token-service-client';
 import type { ForgeBrowserSession } from './forge-token-mint';
 import {
   BitbucketWorkspaceAccessTokenOrganizationAuthorizationError,
@@ -60,18 +61,12 @@ const InvalidationReasonSchema = z.enum(BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALID
 export const BitbucketWorkspaceAccessTokenRepositoryListResultSchema = z.discriminatedUnion(
   'status',
   [
-    z
-      .object({
-        status: z.literal('available'),
-        repositories: z.array(BitbucketRepositorySchema).max(BITBUCKET_MAX_REPOSITORY_ITEMS),
-        syncedAt: z.iso.datetime(),
-      })
-      .strict(),
-    z.object({ status: z.literal('not_connected') }).strict(),
-    z.object({ status: z.literal('reconnect_required') }).strict(),
-    z.object({ status: z.literal('insufficient_permissions') }).strict(),
-    z.object({ status: z.literal('temporarily_unavailable') }).strict(),
-    z.object({ status: z.literal('invalid_request') }).strict(),
+    BitbucketRepositoryAvailableSyncedResultSchema,
+    BitbucketRepositoryStatusResultSchemas.not_connected,
+    BitbucketRepositoryStatusResultSchemas.reconnect_required,
+    BitbucketRepositoryStatusResultSchemas.insufficient_permissions,
+    BitbucketRepositoryStatusResultSchemas.temporarily_unavailable,
+    BitbucketRepositoryStatusResultSchemas.invalid_request,
   ]
 );
 

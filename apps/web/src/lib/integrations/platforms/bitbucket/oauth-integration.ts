@@ -3,6 +3,11 @@ import 'server-only';
 import { TRPCError } from '@trpc/server';
 import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
+import {
+  BitbucketRepositoryAvailableSyncedResultSchema,
+  BitbucketRepositoryStatusResultSchemas,
+  CachedBitbucketRepositoryListSchema,
+} from '@kilocode/app-shared/cloud-agent';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import type { Owner } from '@/lib/integrations/core/types';
@@ -11,20 +16,8 @@ import {
   listBitbucketRepositories,
 } from './repository-cache';
 import { BitbucketIntegrationMetadataSchema, type BitbucketWorkspace } from './metadata';
-import { BitbucketRepositorySchema } from './token-service-client';
 import type { ForgeBrowserSession } from './forge-token-mint';
 import { platform_integrations, platform_oauth_credentials } from '@kilocode/db/schema';
-import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-
-const CachedRepositorySchema = z
-  .object({
-    id: z.uuid(),
-    name: z.string().min(1),
-    full_name: z.string().min(3),
-    private: z.boolean(),
-    default_branch: z.string().min(1).optional(),
-  })
-  .strict();
 
 function ownerCondition(owner: Owner) {
   return owner.type === 'user'
@@ -61,10 +54,7 @@ function readCachedRepositories(
   workspace: BitbucketWorkspace
 ) {
   if (value === null || syncedAt === null) return emptyRepositoryCache();
-  const repositories = z
-    .array(CachedRepositorySchema)
-    .max(BITBUCKET_MAX_REPOSITORY_ITEMS)
-    .safeParse(value);
+  const repositories = CachedBitbucketRepositoryListSchema.safeParse(value);
   if (!repositories.success) return emptyRepositoryCache();
 
   return {
@@ -266,19 +256,13 @@ export async function refreshBitbucketOAuthRepositories(input: {
 }
 
 export const BitbucketOrganizationRepositoryListResultSchema = z.discriminatedUnion('status', [
-  z
-    .object({
-      status: z.literal('available'),
-      repositories: z.array(BitbucketRepositorySchema).max(BITBUCKET_MAX_REPOSITORY_ITEMS),
-      syncedAt: z.iso.datetime(),
-    })
-    .strict(),
-  z.object({ status: z.literal('not_connected') }).strict(),
-  z.object({ status: z.literal('workspace_selection_required') }).strict(),
-  z.object({ status: z.literal('reconnect_required') }).strict(),
-  z.object({ status: z.literal('insufficient_permissions') }).strict(),
-  z.object({ status: z.literal('temporarily_unavailable') }).strict(),
-  z.object({ status: z.literal('invalid_request') }).strict(),
+  BitbucketRepositoryAvailableSyncedResultSchema,
+  BitbucketRepositoryStatusResultSchemas.not_connected,
+  BitbucketRepositoryStatusResultSchemas.workspace_selection_required,
+  BitbucketRepositoryStatusResultSchemas.reconnect_required,
+  BitbucketRepositoryStatusResultSchemas.insufficient_permissions,
+  BitbucketRepositoryStatusResultSchemas.temporarily_unavailable,
+  BitbucketRepositoryStatusResultSchemas.invalid_request,
 ]);
 
 export type BitbucketOrganizationRepositoryListResult = z.infer<

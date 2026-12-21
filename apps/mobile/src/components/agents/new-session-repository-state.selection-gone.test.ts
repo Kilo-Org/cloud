@@ -142,7 +142,7 @@ describe('bitbucketRowsUnlisted', () => {
       'workspace_selection_required',
       'reconnect_required',
       'insufficient_permissions',
-    ]) {
+    ] as const) {
       expect(bitbucketRowsUnlisted(status), status).toBe(true);
     }
     // Nothing connected means nothing to list.

@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { z } from 'zod';
+import { CachedBitbucketRepositorySchema } from '@kilocode/app-shared/cloud-agent';
 import type { CloudAgentCodeReview, PlatformIntegration } from '@kilocode/db/schema';
 import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
@@ -46,13 +47,6 @@ const WorkspaceSlugSchema = z
   .max(255)
   .regex(/^[A-Za-z0-9_.-]+$/)
   .refine(value => value !== '.' && value !== '..');
-const CachedRepositorySchema = z
-  .object({
-    id: z.string().uuid(),
-    full_name: z.string().min(3).max(511),
-  })
-  .passthrough();
-
 type BitbucketWorkspaceIdentity = { uuid: string; slug: string };
 
 /** Bitbucket sends workspace UUIDs with braces; the broker takes the canonical form. */
@@ -108,7 +102,7 @@ function repositoryIdentity(
   });
   if (!matched) return null;
 
-  const parsed = CachedRepositorySchema.safeParse(matched);
+  const parsed = CachedBitbucketRepositorySchema.safeParse(matched);
   if (!parsed.success) return null;
   const repository = parsed.data;
 

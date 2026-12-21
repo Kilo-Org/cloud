@@ -2,6 +2,23 @@ import { z } from 'zod';
 
 import { ProviderCredentialTimestampSchema } from './provider-credential-timestamp';
 
+export {
+  BITBUCKET_MAX_REPOSITORY_ITEMS,
+  BITBUCKET_REPOSITORY_LIST_STATUSES,
+  BitbucketRepositoryAvailableResultSchema,
+  BitbucketRepositoryAvailableSyncedResultSchema,
+  BitbucketRepositoryListStatusSchema,
+  BitbucketRepositorySchema,
+  BitbucketRepositoryStatusResultSchemas,
+  CachedBitbucketRepositoryListSchema,
+  CachedBitbucketRepositorySchema,
+} from '@kilocode/app-shared/cloud-agent';
+export type {
+  BitbucketRepository,
+  BitbucketRepositoryListStatus,
+  CachedBitbucketRepository,
+} from '@kilocode/app-shared/cloud-agent';
+
 export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME =
   'bitbucket-workspace-access-token-rsa-aes-256-gcm';
 export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_VERSION = 1;
@@ -10,12 +27,6 @@ export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE = 'workspace_acce
 export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE =
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE;
 export const BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX = 'ATCT';
-/**
- * The most repositories one Bitbucket workspace listing may hold. Every reader
- * and cache of that listing applies this same ceiling, so a listing within the
- * provider page walk's own budget always fits.
- */
-export const BITBUCKET_MAX_REPOSITORY_ITEMS = 5000;
 
 /** Metadata keys written to `platform_integrations.metadata` for a bound workspace grant. */
 export const BITBUCKET_WORKSPACE_GRANT_ID_KEY = 'workflowGrantId';

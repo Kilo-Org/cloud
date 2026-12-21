@@ -3,9 +3,10 @@ import { platform_integrations } from '@kilocode/db/schema';
 import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
+  CachedBitbucketRepositorySchema,
+  type BitbucketRepositoryListStatus,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, isNull } from 'drizzle-orm';
-import { z } from 'zod';
 import {
   BitbucketApiError,
   listBitbucketWorkspaceRepositories,
@@ -27,11 +28,9 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 export type BitbucketRepositoryListResult =
   | { status: 'available'; repositories: BitbucketRepository[] }
-  | { status: 'invalid_request' }
-  | { status: 'not_connected' }
-  | { status: 'reconnect_required' }
-  | { status: 'insufficient_permissions' }
-  | { status: 'temporarily_unavailable' };
+  | {
+      status: Exclude<BitbucketRepositoryListStatus, 'available' | 'workspace_selection_required'>;
+    };
 
 export type GetBitbucketTokenParams = {
   userId: string;
@@ -57,16 +56,6 @@ export type GetBitbucketTokenResult =
         | 'repository_not_found'
         | 'repository_mismatch';
     };
-
-const CachedRepositorySchema = z
-  .object({
-    id: z.uuid(),
-    name: z.string().min(1),
-    full_name: z.string().min(3),
-    private: z.boolean(),
-    default_branch: z.string().min(1).optional(),
-  })
-  .strict();
 
 type CachedRepositoryLookupResult =
   | { status: 'available'; repository: BitbucketRepository }
@@ -130,7 +119,7 @@ export function selectCachedBitbucketRepository(
       candidate !== null &&
       (candidate as { id?: unknown }).id === input.repositoryUuid
   );
-  const parsed = CachedRepositorySchema.safeParse(match);
+  const parsed = CachedBitbucketRepositorySchema.safeParse(match);
   if (!parsed.success) return { status: 'repository_not_found' };
   const repository = parsed.data;
   return {

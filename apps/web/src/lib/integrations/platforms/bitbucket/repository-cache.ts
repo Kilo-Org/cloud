@@ -2,47 +2,30 @@ import 'server-only';
 
 import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
-import { platform_integrations, platform_oauth_credentials } from '@kilocode/db/schema';
 import {
-  BITBUCKET_MAX_REPOSITORY_ITEMS,
-  BitbucketOAuthCredentialRowSchema,
-} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+  BitbucketRepositoryAvailableSyncedResultSchema,
+  BitbucketRepositoryStatusResultSchemas,
+  CachedBitbucketRepositoryListSchema,
+} from '@kilocode/app-shared/cloud-agent';
+import { platform_integrations, platform_oauth_credentials } from '@kilocode/db/schema';
+import { BitbucketOAuthCredentialRowSchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { after } from 'next/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import type { Owner } from '@/lib/integrations/core/types';
 import { BitbucketIntegrationMetadataSchema, type BitbucketWorkspace } from './metadata';
-import {
-  BitbucketRepositorySchema,
-  fetchBitbucketRepositoriesFromTokenService,
-} from './token-service-client';
+import { fetchBitbucketRepositoriesFromTokenService } from './token-service-client';
 import type { ForgeBrowserSession } from './forge-token-mint';
 
-const CachedBitbucketRepositorySchema = z
-  .object({
-    id: z.string().min(1),
-    name: z.string().min(1),
-    full_name: z.string().min(3),
-    private: z.boolean(),
-    default_branch: z.string().min(1).optional(),
-  })
-  .strict();
-
 export const CachedBitbucketRepositoryListResultSchema = z.discriminatedUnion('status', [
-  z
-    .object({
-      status: z.literal('available'),
-      repositories: z.array(BitbucketRepositorySchema).max(BITBUCKET_MAX_REPOSITORY_ITEMS),
-      syncedAt: z.iso.datetime(),
-    })
-    .strict(),
-  z.object({ status: z.literal('not_connected') }).strict(),
-  z.object({ status: z.literal('workspace_selection_required') }).strict(),
-  z.object({ status: z.literal('reconnect_required') }).strict(),
-  z.object({ status: z.literal('insufficient_permissions') }).strict(),
-  z.object({ status: z.literal('temporarily_unavailable') }).strict(),
-  z.object({ status: z.literal('invalid_request') }).strict(),
+  BitbucketRepositoryAvailableSyncedResultSchema,
+  BitbucketRepositoryStatusResultSchemas.not_connected,
+  BitbucketRepositoryStatusResultSchemas.workspace_selection_required,
+  BitbucketRepositoryStatusResultSchemas.reconnect_required,
+  BitbucketRepositoryStatusResultSchemas.insufficient_permissions,
+  BitbucketRepositoryStatusResultSchemas.temporarily_unavailable,
+  BitbucketRepositoryStatusResultSchemas.invalid_request,
 ]);
 
 export type CachedBitbucketRepositoryListResult = z.infer<
@@ -83,10 +66,7 @@ function readCachedRepositories(
   workspace: BitbucketWorkspace
 ): Extract<CachedBitbucketRepositoryListResult, { status: 'available' }> | null {
   if (value === null || !syncedAt) return null;
-  const repositories = z
-    .array(CachedBitbucketRepositorySchema)
-    .max(BITBUCKET_MAX_REPOSITORY_ITEMS)
-    .safeParse(value);
+  const repositories = CachedBitbucketRepositoryListSchema.safeParse(value);
   if (!repositories.success) return null;
   return {
     status: 'available',

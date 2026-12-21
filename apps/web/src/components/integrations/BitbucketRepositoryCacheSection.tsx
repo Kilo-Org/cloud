@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
+import type { BitbucketRepositoryListStatus } from '@kilocode/app-shared/cloud-agent';
 import type { RootRouter } from '@/routers/root-router';
 import { TimeAgo } from '@/components/shared/TimeAgo';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -14,14 +15,7 @@ import { useTRPC } from '@/lib/trpc/utils';
 
 type RouterOutputs = inferRouterOutputs<RootRouter>;
 type BitbucketStatus = RouterOutputs['organizations']['bitbucket']['getStatus'];
-type RepositoryActionState =
-  | 'not_connected'
-  | 'reconnect_required'
-  | 'workspace_selection_required'
-  | 'insufficient_permissions'
-  | 'temporarily_unavailable'
-  | 'invalid_request'
-  | null;
+type RepositoryActionState = Exclude<BitbucketRepositoryListStatus, 'available'> | null;
 
 type BitbucketRepositoryCacheSectionProps = {
   organizationId: string;

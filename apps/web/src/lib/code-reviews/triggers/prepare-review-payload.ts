@@ -34,6 +34,7 @@ import {
   sandboxAllocationSchema,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { CachedBitbucketRepositoryListSchema } from '@kilocode/app-shared/cloud-agent';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import { enabledSpecialists, isCouncilActive } from '@kilocode/worker-utils/code-review-council';
 import {
@@ -113,17 +114,6 @@ const BitbucketWorkspaceSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/);
 const BitbucketRepositorySlugSchema = z.string().regex(/^[A-Za-z0-9_.-]+$/);
 const BitbucketHeadShaSchema = z.string().regex(/^[0-9a-f]{40}$/);
 const GitHubHeadShaSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
-const BitbucketCachedRepositoriesSchema = z.array(
-  z
-    .object({
-      id: z.string().uuid(),
-      name: z.string().min(1),
-      full_name: z.string().min(3),
-      private: z.boolean(),
-      default_branch: z.string().min(1).optional(),
-    })
-    .passthrough()
-);
 
 export type PreparePayloadParams = {
   reviewId: string;
@@ -350,7 +340,7 @@ export async function prepareReviewPayload(
           throw new Error('Bitbucket review integration identity does not match its integration');
         }
 
-        const cachedRepositories = BitbucketCachedRepositoriesSchema.safeParse(
+        const cachedRepositories = CachedBitbucketRepositoryListSchema.safeParse(
           integration.repositories
         );
         const selectedRepositoryIds = config.selected_repository_ids ?? [];

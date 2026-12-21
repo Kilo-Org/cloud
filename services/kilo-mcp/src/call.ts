@@ -741,6 +741,61 @@ export async function fetchCatalogCall(options: {
   return fetchCatalogCallAfterAuthority(options);
 }
 
+function utsAuthorityRefusal(
+  row: CatalogRow,
+  input: unknown,
+  auth: Extract<ForwardedAuth, { credential: 'uts' }>
+): string | null {
+  if (isGuardedRow(row)) {
+    return 'This connection cannot call that procedure. It is restricted from delegated MCP access.';
+  }
+  const org = auth.organizationId ?? null;
+  switch (auth.catalogScope) {
+    case KILO_MCP_CATALOG_INVOKE_SCOPE: {
+      if (isGuardedMcpTarget(row.path)) {
+        return 'This connection cannot call that procedure. It is restricted from delegated MCP access.';
+      }
+      // The catalog serializes the three known inputless model queries as an empty object.
+      const inputlessModel = row.path === 'models.list' || isMcpDelegatedReadPath(row.path);
+      const schemas =
+        inputlessModel && Object.keys(row.inputSchema).length === 0 ? [] : [row.inputSchema];
+      const tenant = mcpInvokeTenantForTarget(row.path, schemas);
+      if (mcpInvokeTenantMatches(org, input, tenant)) return null;
+      if (org !== null) {
+        if (tenant.kind === 'personal') {
+          return 'This connection cannot call that procedure. It is a personal-account endpoint, but this connection is scoped to an organization. Reconnect with your personal account to call it.';
+        }
+        if (tenant.kind === 'org_selector') {
+          const hints = tenant.selectors.map(selector =>
+            selector === 'organizationIds' ? `${selector}: ["${org}"]` : `${selector}: "${org}"`
+          );
+          const multiNote =
+            hints.length > 1 ? ` (every supplied organization selector must match "${org}")` : '';
+          return `This connection cannot call that procedure. This connection is scoped to organization "${org}"; pass ${hints.join(' or ')}${multiNote}.`;
+        }
+        return `This connection cannot call that procedure. The supplied organization selector does not match this connection's bound organization ("${org}").`;
+      }
+      return 'This connection cannot call that procedure. This connection is scoped to your personal account; omit organization selectors or reconnect scoped to the target organization.';
+    }
+    case KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE:
+      if (row.path !== MCP_ORG_PENDING_INTERACTIONS_PATH || row.kind !== 'query') {
+        return 'This connection cannot call that procedure. This token is scoped only to organization pending-interaction reads.';
+      }
+      if (org === null) {
+        return 'This connection cannot call that procedure. An organization-scoped token is required.';
+      }
+      if (mcpInvokeRequiredOrganizationMatches(org, input)) return null;
+      return `This connection cannot call that procedure. Pass organizationId set to "${org}".`;
+    default:
+      if (row.kind === 'query' && isMcpDelegatedReadPath(row.path)) {
+        return input === undefined
+          ? null
+          : 'This connection cannot call that procedure. Omit input when calling this read-only model endpoint.';
+      }
+      return 'This connection cannot call that procedure. This connection only holds catalog.read scope (limited to models.preferred and models.providerNames); reconnect with kilo-mcp:catalog.invoke scope to call other procedures.';
+  }
+}
+
 /**
  * The upstream forwarding path once scoped authority has already been checked
  * by the caller. Not exported: public entry points keep the fail-closed check.
@@ -756,30 +811,9 @@ async function fetchCatalogCallAfterAuthority(options: {
 }): Promise<unknown> {
   const { row, input, auth, webBaseUrl } = options;
   if (auth.credential === 'uts') {
-    const org = auth.organizationId ?? null;
-    let allowed: boolean;
-    switch (auth.catalogScope) {
-      case KILO_MCP_CATALOG_INVOKE_SCOPE: {
-        // The catalog serializes the three known inputless model queries as an empty object.
-        const inputlessModel = row.path === 'models.list' || isMcpDelegatedReadPath(row.path);
-        const schemas =
-          inputlessModel && Object.keys(row.inputSchema).length === 0 ? [] : [row.inputSchema];
-        allowed =
-          !isGuardedMcpTarget(row.path) &&
-          mcpInvokeTenantMatches(org, input, mcpInvokeTenantForTarget(row.path, schemas));
-        break;
-      }
-      case KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE:
-        allowed =
-          row.path === MCP_ORG_PENDING_INTERACTIONS_PATH &&
-          row.kind === 'query' &&
-          mcpInvokeRequiredOrganizationMatches(org, input);
-        break;
-      default:
-        allowed = row.kind === 'query' && isMcpDelegatedReadPath(row.path) && input === undefined;
-    }
-    if (!allowed || isGuardedRow(row)) {
-      throw new JsonRpcFailure(-32001, 'This connection cannot call that procedure.');
+    const refusal = utsAuthorityRefusal(row, input, auth);
+    if (refusal !== null) {
+      throw new JsonRpcFailure(-32001, refusal);
     }
   }
   const path = row.path;

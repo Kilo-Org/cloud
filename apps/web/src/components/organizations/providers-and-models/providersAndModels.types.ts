@@ -9,8 +9,6 @@ export type ModelRow = {
   unavailableReason?: string;
 };
 
-export type PolicyPillVariant = 'trains' | 'retainsPrompts';
-
 export type ProviderRow = {
   providerSlug: string;
   providerDisplayName: string;

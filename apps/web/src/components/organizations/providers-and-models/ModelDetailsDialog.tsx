@@ -19,8 +19,8 @@ import {
   ByokOnlyPriceCell,
   ByokOnlyTag,
   OpenRouterRequiredTag,
-  PolicyPill,
-  PromptRetentionLegend,
+  DataPrivacyCells,
+  DataPrivacyLegend,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import { InferenceRegionFlags } from '@/components/organizations/providers-and-models/InferenceRegionFlags';
 import type {
@@ -116,7 +116,7 @@ export function ModelDetailsDialog({
             </div>
           ) : null}
 
-          <PromptRetentionLegend />
+          <DataPrivacyLegend />
 
           <div className="relative overflow-x-auto">
             <Table className="max-lg:[&_td]:px-2 max-lg:[&_th]:px-2">
@@ -126,8 +126,8 @@ export function ModelDetailsDialog({
                   <TableHead>Provider</TableHead>
                   <TableHead>In</TableHead>
                   <TableHead>Out</TableHead>
-                  <TableHead>Trains</TableHead>
-                  <TableHead>Retains</TableHead>
+                  <TableHead className="text-center whitespace-nowrap">No training</TableHead>
+                  <TableHead className="text-center">ZDR</TableHead>
                   {showGatewayAvailability ? <TableHead>Regions</TableHead> : null}
                 </TableRow>
               </TableHeader>
@@ -182,16 +182,7 @@ export function ModelDetailsDialog({
                           <TableCell>{offering.completionPrice}</TableCell>
                         </>
                       )}
-                      <TableCell>
-                        <PolicyPill value={offering.trains} variant="trains" />
-                      </TableCell>
-                      <TableCell>
-                        <PolicyPill
-                          value={offering.retainsPrompts}
-                          variant="retainsPrompts"
-                          safetyRetention={offering.safetyRetention}
-                        />
-                      </TableCell>
+                      <DataPrivacyCells policy={offering} />
                       {showGatewayAvailability ? (
                         <TableCell>
                           <InferenceRegionFlags regions={offering.inferenceRegions} />

@@ -21,9 +21,9 @@ import {
   ByokOnlyPriceCell,
   ByokOnlyTag,
   OpenRouterRequiredTag,
-  PolicyPill,
-  PromptRetentionLegend,
-  ProviderPolicyTag,
+  DataPrivacyCells,
+  DataPrivacyLegend,
+  ProviderPolicyTags,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
@@ -118,11 +118,7 @@ export function ProviderDetailsDialog({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 <ByokOnlyTag value={infoProvider.byokOnly} />
-                {infoProvider.trains || infoProvider.retainsPrompts ? (
-                  <span className="text-muted-foreground text-xs">Provider default:</span>
-                ) : null}
-                <ProviderPolicyTag value={infoProvider.trains} variant="trains" />
-                <ProviderPolicyTag value={infoProvider.retainsPrompts} variant="retainsPrompts" />
+                <ProviderPolicyTags provider={infoProvider} showDefaultLabel />
               </div>
 
               {infoProvider.byokOnly ? (
@@ -180,7 +176,7 @@ export function ProviderDetailsDialog({
             </div>
           </div>
 
-          <PromptRetentionLegend />
+          <DataPrivacyLegend />
 
           <div className="relative overflow-x-auto">
             <Table>
@@ -190,8 +186,8 @@ export function ProviderDetailsDialog({
                   <TableHead>Model</TableHead>
                   <TableHead>In</TableHead>
                   <TableHead>Out</TableHead>
-                  <TableHead>Trains</TableHead>
-                  <TableHead>Retains</TableHead>
+                  <TableHead className="text-center whitespace-nowrap">No training</TableHead>
+                  <TableHead className="text-center">ZDR</TableHead>
                   {showGatewayAvailability ? <TableHead>Regions</TableHead> : null}
                 </TableRow>
               </TableHeader>
@@ -244,16 +240,7 @@ export function ProviderDetailsDialog({
                           <TableCell>{model.completionPrice}</TableCell>
                         </>
                       )}
-                      <TableCell>
-                        <PolicyPill value={model.trains} variant="trains" />
-                      </TableCell>
-                      <TableCell>
-                        <PolicyPill
-                          value={model.retainsPrompts}
-                          variant="retainsPrompts"
-                          safetyRetention={model.safetyRetention}
-                        />
-                      </TableCell>
+                      <DataPrivacyCells policy={model} />
                       {showGatewayAvailability ? (
                         <TableCell>
                           <InferenceRegionFlags regions={model.inferenceRegions} />

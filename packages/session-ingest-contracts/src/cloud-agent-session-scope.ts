@@ -1,18 +1,15 @@
 import { z } from 'zod';
 
-import { KILO_SESSION_ID_LENGTH, KILO_SESSION_ID_PREFIX } from './kilo-session-id';
 import {
-  CONTROL_PLANE_SESSION_PREFIX,
+  KILO_SESSION_ID_LENGTH,
+  KILO_SESSION_ID_PREFIX,
+  KILO_SESSION_ID_PREFIX_PATTERN,
   cloudAgentSessionIdSchema,
-  type CloudAgentSessionId,
-} from './cloud-agent-ids';
+} from './kilo-session-id';
+import { CONTROL_PLANE_SESSION_PREFIX, type CloudAgentSessionId } from './cloud-agent-ids';
 
 export { CONTROL_PLANE_SESSION_PREFIX, cloudAgentSessionIdSchema };
 export type { CloudAgentSessionId };
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
 
 export const cloudAgentSessionScopeProtocolVersion = '1' as const;
 
@@ -35,7 +32,7 @@ export const containedKiloSessionIdSchema = z
   .string()
   .regex(
     new RegExp(
-      `^${escapeRegExp(KILO_SESSION_ID_PREFIX)}[A-Za-z0-9]{${CONTAINED_KILO_SESSION_ID_TAIL_LENGTH}}$`
+      `^${KILO_SESSION_ID_PREFIX_PATTERN}[A-Za-z0-9]{${CONTAINED_KILO_SESSION_ID_TAIL_LENGTH}}$`
     )
   );
 

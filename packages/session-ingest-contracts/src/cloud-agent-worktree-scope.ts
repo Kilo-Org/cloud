@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
-import { cloudAgentWorktreeIdSchema, type CloudAgentWorktreeId } from './cloud-agent-ids';
+import { cloudAgentWorktreeIdSchema } from './kilo-session-id';
+import type { CloudAgentWorktreeId } from './cloud-agent-ids';
 import { containedKiloSessionIdSchema } from './cloud-agent-session-scope';
 
 export { cloudAgentWorktreeIdSchema };

@@ -68,10 +68,28 @@ export function generateKiloSessionId(): string {
 export const WORKTREE_ID_PREFIX = 'worktree_';
 export const WORKSPACE_SESSION_ID_PREFIX = 'workspace_';
 
-export const workspaceAnchorSessionIdSchema = z.templateLiteral([
-  WORKSPACE_SESSION_ID_PREFIX,
-  z.uuid(),
-]);
+export const KILO_SESSION_ID_PREFIX_PATTERN = escapeRegExp(KILO_SESSION_ID_PREFIX);
+export const WORKSPACE_SESSION_ID_PREFIX_PATTERN = escapeRegExp(WORKSPACE_SESSION_ID_PREFIX);
+export const WORKTREE_ID_PREFIX_PATTERN = escapeRegExp(WORKTREE_ID_PREFIX);
+
+/** Lowercase and case-preserving UUID shapes without regex anchors. */
+export const LOWERCASE_UUID_PATTERN =
+  '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+export const CASE_PRESERVING_UUID_PATTERN =
+  '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
+
+/**
+ * The shape this system mints a Cloud Agent session id in. This is the issuing
+ * contract, not the rule a reader of a stored id may apply: a row keeps the id
+ * it was created with, including ids minted before this shape, so
+ * `cloudAgentSessionScopeAssertionSchema` reads one loosely on purpose.
+ */
+export const workspaceSessionIdSchema = z.templateLiteral([WORKSPACE_SESSION_ID_PREFIX, z.uuid()]);
+export const cloudAgentSessionIdSchema = workspaceSessionIdSchema;
+export const workspaceAnchorSessionIdSchema = workspaceSessionIdSchema;
+
+export const worktreeIdSchema = z.templateLiteral([WORKTREE_ID_PREFIX, z.uuid()]);
+export const cloudAgentWorktreeIdSchema = worktreeIdSchema;
 
 /**
  * The canonical ID of the first chat attached to a workspace. A worktree is

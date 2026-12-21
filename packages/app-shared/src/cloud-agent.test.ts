@@ -7,6 +7,10 @@ import {
   RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
   WORKSPACE_SESSION_ID_PREFIX,
   WORKTREE_ID_PREFIX,
+  cloudAgentSessionIdSchema,
+  cloudAgentWorktreeIdSchema,
+  workspaceAnchorSessionIdSchema,
+  workspaceSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 
 import { cloudAgentFileLabel } from './cloud-agent';
@@ -128,5 +132,17 @@ describe('cloudAgentFileLabel', () => {
     expect(
       cloudAgentFileLabel(`/workspace/user-1/worktrees/${WORKTREE_ID_PREFIX}${uuid}/src/a.ts`)
     ).toBe('src/a.ts');
+  });
+
+  it('derives workspace and worktree schemas from one canonical prefix contract', () => {
+    const uuid = '12345678-1234-4234-8234-123456789abc';
+    expect(cloudAgentSessionIdSchema).toBe(workspaceAnchorSessionIdSchema);
+    expect(workspaceSessionIdSchema).toBe(cloudAgentSessionIdSchema);
+    expect(cloudAgentWorktreeIdSchema.safeParse(`${WORKTREE_ID_PREFIX}${uuid}`).success).toBe(true);
+    expect(cloudAgentWorktreeIdSchema.safeParse(`worktrees_${uuid}`).success).toBe(false);
+    expect(
+      cloudAgentSessionIdSchema.safeParse(`${WORKSPACE_SESSION_ID_PREFIX}${uuid}`).success
+    ).toBe(true);
+    expect(cloudAgentSessionIdSchema.safeParse(`workspaces_${uuid}`).success).toBe(false);
   });
 });

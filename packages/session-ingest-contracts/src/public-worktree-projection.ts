@@ -1,9 +1,8 @@
 import {
   CLOUD_AGENT_PATH_ID_PREFIX_PATTERN,
   CLOUD_AGENT_WORKSPACE_KIND_PATTERN,
-  LOWERCASE_UUID_PATTERN,
-  WORKTREE_ID_PREFIX_PATTERN,
 } from './cloud-agent-ids';
+import { LOWERCASE_UUID_PATTERN, WORKTREE_ID_PREFIX_PATTERN } from './kilo-session-id';
 
 const KNOWN_PATH_ROOT_PATTERN = new RegExp(
   String.raw`^\/workspace\/(?:(?:[^/]+\/){1,2}` +

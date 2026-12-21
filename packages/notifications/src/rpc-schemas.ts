@@ -7,6 +7,7 @@ import {
   cloudAgentSessionRaiseShape,
   pushDataSchema,
 } from './push-data';
+import { spendAlertRuleKindSchema } from '@kilocode/app-shared/organizations';
 import { refineSpendAlertScope, spendAlertScopeShape } from './spend-alert-scope';
 
 // The pre-localized copy a producer may attach to a push.
@@ -413,7 +414,7 @@ export const internalDispatchSpendAlertRequestSchema = z
     kind: z.literal('spend_alert'),
     recipientUserIds: recipientUserIdsSchema,
     ...spendAlertScopeShape,
-    alertKind: z.enum(['threshold', 'anomaly']),
+    alertKind: spendAlertRuleKindSchema,
     scopeName: nonEmptyStringSchema,
     amountUsd: z.number().nonnegative(),
     thresholdUsd: z.number().nonnegative(),

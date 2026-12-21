@@ -9,7 +9,11 @@ import {
   spend_alert_rules,
   spend_alert_settings,
 } from '@kilocode/db/schema';
-import { ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES,
+  SPEND_ALERT_RULE_KINDS,
+  type SpendAlertRuleKind,
+} from '@kilocode/app-shared/organizations';
 import type { DrizzleTransaction, db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import { spendAlertScopeKey, type SpendAlertScope } from './scope';
 import { readSpendTotals } from './spend';
@@ -36,7 +40,7 @@ export {
   type SpendAlertScope,
 } from './scope';
 
-export type SpendAlertRuleKind = 'threshold' | 'anomaly';
+export type { SpendAlertRuleKind };
 
 /** Persisted configuration of one alert rule. */
 export type SpendAlertRuleConfig = {
@@ -124,7 +128,7 @@ const DEFAULT_RULES: DefaultRulesByKind = {
   },
 };
 
-const RULE_KIND_ORDER: SpendAlertRuleKind[] = ['threshold', 'anomaly'];
+const RULE_KIND_ORDER: readonly SpendAlertRuleKind[] = SPEND_ALERT_RULE_KINDS;
 
 export { effectivePushFor } from './push';
 

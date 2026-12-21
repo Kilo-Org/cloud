@@ -9,7 +9,6 @@ import {
 } from '@kilocode/db/schema';
 import {
   securityAnalysisFindingProjectionFromQueueSql,
-  securityAnalysisPreStartSkipGuardSql,
   securityAnalysisQueueProjectionFromLifecycleSql,
 } from '@kilocode/db';
 import { and, asc, eq, inArray, isNull, not, like, or, sql } from 'drizzle-orm';
@@ -356,55 +355,41 @@ export async function updateQueueFromPending(
     preserveUnconfirmedRegistrationMarker?: boolean;
   }
 ): Promise<{ updated: boolean; attemptCount: number | null }> {
+  // Queue transitions here settle pre-start claims that never acquired the
+  // finding lifecycle, so they only update the scheduler row.
   const rows = await db.execute<{ attempt_count: number }>(sql`
-    WITH queue_update AS (
-      UPDATE security_analysis_queue
-      SET
-        queue_status = ${params.status},
-        attempt_count = CASE
-          WHEN ${params.incrementAttempt} THEN attempt_count + 1
-          ELSE attempt_count
-        END,
-        failure_code = ${params.failureCode},
-        last_error_redacted = ${params.errorMessage},
-        next_retry_at = ${params.nextRetryAt},
-        claimed_at = CASE
-          WHEN ${params.status} = 'queued' THEN NULL
-          ELSE claimed_at
-        END,
-        claimed_by_job_id = CASE
-          WHEN ${params.status} = 'queued' THEN NULL
-          ELSE claimed_by_job_id
-        END,
-        claim_token = CASE
-          WHEN ${params.status} = 'queued' THEN NULL
-          ELSE claim_token
-        END,
-        updated_at = now()
-      WHERE id = ${params.rowId}::uuid
-        AND queue_status = 'pending'
-        AND claim_token = ${params.claimToken}
-        AND (
-          NOT ${params.preserveUnconfirmedRegistrationMarker ?? false}
-          OR failure_code IS DISTINCT FROM 'START_CALL_AMBIGUOUS'
-          OR last_error_redacted IS DISTINCT FROM ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE}
-        )
-      RETURNING finding_id, attempt_count, queue_status, last_error_redacted, failure_code
-    ),
-    finding_update AS (
-      UPDATE security_findings AS f
-      SET ${securityAnalysisFindingProjectionFromQueueSql({
-        queueStatus: sql`q.queue_status`,
-        errorMessage: sql`q.last_error_redacted`,
-      })}
-      FROM queue_update AS q
-      WHERE f.id = q.finding_id
-        AND f.analysis_status IN ('pending', 'running')
-        AND ${securityAnalysisPreStartSkipGuardSql(sql`q.failure_code`)}
-        AND (f.ignored_reason IS NULL OR f.ignored_reason NOT LIKE 'superseded:%')
-      RETURNING f.id
-    )
-    SELECT attempt_count FROM queue_update
+    UPDATE security_analysis_queue
+    SET
+      queue_status = ${params.status},
+      attempt_count = CASE
+        WHEN ${params.incrementAttempt} THEN attempt_count + 1
+        ELSE attempt_count
+      END,
+      failure_code = ${params.failureCode},
+      last_error_redacted = ${params.errorMessage},
+      next_retry_at = ${params.nextRetryAt},
+      claimed_at = CASE
+        WHEN ${params.status} = 'queued' THEN NULL
+        ELSE claimed_at
+      END,
+      claimed_by_job_id = CASE
+        WHEN ${params.status} = 'queued' THEN NULL
+        ELSE claimed_by_job_id
+      END,
+      claim_token = CASE
+        WHEN ${params.status} = 'queued' THEN NULL
+        ELSE claim_token
+      END,
+      updated_at = now()
+    WHERE id = ${params.rowId}::uuid
+      AND queue_status = 'pending'
+      AND claim_token = ${params.claimToken}
+      AND (
+        NOT ${params.preserveUnconfirmedRegistrationMarker ?? false}
+        OR failure_code IS DISTINCT FROM 'START_CALL_AMBIGUOUS'
+        OR last_error_redacted IS DISTINCT FROM ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE}
+      )
+    RETURNING attempt_count
   `);
 
   const updatedRow = rows.rows[0];
@@ -606,39 +591,23 @@ export async function transitionManualAnalysisQueueFromStart(
   params: {
     findingId: string;
     claimToken: string;
-    status: 'running' | 'completed' | 'failed';
+    status: 'failed';
     failureCode: string | null;
     errorMessage: string | null;
   }
 ): Promise<void> {
+  // This settles a pre-lifecycle start failure. The finding reservation is
+  // released separately once the queue row no longer owns the launch.
   await db.execute(sql`
-    WITH queue_update AS (
-      UPDATE security_analysis_queue
-      SET
-        queue_status = ${params.status},
-        failure_code = ${params.failureCode},
-        last_error_redacted = ${params.errorMessage},
-        updated_at = now()
-      WHERE finding_id = ${params.findingId}::uuid
-        AND claim_token = ${params.claimToken}
-        AND queue_status = 'pending'
-      RETURNING finding_id, queue_status, last_error_redacted
-    ),
-    finding_update AS (
-      UPDATE security_findings AS f
-      SET ${securityAnalysisFindingProjectionFromQueueSql({
-        // A manual start failure before the lifecycle transition leaves the
-        // finding unstarted, clearing any pending admission reservation.
-        queueStatus: sql`CASE WHEN q.queue_status = 'running' THEN 'running' ELSE 'queued' END`,
-        errorMessage: sql`NULL`,
-      })}
-      FROM queue_update AS q
-      WHERE f.id = q.finding_id
-        AND f.analysis_status IN ('pending', 'running')
-        AND (f.ignored_reason IS NULL OR f.ignored_reason NOT LIKE 'superseded:%')
-      RETURNING f.id
-    )
-    SELECT 1
+    UPDATE security_analysis_queue
+    SET
+      queue_status = ${params.status},
+      failure_code = ${params.failureCode},
+      last_error_redacted = ${params.errorMessage},
+      updated_at = now()
+    WHERE finding_id = ${params.findingId}::uuid
+      AND claim_token = ${params.claimToken}
+      AND queue_status = 'pending'
   `);
 }
 
@@ -656,30 +625,18 @@ export async function settlePreparedActiveRestartClaim(
   }
 ): Promise<void> {
   const jobId = `manual-restart:${params.commandId}`;
+  // Prepare moved the finding to its unstarted state; settling the prepared
+  // claim only releases the scheduler row and never owns a finding lifecycle.
   await db.execute(sql`
-    WITH queue_update AS (
-      UPDATE security_analysis_queue
-      SET
-        queue_status = 'failed',
-        failure_code = ${params.failureCode},
-        last_error_redacted = ${params.errorMessage},
-        updated_at = now()
-      WHERE finding_id = ${params.findingId}::uuid
-        AND queue_status = 'pending'
-        AND (claimed_by_job_id = ${jobId} OR claim_token = ${jobId})
-      RETURNING finding_id
-    ),
-    finding_update AS (
-      UPDATE security_findings AS f
-      SET ${securityAnalysisFindingProjectionFromQueueSql({
-        queueStatus: sql`'queued'::text`,
-        errorMessage: sql`NULL`,
-      })}
-      WHERE f.id IN (SELECT finding_id FROM queue_update)
-        AND f.analysis_status IN ('pending', 'running')
-      RETURNING f.id
-    )
-    SELECT 1
+    UPDATE security_analysis_queue
+    SET
+      queue_status = 'failed',
+      failure_code = ${params.failureCode},
+      last_error_redacted = ${params.errorMessage},
+      updated_at = now()
+    WHERE finding_id = ${params.findingId}::uuid
+      AND queue_status = 'pending'
+      AND (claimed_by_job_id = ${jobId} OR claim_token = ${jobId})
   `);
 }
 

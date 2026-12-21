@@ -17,6 +17,7 @@ import {
   reconcileStaleAnalysisQueueRows,
   releaseOrphanedStartReservation,
   settlePreparedActiveRestartClaim,
+  transitionManualAnalysisQueueFromStart,
   updateQueueFromPending,
 } from './queries.js';
 import { transitionAnalysisCallbackLifecycle } from '../analysis-start-lifecycle.js';
@@ -1033,7 +1034,7 @@ describe('security analysis durable database invariants', () => {
     });
   });
 
-  it('projects queue settlement and requeue onto the canonical finding lifecycle', async () => {
+  it('keeps another flow active finding lifecycle untouched when a scheduled queue claim settles', async () => {
     const terminalId = await insertFinding('queue-terminal-projection', 'pending');
     const requeueId = await insertFinding('queue-requeue-projection', 'running');
     const unstartedId = await insertFinding('queue-pre-start-failure', null);
@@ -1120,24 +1121,172 @@ describe('security analysis durable database invariants', () => {
         inArray(security_findings.id, [terminalId, requeueId, unstartedId, preStartSkipActiveId])
       );
     const findingById = new Map(findings.map(row => [row.id, row]));
+    // A scheduled pre-start claim never owns the finding's active lifecycle:
+    // an owner-slot reservation or another run keeps its state.
     expect(findingById.get(terminalId)).toMatchObject({
-      analysisStatus: 'failed',
-      analysisError: 'terminal projection failure',
-    });
-    expect(findingById.get(requeueId)).toMatchObject({
-      analysisStatus: null,
+      analysisStatus: 'pending',
       analysisError: null,
     });
-    // A pre-start failure never forces a terminal finding state.
+    expect(findingById.get(requeueId)).toMatchObject({
+      analysisStatus: 'running',
+      analysisError: null,
+    });
     expect(findingById.get(unstartedId)).toMatchObject({
       analysisStatus: null,
       analysisError: null,
     });
-    // A pre-start skip for a duplicate queue row leaves another live analysis untouched.
     expect(findingById.get(preStartSkipActiveId)).toMatchObject({
       analysisStatus: 'running',
       analysisError: null,
     });
+
+    const queueRows = await client.db
+      .select({
+        findingId: security_analysis_queue.finding_id,
+        status: security_analysis_queue.queue_status,
+        failureCode: security_analysis_queue.failure_code,
+      })
+      .from(security_analysis_queue)
+      .where(
+        inArray(security_analysis_queue.finding_id, [
+          terminalId,
+          requeueId,
+          unstartedId,
+          preStartSkipActiveId,
+        ])
+      );
+    const queueByFinding = new Map(queueRows.map(row => [row.findingId, row]));
+    expect(queueByFinding.get(terminalId)).toMatchObject({
+      status: 'failed',
+      failureCode: 'INVALID_CONFIG',
+    });
+    expect(queueByFinding.get(requeueId)).toMatchObject({
+      status: 'queued',
+      failureCode: null,
+    });
+  });
+
+  it('settles a manual start failure without overriding another flow finding lifecycle', async () => {
+    const activeId = await insertFinding('manual-queue-active-finding', 'running');
+    const reservedId = await insertFinding('manual-queue-reserved-finding', 'pending');
+    await client.db.insert(security_analysis_queue).values([
+      {
+        finding_id: activeId,
+        owned_by_user_id: testUserId,
+        queue_status: 'pending',
+        severity_rank: 1,
+        queued_at: '2026-05-18T08:00:00.000Z',
+        claimed_at: '2026-05-18T08:00:00.000Z',
+        claimed_by_job_id: 'manual:active',
+        claim_token: 'manual-claim-active',
+      },
+      {
+        finding_id: reservedId,
+        owned_by_user_id: testUserId,
+        queue_status: 'pending',
+        severity_rank: 1,
+        queued_at: '2026-05-18T08:00:00.000Z',
+        claimed_at: '2026-05-18T08:00:00.000Z',
+        claimed_by_job_id: 'manual:reserved',
+        claim_token: 'manual-claim-reserved',
+      },
+    ]);
+
+    await transitionManualAnalysisQueueFromStart(client.db as never, {
+      findingId: activeId,
+      claimToken: 'manual-claim-active',
+      status: 'failed',
+      failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+      errorMessage: 'GitHub token unavailable',
+    });
+    await transitionManualAnalysisQueueFromStart(client.db as never, {
+      findingId: reservedId,
+      claimToken: 'manual-claim-reserved',
+      status: 'failed',
+      failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+      errorMessage: 'GitHub token unavailable',
+    });
+
+    const findings = await client.db
+      .select({
+        id: security_findings.id,
+        analysisStatus: security_findings.analysis_status,
+        analysisError: security_findings.analysis_error,
+      })
+      .from(security_findings)
+      .where(inArray(security_findings.id, [activeId, reservedId]));
+    const findingById = new Map(findings.map(row => [row.id, row]));
+    expect(findingById.get(activeId)).toMatchObject({
+      analysisStatus: 'running',
+      analysisError: null,
+    });
+    expect(findingById.get(reservedId)).toMatchObject({
+      analysisStatus: 'pending',
+      analysisError: null,
+    });
+
+    const queueRows = await client.db
+      .select({
+        findingId: security_analysis_queue.finding_id,
+        status: security_analysis_queue.queue_status,
+        failureCode: security_analysis_queue.failure_code,
+      })
+      .from(security_analysis_queue)
+      .where(inArray(security_analysis_queue.finding_id, [activeId, reservedId]));
+    expect(queueRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          findingId: activeId,
+          status: 'failed',
+          failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+        }),
+        expect.objectContaining({
+          findingId: reservedId,
+          status: 'failed',
+          failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+        }),
+      ])
+    );
+  });
+
+  it('settles a prepared restart claim without overriding another flow finding lifecycle', async () => {
+    const findingId = await insertFinding('restart-settle-active-foreign', 'pending');
+    const commandId = randomUUID();
+    await client.db.insert(security_analysis_queue).values({
+      finding_id: findingId,
+      owned_by_user_id: testUserId,
+      queue_status: 'pending',
+      severity_rank: 1,
+      queued_at: '2026-05-18T08:00:00.000Z',
+      claimed_at: '2026-05-18T08:00:00.000Z',
+      claimed_by_job_id: `manual-restart:${commandId}`,
+      claim_token: randomUUID(),
+    });
+
+    await settlePreparedActiveRestartClaim(client.db as never, {
+      findingId,
+      commandId,
+      failureCode: 'TEMP_TOKEN_FAILURE',
+      errorMessage: 'GitHub egress route lookup failed',
+    });
+
+    const [finding] = await client.db
+      .select({
+        analysisStatus: security_findings.analysis_status,
+        analysisError: security_findings.analysis_error,
+      })
+      .from(security_findings)
+      .where(eq(security_findings.id, findingId));
+    expect(finding).toEqual({ analysisStatus: 'pending', analysisError: null });
+
+    const [queueRow] = await client.db
+      .select({
+        status: security_analysis_queue.queue_status,
+        failureCode: security_analysis_queue.failure_code,
+      })
+      .from(security_analysis_queue)
+      .where(eq(security_analysis_queue.finding_id, findingId));
+    expect(queueRow).toEqual({ status: 'failed', failureCode: 'TEMP_TOKEN_FAILURE' });
   });
 
   it('releases an orphaned pending start reservation only without an active queue row', async () => {

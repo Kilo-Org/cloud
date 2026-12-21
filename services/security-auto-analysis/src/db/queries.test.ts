@@ -523,22 +523,8 @@ describe('updateQueueFromPending', () => {
     expect(query.sql).toContain('last_error_redacted IS DISTINCT FROM');
     expect(query.params).toContain(true);
     expect(query.params).toContain(UNCONFIRMED_SESSION_REGISTRATION_MESSAGE);
-    // The canonical finding lifecycle is projected in the same statement.
-    expect(query.sql).toContain('finding_update AS');
-    expect(query.sql).toContain('UPDATE security_findings AS f');
-    expect(query.sql).toContain("f.analysis_status IN ('pending', 'running')");
-    expect(query.sql).toContain("WHEN 'queued' THEN NULL");
-    expect(query.sql).toContain('ignored_reason NOT LIKE');
-    // Pre-start skip settlements leave the canonical finding lifecycle untouched.
-    expect(query.sql).toContain('q.failure_code');
-    expect(query.sql).toContain('NOT IN');
-    expect(query.params).toEqual(
-      expect.arrayContaining([
-        'SKIPPED_ALREADY_IN_PROGRESS',
-        'SKIPPED_NO_LONGER_ELIGIBLE',
-        'REOPEN_LOOP_GUARD',
-      ])
-    );
+    // Pre-start queue claims never acquired the finding lifecycle.
+    expect(query.sql).not.toContain('security_findings');
   });
 
   it('does not guard ordinary queue transitions', async () => {
@@ -557,30 +543,25 @@ describe('updateQueueFromPending', () => {
     const query = render(execute, 0);
     expect(query.sql).toContain('failure_code IS DISTINCT FROM');
     expect(query.params).toContain(false);
-    expect(query.sql).toContain('finding_update AS');
-    expect(query.sql).toContain("WHEN 'failed' THEN 'failed'");
-    expect(query.sql).toContain('analysis_completed_at');
+    expect(query.sql).not.toContain('security_findings');
   });
 
-  it('projects requeues and terminal settlements onto active findings only', async () => {
-    const requeue = createClaimDb([{ rows: [{ attempt_count: 2 }] }]);
-    await updateQueueFromPending(requeue.db, {
-      rowId: 'queue-row-1',
-      claimToken: 'claim-token',
-      status: 'queued',
-      failureCode: null,
-      errorMessage: null,
-      incrementAttempt: false,
-      nextRetryAt: null,
-    });
-    const requeueSql = render(requeue.execute, 0).sql;
-    expect(requeueSql).toContain('UPDATE security_findings AS f');
-    expect(requeueSql).toContain("WHEN 'queued' THEN NULL");
-    expect(requeueSql).toContain("WHEN 'failed' THEN 'failed'");
-    expect(requeueSql).toContain("WHEN 'completed' THEN 'completed'");
-    expect(requeueSql).toContain("f.analysis_status IN ('pending', 'running')");
-    expect(requeueSql).toContain('q.failure_code');
-    expect(requeueSql).toContain('NOT IN');
+  it('does not project requeues or terminal settlements onto active findings', async () => {
+    for (const status of ['queued', 'failed', 'completed'] as const) {
+      const { db, execute } = createClaimDb([{ rows: [{ attempt_count: 2 }] }]);
+      await updateQueueFromPending(db, {
+        rowId: 'queue-row-1',
+        claimToken: 'claim-token',
+        status,
+        failureCode: status === 'queued' ? null : 'INVALID_CONFIG',
+        errorMessage: null,
+        incrementAttempt: false,
+        nextRetryAt: null,
+      });
+      const sqlText = render(execute, 0).sql;
+      expect(sqlText).toContain('UPDATE security_analysis_queue');
+      expect(sqlText).not.toContain('security_findings');
+    }
   });
 });
 

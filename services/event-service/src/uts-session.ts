@@ -1,4 +1,5 @@
 import { EVENT_SERVICE_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
   createUtsUserGate,
   stsFeedAuthFromEnv,
@@ -355,14 +356,6 @@ export type RevalidateUtsSocketOptions = {
   force?: boolean;
   persist?: (patch: Pick<UtsSocketLivenessState, 'utsRevocationCheckedAt'>) => void;
 };
-
-function closeSocketQuietly(socket: WebSocket, code: number, reason: string): void {
-  try {
-    socket.close(code, reason);
-  } catch {
-    // The socket already closed.
-  }
-}
 
 export async function revalidateUtsSocket(
   socket: WebSocket,

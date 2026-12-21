@@ -13,6 +13,7 @@ import {
   type SessionTerminalResizeResult,
 } from '../../../src/shared/sandbox-control-protocol.js';
 import { PNPM_STORE_DIR, PNPM_STORE_ENV_VAR } from '../../../src/shared/runtime-environment.js';
+import { closeWebSocketQuietly } from '../../../src/shared/websocket-close.js';
 import { KILO_SERVER_CHILD_ENV_SCRUB } from '../kilo-server-auth.js';
 import { isKiloServerUnreachableError } from '../kilo-api.js';
 import { directoryForSession, forgetAttachedRoot, rootForSession } from './session-directories.js';
@@ -154,11 +155,7 @@ function closeSocket(socket: WebSocket | undefined, code: number, reason: string
   ) {
     return;
   }
-  try {
-    socket.close(code, reason);
-  } catch {
-    return;
-  }
+  closeWebSocketQuietly(socket, code, reason);
 }
 
 function missingPtyError(error: unknown): boolean {

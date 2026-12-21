@@ -13,6 +13,7 @@ import {
   sandboxTerminalUrl,
   type SandboxTerminalExitMessage,
 } from '../../../src/shared/sandbox-terminal-protocol.js';
+import { closeWebSocketQuietly as closeQuietly } from '../../../src/shared/websocket-close.js';
 import { workloadEnvironment } from './sandbox-exec.js';
 import { separatesFromWrapper, type WorkloadIdentity } from './workload-identity.js';
 
@@ -128,14 +129,6 @@ function isSetsidWrapper(pid: number): boolean {
 
 function refusal(code: string, message: string, retryable = false): SandboxTerminalResult {
   return { ok: false, code, message, retryable };
-}
-
-function closeQuietly(socket: WebSocket, code: number, reason: string): void {
-  try {
-    socket.close(code, reason);
-  } catch {
-    // Already closed.
-  }
 }
 
 function waitForOpen(socket: WebSocket, timeoutMs: number): Promise<boolean> {

@@ -2,6 +2,7 @@ import {
   createDeviceSocketAdmission,
   findActiveDeviceSession,
 } from '@kilocode/worker-utils/device-session-auth';
+import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { clientMessageSchema, MAX_CONTEXTS } from '@kilocode/event-service';
@@ -260,7 +261,7 @@ export class UserSessionDO extends DurableObject<Env> {
   async webSocketClose(): Promise<void> {}
 
   async webSocketError(ws: WebSocket): Promise<void> {
-    ws.close(1011, 'WebSocket error');
+    closeWebSocketQuietly(ws, 1011, 'WebSocket error');
   }
 
   // ── Event push ─────────────────────────────────────────────────────
@@ -345,7 +346,7 @@ export class UserSessionDO extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       const state = this.getState(ws);
       if (state.deviceSessionId !== deviceSessionId) continue;
-      ws.close(1000, 'device session revoked');
+      closeWebSocketQuietly(ws, 1000, 'device session revoked');
       closed++;
     }
     return closed;
@@ -359,7 +360,7 @@ export class UserSessionDO extends DurableObject<Env> {
     this.deviceAdmission.close();
     const sockets = this.ctx.getWebSockets();
     for (const ws of sockets) {
-      ws.close(1000, 'device session revoked');
+      closeWebSocketQuietly(ws, 1000, 'device session revoked');
     }
     return sockets.length;
   }
@@ -399,11 +400,7 @@ export class UserSessionDO extends DurableObject<Env> {
       record => this.checkUtsRecord(record),
       (code, reason) => {
         changed = true;
-        try {
-          ws.close(code, reason);
-        } catch {
-          // Socket already closed.
-        }
+        closeWebSocketQuietly(ws, code, reason);
       },
       {
         ...(options.force !== undefined ? { force: options.force } : {}),
@@ -476,7 +473,7 @@ export class UserSessionDO extends DurableObject<Env> {
     if (!state.ackReceived) return;
     if (state.seq - state.acked > UNACKED_THRESHOLD) {
       logger.warn('zombie close', { seq: state.seq, acked: state.acked });
-      ws.close(ZOMBIE_CLOSE_CODE, 'too many unacked events');
+      closeWebSocketQuietly(ws, ZOMBIE_CLOSE_CODE, 'too many unacked events');
     }
   }
 

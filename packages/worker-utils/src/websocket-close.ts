@@ -1,3 +1,9 @@
+/**
+ * Runtime-neutral close normalization used by the Worker services. The isolated
+ * wrapper build cannot resolve worker-utils values, so cloud-agent-next keeps its
+ * own copy in `src/shared/websocket-close.ts`; that module's parity test holds
+ * the copies equal.
+ */
 const CLOSE_REASON_MAX_BYTES = 123;
 
 /**

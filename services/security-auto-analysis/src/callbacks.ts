@@ -1,8 +1,9 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
+import type { CloudAgentSafeFailure } from '@kilocode/worker-utils/cloud-agent-failure';
 import {
-  CloudAgentCallbackFailureSchema,
-  type CloudAgentSafeFailure,
-} from '@kilocode/worker-utils/cloud-agent-failure';
+  SecurityAnalysisCallbackPayloadSchema,
+  type SecurityAnalysisCallbackPayload,
+} from '@kilocode/worker-utils/security-callback-binding';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
@@ -39,19 +40,7 @@ import type {
 
 type CallbackFailure = CloudAgentSafeFailure;
 
-export const SecurityAnalysisCallbackPayloadSchema = z.object({
-  sessionId: z.string().min(1),
-  cloudAgentSessionId: z.string().min(1),
-  executionId: z.string().min(1),
-  status: z.enum(['completed', 'failed', 'interrupted']),
-  errorMessage: z.string().optional(),
-  failure: CloudAgentCallbackFailureSchema,
-  kiloSessionId: z.string().optional(),
-  lastSeenBranch: z.string().optional(),
-  lastAssistantMessageText: z.string().optional(),
-});
-
-export type SecurityAnalysisCallbackPayload = z.infer<typeof SecurityAnalysisCallbackPayloadSchema>;
+export { SecurityAnalysisCallbackPayloadSchema, type SecurityAnalysisCallbackPayload };
 
 export const SecurityAnalysisCallbackMessageSchema = z.object({
   findingId: z.string().uuid(),

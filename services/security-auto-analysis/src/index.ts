@@ -21,10 +21,7 @@ import {
 import { consumeOwnerBatch } from './consumer.js';
 import { dispatchDueOwners } from './dispatcher.js';
 import { type Env, readSecurityAutoAnalysisSecret } from './secrets';
-import {
-  consumeAnalysisCallbackBatch,
-  SecurityAnalysisCallbackPayloadSchema,
-} from './callbacks.js';
+import { consumeAnalysisCallbackBatch } from './callbacks.js';
 import { consumeManualAnalysisBatch, ManualAnalysisStartRequestSchema } from './manual-analysis.js';
 import {
   ApplyAutoRemediationCommandSchema,
@@ -38,7 +35,10 @@ import {
   startManualRemediation,
 } from './remediation.js';
 
-import { SECURITY_CALLBACK_BINDING_PATH } from '@kilocode/worker-utils/security-callback-binding';
+import {
+  SECURITY_CALLBACK_BINDING_PATH,
+  SecurityAnalysisCallbackPayloadSchema,
+} from '@kilocode/worker-utils/security-callback-binding';
 import { receiveSecurityCallback } from './callback-binding.js';
 
 /**

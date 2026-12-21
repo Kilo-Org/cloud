@@ -123,6 +123,44 @@ describe('security analysis callback rollback ingress', () => {
     );
   });
 
+  it('forwards structured failure and assistant text to the Worker intact', async () => {
+    mockFetch.mockResolvedValue(Response.json({ success: true, accepted: true }, { status: 202 }));
+
+    const response = await POST(
+      await callbackRequest({
+        payload: {
+          sessionId: 'session-123',
+          cloudAgentSessionId: 'agent-123',
+          executionId: 'exec-123',
+          status: 'failed',
+          errorMessage: 'Repository clone timed out',
+          failure: {
+            stage: 'pre_dispatch',
+            code: 'workspace_setup_failed',
+            subtype: 'git_clone_timeout',
+            attempts: 2,
+            message: 'Repository clone timed out',
+          },
+          lastAssistantMessageText: 'Partial assistant output',
+        },
+      }),
+      { params: Promise.resolve({ findingId }) }
+    );
+
+    expect(response.status).toBe(202);
+    const body = JSON.parse(String(mockFetch.mock.calls[0]?.[1]?.body));
+    expect(body).toMatchObject({
+      failure: {
+        stage: 'pre_dispatch',
+        code: 'workspace_setup_failed',
+        subtype: 'git_clone_timeout',
+        attempts: 2,
+        message: 'Repository clone timed out',
+      },
+      lastAssistantMessageText: 'Partial assistant output',
+    });
+  });
+
   it('propagates Worker queue admission failure instead of acknowledging work', async () => {
     mockFetch.mockResolvedValue(Response.json({ error: 'Queue unavailable' }, { status: 503 }));
 

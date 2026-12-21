@@ -1,3 +1,4 @@
+import { cloudAgentEntryTicket } from '@/lib/auth/uts-api';
 import { trpcClient } from '@/lib/trpc';
 
 import { type TerminalOperations } from './terminal-connection';
@@ -23,9 +24,11 @@ async function settle(request: Promise<unknown>): Promise<void> {
 }
 
 /**
- * The four control-plane calls a terminal is made of, against the router that
- * owns the session. The personal and organization routers expose the same
- * underlying calls, so only the client they are read from differs.
+ * The control-plane calls a terminal is made of, against the router that owns
+ * the session. The personal and organization routers expose the same
+ * underlying calls, so only the client they are read from differs. The Web
+ * app creates the pty; its socket ticket is minted at UTS from the app's own
+ * grant, so a ticket refresh never round-trips through the Web app.
  */
 export function terminalOperations({
   cloudAgentSessionId,
@@ -34,32 +37,47 @@ export function terminalOperations({
   const personal = trpcClient.cloudAgentNext;
   const organization = trpcClient.organizations;
 
+  /** The Worker socket path for one pty, with a fresh one-time UTS ticket for exactly it. */
+  async function terminalUrl(ptyId: string): Promise<string> {
+    const { ticket } = await cloudAgentEntryTicket(
+      { purpose: 'terminal', cloudAgentSessionId, ptyId },
+      organizationId
+    );
+    return `/terminal?${new URLSearchParams({ cloudAgentSessionId, ptyId, ticket }).toString()}`;
+  }
+
+  function closeRequest(ptyId: string): Promise<{ success: boolean }> {
+    const input = { cloudAgentSessionId, ptyId };
+    return organizationId === undefined
+      ? personal.closeTerminal.mutate(input)
+      : organization.cloudAgentNext.closeTerminal.mutate({ ...input, organizationId });
+  }
+
   return {
     create: async size => {
-      const result =
+      const { ptyId } =
         organizationId === undefined
           ? await personal.createTerminal.mutate({
               cloudAgentSessionId,
+              mintTicket: false,
               ...size,
             })
           : await organization.cloudAgentNext.createTerminal.mutate({
               cloudAgentSessionId,
               organizationId,
+              mintTicket: false,
               ...size,
             });
-      return { ptyId: result.ptyId, wsUrl: result.wsUrl };
+      try {
+        return { ptyId, wsUrl: await terminalUrl(ptyId) };
+      } catch (error) {
+        // A pty nobody can open would keep the sandbox busy, and a retry would
+        // leave a second shell running beside it.
+        await settle(closeRequest(ptyId));
+        throw error;
+      }
     },
-    refreshTicket: async ({ ptyId }) => {
-      const result =
-        organizationId === undefined
-          ? await personal.refreshTerminalTicket.mutate({ cloudAgentSessionId, ptyId })
-          : await organization.cloudAgentNext.refreshTerminalTicket.mutate({
-              cloudAgentSessionId,
-              ptyId,
-              organizationId,
-            });
-      return { wsUrl: result.wsUrl };
-    },
+    refreshTicket: async ({ ptyId }) => ({ wsUrl: await terminalUrl(ptyId) }),
     resize: ({ ptyId, cols, rows }) => {
       const input = { cloudAgentSessionId, ptyId, cols, rows };
       const request =
@@ -69,12 +87,7 @@ export function terminalOperations({
       void settle(request);
     },
     close: ({ ptyId }) => {
-      const input = { cloudAgentSessionId, ptyId };
-      const request =
-        organizationId === undefined
-          ? personal.closeTerminal.mutate(input)
-          : organization.cloudAgentNext.closeTerminal.mutate({ ...input, organizationId });
-      void settle(request);
+      void settle(closeRequest(ptyId));
     },
   };
 }

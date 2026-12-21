@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   _resetWidgetUtsSupportForTests,
+  appUtsTicketProof,
   appUtsTokenProof,
   widgetUtsSupported,
 } from './uts-widget-key';
@@ -17,6 +18,7 @@ const entryPoints = {
   createUtsWidgetKey: vi.fn(),
   utsWidgetKeySupport: probe,
   appUtsTokenProof: vi.fn<(key: string, nonce: string | null) => Promise<string>>(),
+  appUtsTicketProof: vi.fn<(key: string, nonce: string | null) => Promise<string>>(),
   deleteUtsWidgetKey: vi.fn(),
   prepareUtsWidgetGrant: vi.fn(),
 };
@@ -66,6 +68,28 @@ describe('widgetUtsSupported', () => {
       [NATIVE_KEY, null],
       [NATIVE_KEY, 'nonce-1'],
     ]);
+  });
+
+  it('signs a ticket proof with the device key through its own entry point', async () => {
+    entryPoints.appUtsTicketProof.mockResolvedValue('ticket-proof');
+
+    await expect(appUtsTicketProof(NATIVE_KEY, 'development', 'nonce-1')).resolves.toBe(
+      'ticket-proof'
+    );
+
+    expect(entryPoints.appUtsTicketProof.mock.calls).toStrictEqual([[NATIVE_KEY, 'nonce-1']]);
+  });
+
+  it('refuses a ticket proof on a build without the entry point or for another environment', () => {
+    entryPoints.appUtsTicketProof.mockClear();
+    const refused = expect.objectContaining({ code: 'widget_signer_unavailable' });
+
+    native.module = { ...entryPoints, appUtsTicketProof: undefined };
+    expect(() => appUtsTicketProof(NATIVE_KEY, 'development')).toThrow(refused);
+
+    native.module = entryPoints;
+    expect(() => appUtsTicketProof(NATIVE_KEY, 'production')).toThrow(refused);
+    expect(entryPoints.appUtsTicketProof).not.toHaveBeenCalled();
   });
 
   it('probes once per environment', async () => {

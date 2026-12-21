@@ -57,12 +57,11 @@ export function FilePreviewSheet({ preview, onClose, onShare, onRetry }: FilePre
         title={preview.name}
         titleEllipsis="middle"
         onDone={onClose}
-        onShare={() => {
-          if (!preview.loading) {
-            onShare();
-          }
-        }}
+        onShare={onShare}
+        sharing={preview.loading}
+        topInset="never"
         underHandle
+        surfaceClassName="bg-card"
       />
       <View className="flex-1 gap-2 px-4 pb-2">
         {preview.loading ? (

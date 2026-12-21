@@ -12777,6 +12777,9 @@
         "cloudAgentSessionId": {
           "type": "string"
         },
+        "mintTicket": {
+          "type": "boolean"
+        },
         "cols": {
           "type": "integer",
           "minimum": 2,
@@ -12796,10 +12799,11 @@
       "cloudagentnext",
       "createterminal",
       "cloudagentsessionid",
+      "mintticket",
       "cols",
       "rows"
     ],
-    "searchBlob": "cloudAgentNext.createTerminal Open a new terminal session inside a cloud agent session and get its connection ticket. cloudagentnext createterminal cloudagentsessionid cols rows cloudAgentSessionId cols rows"
+    "searchBlob": "cloudAgentNext.createTerminal Open a new terminal session inside a cloud agent session and get its connection ticket. cloudagentnext createterminal cloudagentsessionid mintticket cols rows cloudAgentSessionId mintTicket cols rows"
   },
   "cloudAgentNext.createWorktreeChat": {
     "path": "cloudAgentNext.createWorktreeChat",
@@ -26502,6 +26506,9 @@
         "cloudAgentSessionId": {
           "type": "string"
         },
+        "mintTicket": {
+          "type": "boolean"
+        },
         "cols": {
           "type": "integer",
           "minimum": 2,
@@ -26524,10 +26531,11 @@
       "createterminal",
       "organizationid",
       "cloudagentsessionid",
+      "mintticket",
       "cols",
       "rows"
     ],
-    "searchBlob": "organizations.cloudAgentNext.createTerminal Open an interactive terminal in a cloud agent session. Use to start a shell in the session. organizations cloudagentnext createterminal organizationid cloudagentsessionid cols rows organizationId cloudAgentSessionId cols rows"
+    "searchBlob": "organizations.cloudAgentNext.createTerminal Open an interactive terminal in a cloud agent session. Use to start a shell in the session. organizations cloudagentnext createterminal organizationid cloudagentsessionid mintticket cols rows organizationId cloudAgentSessionId mintTicket cols rows"
   },
   "organizations.cloudAgentNext.createWorktreeChat": {
     "path": "organizations.cloudAgentNext.createWorktreeChat",

@@ -312,9 +312,11 @@ describe('development Factory repository adapter', () => {
   it('gives live inventory its own timeout when the access deadline expires during the database check', async () => {
     const accessDeadline = new AbortController();
     using timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(accessDeadline.signal);
+    let inventorySignal: AbortSignal | undefined;
     upstream
       .mockResolvedValueOnce(Response.json(access))
       .mockImplementationOnce(async (_, init) => {
+        inventorySignal = init?.signal ?? undefined;
         init?.signal?.throwIfAborted();
         return Response.json(live);
       });
@@ -326,7 +328,10 @@ describe('development Factory repository adapter', () => {
     const response = await send(post());
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ...alpha, repositories: [first.full_name] });
-    expect(timeout.mock.calls).toEqual([[3500], [3500]]);
+    expect(timeout.mock.calls).toEqual([[3500]]);
+    expect(inventorySignal).toBeInstanceOf(AbortSignal);
+    expect(inventorySignal).not.toBe(accessDeadline.signal);
+    expect(inventorySignal?.aborted).toBe(false);
   });
 
   it.each([

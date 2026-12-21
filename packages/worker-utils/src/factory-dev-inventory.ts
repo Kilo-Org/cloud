@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { readBoundedStream } from './bounded-stream-reader';
+import { fetchWithTimeout } from './fetch-timeout';
 
 export const factoryDevPort = z
   .string()
@@ -48,10 +49,12 @@ export async function liveFactoryRepositories(
             .parse(repositories ?? [])
             .map(repo => [String(repo.id), repo.full_name.toLowerCase()])
         );
-  const response = await fetch(`${origin}/app/installations/${installationId}/repositories`, {
-    redirect: 'manual',
-    signal: AbortSignal.timeout(3500),
-  });
+  const response = await fetchWithTimeout(
+    fetch,
+    `${origin}/app/installations/${installationId}/repositories`,
+    { redirect: 'manual' },
+    3500
+  );
   if (response.status !== 200 || !response.body) {
     void response.body?.cancel().catch(() => undefined);
     throw new Error('Inventory unavailable');

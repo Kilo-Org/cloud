@@ -12,8 +12,32 @@ import { z } from 'zod';
  * session and `Child session - <ISO>` for a child. Every surface that decides
  * whether a session has a name yet reads the creation-title rule from here.
  */
-export const DEFAULT_SESSION_TITLE_PATTERN =
-  /^(New session - |Child session - )\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const DEFAULT_SESSION_TITLE_PREFIXES = {
+  root: 'New session - ',
+  child: 'Child session - ',
+} as const;
+
+export type DefaultSessionTitleKind = keyof typeof DEFAULT_SESSION_TITLE_PREFIXES;
+
+const DEFAULT_SESSION_TITLE_PREFIX_PATTERN = Object.values(DEFAULT_SESSION_TITLE_PREFIXES)
+  .map(prefix => prefix.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'))
+  .join('|');
+
+export const DEFAULT_SESSION_TITLE_PATTERN = new RegExp(
+  `^(${DEFAULT_SESSION_TITLE_PREFIX_PATTERN})\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$`
+);
+
+/**
+ * The creation placeholder title for a new session, derived from the same
+ * prefix table the detector reads.
+ */
+export function formatDefaultSessionTitle(
+  kind: DefaultSessionTitleKind = 'root',
+  now: Date | number = new Date()
+): string {
+  const date = now instanceof Date ? now : new Date(now);
+  return `${DEFAULT_SESSION_TITLE_PREFIXES[kind]}${date.toISOString()}`;
+}
 
 /** Whether the title is still the creation placeholder, or missing entirely. */
 export function isDefaultSessionTitle(title: string | null | undefined): boolean {

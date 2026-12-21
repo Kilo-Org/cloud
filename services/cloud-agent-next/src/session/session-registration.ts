@@ -1,4 +1,5 @@
 import { byocOwnerFields } from '../byoc/owner.js';
+import { formatDefaultSessionTitle } from '../shared/default-session-title.js';
 import { sameOrganizationId } from '../shared/organization-id.js';
 /**
  * Session creation helpers for the grouped `start` path and retained split
@@ -792,7 +793,7 @@ function ownershipRequestForCreate(
     cloudAgentSessionId: allocation.cloudAgentSessionId,
     organizationId: input.options?.kilocodeOrganizationId,
     createdOnPlatform: input.options?.createdOnPlatform ?? 'cloud-agent',
-    title: input.ownershipTitle ?? `New session - ${new Date().toISOString()}`,
+    title: input.ownershipTitle ?? formatDefaultSessionTitle(),
     gitUrl: deriveCanonicalRepositoryUrl(input.repository),
     gitBranch:
       input.repository.branch ?? (usesGeneratedBranch ? allocation.generatedBranch : undefined),

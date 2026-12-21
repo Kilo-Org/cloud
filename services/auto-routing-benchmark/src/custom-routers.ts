@@ -23,6 +23,7 @@ import {
   type CustomRouterStatusResponse,
   type CustomRoutingTableResponse,
   type GatewayCustomRouterEntry,
+  type PolicySettingSource,
 } from '@kilocode/auto-routing-contracts';
 import type * as z from 'zod';
 import { and, asc, eq, inArray, isNotNull } from 'drizzle-orm';
@@ -457,15 +458,12 @@ type CustomRouterMeasurements = {
   clientRows: Map<string, ClientProfileRow[]>;
 };
 
-type ClientRollupLoad = 'skip' | 'overlay' | 'materialize';
-
-async function loadCustomRouterMeasurements(
+async function resolveCustomRouterMeasurementContext(
   db: D1Database,
-  config: BenchmarkConfig,
+  config: PolicySettingSource,
   context: CustomRouterBenchmarkContext,
-  source: CatalogSource,
-  clientRollups: ClientRollupLoad = 'overlay'
-): Promise<CustomRouterMeasurements> {
+  source: CatalogSource
+): Promise<Pick<CustomRouterMeasurements, 'current' | 'resolved' | 'catalog'>> {
   const resolution = await resolveCustomRouterEntries(
     context.entries,
     context.clientEvalEntryKeys,
@@ -479,19 +477,35 @@ async function loadCustomRouterMeasurements(
     (context.entries.some(entry => entry.measuredAs)
       ? await fetchBenchmarkModelCatalog(source.catalogEnv, source.fetchImpl)
       : null);
-  const resolved = resolution.resolved;
-  const loadClientRows =
-    clientRollups === 'skip' || !resolved.some(entry => entry.measuredBy === 'client')
-      ? Promise.resolve<ClientProfileRow[]>([])
-      : clientRollups === 'materialize'
-        ? materializeOwnerClientProfiles(db, context, context.baseRouter)
-        : listOwnerClientProfilesWithRollups(db, context, context.baseRouter);
+  return {
+    current: currentProfileContextFromConfig(config),
+    resolved: resolution.resolved,
+    catalog,
+  };
+}
+
+/** Table assembly materializes client rollups; status reads keep their own overlay reads. */
+async function loadCustomRouterMeasurements(
+  db: D1Database,
+  config: BenchmarkConfig,
+  context: CustomRouterBenchmarkContext,
+  source: CatalogSource
+): Promise<CustomRouterMeasurements> {
+  const { current, resolved, catalog } = await resolveCustomRouterMeasurementContext(
+    db,
+    config,
+    context,
+    source
+  );
+  const loadClientRows = !resolved.some(entry => entry.measuredBy === 'client')
+    ? Promise.resolve<ClientProfileRow[]>([])
+    : materializeOwnerClientProfiles(db, context, context.baseRouter);
   const [platformRows, clientRows] = await Promise.all([
     loadProfileRowsForPairs(db, context.baseRouter, platformPairs(resolved)),
     loadClientRows,
   ]);
   return {
-    current: currentProfileContextFromConfig(config),
+    current,
     resolved,
     catalog,
     platformRows: groupPlatformRows(platformRows),
@@ -511,7 +525,7 @@ export async function assembleCustomRouterTable(
   source: CatalogSource & { now?: Date }
 ): Promise<CustomRoutingTableResponse> {
   const { current, resolved, catalog, platformRows, clientRows } =
-    await loadCustomRouterMeasurements(db, config, context, source, 'materialize');
+    await loadCustomRouterMeasurements(db, config, context, source);
   const servingFallback = resolved.flatMap(item =>
     item.measuredBy === 'platform' &&
     item.servingFallback &&
@@ -913,15 +927,29 @@ function availabilityFor(
  */
 export async function lookupCustomRouterStatuses(
   db: D1Database,
-  config: BenchmarkConfig,
+  config: PolicySettingSource,
   context: CustomRouterBenchmarkContext,
   source: CatalogSource & { now?: Date }
 ): Promise<CustomRouterStatusResponse> {
-  const { current, resolved, clientRows, catalog, platformRows } =
-    await loadCustomRouterMeasurements(db, config, context, source, 'overlay');
+  const { current, resolved, catalog } = await resolveCustomRouterMeasurementContext(
+    db,
+    config,
+    context,
+    source
+  );
   // Read-only: the cutover and this owner's live paid requests fence inert pending rows out of
-  // the platform status predicates below. Neither read writes.
-  const [cutoverAt, paidRequestedPairs, legacy] = await Promise.all([
+  // the platform status predicates below. Neither read writes. After resolution every read
+  // below is independent, so they overlap in one phase like the batch path; linked and dirty
+  // client profiles stay on the overlay loader's own dependent reads.
+  const [platformRows, clientRows, cutoverAt, paidRequestedPairs, legacy] = await Promise.all([
+    loadProfileRowsForPairs(db, context.baseRouter, platformPairs(resolved)).then(
+      groupPlatformRows
+    ),
+    resolved.some(entry => entry.measuredBy === 'client')
+      ? listOwnerClientProfilesWithRollups(db, context, context.baseRouter).then(
+          groupClientProfilesByPair
+        )
+      : Promise.resolve(new Map<string, ClientProfileRow[]>()),
     readBenchmarkCutover(db),
     listPaidRequestedPairs(db, {
       ownerType: context.ownerType,
@@ -1098,7 +1126,7 @@ function batchErrorMessage(error: unknown): string {
 export async function lookupCustomRouterStatusesBatch(
   db: D1Database,
   requests: readonly CustomRouterBenchmarkContext[],
-  configs: ReadonlyMap<AutoRouter, BenchmarkConfig>,
+  configs: ReadonlyMap<AutoRouter, PolicySettingSource>,
   source: CatalogSource & { now?: Date }
 ): Promise<CustomRouterStatusBatchItem[]> {
   if (requests.length === 0) return [];
@@ -1106,7 +1134,7 @@ export async function lookupCustomRouterStatusesBatch(
   const active: {
     index: number;
     context: CustomRouterBenchmarkContext;
-    config: BenchmarkConfig;
+    config: PolicySettingSource;
   }[] = [];
   requests.forEach((context, index) => {
     const config = configs.get(context.baseRouter);

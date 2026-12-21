@@ -1,4 +1,26 @@
-import { buildRecommendations, type RecommendationState } from './recommendations';
+const mockSelect = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  readDb: { select: (...args: unknown[]) => mockSelect(...args) },
+}));
+jest.mock('./feature-adoption', () => ({
+  ...jest.requireActual<typeof FeatureAdoptionModule>('./feature-adoption'),
+  getFeatureAdoptionState: jest.fn(),
+}));
+jest.mock('./organization-seats', () => ({ getOrganizationSeatUsage: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  resolveEffectiveOrganizationSsoPolicy: jest.fn(),
+}));
+
+import type * as FeatureAdoptionModule from './feature-adoption';
+import { getFeatureAdoptionState } from './feature-adoption';
+import { getOrganizationSeatUsage } from './organization-seats';
+import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  buildRecommendations,
+  getRecommendationState,
+  type RecommendationState,
+} from './recommendations';
 
 const organizationId = '00000000-0000-4000-8000-000000000001';
 
@@ -42,6 +64,19 @@ function completedKeys(state: RecommendationState): string[] {
 
 function find(state: RecommendationState, key: string) {
   return buildRecommendations(organizationId, state).find(r => r.key === key);
+}
+
+function mockRecommendationQueries(agentConfigRows: unknown[]) {
+  const results: unknown[][] = [agentConfigRows, [], [{ value: 1 }]];
+  mockSelect.mockImplementation(() => ({
+    from: () => ({
+      where: () => ({
+        then(resolve: (value: unknown) => unknown, reject?: (reason?: unknown) => unknown) {
+          return Promise.resolve(results.shift() ?? []).then(resolve, reject);
+        },
+      }),
+    }),
+  }));
 }
 
 describe('buildRecommendations', () => {
@@ -159,5 +194,72 @@ describe('buildRecommendations', () => {
       })
     );
     expect(recommendations.every(r => r.actionUrl.includes(organizationId))).toBe(true);
+  });
+});
+
+describe('getRecommendationState', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValue({
+      total: 5,
+      used: 2,
+    } as Awaited<ReturnType<typeof getOrganizationSeatUsage>>);
+    jest.mocked(resolveEffectiveOrganizationSsoPolicy).mockResolvedValue({
+      status: 'not_required',
+      organizationId,
+    });
+  });
+
+  it('uses canonical feature-adoption flags instead of recomputing from agent configs', async () => {
+    jest.mocked(getFeatureAdoptionState).mockResolvedValue({
+      sourceControlConnected: true,
+      codeReviewerEnabled: false,
+      securityAgentEnabled: false,
+      teamIntegrationConnected: true,
+      cloudAgentUsed: true,
+    });
+    mockRecommendationQueries([
+      {
+        agent_type: 'code_review',
+        platform: 'github',
+        is_enabled: true,
+        config: { focus_areas: ['security'], gate_threshold: 'high' },
+      },
+      {
+        agent_type: 'security_scan',
+        platform: 'github',
+        is_enabled: true,
+        config: { sla_enabled: true, auto_analysis_enabled: true },
+      },
+    ]);
+
+    const state = await getRecommendationState(organizationId);
+
+    expect(state).toMatchObject({
+      sourceControlConnected: true,
+      codeReviewerEnabled: false,
+      securityAgentEnabled: false,
+      teamIntegrationConnected: true,
+      cloudAgentUsed: true,
+    });
+    expect(state.codeReviewMissingSecurityFocus).toBe(false);
+    expect(state.securitySlaDisabled).toBe(false);
+    expect(state.securityAutoAnalysisDisabled).toBe(false);
+  });
+
+  it('surfaces canonical enabled flags even when no agent config rows are present', async () => {
+    jest.mocked(getFeatureAdoptionState).mockResolvedValue({
+      sourceControlConnected: false,
+      codeReviewerEnabled: true,
+      securityAgentEnabled: true,
+      teamIntegrationConnected: false,
+      cloudAgentUsed: false,
+    });
+    mockRecommendationQueries([]);
+
+    const state = await getRecommendationState(organizationId);
+
+    expect(state.codeReviewerEnabled).toBe(true);
+    expect(state.securityAgentEnabled).toBe(true);
   });
 });

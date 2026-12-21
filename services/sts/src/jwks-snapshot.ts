@@ -20,13 +20,22 @@ const MAX_SNAPSHOT_PINS = 2;
 
 export type JwksSnapshotPin = { alg: 'EdDSA'; x: string } | { alg: 'ML-DSA-87'; pub: string };
 
-/** Parses one or two comma-separated snapshot public key pins (Ed25519 `x` or ML-DSA-87 `pub`). */
-export function parseJwksSnapshotPins(raw: string): JwksSnapshotPin[] | null {
-  const parts = raw
-    .split(',')
-    .map(part => part.trim())
-    .filter(part => part.length > 0);
+/**
+ * Parses one or two snapshot public key pins (Ed25519 `x` or ML-DSA-87 `pub`). Accepts either
+ * comma-separated pins in `raw` (Ed25519+Ed25519 or Ed25519+ML-DSA-87) or a second separate var
+ * `next` (needed for ML-DSA-87 → ML-DSA-87 rotation so each Worker var stays under Cloudflare's
+ * 5,120-byte plain-text var limit). Rejects empty segments and duplicate pins.
+ */
+export function parseJwksSnapshotPins(raw: string, next?: string): JwksSnapshotPin[] | null {
+  const sources = next !== undefined && next !== '' ? [raw, next] : [raw];
+  const parts: string[] = [];
+  for (const source of sources) {
+    const segments = source.split(',').map(part => part.trim());
+    if (segments.some(part => part.length === 0)) return null;
+    parts.push(...segments);
+  }
   if (parts.length === 0 || parts.length > MAX_SNAPSHOT_PINS) return null;
+  if (new Set(parts).size !== parts.length) return null;
   const pins: JwksSnapshotPin[] = [];
   for (const part of parts) {
     if (ED25519_PUBLIC_PIN.test(part)) {

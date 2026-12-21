@@ -494,5 +494,45 @@ describe('signed key-set snapshot', () => {
       nowMs: futureNow,
     });
     expect(badLifetime.ok).toBe(false);
+
+    // RFC 9881 seed-only ML-DSA-87 PKCS#8 PEM and RFC 9964 seed JWK both fit under Cloudflare's 5,120-byte binding limit.
+    const pqPkcs8 = await exportPKCS8(pqPair.privateKey);
+    expect(pqPkcs8.length).toBeLessThan(5120);
+    expect(JSON.stringify(pqPrivateJwk).length).toBeLessThan(5120);
+
+    // Dual ML-DSA-87 pins split across JWKS_SNAPSHOT_PUBLIC_KEY + JWKS_SNAPSHOT_PUBLIC_KEY_NEXT
+    // stay under 5,120 bytes per var, and bootstrapping from ML-DSA-87 PKCS#8 PEM succeeds.
+    const pqPairNext = await generateKeyPair('ML-DSA-87', { extractable: true });
+    const pqPubNext =
+      'pub' in (await exportJWK(pqPairNext.privateKey))
+        ? String((await exportJWK(pqPairNext.privateKey)).pub)
+        : '';
+    expect(pqPub.length).toBeLessThan(5120);
+    expect(pqPubNext.length).toBeLessThan(5120);
+    const dualPqPins = parseJwksSnapshotPins(pqPub, pqPubNext);
+    expect(dualPqPins).toHaveLength(2);
+    const pqPemVersion = 'snapshot-mldsa87-pem-v3';
+    const pqPemSigned = await runInDurableObject(keySet(), async (_instance, state) => {
+      const bootstrapped = new TokenKeySetDO(state, {
+        ...env,
+        JWKS_SNAPSHOT_KEY_VERSION: pqPemVersion,
+        JWKS_SNAPSHOT_PUBLIC_KEY: pqPub,
+        JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: pqPubNext,
+        JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: pqPkcs8,
+      });
+      return await bootstrapped.signSnapshot(pqPemVersion, [unusedKid()]);
+    });
+    expect(pqPemSigned.jws).not.toBeNull();
+    const verifiedPem = await verifyJwksSnapshot(pqPemSigned.jws ?? '', dualPqPins!, {
+      issuer: config.issuer,
+    });
+    expect(verifiedPem.ok).toBe(true);
+
+    // Empty comma segments and duplicate pins are rejected by parseJwksSnapshotPins.
+    expect(parseJwksSnapshotPins(`${signing.x},`)).toBeNull();
+    expect(parseJwksSnapshotPins(`,${signing.x}`)).toBeNull();
+    expect(parseJwksSnapshotPins(`${signing.x},,${pqPub}`)).toBeNull();
+    expect(parseJwksSnapshotPins(`${signing.x},${signing.x}`)).toBeNull();
+    expect(parseJwksSnapshotPins(pqPub, pqPub)).toBeNull();
   });
 });

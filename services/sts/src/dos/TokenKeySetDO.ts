@@ -431,15 +431,16 @@ export class TokenKeySetDO extends DurableObject<Env> {
     if (trimmed.startsWith('{')) {
       const parsed = z
         .discriminatedUnion('kty', [
-          z.strictObject({
+          z.object({
             kty: z.literal('AKP'),
             alg: z.literal('ML-DSA-87'),
             pub: z.string().min(1),
             priv: z.string().min(1),
           }),
-          z.strictObject({
+          z.object({
             kty: z.literal('OKP'),
             crv: z.literal('Ed25519'),
+            alg: z.literal('EdDSA').optional(),
             x: z.string().min(1),
             d: z.string().min(1),
           }),
@@ -482,7 +483,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
       if (stored === undefined) {
         const rawPins = this.#config.jwksSnapshotPublicKey;
         if (rawPins === undefined) return null;
-        const pins = parseJwksSnapshotPins(rawPins);
+        const pins = parseJwksSnapshotPins(rawPins, this.#config.jwksSnapshotPublicKeyNext);
         if (pins === null) return null;
         const matchingPins = pins.filter(pin => pin.alg === alg);
         if (matchingPins.length === 0) return null;

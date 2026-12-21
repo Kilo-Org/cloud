@@ -253,6 +253,18 @@ export const EnvVarsSchema = z.object({
       message: 'JWKS_SNAPSHOT_PUBLIC_KEY must hold 1 or 2 Ed25519 or ML-DSA-87 public key pins',
     })
     .optional(),
+  /** Optional second pin for ML-DSA-87 → ML-DSA-87 rotation within Cloudflare's 5,120-byte var cap. */
+  JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: z
+    .union([
+      z.literal(''),
+      z.string().refine(value => {
+        const pins = parseJwksSnapshotPins(value);
+        return pins !== null && pins.length === 1;
+      }, {
+        message: 'JWKS_SNAPSHOT_PUBLIC_KEY_NEXT must hold a single Ed25519 or ML-DSA-87 pin',
+      }),
+    ])
+    .optional(),
 });
 
 /**
@@ -308,6 +320,8 @@ export type StsConfig = {
   jwksSnapshotKeyVersion: string | null;
   /** The public half of the snapshot signing key; the object pins a bootstrap import to it. */
   jwksSnapshotPublicKey: string | undefined;
+  /** Optional second snapshot public key pin for ML-DSA-87 → ML-DSA-87 rotation. */
+  jwksSnapshotPublicKeyNext: string | undefined;
   /** Which Worker version, and which git commit when its deploy tag carried one, wrote a row. */
   buildAttribution: BuildAttribution;
 };
@@ -398,6 +412,7 @@ type EnvCacheSnapshot = {
   GITHUB_APP_RELAY_URL: Env['GITHUB_APP_RELAY_URL'];
   JWKS_SNAPSHOT_KEY_VERSION: Env['JWKS_SNAPSHOT_KEY_VERSION'];
   JWKS_SNAPSHOT_PUBLIC_KEY: Env['JWKS_SNAPSHOT_PUBLIC_KEY'];
+  JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: Env['JWKS_SNAPSHOT_PUBLIC_KEY_NEXT'];
   STS_BUILD_GIT_SHA: Env['STS_BUILD_GIT_SHA'];
   versionId: unknown;
   versionTag: unknown;
@@ -434,6 +449,7 @@ function envSnapshot(env: Env): EnvCacheSnapshot {
     GITHUB_APP_RELAY_URL: env.GITHUB_APP_RELAY_URL,
     JWKS_SNAPSHOT_KEY_VERSION: env.JWKS_SNAPSHOT_KEY_VERSION,
     JWKS_SNAPSHOT_PUBLIC_KEY: env.JWKS_SNAPSHOT_PUBLIC_KEY,
+    JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: env.JWKS_SNAPSHOT_PUBLIC_KEY_NEXT,
     STS_BUILD_GIT_SHA: env.STS_BUILD_GIT_SHA,
     versionId: meta?.id,
     versionTag: meta?.tag,
@@ -468,6 +484,7 @@ export function readConfig(env: Env): StsConfig {
       env.GITHUB_APP_RELAY_URL === s.GITHUB_APP_RELAY_URL &&
       env.JWKS_SNAPSHOT_KEY_VERSION === s.JWKS_SNAPSHOT_KEY_VERSION &&
       env.JWKS_SNAPSHOT_PUBLIC_KEY === s.JWKS_SNAPSHOT_PUBLIC_KEY &&
+      env.JWKS_SNAPSHOT_PUBLIC_KEY_NEXT === s.JWKS_SNAPSHOT_PUBLIC_KEY_NEXT &&
       env.STS_BUILD_GIT_SHA === s.STS_BUILD_GIT_SHA &&
       envVersionId(env) === s.versionId &&
       envVersionTag(env) === s.versionTag
@@ -505,6 +522,8 @@ export function readConfig(env: Env): StsConfig {
         ? null
         : vars.JWKS_SNAPSHOT_KEY_VERSION,
     jwksSnapshotPublicKey: vars.JWKS_SNAPSHOT_PUBLIC_KEY,
+    jwksSnapshotPublicKeyNext:
+      vars.JWKS_SNAPSHOT_PUBLIC_KEY_NEXT === '' ? undefined : vars.JWKS_SNAPSHOT_PUBLIC_KEY_NEXT,
     buildAttribution: buildAttribution(env.CF_VERSION_METADATA, env.STS_BUILD_GIT_SHA),
   };
   envConfigCache = { snapshot: envSnapshot(env), config };

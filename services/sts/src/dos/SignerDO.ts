@@ -144,6 +144,8 @@ export class SignerDO extends DurableObject<Env> {
   async alarm(): Promise<void> {
     this.#alarm.clear();
     await this.#advanceIfDue();
+    const dueAt = managerKeyRingDueAt(this.#ring);
+    if (dueAt !== null) await this.#alarm.replaceAt(dueAt);
   }
 
   #managerJwt(signing: SigningState, login: ManagerLoginClaims): SignJWT {
@@ -197,7 +199,15 @@ export class SignerDO extends DurableObject<Env> {
 
   async #advanceIfDue(): Promise<void> {
     const dueAt = managerKeyRingDueAt(this.#ring);
-    if (this.#signing !== null && dueAt !== null && dueAt > Date.now()) return;
+    if (
+      this.#signing !== null &&
+      this.#ring.keys.length > 0 &&
+      this.#signing.kid === currentManagerKey(this.#ring).kid &&
+      dueAt !== null &&
+      dueAt > Date.now()
+    ) {
+      return;
+    }
     if (this.#advancing === null) {
       this.#advancing = this.#advanceRing(Date.now()).finally(() => {
         this.#advancing = null;
@@ -210,19 +220,22 @@ export class SignerDO extends DurableObject<Env> {
     const { ring, changed } = await advanceManagerKeyRing(this.#ring, now, () =>
       this.#generateManagerKey()
     );
-    if (changed) {
-      this.ctx.storage.kv.put(KEY_RING_NAME, ring);
-      this.#ring = ring;
-    }
-    const current = currentManagerKey(this.#ring);
+    const current = currentManagerKey(ring);
+    const jwks = publishedManagerJwks(ring);
+    let nextSigning: SigningState;
     if (this.#signing?.kid !== current.kid) {
       const privateJwk = parseManagerPrivateJwk(current.privateJwk ?? '');
       const key = await importJWK(privateJwk, MANAGER_LOGIN_ALGORITHM, { extractable: false });
       if (!(key instanceof CryptoKey)) throw new Error('signing key did not import as a CryptoKey');
-      this.#signing = { key, kid: current.kid, jwks: publishedManagerJwks(this.#ring) };
+      nextSigning = { key, kid: current.kid, jwks };
     } else {
-      this.#signing = { ...this.#signing, jwks: publishedManagerJwks(this.#ring) };
+      nextSigning = { ...this.#signing, jwks };
     }
+    if (changed) {
+      this.ctx.storage.kv.put(KEY_RING_NAME, ring);
+      this.#ring = ring;
+    }
+    this.#signing = nextSigning;
     const dueAt = managerKeyRingDueAt(this.#ring);
     if (dueAt !== null) await this.#alarm.scheduleAt(dueAt);
   }

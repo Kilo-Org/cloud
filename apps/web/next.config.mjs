@@ -56,6 +56,13 @@ const nextConfig = {
   poweredByHeader: false,
   allowedDevOrigins: localNetworkDevOrigins,
 
+  // Typechecking is enforced locally and in GitHub Actions CI. Hosted Vercel
+  // builds only run after that gate and would otherwise repeat the same
+  // single-threaded tsc pass in the deployment build.
+  typescript: {
+    ignoreBuildErrors: process.env.VERCEL === '1',
+  },
+
   // Both values MUST be set to the monorepo root and kept in sync.
   // `vercel build` sets NEXT_PRIVATE_OUTPUT_TRACE_ROOT to the project dir (apps/web)
   // as the default outputFileTracingRoot; if only turbopack.root is set, the two

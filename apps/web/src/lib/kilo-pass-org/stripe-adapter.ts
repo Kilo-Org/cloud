@@ -349,9 +349,9 @@ function emptyPreparedSeatCapacityFee(
   };
 }
 
-type OrganizationKiloPassServiceFeePreviewItem = NonNullable<
-  NonNullable<Stripe.InvoiceCreatePreviewParams['subscription_details']>['items']
->[number];
+type OrganizationKiloPassServiceFeePreviewItem =
+  | { id: string; quantity: number }
+  | { price: string; quantity: number };
 
 async function prepareOrganizationKiloPassServiceFee(input: {
   subscription: Stripe.Subscription;

@@ -2971,7 +2971,9 @@ describe('organization Kilo Pass seat-capacity fee preparation', () => {
   test('checkout fee tax failure persists missed with alert metadata and no item', async () => {
     const { prepareOrganizationKiloPassCheckoutFee, createOrgCheckoutServiceFeeAssessmentKey } =
       await import('./stripe-adapter');
-    const sendAlert = jest.fn(async () => undefined);
+    const sendAlert: NonNullable<KiloPassInvoiceCreatedDependencies['sendAlert']> = jest.fn(
+      async () => undefined
+    );
     const assessmentKey = createOrgCheckoutServiceFeeAssessmentKey('failure');
     const prepared = await prepareOrganizationKiloPassCheckoutFee({
       subscription: subscription({ customer: 'cus_1' }),

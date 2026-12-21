@@ -1,3 +1,4 @@
+import { boundedSessionTitle } from '@kilocode/session-ingest-contracts';
 import type {
   HostedMetadataRequest,
   HostedPrecreateRequest,
@@ -26,10 +27,6 @@ import {
 
 export const HOSTED_RETENTION: SessionSyncRetentionPolicy = 'hosted_explicit';
 
-export function boundedTitle(title: string): string {
-  return title.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, '');
-}
-
 /**
  * Creates the hosted session row before any sandbox exists. Admission and the creator index are
  * the caller's (SessionSyncDO's) responsibility; this function owns only the persisted shape:
@@ -52,7 +49,7 @@ export function precreate(
     retention_policy: HOSTED_RETENTION,
     cloud_agent_session_id: request.cloudAgentSessionId ?? null,
     created_on_platform: request.createdOnPlatform ?? null,
-    title_override: request.title === undefined ? null : boundedTitle(request.title),
+    title_override: request.title === undefined ? null : boundedSessionTitle(request.title),
     last_activity_at: request.lastActivityAt ?? now,
   });
 }
@@ -115,7 +112,7 @@ export function adopt(db: Db, meta: Meta, request: HostedPrecreateRequest, now: 
     updated_at: now,
   };
   if (request.title !== undefined && meta.title_override === null) {
-    values.title_override = boundedTitle(request.title);
+    values.title_override = boundedSessionTitle(request.title);
   }
   if (request.allocationID !== undefined) {
     values.hosted_allocation_id = request.allocationID;
@@ -253,13 +250,15 @@ export function updateMetadata(
   let titleChanged = false;
   if (request.title !== undefined) {
     const next =
-      request.title === null || request.title.trim() === '' ? null : boundedTitle(request.title);
+      request.title === null || request.title.trim() === ''
+        ? null
+        : boundedSessionTitle(request.title);
     if (next !== meta.title_override) {
       values.title_override = next;
       titleChanged = true;
     }
   } else if (request.generatedTitle !== undefined) {
-    const candidate = boundedTitle(request.generatedTitle.trim());
+    const candidate = boundedSessionTitle(request.generatedTitle.trim());
     if (
       candidate !== '' &&
       !isPlaceholderTitle(candidate) &&

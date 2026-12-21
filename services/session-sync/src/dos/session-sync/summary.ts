@@ -2,11 +2,11 @@ import type { SessionSummary } from '@kilocode/worker-utils/session-sync-interna
 import { z } from 'zod';
 
 import type { createdSessions } from '../../db/tenant-sqlite-schema';
-import { LIMITS, principalSchema, sessionIDSchema } from '../../protocol';
+import { LIMITS, principalSchema, sessionIDSchema, sessionTitleSchema } from '../../protocol';
 
 /** The summary columns one session object writes; every value comes from the session row. */
 export const sessionSummaryFieldsSchema = z.strictObject({
-  title: z.string().max(1024).nullable(),
+  title: sessionTitleSchema.nullable(),
   status: z.string().max(64).nullable(),
   statusUpdatedAt: z.number().int().nullable(),
   updatedAt: z.number().int().nonnegative(),

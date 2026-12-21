@@ -1,3 +1,4 @@
+import { boundedSessionTitle } from '@kilocode/session-ingest-contracts';
 import { isDefaultSessionTitle } from '@kilocode/session-ingest-contracts/session-live-summary';
 import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import type { HostedSessionBinding } from '@kilocode/worker-utils/session-sync-internal-contract';
@@ -199,7 +200,7 @@ function readEntityTitle(db: Db, sessionID: string): string | null | undefined {
     const parsed: unknown = JSON.parse(entity.value);
     if (parsed !== null && typeof parsed === 'object' && 'title' in parsed) {
       const title = (parsed as { title?: unknown }).title;
-      if (typeof title === 'string') return title.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, '');
+      if (typeof title === 'string') return boundedSessionTitle(title);
       if (title === null) return null;
     }
   } catch {

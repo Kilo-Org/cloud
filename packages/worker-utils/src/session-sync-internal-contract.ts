@@ -1,3 +1,4 @@
+import { SESSION_TITLE_MAX_CHARS } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 
 /**
@@ -68,7 +69,7 @@ export const hostedPrecreateRequestSchema = z.strictObject({
   allocationID: idSchema.optional(),
   cloudAgentSessionId: idSchema.optional(),
   createdOnPlatform: z.string().min(1).max(64).optional(),
-  title: z.string().max(1024).optional(),
+  title: z.string().max(SESSION_TITLE_MAX_CHARS).optional(),
   /** A hosted session never uses the local idle policy. */
   retentionPolicy: z.literal('hosted_explicit').optional(),
   /**
@@ -96,12 +97,12 @@ export const hostedMetadataRequestSchema = z
     version: z.literal(1),
     principal: sessionSyncPrincipalSchema,
     /** A user rename; `null` or `''` clears it and the CLI title applies again. */
-    title: z.string().max(1024).nullable().optional(),
+    title: z.string().max(SESSION_TITLE_MAX_CHARS).nullable().optional(),
     /**
      * A generated title applied atomically only when the session has no real effective title yet
      * (missing, blank, or creation placeholder). Never overwrites a user rename or real title.
      */
-    generatedTitle: z.string().min(1).max(1024).optional(),
+    generatedTitle: z.string().min(1).max(SESSION_TITLE_MAX_CHARS).optional(),
     /** Hosted execution status; `null` clears it. */
     status: statusValueSchema.nullable().optional(),
     /** Marks activity at this instant; the object coalesces the summary write. */

@@ -1,6 +1,12 @@
 import { z } from 'zod';
 
-import { positionSchema, sessionIDSchema, sessionStatusSchema, tenantSchema } from '../protocol';
+import {
+  positionSchema,
+  sessionIDSchema,
+  sessionStatusSchema,
+  sessionTitleSchema,
+  tenantSchema,
+} from '../protocol';
 
 export const sessionNotificationSchema = z.strictObject({
   version: z.literal(1),
@@ -10,7 +16,7 @@ export const sessionNotificationSchema = z.strictObject({
     tenant: tenantSchema,
     revision: positionSchema,
     position: positionSchema,
-    title: z.string().max(1024).nullable().optional(),
+    title: sessionTitleSchema.nullable().optional(),
     status: sessionStatusSchema.nullable(),
     createdAt: z.number().int(),
     updatedAt: z.number().int(),

@@ -1,5 +1,6 @@
 import {
   SESSION_SYNC_ID_MAX_CHARS,
+  SESSION_TITLE_MAX_CHARS,
   sessionSyncTenantSchema,
   sessionSyncUserIDSchema,
   type SessionSyncTenant,
@@ -171,6 +172,9 @@ function hasControlCharacter(value: string): boolean {
   }
   return false;
 }
+
+/** A session title field bounded by the shared UTF-16 code-unit contract. */
+export const sessionTitleSchema = z.string().max(SESSION_TITLE_MAX_CHARS);
 
 /** Native session IDs start with `ses`; the rest is producer-defined. */
 export const sessionIDSchema = z

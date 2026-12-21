@@ -11,6 +11,7 @@ import {
   hostedProducerSchema,
   type HostedProducer,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
+import { boundedSessionTitle } from '@kilocode/session-ingest-contracts';
 import { sha256Hex } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { getTableName, sql } from 'drizzle-orm';
@@ -1056,7 +1057,7 @@ export class SessionSyncDO extends DurableObject<Env> {
       await this.scheduleSweep();
 
       const initialSummary: SessionSummaryFields = {
-        title: request.title === undefined ? null : hosted.boundedTitle(request.title),
+        title: request.title === undefined ? null : boundedSessionTitle(request.title),
         status: null,
         statusUpdatedAt: null,
         updatedAt: now,

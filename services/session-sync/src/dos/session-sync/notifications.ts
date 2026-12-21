@@ -1,3 +1,4 @@
+import { boundedSessionTitle } from '@kilocode/session-ingest-contracts';
 import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -94,10 +95,6 @@ export function setHostedStatus(
 
 const titleSchema = z.object({ title: z.string().nullable().optional() });
 
-function boundedTitle(title: string): string {
-  return title.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, '');
-}
-
 /**
  * The notification title: a deleted session reports null, a user rename wins, a real CLI entity
  * title beats a generated fallback, and a generated fallback fills in when the CLI title is
@@ -106,30 +103,30 @@ function boundedTitle(title: string): string {
  */
 function notificationTitle(db: Db, meta: Meta): string | null | undefined {
   if (meta.deleted_at !== null) return null;
-  if (meta.title_override !== null) return boundedTitle(meta.title_override);
+  if (meta.title_override !== null) return boundedSessionTitle(meta.title_override);
   const entity = db
     .select({ value: entities.value })
     .from(entities)
     .where(and(eq(entities.kind, 'session'), eq(entities.id, meta.session_id)))
     .get();
   if (entity?.value === null || entity?.value === undefined) {
-    return meta.generated_title !== null ? boundedTitle(meta.generated_title) : undefined;
+    return meta.generated_title !== null ? boundedSessionTitle(meta.generated_title) : undefined;
   }
   let entityTitle: string | null;
   try {
     const parsed = titleSchema.safeParse(JSON.parse(entity.value));
     if (!parsed.success) {
-      return meta.generated_title !== null ? boundedTitle(meta.generated_title) : undefined;
+      return meta.generated_title !== null ? boundedSessionTitle(meta.generated_title) : undefined;
     }
     entityTitle =
       parsed.data.title === undefined || parsed.data.title === null
         ? null
-        : boundedTitle(parsed.data.title);
+        : boundedSessionTitle(parsed.data.title);
   } catch {
-    return meta.generated_title !== null ? boundedTitle(meta.generated_title) : undefined;
+    return meta.generated_title !== null ? boundedSessionTitle(meta.generated_title) : undefined;
   }
   if (entityTitle !== null && !isPlaceholderTitle(entityTitle)) return entityTitle;
-  if (meta.generated_title !== null) return boundedTitle(meta.generated_title);
+  if (meta.generated_title !== null) return boundedSessionTitle(meta.generated_title);
   return entityTitle;
 }
 

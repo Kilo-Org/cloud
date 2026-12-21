@@ -1,24 +1,9 @@
 import 'server-only';
-import { decodeJwt } from 'jose';
-import {
-  OAuthErrorSchema,
-  resourceOriginOf,
-  TokenExchangeResponseSchema,
-  UTS_ENDPOINTS,
-  UTS_GRANT_TYPES,
-  UTS_TOKEN_EXCHANGE_STS_SCOPE,
-  UTS_TOKEN_PATH,
-  UTS_WORK_GRANT_TOKEN_TYPE,
-  UtsAccessTokenClaimsSchema,
-} from '@kilocode/uts-contracts';
-import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { resourceOriginOf } from '@kilocode/uts-contracts';
 import { utsDeploymentEnvironment } from '@kilocode/web-shared/lib/user/uts-environment-transport';
-import { lookupBotGrant, type BotPlatform } from '@/lib/bot-grants';
-import {
-  CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-  readTextWithinBudget,
-  untilAborted,
-} from '@/lib/bounded-service-fetch';
+import type { BotPlatform } from '@/lib/bot-grants';
+import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
+import { exchangeUtsWorkGrant } from './uts-work-grant-exchange';
 
 const audience = 'cloud-agent-next';
 const sessions = {
@@ -35,8 +20,6 @@ const sessions = {
     continue: 'cloud-agent-next:discord.session.continue',
   },
 } as const satisfies Record<BotPlatform, { launch: string; continue: string }>;
-const exchangeRequest = { audience: 'uts', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE } as const;
-const refreshMarginSeconds = 15;
 
 export class BotCloudAgentReconnectRequired extends Error {
   constructor() {
@@ -90,83 +73,23 @@ export async function botCloudAgentToken(input: {
   if (environment === null) throw unavailable();
   const resource = resourceOriginOf(environment, audience) ?? '';
   if (!resource) throw unavailable();
-  const { issuer } = UTS_ENDPOINTS[environment];
   if (!providerAccountId) throw new BotCloudAgentReconnectRequired();
   const scope = config[operation];
   const target = `installation:${integrationId}`;
   const signal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
-  try {
-    const grantId = await untilAborted(
-      lookupBotGrant({ platform, integrationId, providerAccountId, subject, organizationId }),
-      signal,
-      unavailable
-    );
-    if (!grantId) throw new BotCloudAgentReconnectRequired();
-    const caller = await untilAborted(
-      stsCallerToken(environment, exchangeRequest),
-      signal,
-      unavailable
-    );
-    const response = await fetch(`${issuer}${UTS_TOKEN_PATH}`, {
-      method: 'POST',
-      redirect: 'error',
-      cache: 'no-store',
-      signal,
-      headers: { authorization: `Bearer ${caller}` },
-      body: new URLSearchParams({
-        grant_type: UTS_GRANT_TYPES.tokenExchange,
-        subject_token: grantId,
-        subject_token_type: UTS_WORK_GRANT_TOKEN_TYPE,
-        resource,
-        scope,
-        target,
-      }),
-    });
-    const body: unknown = JSON.parse(
-      await readTextWithinBudget(
-        response,
-        CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-        CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-        16_384,
-        signal
-      )
-    );
-    if (!response.ok) {
-      if (
-        response.status === 400 &&
-        OAuthErrorSchema.safeParse(body).data?.error === 'invalid_grant'
-      ) {
-        throw new BotCloudAgentReconnectRequired();
-      }
-      throw unavailable();
-    }
-    const token = TokenExchangeResponseSchema.parse(body);
-    const claims = UtsAccessTokenClaimsSchema.parse(decodeJwt(token.access_token));
-    if (
-      token.scope !== scope ||
-      claims.iss !== issuer ||
-      claims.env !== environment ||
-      claims.aud !== audience ||
-      claims.scope !== scope ||
-      claims.client_id !== 'kilo-web' ||
-      claims.sub !== subject ||
-      claims.org !== (organizationId ?? undefined) ||
-      claims.sid !== grantId ||
-      claims.target !== target ||
-      claims.workflow_grant !== true ||
-      claims.workflow_root !== undefined ||
-      claims.bot_user !== undefined ||
-      claims.act?.sub !== 'web' ||
-      claims.act.act !== undefined ||
-      claims.req !== 'web' ||
-      claims.exp <= Date.now() / 1000 + refreshMarginSeconds
-    ) {
-      throw unavailable();
-    }
-    return token.access_token;
-  } catch (error) {
-    if (error instanceof BotCloudAgentReconnectRequired) throw error;
-    // Do not propagate response bodies, form data, or Authorization headers into SDK errors.
-    throw unavailable();
-  }
+  const { accessToken } = await exchangeUtsWorkGrant({
+    binding: { platform, integrationId, providerAccountId, subject, organizationId },
+    environment,
+    resource,
+    scope,
+    target,
+    audience,
+    clientId: 'kilo-web',
+    subject,
+    organizationId,
+    signal,
+    reconnectRequired: BotCloudAgentReconnectRequired,
+    unavailable,
+  });
+  return accessToken;
 }

@@ -1,32 +1,21 @@
 import 'server-only';
-import { decodeJwt } from 'jose';
 import { z } from 'zod';
-import {
-  KILO_GATEWAY_AUDIENCE,
-  OAuthErrorSchema,
-  resourceOriginOf,
-  TokenExchangeResponseSchema,
-  UTS_ENDPOINTS,
-  UTS_GRANT_TYPES,
-  UTS_TOKEN_EXCHANGE_STS_SCOPE,
-  UTS_TOKEN_PATH,
-  UTS_WORK_GRANT_TOKEN_TYPE,
-  UtsAccessTokenClaimsSchema,
-} from '@kilocode/uts-contracts';
-import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { KILO_GATEWAY_AUDIENCE, resourceOriginOf } from '@kilocode/uts-contracts';
 import { utsDeploymentEnvironment } from '@kilocode/web-shared/lib/user/uts-environment-transport';
-import { lookupBotGrant } from '@/lib/bot-grants';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
   readTextWithinBudget,
   untilAborted,
 } from '@/lib/bounded-service-fetch';
+import {
+  UTS_WORK_GRANT_REFRESH_MARGIN_SECONDS,
+  exchangeUtsWorkGrant,
+} from './uts-work-grant-exchange';
 
 const inference = {
   slack: 'kilo-gateway:slack.inference',
   github: 'kilo-gateway:github-bot.inference',
 } as const;
-const exchangeRequest = { audience: 'uts', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE } as const;
 /**
  * The Gateway's refusal body. `access_denied` is the refusal a bot grant gets once its link is no
  * longer live, the only refusal of that class on this route.
@@ -36,7 +25,6 @@ const GatewayRefusalSchema = z.strictObject({
   error: z.string().optional(),
 });
 const gatewayPath = '/api/v1';
-const refreshMarginSeconds = 15;
 
 export class BotInferenceReconnectRequired extends Error {
   constructor() {
@@ -67,7 +55,6 @@ export async function botInferenceAuthorization(input: {
   const environment = deploymentEnvironment;
   const resource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE) ?? '';
   if (!resource) throw unavailable();
-  const { issuer } = UTS_ENDPOINTS[environment];
   if (!providerAccountId) throw new BotInferenceReconnectRequired();
   const binding = { platform, integrationId, providerAccountId, subject, organizationId } as const;
   const target = `installation:${integrationId}`;
@@ -75,75 +62,20 @@ export async function botInferenceAuthorization(input: {
 
   async function exchange() {
     const signal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
-    try {
-      const grantId = await untilAborted(lookupBotGrant(binding), signal, unavailable);
-      if (!grantId) throw new BotInferenceReconnectRequired();
-      const caller = await untilAborted(
-        stsCallerToken(environment, exchangeRequest),
-        signal,
-        unavailable
-      );
-      const response = await fetch(`${issuer}${UTS_TOKEN_PATH}`, {
-        method: 'POST',
-        redirect: 'error',
-        cache: 'no-store',
-        signal,
-        headers: { authorization: `Bearer ${caller}` },
-        body: new URLSearchParams({
-          grant_type: UTS_GRANT_TYPES.tokenExchange,
-          subject_token: grantId,
-          subject_token_type: UTS_WORK_GRANT_TOKEN_TYPE,
-          resource,
-          scope,
-          target,
-        }),
-      });
-      const body: unknown = JSON.parse(
-        await readTextWithinBudget(
-          response,
-          CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-          CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-          16_384,
-          signal
-        )
-      );
-      if (!response.ok) {
-        if (
-          response.status === 400 &&
-          OAuthErrorSchema.safeParse(body).data?.error === 'invalid_grant'
-        ) {
-          throw new BotInferenceReconnectRequired();
-        }
-        throw unavailable();
-      }
-      const token = TokenExchangeResponseSchema.parse(body);
-      const claims = UtsAccessTokenClaimsSchema.parse(decodeJwt(token.access_token));
-      if (
-        token.scope !== scope ||
-        claims.iss !== issuer ||
-        claims.env !== environment ||
-        claims.aud !== KILO_GATEWAY_AUDIENCE ||
-        claims.scope !== scope ||
-        claims.sub !== subject ||
-        claims.org !== (organizationId ?? undefined) ||
-        claims.sid !== grantId ||
-        claims.target !== target ||
-        claims.workflow_grant !== true ||
-        claims.workflow_root !== undefined ||
-        claims.bot_user !== undefined ||
-        claims.act?.sub !== 'web' ||
-        claims.act.act !== undefined ||
-        claims.req !== 'web' ||
-        claims.exp <= Date.now() / 1000 + refreshMarginSeconds
-      ) {
-        throw unavailable();
-      }
-      return { value: token.access_token, expiresAt: claims.exp };
-    } catch (error) {
-      if (error instanceof BotInferenceReconnectRequired) throw error;
-      // Do not propagate response bodies, form data, or Authorization headers into SDK errors.
-      throw unavailable();
-    }
+    const { accessToken, expiresAt } = await exchangeUtsWorkGrant({
+      binding,
+      environment,
+      resource,
+      scope,
+      target,
+      audience: KILO_GATEWAY_AUDIENCE,
+      subject,
+      organizationId,
+      signal,
+      reconnectRequired: BotInferenceReconnectRequired,
+      unavailable,
+    });
+    return { value: accessToken, expiresAt };
   }
 
   let held = await exchange();
@@ -155,7 +87,7 @@ export async function botInferenceAuthorization(input: {
       if (request.url !== `${baseURL}/chat/completions` || request.method !== 'POST')
         throw unavailable();
       request.signal.throwIfAborted();
-      if (held.expiresAt <= Date.now() / 1000 + refreshMarginSeconds) {
+      if (held.expiresAt <= Date.now() / 1000 + UTS_WORK_GRANT_REFRESH_MARGIN_SECONDS) {
         renewal ??= exchange()
           .then(token => {
             held = token;

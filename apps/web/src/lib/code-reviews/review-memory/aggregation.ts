@@ -2,6 +2,7 @@ import * as z from 'zod';
 
 import type { CodeReviewFeedbackEvent } from '@kilocode/db/schema';
 import type { ReviewMemoryPlatform } from '@kilocode/db/schema-types';
+import { REVIEW_MEMORY_PROPOSAL_LIMITS } from '@kilocode/app-shared/code-review';
 import type { ReviewMemoryOwner } from './db';
 import { listRecentFeedbackEvents, upsertScopeProposal } from './db';
 import { createReviewMemoryGatewayForOwner, generateReviewMemoryStructuredOutput } from './llm';
@@ -10,19 +11,6 @@ import { reviewMemoryRetentionCutoff } from './retention';
 const REVIEW_MEMORY_FORBIDDEN_PROPOSAL_PATTERN =
   /\b(?:review\s+memory|kilo|feedback\s+systems?|this\s+analysis|llms?)\b/i;
 export const REVIEW_MEMORY_GATEWAY_TIMEOUT_MS = 120_000;
-
-/**
- * Caps applied in `validateReviewMemoryProposalDraft`, never in the schema the model
- * must satisfy: `transformReviewMemoryWireSchema` strips minLength/maxLength/minimum,
- * so a bound in the schema rejects complete responses the model was never told about
- * (see the llm.ts header).
- */
-export const REVIEW_MEMORY_PROPOSAL_LIMITS = {
-  titleChars: 140,
-  rationaleChars: 1_500,
-  proposedMarkdownChars: 4_000,
-  evidenceEventIds: 20,
-} as const;
 
 const ReviewMemoryProposalDraftSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('no_change') }),

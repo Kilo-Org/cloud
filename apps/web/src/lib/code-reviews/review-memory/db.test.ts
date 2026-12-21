@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm';
 import { organizations, code_review_memory_proposals, kilocode_users } from '@kilocode/db/schema';
 import type { CodeReviewMemoryProposal } from '@kilocode/db/schema';
 import type { ReviewMemoryProposalStatus } from '@kilocode/db/schema-types';
+import { REVIEW_MEMORY_ACTIVE_PROPOSAL_STATUSES } from '@kilocode/app-shared/code-review';
 
 import {
   isActiveProposalScopeViolation,
@@ -15,13 +16,6 @@ import {
   type ReviewMemoryDatabase,
   type ReviewMemoryOwner,
 } from './db';
-
-const ACTIVE_PROPOSAL_STATUSES: ReviewMemoryProposalStatus[] = [
-  'open',
-  'edited',
-  'opening_change_request',
-  'change_request_failed',
-];
 
 describe('review memory proposals', () => {
   afterEach(async () => {
@@ -35,7 +29,7 @@ describe('review memory proposals', () => {
   // indexes must cover the same set. While they disagreed, a failed proposal
   // could sit beside another active one and the next save raised a unique
   // violation the caller could not interpret.
-  it.each(ACTIVE_PROPOSAL_STATUSES)(
+  it.each(REVIEW_MEMORY_ACTIVE_PROPOSAL_STATUSES)(
     'refuses a second %s proposal for a scope that already has one',
     async status => {
       const user = await insertTestUser();

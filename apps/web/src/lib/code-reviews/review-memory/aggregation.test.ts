@@ -8,10 +8,10 @@ import {
   kilocode_users,
 } from '@kilocode/db/schema';
 
+import { REVIEW_MEMORY_PROPOSAL_LIMITS } from '@kilocode/app-shared/code-review';
 import { recordReplyFeedbackEvent, type ReviewMemoryOwner } from './db';
 import {
   REVIEW_MEMORY_GATEWAY_TIMEOUT_MS,
-  REVIEW_MEMORY_PROPOSAL_LIMITS,
   ReviewMemoryProposalOutputSchema,
   generateReviewMemoryProposalWithGateway,
   runReviewMemoryAnalysis,

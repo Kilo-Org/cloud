@@ -13,26 +13,16 @@ import type {
   ReviewMemoryPlatform,
   ReviewMemoryProposalStatus,
 } from '@kilocode/db/schema-types';
-import { REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY } from '@kilocode/app-shared/code-review';
+import {
+  REVIEW_MEMORY_ACTIVE_PROPOSAL_STATUSES,
+  REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY,
+  REVIEW_MEMORY_EDITABLE_PROPOSAL_STATUSES,
+} from '@kilocode/app-shared/code-review';
 import { reviewMemoryRetentionCutoff } from './retention';
 
 export type ReviewMemoryOwner = { type: 'org'; id: string } | { type: 'user'; id: string };
 export type ReviewMemoryDatabase = typeof db;
 
-/**
- * Statuses that still occupy the proposal's scope. A proposal in one of these
- * statuses holds its scope and can still be superseded.
- */
-export const ACTIVE_PROPOSAL_STATUSES = [
-  'open',
-  'edited',
-  'opening_change_request',
-  'change_request_failed',
-] as const;
-/**
- * Statuses that can still be edited or approved into a change request.
- */
-export const EDITABLE_PROPOSAL_STATUSES = ['open', 'edited', 'change_request_failed'] as const;
 const TERMINAL_PRUNABLE_PROPOSAL_STATUSES = [
   'rejected',
   'change_request_opened',
@@ -203,7 +193,7 @@ export async function getActiveProposalForScope(input: {
         ...proposalOwnerConditions(input.owner),
         eq(code_review_memory_proposals.platform, input.platform),
         eq(code_review_memory_proposals.repo_full_name, input.repoFullName),
-        inArray(code_review_memory_proposals.status, [...ACTIVE_PROPOSAL_STATUSES])
+        inArray(code_review_memory_proposals.status, [...REVIEW_MEMORY_ACTIVE_PROPOSAL_STATUSES])
       )
     )
     .limit(1);
@@ -439,7 +429,9 @@ export async function updateProposal(input: {
         and(
           ...proposalOwnerConditions(input.owner),
           eq(code_review_memory_proposals.id, input.proposalId),
-          inArray(code_review_memory_proposals.status, [...EDITABLE_PROPOSAL_STATUSES])
+          inArray(code_review_memory_proposals.status, [
+            ...REVIEW_MEMORY_EDITABLE_PROPOSAL_STATUSES,
+          ])
         )
       )
       .returning();
@@ -466,7 +458,7 @@ export async function rejectProposal(input: {
       and(
         ...proposalOwnerConditions(input.owner),
         eq(code_review_memory_proposals.id, input.proposalId),
-        inArray(code_review_memory_proposals.status, [...EDITABLE_PROPOSAL_STATUSES])
+        inArray(code_review_memory_proposals.status, [...REVIEW_MEMORY_EDITABLE_PROPOSAL_STATUSES])
       )
     )
     .returning();
@@ -479,7 +471,7 @@ export async function markProposalOpeningChangeRequest(input: {
 }): Promise<CodeReviewMemoryProposal | null> {
   return await markProposalStatus({
     proposalId: input.proposalId,
-    fromStatuses: [...EDITABLE_PROPOSAL_STATUSES],
+    fromStatuses: [...REVIEW_MEMORY_EDITABLE_PROPOSAL_STATUSES],
     set: { status: 'opening_change_request', change_request_url: null },
     database: input.database,
   });
@@ -516,7 +508,7 @@ export async function markProposalSuperseded(input: {
 }): Promise<CodeReviewMemoryProposal | null> {
   return await markProposalStatus({
     proposalId: input.proposalId,
-    fromStatuses: [...ACTIVE_PROPOSAL_STATUSES],
+    fromStatuses: [...REVIEW_MEMORY_ACTIVE_PROPOSAL_STATUSES],
     set: { status: 'superseded' },
     database: input.database,
   });
@@ -532,7 +524,7 @@ export async function countActiveProposals(input: {
   const conditions: SQL[] = [
     ...proposalOwnerConditions(input.owner),
     eq(code_review_memory_proposals.platform, input.platform),
-    inArray(code_review_memory_proposals.status, [...ACTIVE_PROPOSAL_STATUSES]),
+    inArray(code_review_memory_proposals.status, [...REVIEW_MEMORY_ACTIVE_PROPOSAL_STATUSES]),
   ];
   if (input.repoFullName) {
     conditions.push(eq(code_review_memory_proposals.repo_full_name, input.repoFullName));

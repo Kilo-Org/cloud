@@ -27,11 +27,8 @@ import {
   useTriggerReviewMemoryAnalysis,
 } from '@/lib/hooks/use-review-memory';
 import { useReviewerScopeTitle } from '@/lib/hooks/use-reviewer-scope-title';
-import {
-  ACTIVE_PROPOSAL_STATUSES,
-  proposalStatusLabel,
-  type ReviewMemoryProposal,
-} from '@/lib/review-memory-proposals';
+import { REVIEW_MEMORY_LISTED_PROPOSAL_STATUSES } from '@kilocode/app-shared/code-review';
+import { proposalStatusLabel, type ReviewMemoryProposal } from '@/lib/review-memory-proposals';
 import { useTRPC } from '@/lib/trpc';
 import { isRetryableTrpcError, trpcErrorVariant } from '@/lib/trpc-error';
 import { cn } from '@/lib/utils';
@@ -71,7 +68,7 @@ export function ReviewMemoryScreen({ scope }: Readonly<{ scope: string }>) {
 
   const proposalsQuery = useInfiniteQuery(
     trpc.reviewMemory.listProposalsPage.infiniteQueryOptions(
-      { ...ownerInput, limit: PAGE_SIZE, statuses: ACTIVE_PROPOSAL_STATUSES },
+      { ...ownerInput, limit: PAGE_SIZE, statuses: [...REVIEW_MEMORY_LISTED_PROPOSAL_STATUSES] },
       {
         enabled,
         getNextPageParam: lastPage => lastPage.nextCursor ?? undefined,

@@ -31,6 +31,13 @@ export function liveTicketSubprotocol(ticket: string): string {
   return `${LIVE_TICKET_SUBPROTOCOL_PREFIX}${ticket}`;
 }
 
+/**
+ * Delivered error string the session-ingest relay sends when a command has no
+ * target CLI socket (the instance disconnected). Shared by the producer and
+ * consumers that classify this exact wire string.
+ */
+export const SESSION_OWNER_NOT_FOUND_ERROR = 'Session owner not found';
+
 export const VIEWER_KEEPALIVE_NONCE = 'keepalive';
 export const VIEWER_PING_FRAME = JSON.stringify({ type: 'ping', nonce: VIEWER_KEEPALIVE_NONCE });
 export const VIEWER_PONG_FRAME = JSON.stringify({ type: 'pong', nonce: VIEWER_KEEPALIVE_NONCE });

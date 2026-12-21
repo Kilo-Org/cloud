@@ -30,6 +30,7 @@ import {
   createRemoteSessionOnConnection,
   parseCreateSessionResponse,
 } from '@kilocode/cloud-agent-sdk/create-session';
+import { SESSION_OWNER_NOT_FOUND_ERROR } from '@kilocode/session-ingest-contracts';
 
 export type { CreateRemoteSessionInput };
 
@@ -67,12 +68,12 @@ export type { CreateRemoteSessionInput };
  */
 
 /**
- * Exact-match constant for the DO's literal "instance disconnected" string
- * (`UserConnectionDO.ts:735`). Special-cased to `retryable` because
- * semantically the instance disconnected, which is the same recovery path
- * as a transport failure.
+ * Exact-match constant for the DO's literal "instance disconnected" string,
+ * re-exported from the shared contract for existing mobile callers.
+ * Special-cased to `retryable` because semantically the instance disconnected,
+ * which is the same recovery path as a transport failure.
  */
-export const SESSION_OWNER_NOT_FOUND_LITERAL = 'Session owner not found';
+export const SESSION_OWNER_NOT_FOUND_LITERAL = SESSION_OWNER_NOT_FOUND_ERROR;
 
 /**
  * Clone/import delivered-error literals from the CLI `create_session` reply.

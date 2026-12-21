@@ -4,7 +4,10 @@ import type { BundleBinding } from '@kilocode/secrets-client';
 import { getWorkerDb } from '@kilocode/db/client';
 import { ServiceTokenError, type MintBinding } from '@kilocode/service-token-client';
 import { STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH } from '@kilocode/sts-contracts';
-import { resolveNotificationRecipientUserIdsForOwners } from './recipients.js';
+import {
+  resolveNotificationRecipientUserIds,
+  resolveNotificationRecipientUserIdsForOwners,
+} from './recipients.js';
 import { dispatchNotification, runSecurityNotificationSweep } from './sweep.js';
 import { supersededSecurityFindingResultSchema } from '../security-finding-supersession.js';
 
@@ -251,6 +254,57 @@ describe('resolveNotificationRecipientUserIdsForOwners', () => {
     expect([...(recipients.get('user:user-3') ?? [])]).toEqual(['user-3']);
     expect([...(recipients.get('user:user-blocked') ?? [])]).toEqual([]);
     expect([...(recipients.get('org:org-1') ?? [])]).toEqual(['user-1']);
+  });
+
+  it('resolves single-owner recipients through the same eligibility query', async () => {
+    const dialect = new PgDialect();
+    const queries: RenderedQuery[] = [];
+    const db = {
+      select: (fields: Record<string, unknown>) => ({
+        from: () => {
+          const query = {
+            innerJoin() {
+              return query;
+            },
+            where: async (condition: unknown) => {
+              const rendered = dialect.sqlToQuery(condition as never);
+              queries.push(rendered);
+              if ('id' in fields) {
+                return rendered.params[0] === 'user-1' ? [{ id: 'user-1' }] : [];
+              }
+              return rendered.params.includes('org-1')
+                ? [{ organizationId: 'org-1', userId: 'user-1' }]
+                : [];
+            },
+          };
+          return query;
+        },
+      }),
+    };
+
+    await expect(
+      resolveNotificationRecipientUserIds(db as never, { userId: 'user-1' })
+    ).resolves.toEqual(['user-1']);
+    await expect(
+      resolveNotificationRecipientUserIds(db as never, { userId: 'user-blocked' })
+    ).resolves.toEqual([]);
+    await expect(
+      resolveNotificationRecipientUserIds(db as never, { organizationId: 'org-1' })
+    ).resolves.toEqual(['user-1']);
+    await expect(
+      resolveNotificationRecipientUserIds(db as never, { organizationId: 'org-deleted' })
+    ).resolves.toEqual([]);
+
+    const userQuery = queries.find(query => /"kilocode_users"\."id" in \(/.test(query.sql));
+    const organizationQuery = queries.find(query => query.sql.includes('organization_memberships'));
+    expect(userQuery).toBeDefined();
+    expect(userQuery!.sql).toMatch(/"kilocode_users"\."blocked_at" is null/i);
+    expect(userQuery!.sql).toMatch(/"kilocode_users"\."blocked_reason" is null/i);
+    expect(organizationQuery).toBeDefined();
+    expect(organizationQuery!.sql).toMatch(/"organization_memberships"\."role" = \$2/i);
+    expect(organizationQuery!.sql).toMatch(/"organizations"\."deleted_at" is null/i);
+    expect(organizationQuery!.sql).toMatch(/"kilocode_users"\."blocked_at" is null/i);
+    expect(organizationQuery!.sql).toMatch(/"kilocode_users"\."blocked_reason" is null/i);
   });
 });
 

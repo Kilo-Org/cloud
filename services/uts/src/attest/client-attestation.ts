@@ -32,6 +32,8 @@ export const CLIENT_ATTESTATION_ALGORITHMS = ['EdDSA', 'ES256'];
 /** How old a PoP `iat` may be, and how far ahead a skewed clock may put it. */
 export const CLIENT_ATTESTATION_POP_MAX_AGE_SECONDS = 300;
 const CLOCK_TOLERANCE_SECONDS = 30;
+/** Extra ledger retention margin past `iat + maxTokenAge + skew` to cover Worker/DB clock drift. */
+const CLIENT_ATTESTATION_POP_REPLAY_MARGIN_SECONDS = 60;
 
 const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'] as const;
 
@@ -260,7 +262,8 @@ export async function verifyClientAttestation(
   const expiresAt = new Date(
     (Math.ceil(popClaims.data.iat) +
       CLIENT_ATTESTATION_POP_MAX_AGE_SECONDS +
-      CLOCK_TOLERANCE_SECONDS) *
+      CLOCK_TOLERANCE_SECONDS +
+      CLIENT_ATTESTATION_POP_REPLAY_MARGIN_SECONDS) *
       1000
   );
   return {

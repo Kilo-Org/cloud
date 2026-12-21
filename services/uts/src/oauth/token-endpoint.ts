@@ -487,7 +487,7 @@ export async function clientAttestationRefusal(
   params: Params,
   issuer: string,
   readAttesters: (() => ClientAttesters) | undefined,
-  options?: { grants?: GrantsAccess; dpopNonce?: DpopNonceRead }
+  options?: { grants?: GrantsAccess; dpopNonce?: DpopNonceRead; endpoint?: string }
 ): Promise<Response | null> {
   if (!carriesClientAttestation(request)) return null;
   const attesters = readAttesters?.();
@@ -513,13 +513,12 @@ export async function clientAttestationRefusal(
       : {}),
   });
   if (outcome.status !== 'valid') return attestationRefused('client attestation failed');
-  if (options?.grants !== undefined) {
-    try {
-      const fresh = await options.grants(grants => grants.consumeJti(outcome.jtiUse));
-      if (!fresh) return attestationRefused('client attestation PoP jti was used before');
-    } catch (error) {
-      return failureResponse(error, 'token');
-    }
+  if (options?.grants === undefined) return temporarilyUnavailable();
+  try {
+    const fresh = await options.grants(grants => grants.consumeJti(outcome.jtiUse));
+    if (!fresh) return attestationRefused('client attestation PoP jti was used before');
+  } catch (error) {
+    return failureResponse(error, options.endpoint ?? 'token');
   }
   return null;
 }

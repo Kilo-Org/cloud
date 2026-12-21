@@ -319,10 +319,28 @@ describe('clientAttestationRefusal', () => {
     expect(mixedClientAttestation(await request(false), withSecret)).toBe(null);
   });
 
-  it('accepts a valid pair under a ready config', async () => {
+  it('accepts a valid pair under a ready config and fails closed without grants ledger', async () => {
+    const consumed = new Set<string>();
+    const grants = (async <T>(fn: (g: { consumeJti: (u: { jti: string }) => Promise<boolean> }) => Promise<T>) =>
+      fn({
+        consumeJti: async u => {
+          if (consumed.has(u.jti)) return false;
+          consumed.add(u.jti);
+          return true;
+        },
+      })) as never;
     expect(
-      await clientAttestationRefusal(await request(true), params, ISSUER, () => attesters)
+      await clientAttestationRefusal(await request(true), params, ISSUER, () => attesters, {
+        grants,
+      })
     ).toBe(null);
+    const noLedger = await clientAttestationRefusal(
+      await request(true),
+      params,
+      ISSUER,
+      () => attesters
+    );
+    expect(noLedger?.status).toBe(503);
   });
 
   it('fails closed with invalid_client when unconfigured or the pair fails', async () => {
@@ -510,25 +528,70 @@ describe('clientAttestationRefusal', () => {
     );
     expect(unverifiedChRes?.status).toBe(401);
 
-    // POST /device_authorization refuses invalid client attestation headers with 401.
-    const deviceRes = await handleDeviceAuthorization(
+    // POST /device_authorization accepts a fresh valid attestation+PoP (with challenge), consumes
+    // its jti, and refuses both a tampered attestation and a replayed PoP with 401.
+    const freshDevicePop = await new SignJWT({
+      jti: crypto.randomUUID(),
+      challenge: chBody.attestation_challenge,
+    })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation-pop+jwt' })
+      .setAudience(ISSUER)
+      .setIssuedAt(now)
+      .sign(instance.privateKey);
+    const deviceDeps = {
+      config: { endpoints: { issuer: ISSUER }, environment: 'production' },
+      scopes: () => ({ requiresSession: false, patEligible: false }),
+      userCodeSecret: Buffer.alloc(32, 7).toString('base64url'),
+      signIn: async <T>(fn: (s: { createDeviceCode: () => Promise<{ outcome: string }> }) => Promise<T>) =>
+        fn({ createDeviceCode: async () => ({ outcome: 'created' }) }),
+      clientAttesters: () => attesters,
+      grants,
+      dpopNonce,
+    } as never;
+    const deviceOk = await handleDeviceAuthorization(
       new Request(`${ISSUER}/device_authorization`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
+          'CF-Connecting-IP': '198.51.100.42',
           [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: attJwt,
-          [UTS_CLIENT_ATTESTATION_HEADERS.pop]: popWithChallenge,
+          [UTS_CLIENT_ATTESTATION_HEADERS.pop]: freshDevicePop,
         },
         body: new URLSearchParams({ client_id: CLIENT_ID, scope: 'kilo-gateway:inference' }),
       }),
-      {
-        config: { endpoints: { issuer: ISSUER }, environment: 'production' },
-        clientAttesters: () => attesters,
-        grants,
-        dpopNonce,
-      } as never
+      deviceDeps
     );
-    expect(deviceRes.status).toBe(401);
+    expect(deviceOk.status).toBe(200);
+
+    const deviceReplay = await handleDeviceAuthorization(
+      new Request(`${ISSUER}/device_authorization`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'CF-Connecting-IP': '198.51.100.42',
+          [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: attJwt,
+          [UTS_CLIENT_ATTESTATION_HEADERS.pop]: freshDevicePop,
+        },
+        body: new URLSearchParams({ client_id: CLIENT_ID, scope: 'kilo-gateway:inference' }),
+      }),
+      deviceDeps
+    );
+    expect(deviceReplay.status).toBe(401);
+
+    const deviceInvalid = await handleDeviceAuthorization(
+      new Request(`${ISSUER}/device_authorization`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'CF-Connecting-IP': '198.51.100.42',
+          [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: 'not-a-jwt',
+          [UTS_CLIENT_ATTESTATION_HEADERS.pop]: freshDevicePop,
+        },
+        body: new URLSearchParams({ client_id: CLIENT_ID, scope: 'kilo-gateway:inference' }),
+      }),
+      deviceDeps
+    );
+    expect(deviceInvalid.status).toBe(401);
 
     // RFC 8414 metadata advertises challenge_endpoint when attesters + HMAC key are ready.
     const meta = authorizationServerMetadata(

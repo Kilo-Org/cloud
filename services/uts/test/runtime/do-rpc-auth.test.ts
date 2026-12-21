@@ -138,6 +138,33 @@ describe('do rpc auth: signer', () => {
     }
   });
 
+  it('refuses non-canonical v1 tokens whose trailing base64url pad bits are non-zero', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const nowMs = 7 * 30_000;
+    const target = signerTarget('sign');
+    const canonical = tokenV1(PRIMARY, target, 0, nowMs);
+    expect(canonical).toHaveLength(43);
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const lastIndex = alphabet.indexOf(canonical.slice(-1));
+    expect(lastIndex).toBeGreaterThanOrEqual(0);
+    expect(lastIndex % 4).toBe(0);
+    const decode = (proof: string): Uint8Array =>
+      Uint8Array.from(atob(proof.replaceAll('-', '+').replaceAll('_', '/').padEnd(44, '=')), char =>
+        char.charCodeAt(0)
+      );
+    const canonicalBytes = decode(canonical);
+    expect(canonicalBytes).toHaveLength(32);
+    const keys = { ...env, UTS_DO_RPC_HMAC_KEY: PRIMARY };
+    const verify = (proof: string) =>
+      verifyDoRpcAuth(keys, config, undefined, target, proof, nowMs);
+    await expect(verify(canonical)).resolves.toEqual({ mode: 'verified' });
+    for (const offset of [1, 2, 3]) {
+      const mutated = `${canonical.slice(0, -1)}${alphabet[lastIndex + offset]}`;
+      expect(decode(mutated)).toEqual(canonicalBytes);
+      await expect(verify(mutated)).resolves.toEqual({ mode: 'refused' });
+    }
+  });
+
   it('accepts a valid token, and mintDoRpcAuth builds the documented token', async () => {
     const target = signerTarget('signMany');
     const now = Date.now();

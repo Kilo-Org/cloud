@@ -9,10 +9,13 @@ import {
   kilocode_users,
   cloud_agent_code_reviews,
   kiloclaw_instances,
+  platform_integrations,
+  agent_configs,
 } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
+import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import * as z from 'zod';
-import { eq, isNull, and, or, ilike, desc } from 'drizzle-orm';
+import { eq, isNull, and, or, ilike, desc, inArray } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import {
   sendOssInviteNewUserEmail,
@@ -31,8 +34,8 @@ import {
   setAdminAuditTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { TRPCError } from '@trpc/server';
-import { getPrimaryGitHubIntegrationForOrganization } from '@/lib/integrations/db/platform-integrations';
-import { getAgentConfig } from '@/lib/agent-config/db/agent-configs';
+import { PLATFORM } from '@/lib/integrations/core/constants';
+import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
 import { MAX_OSS_MONTHLY_CREDITS_DOLLARS } from '@/lib/oss-sponsorship/constants';
 
@@ -146,6 +149,7 @@ async function processOssRow(
         throw new Error('Failed to create organization');
       }
 
+      let sendInviteEmail: () => Promise<unknown>;
       if (existingUser) {
         await tx.insert(organization_memberships).values({
           organization_id: organization.id,
@@ -154,13 +158,14 @@ async function processOssRow(
           invited_by: adminUser.id,
         });
 
-        await sendOssInviteExistingUserEmail({
-          to: normalizedEmail,
-          organizationName: orgName,
-          organizationId: organization.id,
-          tier,
-          monthlyCreditsUsd: creditsDollars,
-        });
+        sendInviteEmail = () =>
+          sendOssInviteExistingUserEmail({
+            to: normalizedEmail,
+            organizationName: orgName,
+            organizationId: organization.id,
+            tier,
+            monthlyCreditsUsd: creditsDollars,
+          });
       } else {
         const inviteToken = randomUUID();
         const inviteExpiry = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
@@ -176,14 +181,15 @@ async function processOssRow(
         });
 
         const acceptInviteUrl = getAcceptInviteUrl(inviteToken);
-        await sendOssInviteNewUserEmail({
-          to: normalizedEmail,
-          organizationName: orgName,
-          organizationId: organization.id,
-          acceptInviteUrl,
-          tier,
-          monthlyCreditsUsd: creditsDollars,
-        });
+        sendInviteEmail = () =>
+          sendOssInviteNewUserEmail({
+            to: normalizedEmail,
+            organizationName: orgName,
+            organizationId: organization.id,
+            acceptInviteUrl,
+            tier,
+            monthlyCreditsUsd: creditsDollars,
+          });
       }
 
       if (creditsDollars > 0) {
@@ -203,10 +209,12 @@ async function processOssRow(
         }
       }
 
-      return organization;
+      return { organization, sendInviteEmail };
     });
 
-    return { email, orgId: result.id, success: true };
+    await result.sendInviteEmail();
+
+    return { email, orgId: result.organization.id, success: true };
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
     return { email, orgId: null, success: false, error: errorMessage };
@@ -268,131 +276,209 @@ export const ossSponsorshipRouter = createTRPCRouter({
         )
       );
 
-    const results = await Promise.all(
-      ossOrgs.map(async org => {
-        let email: string | null = null;
-        let hasKiloAccount = false;
-        let kiloUserId: string | null = null;
+    if (ossOrgs.length === 0) {
+      return [];
+    }
 
-        const [ownerInvitation] = await db
-          .select({
-            email: organization_invitations.email,
-            accepted_at: organization_invitations.accepted_at,
-          })
-          .from(organization_invitations)
-          .where(
-            and(
-              eq(organization_invitations.organization_id, org.id),
-              eq(organization_invitations.role, 'owner')
-            )
-          )
-          .limit(1);
+    const orgIds = ossOrgs.map(org => org.id);
 
-        if (ownerInvitation) {
-          email = ownerInvitation.email;
-          const [user] = await db
-            .select({ id: kilocode_users.id })
-            .from(kilocode_users)
-            .where(eq(kilocode_users.google_user_email, email))
-            .limit(1);
-
-          if (user) {
-            hasKiloAccount = true;
-            kiloUserId = user.id;
-          }
-        } else {
-          const [ownerMembership] = await db
-            .select({
-              kilo_user_id: organization_memberships.kilo_user_id,
-            })
-            .from(organization_memberships)
-            .where(
-              and(
-                eq(organization_memberships.organization_id, org.id),
-                eq(organization_memberships.role, 'owner')
-              )
-            )
-            .limit(1);
-
-          if (ownerMembership?.kilo_user_id) {
-            kiloUserId = ownerMembership.kilo_user_id;
-            hasKiloAccount = true;
-
-            const [user] = await db
-              .select({ google_user_email: kilocode_users.google_user_email })
-              .from(kilocode_users)
-              .where(eq(kilocode_users.id, kiloUserId))
-              .limit(1);
-
-            email = user?.google_user_email || null;
-          }
-        }
-
-        const monthlyCredits = org.settings.oss_monthly_credit_amount_microdollars;
-
-        const githubIntegration = await getPrimaryGitHubIntegrationForOrganization(org.id);
-        const hasGitHubIntegration = githubIntegration !== null;
-
-        const codeReviewConfig = await getAgentConfig(org.id, 'code_review', 'github');
-        const hasCodeReviewsEnabled = codeReviewConfig?.is_enabled === true;
-
-        const isOnboardingComplete = hasGitHubIntegration && hasCodeReviewsEnabled;
-
-        const [latestCodeReview] = await db
-          .select({
-            completed_at: cloud_agent_code_reviews.completed_at,
-          })
-          .from(cloud_agent_code_reviews)
-          .where(
-            and(
-              eq(cloud_agent_code_reviews.owned_by_organization_id, org.id),
-              eq(cloud_agent_code_reviews.status, 'completed')
-            )
-          )
-          .orderBy(desc(cloud_agent_code_reviews.completed_at))
-          .limit(1);
-
-        const hasCompletedCodeReview = !!latestCodeReview;
-        const lastCodeReviewDate = latestCodeReview?.completed_at ?? null;
-
-        let hasKiloClawInstance = false;
-        if (kiloUserId) {
-          const [kiloclawInstance] = await db
-            .select({ id: kiloclaw_instances.id })
-            .from(kiloclaw_instances)
-            .where(
-              and(
-                eq(kiloclaw_instances.user_id, kiloUserId),
-                isNull(kiloclaw_instances.destroyed_at)
-              )
-            )
-            .limit(1);
-          hasKiloClawInstance = !!kiloclawInstance;
-        }
-
-        return {
-          email,
-          hasKiloAccount,
-          kiloUserId,
-          organizationId: org.id,
-          organizationName: org.name,
-          githubUrl: org.settings.oss_github_url ?? null,
-          tier: org.settings.oss_sponsorship_tier ?? null,
-          monthlyCreditsUsd: monthlyCredits ? monthlyCredits / 1_000_000 : null,
-          lastResetAt: org.settings.oss_credits_last_reset_at ?? null,
-          currentBalanceUsd: (org.total_microdollars_acquired - org.microdollars_used) / 1_000_000,
-          createdAt: org.created_at,
-          hasGitHubIntegration,
-          hasCodeReviewsEnabled,
-          isOnboardingComplete,
-          hasCompletedCodeReview,
-          lastCodeReviewDate,
-          hasKiloClawInstance,
-        };
+    const ownerInvitations = await db
+      .selectDistinctOn([organization_invitations.organization_id], {
+        organization_id: organization_invitations.organization_id,
+        email: organization_invitations.email,
       })
+      .from(organization_invitations)
+      .where(
+        and(
+          inArray(organization_invitations.organization_id, orgIds),
+          eq(organization_invitations.role, 'owner')
+        )
+      )
+      .orderBy(organization_invitations.organization_id);
+    const ownerInvitationByOrg = new Map(
+      ownerInvitations.map(invitation => [invitation.organization_id, invitation])
     );
 
-    return results;
+    const ownerMemberships = await db
+      .selectDistinctOn([organization_memberships.organization_id], {
+        organization_id: organization_memberships.organization_id,
+        kilo_user_id: organization_memberships.kilo_user_id,
+      })
+      .from(organization_memberships)
+      .where(
+        and(
+          inArray(organization_memberships.organization_id, orgIds),
+          eq(organization_memberships.role, 'owner')
+        )
+      )
+      .orderBy(organization_memberships.organization_id);
+    const ownerMembershipByOrg = new Map(
+      ownerMemberships.map(membership => [membership.organization_id, membership])
+    );
+
+    const invitationEmails = [...new Set(ownerInvitations.map(invitation => invitation.email))];
+    const membershipUserIds = [
+      ...new Set(
+        ossOrgs.flatMap(org => {
+          if (ownerInvitationByOrg.has(org.id)) return [];
+          const kiloUserId = ownerMembershipByOrg.get(org.id)?.kilo_user_id;
+          return kiloUserId ? [kiloUserId] : [];
+        })
+      ),
+    ];
+
+    const [invitedUsers, membershipUsers] = await Promise.all([
+      invitationEmails.length > 0
+        ? db
+            .select({
+              id: kilocode_users.id,
+              google_user_email: kilocode_users.google_user_email,
+            })
+            .from(kilocode_users)
+            .where(inArray(kilocode_users.google_user_email, invitationEmails))
+        : Promise.resolve([]),
+      membershipUserIds.length > 0
+        ? db
+            .select({
+              id: kilocode_users.id,
+              google_user_email: kilocode_users.google_user_email,
+            })
+            .from(kilocode_users)
+            .where(inArray(kilocode_users.id, membershipUserIds))
+        : Promise.resolve([]),
+    ]);
+    const invitedUserByEmail = new Map(invitedUsers.map(user => [user.google_user_email, user.id]));
+    const membershipUserById = new Map(
+      membershipUsers.map(user => [user.id, user.google_user_email])
+    );
+
+    const [githubIntegrationOrgs, codeReviewConfigOrgs, latestCodeReviews] = await Promise.all([
+      db
+        .selectDistinct({
+          organization_id: platform_integrations.owned_by_organization_id,
+        })
+        .from(platform_integrations)
+        .where(
+          and(
+            inArray(platform_integrations.owned_by_organization_id, orgIds),
+            eq(platform_integrations.platform, PLATFORM.GITHUB),
+            organizationWorkflowGitHubConnectionSql(),
+            platformIntegrationHealthSql()
+          )
+        ),
+      db
+        .selectDistinct({
+          organization_id: agent_configs.owned_by_organization_id,
+        })
+        .from(agent_configs)
+        .where(
+          and(
+            inArray(agent_configs.owned_by_organization_id, orgIds),
+            eq(agent_configs.agent_type, 'code_review'),
+            eq(agent_configs.platform, 'github'),
+            eq(agent_configs.is_enabled, true)
+          )
+        ),
+      db
+        .selectDistinctOn([cloud_agent_code_reviews.owned_by_organization_id], {
+          organization_id: cloud_agent_code_reviews.owned_by_organization_id,
+          completed_at: cloud_agent_code_reviews.completed_at,
+        })
+        .from(cloud_agent_code_reviews)
+        .where(
+          and(
+            inArray(cloud_agent_code_reviews.owned_by_organization_id, orgIds),
+            eq(cloud_agent_code_reviews.status, 'completed')
+          )
+        )
+        .orderBy(
+          cloud_agent_code_reviews.owned_by_organization_id,
+          desc(cloud_agent_code_reviews.completed_at)
+        ),
+    ]);
+    const githubIntegrationOrgIds = new Set(
+      githubIntegrationOrgs.flatMap(row => (row.organization_id ? [row.organization_id] : []))
+    );
+    const codeReviewsEnabledOrgIds = new Set(
+      codeReviewConfigOrgs.flatMap(row => (row.organization_id ? [row.organization_id] : []))
+    );
+    const latestCodeReviewByOrg = new Map(
+      latestCodeReviews.flatMap(row =>
+        row.organization_id ? [[row.organization_id, row.completed_at] as const] : []
+      )
+    );
+
+    const resolvedOwners = ossOrgs.map(org => {
+      const ownerInvitation = ownerInvitationByOrg.get(org.id);
+      if (ownerInvitation) {
+        const email = ownerInvitation.email;
+        const kiloUserId = invitedUserByEmail.get(email) ?? null;
+        return { email, hasKiloAccount: kiloUserId !== null, kiloUserId };
+      }
+      const membershipKiloUserId = ownerMembershipByOrg.get(org.id)?.kilo_user_id;
+      if (membershipKiloUserId) {
+        const email = membershipUserById.get(membershipKiloUserId) || null;
+        return { email, hasKiloAccount: true, kiloUserId: membershipKiloUserId };
+      }
+      return { email: null, hasKiloAccount: false, kiloUserId: null };
+    });
+
+    const kiloUserIds = [
+      ...new Set(resolvedOwners.flatMap(owner => (owner.kiloUserId ? [owner.kiloUserId] : []))),
+    ];
+    const kiloclawInstanceUserIds =
+      kiloUserIds.length > 0
+        ? new Set(
+            (
+              await db
+                .selectDistinct({ user_id: kiloclaw_instances.user_id })
+                .from(kiloclaw_instances)
+                .where(
+                  and(
+                    inArray(kiloclaw_instances.user_id, kiloUserIds),
+                    isNull(kiloclaw_instances.destroyed_at)
+                  )
+                )
+            ).map(row => row.user_id)
+          )
+        : new Set<string>();
+
+    return ossOrgs.map((org, index) => {
+      const { email, hasKiloAccount, kiloUserId } = resolvedOwners[index] ?? {
+        email: null,
+        hasKiloAccount: false,
+        kiloUserId: null,
+      };
+      const monthlyCredits = org.settings.oss_monthly_credit_amount_microdollars;
+
+      const hasGitHubIntegration = githubIntegrationOrgIds.has(org.id);
+      const hasCodeReviewsEnabled = codeReviewsEnabledOrgIds.has(org.id);
+      const isOnboardingComplete = hasGitHubIntegration && hasCodeReviewsEnabled;
+
+      const hasCompletedCodeReview = latestCodeReviewByOrg.has(org.id);
+      const lastCodeReviewDate = latestCodeReviewByOrg.get(org.id) ?? null;
+      const hasKiloClawInstance = kiloUserId ? kiloclawInstanceUserIds.has(kiloUserId) : false;
+
+      return {
+        email,
+        hasKiloAccount,
+        kiloUserId,
+        organizationId: org.id,
+        organizationName: org.name,
+        githubUrl: org.settings.oss_github_url ?? null,
+        tier: org.settings.oss_sponsorship_tier ?? null,
+        monthlyCreditsUsd: monthlyCredits ? monthlyCredits / 1_000_000 : null,
+        lastResetAt: org.settings.oss_credits_last_reset_at ?? null,
+        currentBalanceUsd: (org.total_microdollars_acquired - org.microdollars_used) / 1_000_000,
+        createdAt: org.created_at,
+        hasGitHubIntegration,
+        hasCodeReviewsEnabled,
+        isOnboardingComplete,
+        hasCompletedCodeReview,
+        lastCodeReviewDate,
+        hasKiloClawInstance,
+      };
+    });
   }),
 
   searchOrganizations: adminProcedure

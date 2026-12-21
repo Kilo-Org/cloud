@@ -2821,6 +2821,14 @@ describe('OAuth row maintenance', () => {
       `INSERT INTO uts.dpop_proofs (jkt, jti, expires_at) VALUES ($1, $2, now() - interval '1 second')`,
       [grant.jkt, staleJti]
     );
+    const staleParHash = sha256(`stale-par-${randomUUID()}`);
+    const liveParHash = sha256(`live-par-${randomUUID()}`);
+    await owner.query(
+      `INSERT INTO uts.pushed_authorization_requests (request_hash, client_id, params, expires_at)
+       VALUES ($1, 'kilo-cli', 'client_id=kilo-cli', now() - interval '1 second'),
+              ($2, 'kilo-cli', 'client_id=kilo-cli', now() + interval '1 minute')`,
+      [staleParHash, liveParHash]
+    );
 
     const first = await counts();
     expect(Object.keys(first).sort()).toEqual([
@@ -2828,6 +2836,7 @@ describe('OAuth row maintenance', () => {
       'backchannel_logout_tokens',
       'blocked_client_families',
       'dpop_proofs',
+      'pushed_authorization_requests',
       'revocations',
       'third_party_refresh_tokens',
       'third_party_rotated_tokens',
@@ -2837,15 +2846,20 @@ describe('OAuth row maintenance', () => {
     expect(first.third_party_rotated_tokens).toBeGreaterThanOrEqual(1);
     expect(first.revocations).toBeGreaterThanOrEqual(1);
     expect(first.dpop_proofs).toBeGreaterThanOrEqual(1);
+    expect(first.pushed_authorization_requests).toBeGreaterThanOrEqual(1);
     expect(await counts()).toEqual({
       authorization_codes: 0,
       backchannel_logout_tokens: 0,
       blocked_client_families: 0,
       dpop_proofs: 0,
+      pushed_authorization_requests: 0,
       revocations: 0,
       third_party_refresh_tokens: 0,
       third_party_rotated_tokens: 0,
     });
+    const parQuery = 'SELECT 1 FROM uts.pushed_authorization_requests WHERE request_hash = $1';
+    expect(await exists(parQuery, [staleParHash])).toBe(false);
+    expect(await exists(parQuery, [liveParHash])).toBe(true);
 
     const code = 'SELECT 1 FROM uts.authorization_codes WHERE code_hash = $1';
     expect(await exists(code, [sha256(staleCode.code)])).toBe(false);

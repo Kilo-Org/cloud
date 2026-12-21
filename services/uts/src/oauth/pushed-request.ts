@@ -9,12 +9,11 @@ import { type Window, windowRetryAfter } from '../windows';
 import { classifyFailure } from './errors';
 
 /**
- * RFC 9126 pushed authorization requests. A pushed request is sealed into its own `request_uri`
- * (AES-GCM under the server key, `uts.par.request.v1`), so no table holds it: the URI carries the
- * client id, the validated parameters, a random id and the expiry. `/authorize` opens it once: the
- * id goes into the `dpop_proofs` single-use ledger under a fixed 32-byte namespace that no key
- * thumbprint can equal, so a replayed URI is refused, and the ledger's maintenance deletes the row
- * after the URI expires.
+ * RFC 9126 pushed authorization requests. `POST /par` stores the validated request parameters in
+ * `uts.pushed_authorization_requests` keyed by the SHA-256 of a 43-char random opaque id and
+ * returns a short `urn:ietf:params:oauth:request_uri:<id>` URI. `/authorize` atomically consumes
+ * the row once for the matching `client_id` before expiry; `maintainOAuthRows` prunes expired
+ * rows. Legacy AES-GCM sealed URIs remain resolvable while `sealKey` is configured during rollout.
  */
 
 const PURPOSE = 'uts.par.request.v1';

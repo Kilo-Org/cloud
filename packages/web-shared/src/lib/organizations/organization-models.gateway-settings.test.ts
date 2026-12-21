@@ -122,9 +122,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing'),
+  prepareOpenAiChatGptByokEligibility: async () => ({ kind: 'inactive' }),
   tagOpenAiChatGptByokModels: async (_owner: unknown, models: OpenRouterCatalogModel[]) => models,
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models', () => ({
+  prepareClaudeBillingByokEligibility: async () => ({ kind: 'inactive' }),
   tagClaudeBillingByokModels: async (_owner: unknown, models: OpenRouterCatalogModel[]) => models,
 }));
 

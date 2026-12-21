@@ -1,10 +1,11 @@
+/* oxlint-disable unicorn/filename-case -- the file name mirrors the native terminal view component */
 import { requireNativeView } from 'expo';
-import { type Ref, forwardRef, useMemo } from 'react';
+import { forwardRef, type Ref, useMemo } from 'react';
 
-import type {
-  NativeTerminalViewProps,
-  TerminalViewHandle,
-  TerminalViewProps,
+import  {
+  type NativeTerminalViewProps,
+  type TerminalViewHandle,
+  type TerminalViewProps,
 } from './terminal.types';
 import { resolveTheme } from './theme';
 
@@ -44,16 +45,16 @@ export const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(fu
       fontSize={fontSize}
       cursorStyle={cursorStyle}
       theme={nativeTheme}
-      onResize={onResize && (event => onResize(event.nativeEvent))}
-      onSourceBound={onSourceBound && (event => onSourceBound(event.nativeEvent.sourceId))}
-      onLinkPress={onLinkPress && (event => onLinkPress(event.nativeEvent.url))}
+      onResize={onResize && (event =>{  onResize(event.nativeEvent); })}
+      onSourceBound={onSourceBound && (event =>{  onSourceBound(event.nativeEvent.sourceId); })}
+      onLinkPress={onLinkPress && (event =>{  onLinkPress(event.nativeEvent.url); })}
       onBell={onBell}
-      onTitleChange={onTitleChange && (event => onTitleChange(event.nativeEvent.title))}
+      onTitleChange={onTitleChange && (event =>{  onTitleChange(event.nativeEvent.title); })}
       onSelectionChange={
-        onSelectionChange && (event => onSelectionChange(event.nativeEvent.selecting))
+        onSelectionChange && (event =>{  onSelectionChange(event.nativeEvent.selecting); })
       }
-      onFontSizeChange={onFontSizeChange && (event => onFontSizeChange(event.nativeEvent.fontSize))}
-      onClosed={onClosed && (event => onClosed(event.nativeEvent))}
+      onFontSizeChange={onFontSizeChange && (event =>{  onFontSizeChange(event.nativeEvent.fontSize); })}
+      onClosed={onClosed && (event =>{  onClosed(event.nativeEvent); })}
     />
   );
 });

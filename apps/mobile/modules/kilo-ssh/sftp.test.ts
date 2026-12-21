@@ -12,6 +12,7 @@ const native = vi.hoisted(() => ({
 }));
 
 vi.mock('expo', () => ({
+  // oxlint-disable-next-line typescript/no-extraneous-class -- the expo mock needs a base class for the module's declared native class
   NativeModule: class {},
   requireNativeModule: () => native,
 }));
@@ -29,14 +30,14 @@ beforeEach(() => {
   native.downloadIds.length = 0;
   native.uploadIds.length = 0;
   native.sftpDownload.mockImplementation(
-    (_sftpId: string, _remote: string, _local: string, transferId: string) => {
-      native.downloadIds.push(transferId);
+    (...args: [string, string, string, string]) => {
+      native.downloadIds.push(args[3]);
       return Promise.resolve(42);
     }
   );
   native.sftpUpload.mockImplementation(
-    (_sftpId: string, _local: string, _remote: string, transferId: string) => {
-      native.uploadIds.push(transferId);
+    (...args: [string, string, string, string]) => {
+      native.uploadIds.push(args[3]);
       return Promise.resolve(7);
     }
   );
@@ -99,8 +100,8 @@ describe('sftp transfers', () => {
     const controller = new AbortController();
     const pending = Promise.withResolvers<number>();
     native.sftpDownload.mockImplementation(
-      (_sftpId: string, _remote: string, _local: string, transferId: string) => {
-        native.downloadIds.push(transferId);
+      (...args: [string, string, string, string]) => {
+        native.downloadIds.push(args[3]);
         return pending.promise;
       }
     );
@@ -118,7 +119,7 @@ describe('sftp transfers', () => {
   });
 
   it('delivers progress for its own transfer only and removes the listener', async () => {
-    const onProgress = vi.fn();
+    const onProgress = vi.fn(() => {});
     const listeners: ((event: {
       transferId: string;
       transferred: number;

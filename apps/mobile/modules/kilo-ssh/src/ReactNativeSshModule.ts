@@ -1,15 +1,17 @@
-import { NativeModule, requireNativeModule } from 'expo';
+/* oxlint-disable unicorn/filename-case -- the file name mirrors the Expo native module it loads */
+import type { NativeModule} from 'expo';
+import { requireNativeModule } from 'expo';
 
-import type {
-  GeneratedKey,
-  NativeConnectConfig,
-  NativeExecOutput,
-  NativeForwardConfig,
-  NativeForwardStart,
-  NativeShellOptions,
-  ParsedKey,
-  SftpEntry,
-  SshEvents,
+import  {
+  type GeneratedKey,
+  type NativeConnectConfig,
+  type NativeExecOutput,
+  type NativeForwardConfig,
+  type NativeForwardStart,
+  type NativeShellOptions,
+  type ParsedKey,
+  type SftpEntry,
+  type SshEvents,
 } from './ReactNativeSsh.types';
 
 declare class ReactNativeSshModule extends NativeModule<SshEvents> {
@@ -32,6 +34,7 @@ declare class ReactNativeSshModule extends NativeModule<SshEvents> {
     disconnectAllLabel: string
   ): number;
   updateSessionsBody(body: string): void;
+  // oxlint-disable-next-line max-params -- declares the native module method signature verbatim
   notifyWhenIdle(shellId: string, quietMs: number, title: string, body: string | null): boolean;
   answerHostKey(requestId: string, accept: boolean): boolean;
   answerPrompts(requestId: string, answers: string[] | null): boolean;
@@ -47,12 +50,14 @@ declare class ReactNativeSshModule extends NativeModule<SshEvents> {
   sftpRemoveFile(sftpId: string, path: string): Promise<void>;
   sftpRemoveDir(sftpId: string, path: string): Promise<void>;
   /** Resolves with the transferred byte count. */
+  // oxlint-disable-next-line max-params -- declares the native module method signature verbatim
   sftpDownload(
     sftpId: string,
     remotePath: string,
     localPath: string,
     transferId: string
   ): Promise<number>;
+  // oxlint-disable-next-line max-params -- declares the native module method signature verbatim
   sftpUpload(
     sftpId: string,
     localPath: string,
@@ -66,4 +71,5 @@ declare class ReactNativeSshModule extends NativeModule<SshEvents> {
   stopForward(forwardId: string): Promise<void>;
 }
 
+// oxlint-disable-next-line import/no-default-export -- the Expo module idiom: the default export is the native module itself
 export default requireNativeModule<ReactNativeSshModule>('ReactNativeSsh');

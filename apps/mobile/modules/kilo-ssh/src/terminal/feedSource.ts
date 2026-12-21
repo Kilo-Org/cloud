@@ -1,5 +1,6 @@
+/* oxlint-disable unicorn/filename-case -- the file name mirrors the native feed source it wraps */
 import nativeModule from './ReactNativeSshTerminalModule';
-import type { TerminalSize } from './terminal.types';
+import  { type TerminalSize } from './terminal.types';
 
 export type FeedSource = {
   readonly sourceId: string;
@@ -14,15 +15,15 @@ export function createFeedSource(): FeedSource {
 
   return {
     sourceId: native.sourceId,
-    feed: bytes => native.feed(bytes),
+    feed: bytes =>{  native.feed(bytes); },
     onInput: listener => {
       const subscription = native.addListener('onInput', listener);
-      return () => subscription.remove();
+      return () =>{  subscription.remove(); };
     },
     onResize: listener => {
       const subscription = native.addListener('onResize', listener);
-      return () => subscription.remove();
+      return () =>{  subscription.remove(); };
     },
-    close: (exitStatus, error) => native.close(exitStatus, error),
+    close: (exitStatus, error) =>{  native.close(exitStatus, error); },
   };
 }

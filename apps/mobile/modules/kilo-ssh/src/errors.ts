@@ -23,8 +23,8 @@ export function isRetryableError(error: SshError): boolean {
 export async function guard<T>(call: () => Promise<T>): Promise<T> {
   try {
     return await call();
-  } catch (cause) {
-    throw translate(cause);
+  } catch (error) {
+    throw translate(error);
   }
 }
 
@@ -45,5 +45,6 @@ function codeOf(cause: unknown): SshErrorCode {
 }
 
 function hasCode(cause: unknown): cause is { code: unknown } {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- a native rejection arrives as `unknown`, so typeof is the entry-boundary decode before reading its code
   return typeof cause === 'object' && cause !== null && 'code' in cause;
 }

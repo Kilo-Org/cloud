@@ -42,9 +42,20 @@ import {
   OrganizationBrowserAllowedOriginSchema,
   ORGANIZATION_ROLES,
   OrganizationSettingsSchema,
+  SecurityFindingNotificationKind,
+  SECURITY_FINDING_NOTIFICATION_KINDS,
   normalizeOrganizationBrowserOrigin,
 } from './schema-types';
 import type { GatewayModel } from './schema-types';
+
+describe('security finding notification kind contract', () => {
+  it('keeps the re-exported kinds aligned with the persisted check vocabulary', () => {
+    const persistedKinds = ['new_finding', 'sla_warning', 'sla_breach'];
+
+    expect(SECURITY_FINDING_NOTIFICATION_KINDS).toEqual(persistedKinds);
+    expect(Object.values(SecurityFindingNotificationKind)).toEqual(persistedKinds);
+  });
+});
 
 describe('CodeReviewCouncilConfigSchema', () => {
   const specialist = (id: string) => ({

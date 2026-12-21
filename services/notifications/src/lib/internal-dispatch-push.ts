@@ -1,3 +1,4 @@
+import type { SecurityFindingNotificationKind } from '@kilocode/app-shared/security-agent';
 import {
   SECURITY_FINDING_PUSH_TITLE_KEYS,
   SECURITY_LIFECYCLE_I18N_KEY,
@@ -39,7 +40,7 @@ export type InternalDispatchDeps = {
  * same way, and a level this build does not know stays raw.
  */
 function securityFindingTitle(
-  notificationKind: 'new_finding' | 'sla_warning' | 'sla_breach',
+  notificationKind: SecurityFindingNotificationKind,
   severity: string
 ): string {
   switch (notificationKind) {

@@ -2977,14 +2977,10 @@ export const SecuritySeverity = {
 
 export type SecuritySeverity = (typeof SecuritySeverity)[keyof typeof SecuritySeverity];
 
-export const SecurityFindingNotificationKind = {
-  NewFinding: 'new_finding',
-  SlaWarning: 'sla_warning',
-  SlaBreach: 'sla_breach',
-} as const;
-
-export type SecurityFindingNotificationKind =
-  (typeof SecurityFindingNotificationKind)[keyof typeof SecurityFindingNotificationKind];
+export {
+  SecurityFindingNotificationKind,
+  SECURITY_FINDING_NOTIFICATION_KINDS,
+} from '@kilocode/app-shared/security-agent';
 
 export const SecurityFindingNotificationStatus = {
   Staged: 'staged',

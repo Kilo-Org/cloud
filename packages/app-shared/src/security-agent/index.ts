@@ -1,3 +1,4 @@
+export * from './notification-kind';
 export * from './presentation';
 export * from './filters';
 export * from './dashboard';

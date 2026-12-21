@@ -1,5 +1,7 @@
+import { SECURITY_FINDING_NOTIFICATION_KINDS } from '@kilocode/app-shared/security-agent';
 import { describe, expect, it } from 'vitest';
 import {
+  internalDispatchSecurityFindingRequestSchema,
   internalDispatchRequestSchema,
   internalDispatchSpendAlertRequestSchema,
   perRecipientResultSchema,
@@ -27,6 +29,14 @@ describe('agent briefing dispatch', () => {
     { expiresAt: undefined },
   ])('rejects invalid briefing dispatch identity or expiry: %j', invalid => {
     expect(internalDispatchRequestSchema.safeParse({ ...request, ...invalid }).success).toBe(false);
+  });
+});
+
+describe('internalDispatchSecurityFindingRequestSchema', () => {
+  it('validates notification kinds against the canonical vocabulary', () => {
+    expect(internalDispatchSecurityFindingRequestSchema.shape.notificationKind.options).toEqual(
+      SECURITY_FINDING_NOTIFICATION_KINDS
+    );
   });
 });
 

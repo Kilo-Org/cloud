@@ -1,3 +1,4 @@
+import type { SecurityFindingNotificationKind } from '@kilocode/db/schema-types';
 import { SecuritySeverity } from '@kilocode/db/schema-types';
 import * as z from 'zod';
 import {
@@ -43,7 +44,10 @@ export type SecurityNotificationPolicy = {
   new_finding_notification_min_severity: SecurityNotificationSeverity;
 };
 
-export type SlaNotificationKind = 'sla_warning' | 'sla_breach';
+export type SlaNotificationKind = Extract<
+  SecurityFindingNotificationKind,
+  'sla_warning' | 'sla_breach'
+>;
 
 export type OpenFindingNotificationParams = {
   wasInserted: boolean;

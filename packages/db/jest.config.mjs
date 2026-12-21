@@ -20,6 +20,10 @@ const databaseBackedSuites = [
 /** @type {import('jest').Config} */
 export default {
   testEnvironment: 'node',
+  // The database-backed suites above are filtered out in environments without a
+  // migrated database. Explicitly targeting one of them should not fail as
+  // "no tests found" in those environments.
+  passWithNoTests: true,
   transform: {
     '^.+\\.(t|j)sx?$': [
       '@swc/jest',

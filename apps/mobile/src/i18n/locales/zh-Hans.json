@@ -5175,5 +5175,19 @@
     "attentionPastDue": "需在 {{date}} 前恢复付款。",
     "attentionPendingCancellation": "访问权限持续有效至 {{date}}。",
     "staleRefresh": "无法刷新你的编程计划。"
+  },
+  "support": {
+    "title": "支持",
+    "intro": "获取帮助、分享反馈，或在桌面端、IDE 或终端中安装 Kilo。",
+    "contactSection": "联系",
+    "email": "邮件支持",
+    "desktopSubtitle": "免费下载。macOS、Windows 和 Linux。",
+    "installSection": "安装选项",
+    "install": {
+      "desktop": "下载 Kilo Desktop",
+      "vscode": "VS Code 扩展",
+      "jetbrains": "JetBrains IDE",
+      "all": "查看所有安装选项"
+    }
   }
 }

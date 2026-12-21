@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Betaling moet vóór {{date}} worden hersteld.",
     "attentionPendingCancellation": "Toegang blijft actief tot en met {{date}}.",
     "staleRefresh": "Kon je Codingplannen niet vernieuwen."
+  },
+  "support": {
+    "title": "Ondersteuning",
+    "intro": "Krijg hulp, deel feedback of installeer Kilo op je desktop, IDE of terminal.",
+    "contactSection": "Contact",
+    "email": "E-mailondersteuning",
+    "desktopSubtitle": "Gratis te downloaden. macOS, Windows en Linux.",
+    "installSection": "Installatieopties",
+    "install": {
+      "desktop": "Download Kilo Desktop",
+      "vscode": "VS Code-extensie",
+      "jetbrains": "JetBrains-IDE's",
+      "all": "Bekijk alle installatieopties"
+    }
   }
 }

@@ -5263,5 +5263,19 @@
     "attentionPastDue": "بازیابی پرداخت پیش از {{date}} لازم است.",
     "attentionPendingCancellation": "دسترسی تا {{date}} فعال باقی می‌ماند.",
     "staleRefresh": "به‌روزرسانی طرح‌های کدنویسی شما ممکن نشد."
+  },
+  "support": {
+    "title": "پشتیبانی",
+    "intro": "دریافت کمک، اشتراک‌گذاری بازخورد، یا نصب Kilo روی دسکتاپ، IDE، یا ترمینال.",
+    "contactSection": "تماس",
+    "email": "پشتیبانی ایمیلی",
+    "desktopSubtitle": "دانلود رایگان. macOS، Windows و Linux.",
+    "installSection": "گزینه‌های نصب",
+    "install": {
+      "desktop": "دانلود Kilo Desktop",
+      "vscode": "افزونه VS Code",
+      "jetbrains": "IDEهای JetBrains",
+      "all": "مشاهده همه گزینه‌های نصب"
+    }
   }
 }

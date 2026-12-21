@@ -5263,5 +5263,19 @@
     "attentionPastDue": "გადახდის აღდგენა საჭიროა {{date}}-მდე.",
     "attentionPendingCancellation": "წვდომა აქტიური რჩება {{date}}-მდე.",
     "staleRefresh": "თქვენი კოდირების გეგმების განახლება ვერ მოხერხდა."
+  },
+  "support": {
+    "title": "მხარდაჭერა",
+    "intro": "მიიღეთ დახმარება, გაგვიზიარეთ უკუკავშირი ან დააინსტალირეთ Kilo თქვენს დესკტოპზე, IDE-ში ან ტერმინალში.",
+    "contactSection": "კონტაქტი",
+    "email": "მხარდაჭერა ელფოსტით",
+    "desktopSubtitle": "უფასო ჩამოტვირთვა. macOS, Windows და Linux.",
+    "installSection": "ინსტალაციის ვარიანტები",
+    "install": {
+      "desktop": "Kilo Desktop-ის ჩამოტვირთვა",
+      "vscode": "VS Code-ის გაფართოება",
+      "jetbrains": "JetBrains IDE-ები",
+      "all": "ყველა ინსტალაციის ვარიანტის ნახვა"
+    }
   }
 }

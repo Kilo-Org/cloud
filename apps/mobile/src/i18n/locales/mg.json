@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Ilaina ny famerenana ny fandoavana alohan'ny {{date}}.",
     "attentionPendingCancellation": "Mbola mavitrika ny fidirana hatramin'ny {{date}}.",
     "staleRefresh": "Tsy afaka nanavao ny Drafitra Fandaharana anao."
+  },
+  "support": {
+    "title": "Fanampiana",
+    "intro": "Mahazoa fanampiana, mizara hevitra, na mametraka an'i Kilo amin'ny desktop, IDE, na terminal.",
+    "contactSection": "Fifandraisana",
+    "email": "Email fanampiana",
+    "desktopSubtitle": "Azo alaina maimaim-poana. macOS, Windows & Linux.",
+    "installSection": "Safidy fametrahana",
+    "install": {
+      "desktop": "Ampidino ny Kilo Desktop",
+      "vscode": "Fanitarana VS Code",
+      "jetbrains": "IDE JetBrains",
+      "all": "Jereo ny safidy fametrahana rehetra"
+    }
   }
 }

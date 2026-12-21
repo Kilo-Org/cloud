@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Մինչև {{date}} անհրաժեշտ է վերականգնել վճարումը։",
     "attentionPendingCancellation": "Հասանելիությունը ակտիվ է մինչև {{date}}։",
     "staleRefresh": "Չհաջողվեց թարմացնել ձեր Կոդավորման պլանները։"
+  },
+  "support": {
+    "title": "Աջակցություն",
+    "intro": "Ստացեք օգնություն, կիսվեք կարծիքով կամ տեղադրեք Kilo-ն ձեր համակարգչում, IDE-ում կամ տերմինալում։",
+    "contactSection": "Կապ",
+    "email": "Աջակցություն էլ. փոստով",
+    "desktopSubtitle": "Անվճար ներբեռնում։ macOS, Windows և Linux։",
+    "installSection": "Տեղադրման տարբերակներ",
+    "install": {
+      "desktop": "Ներբեռնել Kilo Desktop-ը",
+      "vscode": "VS Code ընդլայնում",
+      "jetbrains": "JetBrains IDE-ներ",
+      "all": "Դիտել տեղադրման բոլոր տարբերակները"
+    }
   }
 }

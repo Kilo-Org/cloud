@@ -5263,5 +5263,19 @@
     "attentionPastDue": "{{date}} tarixindən əvvəl ödənişin bərpası tələb olunur.",
     "attentionPendingCancellation": "Giriş {{date}} tarixinə qədər aktiv qalır.",
     "staleRefresh": "Kodlaşdırma Planlarınızı yeniləmək mümkün olmadı."
+  },
+  "support": {
+    "title": "Dəstək",
+    "intro": "Kömək alın, rəy paylaşın və ya Kilo-nu masaüstünüzdə, IDE-də və ya terminalda quraşdırın.",
+    "contactSection": "Əlaqə",
+    "email": "E-poçtla dəstək",
+    "desktopSubtitle": "Pulsuz yükləyin. macOS, Windows və Linux.",
+    "installSection": "Quraşdırma seçimləri",
+    "install": {
+      "desktop": "Kilo Desktop-u yükləyin",
+      "vscode": "VS Code uzantısı",
+      "jetbrains": "JetBrains IDE-ləri",
+      "all": "Bütün quraşdırma seçimlərinə baxın"
+    }
   }
 }

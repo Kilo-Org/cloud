@@ -5263,5 +5263,19 @@
     "attentionPastDue": "ክፍያ መልሶ ማግኘት ከ{{date}} በፊት ያስፈልጋል።",
     "attentionPendingCancellation": "መዳረሻ እስከ {{date}} ድረስ ንቁ ሆኖ ይቆያል።",
     "staleRefresh": "የእርስዎን የኮድ እቅዶች ማደስ አልተቻለም።"
+  },
+  "support": {
+    "title": "ድጋፍ",
+    "intro": "እርዳታ ያግኙ፣ አስተያየት ያጋሩ፣ ወይም Kiloን በዴስክቶፕ፣ በIDE፣ ወይም በተርሚናል ላይ ይጫኑ።",
+    "contactSection": "ያግኙን",
+    "email": "የኢሜይል ድጋፍ",
+    "desktopSubtitle": "ለማውረድ ነፃ። macOS፣ Windows እና Linux።",
+    "installSection": "የመጫኛ አማራጮች",
+    "install": {
+      "desktop": "Kilo Desktopን ያውርዱ",
+      "vscode": "የVS Code ቅጥያ",
+      "jetbrains": "JetBrains IDEዎች",
+      "all": "ሁሉንም የመጫኛ አማራጮች ይመልከቱ"
+    }
   }
 }

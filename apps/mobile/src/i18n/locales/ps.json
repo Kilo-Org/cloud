@@ -5263,5 +5263,19 @@
     "attentionPastDue": "د {{date}} څخه مخکې د تادیې بیا ترلاسه کول اړین دي.",
     "attentionPendingCancellation": "لاسرسی تر {{date}} پورې فعال پاتې کیږي.",
     "staleRefresh": "ستاسو د کوډ کولو پلانونه تازه نه شول."
+  },
+  "support": {
+    "title": "ملاتړ",
+    "intro": "مرسته ترلاسه کړئ، بازخورد شریک کړئ، یا Kilo په خپل ډیسکټاپ، IDE، یا ټرمینل کې نصب کړئ.",
+    "contactSection": "اړیکه",
+    "email": "د بریښنالیک ملاتړ",
+    "desktopSubtitle": "د ډاونلوډ لپاره وړیا. macOS، Windows او Linux.",
+    "installSection": "د نصبولو اختیارونه",
+    "install": {
+      "desktop": "Kilo Desktop ډاونلوډ کړئ",
+      "vscode": "د VS Code غزونه",
+      "jetbrains": "د JetBrains IDEونه",
+      "all": "د نصبولو ټول اختیارونه وګورئ"
+    }
   }
 }

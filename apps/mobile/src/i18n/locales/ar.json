@@ -5639,5 +5639,19 @@
     "attentionPastDue": "يلزم استرداد الدفع قبل {{date}}.",
     "attentionPendingCancellation": "يظل الوصول نشطًا حتى {{date}}.",
     "staleRefresh": "تعذّر تحديث خطط البرمجة الخاصة بك."
+  },
+  "support": {
+    "title": "الدعم",
+    "intro": "احصل على المساعدة، أو شارك ملاحظاتك، أو ثبّت Kilo على سطح المكتب أو IDE أو الطرفية.",
+    "contactSection": "التواصل",
+    "email": "الدعم عبر البريد الإلكتروني",
+    "desktopSubtitle": "مجاني للتنزيل. macOS وWindows وLinux.",
+    "installSection": "خيارات التثبيت",
+    "install": {
+      "desktop": "تنزيل Kilo Desktop",
+      "vscode": "إضافة VS Code",
+      "jetbrains": "بيئات تطوير JetBrains",
+      "all": "عرض جميع خيارات التثبيت"
+    }
   }
 }

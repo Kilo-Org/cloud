@@ -5263,5 +5263,19 @@
     "attentionPastDue": "{{date}} अघि भुक्तानी पुनःप्राप्ति आवश्यक छ।",
     "attentionPendingCancellation": "{{date}} सम्म पहुँच सक्रिय रहनेछ।",
     "staleRefresh": "तपाईंका कोडिङ प्लानहरू रिफ्रेस गर्न सकिएन।"
+  },
+  "support": {
+    "title": "सहायता",
+    "intro": "सहायता प्राप्त गर्नुहोस्, प्रतिक्रिया साझा गर्नुहोस्, वा Kilo लाई आफ्नो डेस्कटप, IDE, वा टर्मिनलमा स्थापना गर्नुहोस्।",
+    "contactSection": "सम्पर्क",
+    "email": "इमेल सहायता",
+    "desktopSubtitle": "डाउनलोड गर्न निःशुल्क। macOS, Windows र Linux।",
+    "installSection": "स्थापना विकल्पहरू",
+    "install": {
+      "desktop": "Kilo Desktop डाउनलोड गर्नुहोस्",
+      "vscode": "VS Code एक्सटेन्सन",
+      "jetbrains": "JetBrains IDEहरू",
+      "all": "सबै स्थापना विकल्पहरू हेर्नुहोस्"
+    }
   }
 }

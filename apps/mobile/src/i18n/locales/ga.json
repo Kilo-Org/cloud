@@ -5545,5 +5545,19 @@
     "attentionPastDue": "Teastaíonn aisghabháil íocaíochta roimh {{date}}.",
     "attentionPendingCancellation": "Fanfaidh an rochtain ghníomhach go dtí {{date}}.",
     "staleRefresh": "Níorbh fhéidir do Phleananna Códaithe a athnuachan."
+  },
+  "support": {
+    "title": "Tacaíocht",
+    "intro": "Faigh cabhair, roinn aiseolas, nó suiteáil Kilo ar do ríomhaire deisce, IDE, nó teirminéal.",
+    "contactSection": "Teagmháil",
+    "email": "Tacaíocht trí ríomhphost",
+    "desktopSubtitle": "Saor in aisce le híoslódáil. macOS, Windows & Linux.",
+    "installSection": "Roghanna suiteála",
+    "install": {
+      "desktop": "Íoslódáil Kilo Desktop",
+      "vscode": "Eisínteacht VS Code",
+      "jetbrains": "IDEanna JetBrains",
+      "all": "Féach ar gach rogha suiteála"
+    }
   }
 }

@@ -5357,5 +5357,19 @@
     "attentionPastDue": "Potrebno je izvršiti plaćanje pre {{date}}.",
     "attentionPendingCancellation": "Pristup ostaje aktivan do {{date}}.",
     "staleRefresh": "Nije moguće osvežiti vaše planove za kodiranje."
+  },
+  "support": {
+    "title": "Podrška",
+    "intro": "Potražite pomoć, podelite povratne informacije ili instalirajte Kilo na računar, IDE ili terminal.",
+    "contactSection": "Kontakt",
+    "email": "Podrška putem e-pošte",
+    "desktopSubtitle": "Besplatno za preuzimanje. macOS, Windows i Linux.",
+    "installSection": "Opcije instalacije",
+    "install": {
+      "desktop": "Preuzmite Kilo Desktop",
+      "vscode": "Proširenje za VS Code",
+      "jetbrains": "JetBrains IDE-ovi",
+      "all": "Prikaži sve opcije instalacije"
+    }
   }
 }

@@ -5451,5 +5451,19 @@
     "attentionPastDue": "Необходимо восстановить оплату до {{date}}.",
     "attentionPendingCancellation": "Доступ остаётся активным до {{date}}.",
     "staleRefresh": "Не удалось обновить ваши тарифы для программирования."
+  },
+  "support": {
+    "title": "Поддержка",
+    "intro": "Получите помощь, поделитесь отзывом или установите Kilo на компьютер, в IDE или терминал.",
+    "contactSection": "Контакты",
+    "email": "Поддержка по электронной почте",
+    "desktopSubtitle": "Бесплатная загрузка. macOS, Windows и Linux.",
+    "installSection": "Варианты установки",
+    "install": {
+      "desktop": "Скачать Kilo Desktop",
+      "vscode": "Расширение для VS Code",
+      "jetbrains": "IDE JetBrains",
+      "all": "Все варианты установки"
+    }
   }
 }

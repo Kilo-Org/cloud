@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Lacag-bixinta waa in dib loo soo celiyaa ka hor {{date}}.",
     "attentionPendingCancellation": "Helitaanku wuu sii firfircoon yahay ilaa {{date}}.",
     "staleRefresh": "Lama cusboonaysiin karin Qorshayaashaada Koodhaynta."
+  },
+  "support": {
+    "title": "Taageero",
+    "intro": "Hel caawimaad, la wadaag jawaab-celin, ama ku rakib Kilo desktopkaaga, IDE, ama terminalka.",
+    "contactSection": "Xiriir",
+    "email": "Iimayl u dir taageerada",
+    "desktopSubtitle": "Bilaash in la soo dejiyo. macOS, Windows & Linux.",
+    "installSection": "Ikhtiyaarada rakibidda",
+    "install": {
+      "desktop": "Soo deji Kilo Desktop",
+      "vscode": "Dheeraadka VS Code",
+      "jetbrains": "IDE-yada JetBrains",
+      "all": "Eeg dhammaan ikhtiyaarada rakibidda"
+    }
   }
 }

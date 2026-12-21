@@ -5177,5 +5177,19 @@
     "attentionPastDue": "ต้องชำระเงินให้เรียบร้อยก่อน {{date}}",
     "attentionPendingCancellation": "สิทธิ์การเข้าถึงยังใช้งานได้จนถึง {{date}}",
     "staleRefresh": "ไม่สามารถรีเฟรชแผนการเขียนโค้ดของคุณได้"
+  },
+  "support": {
+    "title": "ช่วยเหลือ",
+    "intro": "รับความช่วยเหลือ แบ่งปันความคิดเห็น หรือติดตั้ง Kilo บนเดสก์ท็อป IDE หรือเทอร์มินัลของคุณ",
+    "contactSection": "ติดต่อ",
+    "email": "อีเมลฝ่ายสนับสนุน",
+    "desktopSubtitle": "ดาวน์โหลดฟรี รองรับ macOS, Windows และ Linux",
+    "installSection": "ตัวเลือกการติดตั้ง",
+    "install": {
+      "desktop": "ดาวน์โหลด Kilo Desktop",
+      "vscode": "ส่วนขยาย VS Code",
+      "jetbrains": "IDE ของ JetBrains",
+      "all": "ดูตัวเลือกการติดตั้งทั้งหมด"
+    }
   }
 }

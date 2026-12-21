@@ -332,6 +332,11 @@ export function redirectSystemPath({
       }
       return `/(auth)/coding-plans-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only Support screen fixture (`kiloapp:///dev/support-fixture`).
+    const supportFixture = /(?:^|\/)dev\/support-fixture(?:\/[a-z-]+)?\/?(?:[?#].*)?$/.exec(path);
+    if (supportFixture) {
+      return '/(auth)/support-fixture';
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

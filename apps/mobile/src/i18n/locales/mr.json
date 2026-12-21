@@ -5263,5 +5263,19 @@
     "attentionPastDue": "{{date}} च्या आधी पेमेंट वसुली आवश्यक आहे.",
     "attentionPendingCancellation": "{{date}} पर्यंत प्रवेश सक्रिय राहील.",
     "staleRefresh": "तुमचे कोडिंग प्लॅन्स रिफ्रेश करता आले नाहीत."
+  },
+  "support": {
+    "title": "सहाय्य",
+    "intro": "मदत मिळवा, अभिप्राय शेअर करा किंवा Kilo तुमच्या डेस्कटॉप, IDE किंवा टर्मिनलवर इन्स्टॉल करा.",
+    "contactSection": "संपर्क",
+    "email": "ईमेल सहाय्य",
+    "desktopSubtitle": "डाउनलोड करण्यासाठी मोफत. macOS, Windows आणि Linux.",
+    "installSection": "इन्स्टॉल पर्याय",
+    "install": {
+      "desktop": "Kilo डेस्कटॉप डाउनलोड करा",
+      "vscode": "VS Code एक्स्टेंशन",
+      "jetbrains": "JetBrains IDE",
+      "all": "सर्व इन्स्टॉल पर्याय पहा"
+    }
   }
 }

@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Kailangan ang pag-recover ng bayad bago ang {{date}}.",
     "attentionPendingCancellation": "Mananatiling aktibo ang access hanggang {{date}}.",
     "staleRefresh": "Hindi ma-refresh ang iyong mga Coding Plan."
+  },
+  "support": {
+    "title": "Suporta",
+    "intro": "Humingi ng tulong, magbahagi ng feedback, o i-install ang Kilo sa iyong desktop, IDE, o terminal.",
+    "contactSection": "Makipag-ugnayan",
+    "email": "Suporta sa email",
+    "desktopSubtitle": "Libreng i-download. macOS, Windows at Linux.",
+    "installSection": "Mga opsyon sa pag-install",
+    "install": {
+      "desktop": "I-download ang Kilo Desktop",
+      "vscode": "Extension ng VS Code",
+      "jetbrains": "Mga IDE ng JetBrains",
+      "all": "Tingnan ang lahat ng opsyon sa pag-install"
+    }
   }
 }

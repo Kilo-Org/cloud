@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Zahlung muss vor {{date}} beglichen werden.",
     "attentionPendingCancellation": "Zugriff bleibt bis {{date}} aktiv.",
     "staleRefresh": "Coding-Pläne konnten nicht aktualisiert werden."
+  },
+  "support": {
+    "title": "Support",
+    "intro": "Hilfe erhalten, Feedback teilen oder Kilo auf deinem Desktop, in deiner IDE oder im Terminal installieren.",
+    "contactSection": "Kontakt",
+    "email": "E-Mail-Support",
+    "desktopSubtitle": "Kostenloser Download. macOS, Windows & Linux.",
+    "installSection": "Installationsoptionen",
+    "install": {
+      "desktop": "Kilo Desktop herunterladen",
+      "vscode": "VS-Code-Erweiterung",
+      "jetbrains": "JetBrains-IDEs",
+      "all": "Alle Installationsoptionen anzeigen"
+    }
   }
 }

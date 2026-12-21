@@ -154,6 +154,7 @@ describe('ProfileScreen deferred queries', () => {
     expectRowHue(i18n.t('profile.manageOrganization'), 'lime');
     expectRowHue(i18n.t('common.preferences'), 'sage');
     expectRowHue(i18n.t('tour.tutorialLabel'), 'sage');
+    expectRowHue(i18n.t('support.title'), 'sage');
     expectRowHue('GitHub', 'moss');
 
     const actionTiles = root.findAll(

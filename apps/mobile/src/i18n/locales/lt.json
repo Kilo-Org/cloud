@@ -5451,5 +5451,19 @@
     "attentionPastDue": "Būtina atkurti mokėjimą iki {{date}}.",
     "attentionPendingCancellation": "Prieiga išlieka aktyvi iki {{date}}.",
     "staleRefresh": "Nepavyko atnaujinti jūsų kodavimo planų."
+  },
+  "support": {
+    "title": "Pagalba",
+    "intro": "Gaukite pagalbos, pasidalykite atsiliepimais arba įdiekite Kilo kompiuteryje, IDE ar terminale.",
+    "contactSection": "Kontaktai",
+    "email": "Pagalba el. paštu",
+    "desktopSubtitle": "Nemokamai atsisiųsti. macOS, Windows ir Linux.",
+    "installSection": "Diegimo parinktys",
+    "install": {
+      "desktop": "Atsisiųsti Kilo Desktop",
+      "vscode": "VS Code plėtinys",
+      "jetbrains": "JetBrains IDE",
+      "all": "Peržiūrėti visas diegimo parinktis"
+    }
   }
 }

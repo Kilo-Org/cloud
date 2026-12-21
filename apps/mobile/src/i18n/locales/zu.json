@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Kudingeka ukubuyiselwa kwenkokhelo ngaphambi kwe-{{date}}.",
     "attentionPendingCancellation": "Ukufinyelela kuhlala kusebenza kuze kube {{date}}.",
     "staleRefresh": "Asikwazanga ukuvuselela izinhlelo zakho zokubhala amakhodi."
+  },
+  "support": {
+    "title": "Usekelo",
+    "intro": "Thola usizo, yabelana ngemibono, noma faka i-Kilo kudeskithophu yakho, ku-IDE, noma kutheminali.",
+    "contactSection": "Xhumana nathi",
+    "email": "Thumela i-imeyili kusekelo",
+    "desktopSubtitle": "Mahhala ukuyilanda. macOS, Windows ne-Linux.",
+    "installSection": "Izinketho zokufaka",
+    "install": {
+      "desktop": "Landa i-Kilo Desktop",
+      "vscode": "Isandiso se-VS Code",
+      "jetbrains": "Ama-IDE e-JetBrains",
+      "all": "Buka zonke izinketho zokufaka"
+    }
   }
 }

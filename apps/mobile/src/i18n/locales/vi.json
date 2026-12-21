@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Cần khôi phục thanh toán trước {{date}}.",
     "attentionPendingCancellation": "Quyền truy cập vẫn hoạt động đến hết {{date}}.",
     "staleRefresh": "Không thể làm mới các gói lập trình của bạn."
+  },
+  "support": {
+    "title": "Hỗ trợ",
+    "intro": "Nhận trợ giúp, chia sẻ phản hồi hoặc cài đặt Kilo trên máy tính để bàn, IDE hoặc terminal của bạn.",
+    "contactSection": "Liên hệ",
+    "email": "Hỗ trợ qua email",
+    "desktopSubtitle": "Tải xuống miễn phí. macOS, Windows & Linux.",
+    "installSection": "Tùy chọn cài đặt",
+    "install": {
+      "desktop": "Tải xuống Kilo Desktop",
+      "vscode": "Tiện ích mở rộng VS Code",
+      "jetbrains": "Các IDE JetBrains",
+      "all": "Xem tất cả tùy chọn cài đặt"
+    }
   }
 }

@@ -5451,5 +5451,19 @@
     "attentionPastDue": "Неабходна аднавіць плацёж да {{date}}.",
     "attentionPendingCancellation": "Доступ застаецца актыўным да {{date}}.",
     "staleRefresh": "Не ўдалося абнавіць вашы планы праграмавання."
+  },
+  "support": {
+    "title": "Падтрымка",
+    "intro": "Атрымайце дапамогу, падзяліцеся водгукам або ўсталюйце Kilo на працоўны стол, у IDE ці ў тэрмінал.",
+    "contactSection": "Кантакты",
+    "email": "Падтрымка па электроннай пошце",
+    "desktopSubtitle": "Бясплатнае спампоўванне. macOS, Windows і Linux.",
+    "installSection": "Варыянты ўсталявання",
+    "install": {
+      "desktop": "Спампаваць Kilo Desktop",
+      "vscode": "Пашырэнне VS Code",
+      "jetbrains": "IDE JetBrains",
+      "all": "Паказаць усе варыянты ўсталявання"
+    }
   }
 }

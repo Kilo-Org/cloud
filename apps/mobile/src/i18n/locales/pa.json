@@ -5263,5 +5263,19 @@
     "attentionPastDue": "{{date}} ਤੋਂ ਪਹਿਲਾਂ ਭੁਗਤਾਨ ਦੀ ਵਸੂਲੀ ਲੋੜੀਂਦੀ ਹੈ।",
     "attentionPendingCancellation": "{{date}} ਤੱਕ ਪਹੁੰਚ ਸਰਗਰਮ ਰਹੇਗੀ।",
     "staleRefresh": "ਤੁਹਾਡੇ ਕੋਡਿੰਗ ਪਲਾਨਾਂ ਨੂੰ ਤਾਜ਼ਾ ਨਹੀਂ ਕੀਤਾ ਜਾ ਸਕਿਆ।"
+  },
+  "support": {
+    "title": "ਸਹਾਇਤਾ",
+    "intro": "ਮਦਦ ਲਓ, ਫੀਡਬੈਕ ਸਾਂਝਾ ਕਰੋ, ਜਾਂ Kilo ਨੂੰ ਆਪਣੇ ਡੈਸਕਟਾਪ, IDE, ਜਾਂ ਟਰਮੀਨਲ 'ਤੇ ਇੰਸਟਾਲ ਕਰੋ।",
+    "contactSection": "ਸੰਪਰਕ",
+    "email": "ਈਮੇਲ ਸਹਾਇਤਾ",
+    "desktopSubtitle": "ਡਾਊਨਲੋਡ ਕਰਨ ਲਈ ਮੁਫ਼ਤ। macOS, Windows ਅਤੇ Linux।",
+    "installSection": "ਇੰਸਟਾਲ ਵਿਕਲਪ",
+    "install": {
+      "desktop": "Kilo Desktop ਡਾਊਨਲੋਡ ਕਰੋ",
+      "vscode": "VS Code ਐਕਸਟੈਂਸ਼ਨ",
+      "jetbrains": "JetBrains IDE",
+      "all": "ਸਾਰੇ ਇੰਸਟਾਲ ਵਿਕਲਪ ਵੇਖੋ"
+    }
   }
 }

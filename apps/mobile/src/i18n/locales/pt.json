@@ -5451,5 +5451,19 @@
     "attentionPastDue": "É necessário regularizar o pagamento antes de {{date}}.",
     "attentionPendingCancellation": "O acesso permanece ativo até {{date}}.",
     "staleRefresh": "Não foi possível atualizar seus Planos de Codificação."
+  },
+  "support": {
+    "title": "Suporte",
+    "intro": "Obtenha ajuda, compartilhe feedback ou instale o Kilo no seu desktop, IDE ou terminal.",
+    "contactSection": "Contato",
+    "email": "Suporte por e-mail",
+    "desktopSubtitle": "Grátis para baixar. macOS, Windows e Linux.",
+    "installSection": "Opções de instalação",
+    "install": {
+      "desktop": "Baixar Kilo Desktop",
+      "vscode": "Extensão do VS Code",
+      "jetbrains": "IDEs JetBrains",
+      "all": "Ver todas as opções de instalação"
+    }
   }
 }

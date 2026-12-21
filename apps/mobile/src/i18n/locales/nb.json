@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Betalingen må ordnes før {{date}}.",
     "attentionPendingCancellation": "Tilgangen er aktiv til og med {{date}}.",
     "staleRefresh": "Kunne ikke oppdatere kodeplanene dine."
+  },
+  "support": {
+    "title": "Støtte",
+    "intro": "Få hjelp, del tilbakemeldinger eller installer Kilo på skrivebordet, i IDE-en eller i terminalen.",
+    "contactSection": "Kontakt",
+    "email": "E-postsupport",
+    "desktopSubtitle": "Gratis å laste ned. macOS, Windows og Linux.",
+    "installSection": "Installasjonsalternativer",
+    "install": {
+      "desktop": "Last ned Kilo Desktop",
+      "vscode": "VS Code-utvidelse",
+      "jetbrains": "JetBrains IDE-er",
+      "all": "Vis alle installasjonsalternativer"
+    }
   }
 }

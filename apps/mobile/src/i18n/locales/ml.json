@@ -5263,5 +5263,19 @@
     "attentionPastDue": "{{date}}-ന് മുമ്പായി പേയ്മെന്റ് വീണ്ടെടുക്കൽ ആവശ്യമാണ്.",
     "attentionPendingCancellation": "{{date}} വരെ ആക്സസ് സജീവമായിരിക്കും.",
     "staleRefresh": "നിങ്ങളുടെ കോഡിംഗ് പ്ലാനുകൾ പുതുക്കാൻ കഴിഞ്ഞില്ല."
+  },
+  "support": {
+    "title": "പിന്തുണ",
+    "intro": "സഹായം നേടുക, ഫീഡ്ബാക്ക് പങ്കിടുക, അല്ലെങ്കിൽ നിങ്ങളുടെ ഡെസ്ക്ടോപ്പ്, IDE, അല്ലെങ്കിൽ ടെർമിനലിൽ Kilo ഇൻസ്റ്റാൾ ചെയ്യുക.",
+    "contactSection": "ബന്ധപ്പെടുക",
+    "email": "ഇമെയിൽ പിന്തുണ",
+    "desktopSubtitle": "സൗജന്യമായി ഡൗൺലോഡ് ചെയ്യാം. macOS, Windows & Linux.",
+    "installSection": "ഇൻസ്റ്റാൾ ഓപ്ഷനുകൾ",
+    "install": {
+      "desktop": "Kilo Desktop ഡൗൺലോഡ് ചെയ്യുക",
+      "vscode": "VS Code എക്സ്റ്റൻഷൻ",
+      "jetbrains": "JetBrains IDE-കൾ",
+      "all": "എല്ലാ ഇൻസ്റ്റാൾ ഓപ്ഷനുകളും കാണുക"
+    }
   }
 }

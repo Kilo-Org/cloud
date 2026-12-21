@@ -5180,5 +5180,19 @@
     "attentionPastDue": "ຕ້ອງຟື້ນຟູການຊຳລະກ່ອນ {{date}}.",
     "attentionPendingCancellation": "ການເຂົ້າເຖິງຍັງໃຊ້ງານໄດ້ຈົນເຖິງ {{date}}.",
     "staleRefresh": "ບໍ່ສາມາດຣີເຟຣຊແຜນຂຽນໂຄດຂອງທ່ານໄດ້."
+  },
+  "support": {
+    "title": "ການສະໜັບສະໜູນ",
+    "intro": "ຮັບຄວາມຊ່ວຍເຫຼືອ, ແບ່ງປັນຄຳຄິດເຫັນ, ຫຼືຕິດຕັ້ງ Kilo ໃສ່ເດັສທັອບ, IDE, ຫຼືເທີມິນຂອງທ່ານ.",
+    "contactSection": "ຕິດຕໍ່",
+    "email": "ສະໜັບສະໜູນທາງອີເມວ",
+    "desktopSubtitle": "ດາວໂຫຼດຟຣີ. macOS, Windows ແລະ Linux.",
+    "installSection": "ຕົວເລືອກການຕິດຕັ້ງ",
+    "install": {
+      "desktop": "ດາວໂຫຼດ Kilo Desktop",
+      "vscode": "ສ່ວນຂະຫຍາຍ VS Code",
+      "jetbrains": "JetBrains IDEs",
+      "all": "ເບິ່ງຕົວເລືອກການຕິດຕັ້ງທັງໝົດ"
+    }
   }
 }

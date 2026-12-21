@@ -5357,5 +5357,19 @@
     "attentionPastDue": "נדרשת הסדרת תשלום לפני {{date}}.",
     "attentionPendingCancellation": "הגישה תישאר פעילה עד {{date}}.",
     "staleRefresh": "לא ניתן היה לרענן את תוכניות הקידוד שלך."
+  },
+  "support": {
+    "title": "תמיכה",
+    "intro": "קבלו עזרה, שתפו משוב או התקינו את Kilo במחשב השולחני, ב-IDE או בטרמינל.",
+    "contactSection": "יצירת קשר",
+    "email": "תמיכה בדוא״ל",
+    "desktopSubtitle": "הורדה חינמית. macOS, Windows ו-Linux.",
+    "installSection": "אפשרויות התקנה",
+    "install": {
+      "desktop": "הורדת Kilo Desktop",
+      "vscode": "הרחבת VS Code",
+      "jetbrains": "סביבות JetBrains",
+      "all": "הצגת כל אפשרויות ההתקנה"
+    }
   }
 }

@@ -5250,6 +5250,20 @@
       "jp": "Japan"
     }
   },
+  "support": {
+    "title": "Support",
+    "intro": "Get help, share feedback, or install Kilo on your desktop, IDE, or terminal.",
+    "contactSection": "Contact",
+    "email": "Email support",
+    "desktopSubtitle": "Free to download. macOS, Windows & Linux.",
+    "installSection": "Install options",
+    "install": {
+      "desktop": "Download Kilo Desktop",
+      "vscode": "VS Code extension",
+      "jetbrains": "JetBrains IDEs",
+      "all": "View all install options"
+    }
+  },
   "settingsSearch": {
     "placeholder": "Search settings",
     "noMatches": "No matching settings",

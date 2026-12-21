@@ -5263,5 +5263,19 @@
     "attentionPastDue": "A fizetés rendezése szükséges {{date}} előtt.",
     "attentionPendingCancellation": "A hozzáférés {{date}} végéig aktív marad.",
     "staleRefresh": "Nem sikerült frissíteni a kódolási csomagjaidat."
+  },
+  "support": {
+    "title": "Támogatás",
+    "intro": "Kérjen segítséget, ossza meg visszajelzését, vagy telepítse a Kilót asztali gépre, IDE-be vagy terminálba.",
+    "contactSection": "Kapcsolat",
+    "email": "E-mailes támogatás",
+    "desktopSubtitle": "Ingyenesen letölthető. macOS, Windows és Linux.",
+    "installSection": "Telepítési lehetőségek",
+    "install": {
+      "desktop": "Kilo Desktop letöltése",
+      "vscode": "VS Code-bővítmény",
+      "jetbrains": "JetBrains IDE-k",
+      "all": "Összes telepítési lehetőség megtekintése"
+    }
   }
 }

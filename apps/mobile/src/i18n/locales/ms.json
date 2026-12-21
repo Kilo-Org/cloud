@@ -5177,5 +5177,19 @@
     "attentionPastDue": "Pemulihan pembayaran diperlukan sebelum {{date}}.",
     "attentionPendingCancellation": "Akses kekal aktif sehingga {{date}}.",
     "staleRefresh": "Tidak dapat menyegarkan Pelan Pengekodan anda."
+  },
+  "support": {
+    "title": "Sokongan",
+    "intro": "Dapatkan bantuan, kongsi maklum balas, atau pasang Kilo pada desktop, IDE atau terminal anda.",
+    "contactSection": "Hubungi",
+    "email": "E-mel sokongan",
+    "desktopSubtitle": "Percuma untuk dimuat turun. macOS, Windows & Linux.",
+    "installSection": "Pilihan pemasangan",
+    "install": {
+      "desktop": "Muat turun Kilo Desktop",
+      "vscode": "Sambungan VS Code",
+      "jetbrains": "IDE JetBrains",
+      "all": "Lihat semua pilihan pemasangan"
+    }
   }
 }

@@ -5263,5 +5263,19 @@
     "attentionPastDue": "پێویستە پارەدان چاکبکرێتەوە پێش {{date}}.",
     "attentionPendingCancellation": "دەستڕاگەیشتن تا {{date}} چالاک دەمێنێتەوە.",
     "staleRefresh": "نەتوانرا پلانەکانی کۆدکردنەکەت نوێ بکرێنەوە."
+  },
+  "support": {
+    "title": "پشتیوانی",
+    "intro": "یارمەتی وەربگرە، فیدباک هاوبەش بکە، یان Kilo لەسەر کۆمپیوتەری ڕوومێزت، IDE، یان تێرمیناڵ دابمەزرێنە.",
+    "contactSection": "پەیوەندی",
+    "email": "پشتیوانی بە ئیمەیڵ",
+    "desktopSubtitle": "بەخۆڕاییە بۆ داگرتن. macOS، Windows و Linux.",
+    "installSection": "هەڵبژاردەکانی دامەزراندن",
+    "install": {
+      "desktop": "داگرتنی Kilo Desktop",
+      "vscode": "پێوەکراوی VS Code",
+      "jetbrains": "IDEکانی JetBrains",
+      "all": "بینینی هەموو هەڵبژاردەکانی دامەزراندن"
+    }
   }
 }

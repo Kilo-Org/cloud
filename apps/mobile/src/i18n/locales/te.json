@@ -5265,5 +5265,19 @@
     "attentionPastDue": "{{date}} లోపు చెల్లింపు రికవరీ అవసరం.",
     "attentionPendingCancellation": "{{date}} వరకు యాక్సెస్ క్రియాశీలంగా ఉంటుంది.",
     "staleRefresh": "మీ కోడింగ్ ప్లాన్‌లను రిఫ్రెష్ చేయలేకపోయాము."
+  },
+  "support": {
+    "title": "మద్దతు",
+    "intro": "సహాయం పొందండి, ఫీడ్‌బ్యాక్ పంచుకోండి లేదా Kiloని మీ డెస్క్‌టాప్, IDE లేదా టెర్మినల్‌లో ఇన్‌స్టాల్ చేయండి.",
+    "contactSection": "సంప్రదింపు",
+    "email": "ఇమెయిల్ ద్వారా మద్దతు",
+    "desktopSubtitle": "డౌన్‌లోడ్ ఉచితం. macOS, Windows మరియు Linux.",
+    "installSection": "ఇన్‌స్టాల్ ఎంపికలు",
+    "install": {
+      "desktop": "Kilo డెస్క్‌టాప్‌ను డౌన్‌లోడ్ చేయండి",
+      "vscode": "VS Code ఎక్స్‌టెన్షన్",
+      "jetbrains": "JetBrains IDEలు",
+      "all": "అన్ని ఇన్‌స్టాల్ ఎంపికలను చూడండి"
+    }
   }
 }

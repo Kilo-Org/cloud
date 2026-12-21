@@ -5451,5 +5451,19 @@
     "attentionPastDue": "Plačilo je treba poravnati pred {{date}}.",
     "attentionPendingCancellation": "Dostop ostane aktiven do {{date}}.",
     "staleRefresh": "Načrtov za kodiranje ni bilo mogoče osvežiti."
+  },
+  "support": {
+    "title": "Podpora",
+    "intro": "Poiščite pomoč, delite povratne informacije ali namestite Kilo na namizje, v IDE ali terminal.",
+    "contactSection": "Kontakt",
+    "email": "E-poštna podpora",
+    "desktopSubtitle": "Brezplačen prenos. macOS, Windows in Linux.",
+    "installSection": "Možnosti namestitve",
+    "install": {
+      "desktop": "Prenesite Kilo Desktop",
+      "vscode": "Razširitev za VS Code",
+      "jetbrains": "JetBrains IDE-ji",
+      "all": "Prikaži vse možnosti namestitve"
+    }
   }
 }

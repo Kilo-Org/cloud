@@ -5639,5 +5639,19 @@
     "attentionPastDue": "Mae angen adfer y taliad cyn {{date}}.",
     "attentionPendingCancellation": "Bydd mynediad yn parhau'n weithredol hyd at {{date}}.",
     "staleRefresh": "Ni ellid adnewyddu eich Cynlluniau Codio."
+  },
+  "support": {
+    "title": "Cefnogaeth",
+    "intro": "Cael help, rhannu adborth, neu osod Kilo ar eich bwrdd gwaith, IDE, neu derfynell.",
+    "contactSection": "Cysylltu",
+    "email": "Cefnogaeth e-bost",
+    "desktopSubtitle": "Am ddim i'w lawrlwytho. macOS, Windows a Linux.",
+    "installSection": "Opsiynau gosod",
+    "install": {
+      "desktop": "Lawrlwythwch Kilo Desktop",
+      "vscode": "Estyniad VS Code",
+      "jetbrains": "IDEs JetBrains",
+      "all": "Gweld yr holl opsiynau gosod"
+    }
   }
 }

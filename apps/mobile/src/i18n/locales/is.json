@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Greiðslu þarf að bæta úr fyrir {{date}}.",
     "attentionPendingCancellation": "Aðgangur er áfram virkur til og með {{date}}.",
     "staleRefresh": "Ekki tókst að uppfæra kóðunaráætlanirnar þínar."
+  },
+  "support": {
+    "title": "Stuðningur",
+    "intro": "Fáðu hjálp, sendu endurgjöf eða settu Kilo upp á borðtölvunni þinni, í IDE eða í terminal.",
+    "contactSection": "Hafa samband",
+    "email": "Senda stuðningi tölvupóst",
+    "desktopSubtitle": "Ókeypis að sækja. macOS, Windows og Linux.",
+    "installSection": "Uppsetningarmöguleikar",
+    "install": {
+      "desktop": "Sækja Kilo Desktop",
+      "vscode": "VS Code-viðbót",
+      "jetbrains": "JetBrains IDE-umhverfi",
+      "all": "Skoða alla uppsetningarmöguleika"
+    }
   }
 }

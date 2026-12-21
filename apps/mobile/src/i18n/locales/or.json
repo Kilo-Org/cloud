@@ -5263,5 +5263,19 @@
     "attentionPastDue": "{{date}} ପୂର୍ବରୁ ଦେୟ ପୁନରୁଦ୍ଧାର ଆବଶ୍ୟକ।",
     "attentionPendingCancellation": "{{date}} ପର୍ଯ୍ୟନ୍ତ ପ୍ରବେଶ ସକ୍ରିୟ ରହିବ।",
     "staleRefresh": "ଆପଣଙ୍କ କୋଡିଂ ଯୋଜନାଗୁଡ଼ିକୁ ରିଫ୍ରେସ୍ କରାଯାଇପାରିଲା ନାହିଁ।"
+  },
+  "support": {
+    "title": "ସହାୟତା",
+    "intro": "ସହାୟତା ନିଅନ୍ତୁ, ମତାମତ ସେୟାର କରନ୍ତୁ, କିମ୍ବା Kilo କୁ ଆପଣଙ୍କ ଡେସ୍କଟପ୍, IDE, କିମ୍ବା ଟର୍ମିନାଲରେ ଇନଷ୍ଟଲ୍ କରନ୍ତୁ।",
+    "contactSection": "ଯୋଗାଯୋଗ",
+    "email": "ଇମେଲ୍ ସହାୟତା",
+    "desktopSubtitle": "ମାଗଣାରେ ଡାଉନଲୋଡ୍ କରନ୍ତୁ। macOS, Windows ଏବଂ Linux।",
+    "installSection": "ଇନଷ୍ଟଲ୍ ବିକଳ୍ପ",
+    "install": {
+      "desktop": "Kilo Desktop ଡାଉନଲୋଡ୍ କରନ୍ତୁ",
+      "vscode": "VS Code ଏକ୍ସଟେନସନ୍",
+      "jetbrains": "JetBrains IDE",
+      "all": "ସମସ୍ତ ଇନଷ୍ଟଲ୍ ବିକଳ୍ପ ଦେଖନ୍ତୁ"
+    }
   }
 }

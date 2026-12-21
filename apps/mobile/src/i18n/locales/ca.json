@@ -5357,5 +5357,19 @@
     "attentionPastDue": "Cal regularitzar el pagament abans del {{date}}.",
     "attentionPendingCancellation": "L'accés continua actiu fins al {{date}}.",
     "staleRefresh": "No s'han pogut actualitzar els teus plans de programació."
+  },
+  "support": {
+    "title": "Suport",
+    "intro": "Obtén ajuda, comparteix comentaris o instal·la Kilo a l'escriptori, l'IDE o el terminal.",
+    "contactSection": "Contacte",
+    "email": "Suport per correu electrònic",
+    "desktopSubtitle": "Descàrrega gratuïta. macOS, Windows i Linux.",
+    "installSection": "Opcions d'instal·lació",
+    "install": {
+      "desktop": "Descarrega Kilo Desktop",
+      "vscode": "Extensió de VS Code",
+      "jetbrains": "IDE de JetBrains",
+      "all": "Mostra totes les opcions d'instal·lació"
+    }
   }
 }

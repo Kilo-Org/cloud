@@ -5263,5 +5263,19 @@
     "attentionPastDue": "{{date}} سے پہلے ادائیگی کی بحالی درکار ہے۔",
     "attentionPendingCancellation": "رسائی {{date}} تک فعال رہے گی۔",
     "staleRefresh": "آپ کے کوڈنگ پلانز ریفریش نہیں ہو سکے۔"
+  },
+  "support": {
+    "title": "معاونت",
+    "intro": "مدد حاصل کریں، رائے شیئر کریں، یا Kilo کو اپنے ڈیسک ٹاپ، IDE، یا ٹرمینل پر انسٹال کریں۔",
+    "contactSection": "رابطہ",
+    "email": "سپورٹ کو ای میل کریں",
+    "desktopSubtitle": "مفت ڈاؤن لوڈ۔ macOS، Windows اور Linux۔",
+    "installSection": "انسٹال کے اختیارات",
+    "install": {
+      "desktop": "Kilo Desktop ڈاؤن لوڈ کریں",
+      "vscode": "VS Code ایکسٹینشن",
+      "jetbrains": "JetBrains IDEs",
+      "all": "تمام انسٹال اختیارات دیکھیں"
+    }
   }
 }

@@ -5176,5 +5176,19 @@
     "attentionPastDue": "{{date}} までに未払い分のお支払いが必要です。",
     "attentionPendingCancellation": "{{date}} までアクセスは有効です。",
     "staleRefresh": "コーディングプランを更新できませんでした。"
+  },
+  "support": {
+    "title": "サポート",
+    "intro": "ヘルプの取得、フィードバックの共有、デスクトップ・IDE・ターミナルへのKiloのインストールができます。",
+    "contactSection": "お問い合わせ",
+    "email": "メールでサポートに問い合わせる",
+    "desktopSubtitle": "無料でダウンロードできます。macOS、Windows、Linux対応。",
+    "installSection": "インストールオプション",
+    "install": {
+      "desktop": "Kilo Desktopをダウンロード",
+      "vscode": "VS Code拡張機能",
+      "jetbrains": "JetBrains IDE",
+      "all": "すべてのインストールオプションを表示"
+    }
   }
 }

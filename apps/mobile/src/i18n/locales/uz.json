@@ -5263,5 +5263,19 @@
     "attentionPastDue": "{{date}} gacha to'lovni tiklash kerak.",
     "attentionPendingCancellation": "Kirish {{date}} gacha faol bo'lib qoladi.",
     "staleRefresh": "Kodlash rejalaringizni yangilab bo'lmadi."
+  },
+  "support": {
+    "title": "Yordam",
+    "intro": "Yordam oling, fikr-mulohaza yuboring yoki Kilo’ni kompyuteringiz, IDE yoki terminalingizga o‘rnating.",
+    "contactSection": "Aloqa",
+    "email": "Email orqali yordam",
+    "desktopSubtitle": "Bepul yuklab olish mumkin. macOS, Windows va Linux.",
+    "installSection": "O‘rnatish variantlari",
+    "install": {
+      "desktop": "Kilo Desktop’ni yuklab olish",
+      "vscode": "VS Code kengaytmasi",
+      "jetbrains": "JetBrains IDE’lari",
+      "all": "Barcha o‘rnatish variantlarini ko‘rish"
+    }
   }
 }

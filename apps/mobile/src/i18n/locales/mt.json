@@ -5545,5 +5545,19 @@
     "attentionPastDue": "Ir-rkupru tal-pagament huwa meħtieġ qabel {{date}}.",
     "attentionPendingCancellation": "L-aċċess jibqa' attiv sa {{date}}.",
     "staleRefresh": "Ma stajtx naġġorna l-Pjanijiet ta' Kodifikazzjoni tiegħek."
+  },
+  "support": {
+    "title": "Appoġġ",
+    "intro": "Ikseb għajnuna, aqsam feedback, jew installa Kilo fuq id-desktop, l-IDE jew it-terminal tiegħek.",
+    "contactSection": "Kuntatt",
+    "email": "Appoġġ bl-email",
+    "desktopSubtitle": "Tniżżil b'xejn. macOS, Windows u Linux.",
+    "installSection": "Għażliet ta' installazzjoni",
+    "install": {
+      "desktop": "Niżżel Kilo Desktop",
+      "vscode": "Estensjoni VS Code",
+      "jetbrains": "IDEs ta' JetBrains",
+      "all": "Ara l-għażliet kollha ta' installazzjoni"
+    }
   }
 }

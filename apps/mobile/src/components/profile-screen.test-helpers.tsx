@@ -208,6 +208,7 @@ vi.mock('@/components/ui/icons', () => ({
   GitMerge: 'GitMerge',
   GitPullRequest: 'GitPullRequest',
   Globe: 'Globe',
+  HelpCircle: 'HelpCircle',
   KeyRound: 'KeyRound',
   LineChart: 'LineChart',
   Lock: 'Lock',

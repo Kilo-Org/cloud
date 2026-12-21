@@ -22,6 +22,12 @@ export const CREDIT_HISTORY_HREF = '/(app)/(tabs)/(3_profile)/credit-history' as
 export const CODING_PLANS_HREF = '/(app)/(tabs)/(3_profile)/coding-plans' as Href;
 
 /**
+ * The Support and install options screen in the Profile tab's Stack: the
+ * support contact plus the desktop, IDE and CLI install links.
+ */
+export const SUPPORT_HREF = '/(app)/(tabs)/(3_profile)/support' as Href;
+
+/**
  * The Connected services screen in the Profile tab's Stack, where a person
  * connects the GitHub or GitLab account that lists repositories. The scope
  * rides as `org`, so an empty state opened in an organization's scope lands on

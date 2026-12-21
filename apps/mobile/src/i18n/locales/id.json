@@ -5179,5 +5179,19 @@
     "attentionPastDue": "Pemulihan pembayaran diperlukan sebelum {{date}}.",
     "attentionPendingCancellation": "Akses tetap aktif hingga {{date}}.",
     "staleRefresh": "Tidak dapat menyegarkan Paket Coding Anda."
+  },
+  "support": {
+    "title": "Dukungan",
+    "intro": "Dapatkan bantuan, bagikan masukan, atau pasang Kilo di desktop, IDE, atau terminal Anda.",
+    "contactSection": "Kontak",
+    "email": "Dukungan email",
+    "desktopSubtitle": "Gratis untuk diunduh. macOS, Windows & Linux.",
+    "installSection": "Opsi instalasi",
+    "install": {
+      "desktop": "Unduh Kilo Desktop",
+      "vscode": "Ekstensi VS Code",
+      "jetbrains": "IDE JetBrains",
+      "all": "Lihat semua opsi instalasi"
+    }
   }
 }

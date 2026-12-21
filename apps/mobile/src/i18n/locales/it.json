@@ -5357,5 +5357,19 @@
     "attentionPastDue": "È necessario ripristinare il pagamento entro il {{date}}.",
     "attentionPendingCancellation": "L'accesso rimane attivo fino al {{date}}.",
     "staleRefresh": "Impossibile aggiornare i tuoi Piani Coding."
+  },
+  "support": {
+    "title": "Supporto",
+    "intro": "Ottieni assistenza, condividi feedback o installa Kilo su desktop, IDE o terminale.",
+    "contactSection": "Contatti",
+    "email": "Assistenza via email",
+    "desktopSubtitle": "Download gratuito. macOS, Windows e Linux.",
+    "installSection": "Opzioni di installazione",
+    "install": {
+      "desktop": "Scarica Kilo Desktop",
+      "vscode": "Estensione per VS Code",
+      "jetbrains": "IDE JetBrains",
+      "all": "Visualizza tutte le opzioni di installazione"
+    }
   }
 }

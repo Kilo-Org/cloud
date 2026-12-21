@@ -5451,5 +5451,19 @@
     "attentionPastDue": "Необхідно відновити оплату до {{date}}.",
     "attentionPendingCancellation": "Доступ залишатиметься активним до {{date}}.",
     "staleRefresh": "Не вдалося оновити ваші плани кодування."
+  },
+  "support": {
+    "title": "Підтримка",
+    "intro": "Отримайте допомогу, поділіться відгуком або встановіть Kilo на комп'ютер, в IDE чи терміналі.",
+    "contactSection": "Контакти",
+    "email": "Електронна пошта підтримки",
+    "desktopSubtitle": "Безкоштовне завантаження. macOS, Windows і Linux.",
+    "installSection": "Варіанти встановлення",
+    "install": {
+      "desktop": "Завантажити Kilo Desktop",
+      "vscode": "Розширення VS Code",
+      "jetbrains": "IDE JetBrains",
+      "all": "Усі варіанти встановлення"
+    }
   }
 }

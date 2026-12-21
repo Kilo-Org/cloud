@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Kaffaltiin deebi'ee dhiyaachuun {{date}} dura barbaachisa.",
     "attentionPendingCancellation": "Arganni hanga {{date}}tti hojiirra jiraata.",
     "staleRefresh": "Karoorawwan Koodingii kee haaromsuu hin dandeenye."
+  },
+  "support": {
+    "title": "Deeggarsa",
+    "intro": "Deeggarsa argadhu, yaada qoodi, yookaan Kilo desktopii kee, IDE, yookaan terminal irratti fe'i.",
+    "contactSection": "Qunnamtii",
+    "email": "Deeggarsa imeelii",
+    "desktopSubtitle": "Buusuuf bilisa. macOS, Windows fi Linux.",
+    "installSection": "Filannoo fe'ii",
+    "install": {
+      "desktop": "Kilo Desktop buusi",
+      "vscode": "VS Code dabalata",
+      "jetbrains": "JetBrains IDEwwan",
+      "all": "Filannoowwan fe'ii hunda ilaali"
+    }
   }
 }

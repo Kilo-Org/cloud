@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Maksun on oltava kunnossa ennen {{date}}.",
     "attentionPendingCancellation": "Käyttöoikeus pysyy aktiivisena {{date}} asti.",
     "staleRefresh": "Koodaussuunnitelmiesi päivittäminen epäonnistui."
+  },
+  "support": {
+    "title": "Tuki",
+    "intro": "Hanki apua, anna palautetta tai asenna Kilo työpöydälle, IDE:hen tai terminaaliin.",
+    "contactSection": "Yhteystiedot",
+    "email": "Sähköpostituki",
+    "desktopSubtitle": "Ilmainen ladattava. macOS, Windows ja Linux.",
+    "installSection": "Asennusvaihtoehdot",
+    "install": {
+      "desktop": "Lataa Kilo Desktop",
+      "vscode": "VS Code -laajennus",
+      "jetbrains": "JetBrains IDE:t",
+      "all": "Näytä kaikki asennusvaihtoehdot"
+    }
   }
 }

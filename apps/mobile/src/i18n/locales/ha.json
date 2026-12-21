@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Ana buƙatar sake biyan kuɗi kafin {{date}}.",
     "attentionPendingCancellation": "Damar shiga za ta kasance tana aiki har zuwa {{date}}.",
     "staleRefresh": "Ba a iya sabunta Tsare-tsaren Coding ɗinku ba."
+  },
+  "support": {
+    "title": "Taimako",
+    "intro": "Samu taimako, raba ra'ayi, ko shigar da Kilo a kwamfutar tebur, IDE, ko terminal.",
+    "contactSection": "Tuntuɓa",
+    "email": "Taimako ta imel",
+    "desktopSubtitle": "Ana iya saukewa kyauta. macOS, Windows & Linux.",
+    "installSection": "Zaɓuɓɓukan shigarwa",
+    "install": {
+      "desktop": "Sauke Kilo Desktop",
+      "vscode": "Ƙarin VS Code",
+      "jetbrains": "IDE na JetBrains",
+      "all": "Duba duk zaɓuɓɓukan shigarwa"
+    }
   }
 }

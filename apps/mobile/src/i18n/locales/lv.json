@@ -5357,5 +5357,19 @@
     "attentionPastDue": "Maksājums jāatjauno pirms {{date}}.",
     "attentionPendingCancellation": "Piekļuve paliek aktīva līdz {{date}}.",
     "staleRefresh": "Nevarēja atjaunināt jūsu kodēšanas plānus."
+  },
+  "support": {
+    "title": "Atbalsts",
+    "intro": "Saņemiet palīdzību, sniedziet atsauksmes vai instalējiet Kilo datorā, IDE vai terminālī.",
+    "contactSection": "Kontakti",
+    "email": "Atbalsts pa e-pastu",
+    "desktopSubtitle": "Lejupielādēt bez maksas. macOS, Windows un Linux.",
+    "installSection": "Instalēšanas iespējas",
+    "install": {
+      "desktop": "Lejupielādēt Kilo Desktop",
+      "vscode": "VS Code paplašinājums",
+      "jetbrains": "JetBrains IDE",
+      "all": "Skatīt visas instalēšanas iespējas"
+    }
   }
 }

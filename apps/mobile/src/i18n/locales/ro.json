@@ -5357,5 +5357,19 @@
     "attentionPastDue": "Este necesară recuperarea plății înainte de {{date}}.",
     "attentionPendingCancellation": "Accesul rămâne activ până la {{date}}.",
     "staleRefresh": "Nu am putut actualiza planurile de codare."
+  },
+  "support": {
+    "title": "Asistență",
+    "intro": "Obține ajutor, trimite feedback sau instalează Kilo pe desktop, în IDE sau în terminal.",
+    "contactSection": "Contact",
+    "email": "Asistență prin e-mail",
+    "desktopSubtitle": "Descărcare gratuită. macOS, Windows și Linux.",
+    "installSection": "Opțiuni de instalare",
+    "install": {
+      "desktop": "Descarcă Kilo Desktop",
+      "vscode": "Extensie VS Code",
+      "jetbrains": "IDE-uri JetBrains",
+      "all": "Vezi toate opțiunile de instalare"
+    }
   }
 }

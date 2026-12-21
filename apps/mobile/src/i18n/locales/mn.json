@@ -5263,5 +5263,19 @@
     "attentionPastDue": "{{date}}-аас өмнө төлбөрөө нөхөх шаардлагатай.",
     "attentionPendingCancellation": "Хандалт {{date}} хүртэл идэвхтэй хэвээр байна.",
     "staleRefresh": "Кодчилолын төлөвлөгөөг шинэчлэх боломжгүй."
+  },
+  "support": {
+    "title": "Дэмжлэг",
+    "intro": "Тусламж авах, санал хүсэлтээ хуваалцах эсвэл Kilo-г компьютер, IDE эсвэл терминал дээр суулгах.",
+    "contactSection": "Холбоо барих",
+    "email": "Имэйлээр дэмжлэг авах",
+    "desktopSubtitle": "Татаж авах нь үнэгүй. macOS, Windows болон Linux.",
+    "installSection": "Суулгах сонголтууд",
+    "install": {
+      "desktop": "Kilo Desktop-ыг татаж авах",
+      "vscode": "VS Code өргөтгөл",
+      "jetbrains": "JetBrains IDE-үүд",
+      "all": "Бүх суулгах сонголтыг харах"
+    }
   }
 }

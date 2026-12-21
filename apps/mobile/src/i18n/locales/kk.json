@@ -5263,5 +5263,19 @@
     "attentionPastDue": "{{date}} дейін төлемді қалпына келтіру қажет.",
     "attentionPendingCancellation": "Қолжетімділік {{date}} дейін белсенді болып қалады.",
     "staleRefresh": "Кодтау жоспарларыңызды жаңарту мүмкін болмады."
+  },
+  "support": {
+    "title": "Қолдау",
+    "intro": "Көмек алыңыз, пікір бөлісіңіз немесе Kilo-ны жұмыс үстеліңізге, IDE-ге немесе терминалға орнатыңыз.",
+    "contactSection": "Байланыс",
+    "email": "Электрондық пошта арқылы қолдау",
+    "desktopSubtitle": "Тегін жүктеп алуға болады. macOS, Windows және Linux.",
+    "installSection": "Орнату нұсқалары",
+    "install": {
+      "desktop": "Kilo Desktop жүктеп алу",
+      "vscode": "VS Code кеңейтімі",
+      "jetbrains": "JetBrains IDE-лері",
+      "all": "Барлық орнату нұсқаларын көру"
+    }
   }
 }

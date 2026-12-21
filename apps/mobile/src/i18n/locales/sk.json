@@ -5451,5 +5451,19 @@
     "attentionPastDue": "Pred {{date}} je potrebné obnoviť platbu.",
     "attentionPendingCancellation": "Prístup zostáva aktívny do {{date}}.",
     "staleRefresh": "Nepodarilo sa obnoviť vaše plány kódovania."
+  },
+  "support": {
+    "title": "Podpora",
+    "intro": "Získajte pomoc, zdieľajte spätnú väzbu alebo nainštalujte Kilo na svoj počítač, IDE alebo terminál.",
+    "contactSection": "Kontakt",
+    "email": "Podpora e-mailom",
+    "desktopSubtitle": "Bezplatné stiahnutie. macOS, Windows a Linux.",
+    "installSection": "Možnosti inštalácie",
+    "install": {
+      "desktop": "Stiahnuť Kilo Desktop",
+      "vscode": "Rozšírenie VS Code",
+      "jetbrains": "JetBrains IDE",
+      "all": "Zobraziť všetky možnosti inštalácie"
+    }
   }
 }

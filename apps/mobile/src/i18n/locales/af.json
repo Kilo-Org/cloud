@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Betaling moet voor {{date}} herstel word.",
     "attentionPendingCancellation": "Toegang bly aktief tot {{date}}.",
     "staleRefresh": "Kon nie jou Koderingsplanne verfris nie."
+  },
+  "support": {
+    "title": "Ondersteuning",
+    "intro": "Kry hulp, deel terugvoer, of installeer Kilo op jou rekenaar, IDE of terminaal.",
+    "contactSection": "Kontak",
+    "email": "E-pos ondersteuning",
+    "desktopSubtitle": "Gratis om af te laai. macOS, Windows en Linux.",
+    "installSection": "Installasie-opsies",
+    "install": {
+      "desktop": "Laai Kilo Desktop af",
+      "vscode": "VS Code-uitbreiding",
+      "jetbrains": "JetBrains IDE's",
+      "all": "Bekyk alle installasie-opsies"
+    }
   }
 }

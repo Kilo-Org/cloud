@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Urejeshaji wa malipo unahitajika kabla ya {{date}}.",
     "attentionPendingCancellation": "Ufikiaji unabaki hai hadi {{date}}.",
     "staleRefresh": "Imeshindwa kusasisha Mipango yako ya Uandishi wa Programu."
+  },
+  "support": {
+    "title": "Msaada",
+    "intro": "Pata msaada, toa maoni, au sakinisha Kilo kwenye kompyuta yako ya mezani, IDE, au terminal.",
+    "contactSection": "Mawasiliano",
+    "email": "Barua pepe ya msaada",
+    "desktopSubtitle": "Inapakuliwa bila malipo. macOS, Windows na Linux.",
+    "installSection": "Chaguo za usakinishaji",
+    "install": {
+      "desktop": "Pakua Kilo Desktop",
+      "vscode": "Kiendelezi cha VS Code",
+      "jetbrains": "IDE za JetBrains",
+      "all": "Tazama chaguo zote za usakinishaji"
+    }
   }
 }

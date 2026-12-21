@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Απαιτείται αποκατάσταση πληρωμής πριν από {{date}}.",
     "attentionPendingCancellation": "Η πρόσβαση παραμένει ενεργή έως {{date}}.",
     "staleRefresh": "Δεν ήταν δυνατή η ανανέωση των Προγραμμάτων Κωδικοποίησης."
+  },
+  "support": {
+    "title": "Υποστήριξη",
+    "intro": "Λάβετε βοήθεια, μοιραστείτε σχόλια ή εγκαταστήστε το Kilo στον υπολογιστή, στο IDE ή στο τερματικό σας.",
+    "contactSection": "Επικοινωνία",
+    "email": "Υποστήριξη μέσω email",
+    "desktopSubtitle": "Δωρεάν λήψη. macOS, Windows & Linux.",
+    "installSection": "Επιλογές εγκατάστασης",
+    "install": {
+      "desktop": "Λήψη Kilo Desktop",
+      "vscode": "Επέκταση VS Code",
+      "jetbrains": "IDE JetBrains",
+      "all": "Προβολή όλων των επιλογών εγκατάστασης"
+    }
   }
 }

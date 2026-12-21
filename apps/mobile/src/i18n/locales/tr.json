@@ -5263,5 +5263,19 @@
     "attentionPastDue": "{{date}} tarihinden önce ödeme kurtarma gerekli.",
     "attentionPendingCancellation": "Erişim {{date}} tarihine kadar etkin kalır.",
     "staleRefresh": "Kodlama Planlarınız yenilenemedi."
+  },
+  "support": {
+    "title": "Destek",
+    "intro": "Yardım alın, geri bildirim paylaşın veya Kilo'yu masaüstünüze, IDE'nize ya da terminalinize yükleyin.",
+    "contactSection": "İletişim",
+    "email": "E-posta desteği",
+    "desktopSubtitle": "Ücretsiz indirin. macOS, Windows ve Linux.",
+    "installSection": "Yükleme seçenekleri",
+    "install": {
+      "desktop": "Kilo Desktop'ı indirin",
+      "vscode": "VS Code eklentisi",
+      "jetbrains": "JetBrains IDE'leri",
+      "all": "Tüm yükleme seçeneklerini görüntüleyin"
+    }
   }
 }

@@ -5181,5 +5181,19 @@
     "attentionPastDue": "Achọrọ ka e mezie ịkwụ ụgwọ tupu {{date}}.",
     "attentionPendingCancellation": "Ohere ịnweta ga-anọgide na-arụ ọrụ ruo {{date}}.",
     "staleRefresh": "Enweghị ike ịmegharị Atụmatụ Koodu gị."
+  },
+  "support": {
+    "title": "Nkwado",
+    "intro": "Nweta enyemaka, kesaa nzaghachi, ma ọ bụ wụnye Kilo na desktọpụ gị, IDE, ma ọ bụ terminal.",
+    "contactSection": "Kpọtụrụ",
+    "email": "Zipu email nye nkwado",
+    "desktopSubtitle": "Nbudata n'efu. macOS, Windows na Linux.",
+    "installSection": "Nhọrọ nwụnye",
+    "install": {
+      "desktop": "Budata Kilo Desktop",
+      "vscode": "Mgbakwunye VS Code",
+      "jetbrains": "JetBrains IDE",
+      "all": "Lelee nhọrọ nwụnye niile"
+    }
   }
 }

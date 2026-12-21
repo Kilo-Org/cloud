@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Ordainketa berreskuratu behar da {{date}} baino lehen.",
     "attentionPendingCancellation": "Sarbidea aktibo mantenduko da {{date}} arte.",
     "staleRefresh": "Ezin izan dira zure Kodeketa-planak freskatu."
+  },
+  "support": {
+    "title": "Laguntza",
+    "intro": "Lortu laguntza, partekatu iritzia edo instalatu Kilo zure mahaigainean, IDEan edo terminalean.",
+    "contactSection": "Kontaktua",
+    "email": "Laguntza posta elektronikoz",
+    "desktopSubtitle": "Doan deskargatzeko. macOS, Windows eta Linux.",
+    "installSection": "Instalazio-aukerak",
+    "install": {
+      "desktop": "Deskargatu Kilo Desktop",
+      "vscode": "VS Code luzapena",
+      "jetbrains": "JetBrains IDEak",
+      "all": "Ikusi instalazio-aukera guztiak"
+    }
   }
 }

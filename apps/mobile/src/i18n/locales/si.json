@@ -5263,5 +5263,19 @@
     "attentionPastDue": "{{date}} ට පෙර ගෙවීම් ප්‍රකෘතිමත් කිරීම අවශ්‍යයි.",
     "attentionPendingCancellation": "{{date}} දක්වා ප්‍රවේශය සක්‍රීයව පවතී.",
     "staleRefresh": "ඔබගේ කේතීකරණ සැලසුම් නැවුම් කිරීමට නොහැකි විය."
+  },
+  "support": {
+    "title": "සහාය",
+    "intro": "උදව් ලබාගන්න, ප්‍රතිපෝෂණ බෙදාගන්න, හෝ Kilo ඔබේ ඩෙස්ක්ටොප්, IDE, හෝ ටර්මිනලයේ ස්ථාපනය කරන්න.",
+    "contactSection": "සම්බන්ධ වන්න",
+    "email": "විද්‍යුත් තැපෑලෙන් සහාය",
+    "desktopSubtitle": "නොමිලේ බාගත කරගන්න. macOS, Windows සහ Linux.",
+    "installSection": "ස්ථාපන විකල්ප",
+    "install": {
+      "desktop": "Kilo Desktop බාගත කරන්න",
+      "vscode": "VS Code දිගුව",
+      "jetbrains": "JetBrains IDE",
+      "all": "සියලුම ස්ථාපන විකල්ප බලන්න"
+    }
   }
 }

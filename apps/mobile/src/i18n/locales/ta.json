@@ -5263,5 +5263,19 @@
     "attentionPastDue": "{{date}}க்கு முன் கட்டணத்தைச் செலுத்த வேண்டும்.",
     "attentionPendingCancellation": "{{date}} வரை அணுகல் செயலில் இருக்கும்.",
     "staleRefresh": "உங்கள் கோடிங் திட்டங்களைப் புதுப்பிக்க முடியவில்லை."
+  },
+  "support": {
+    "title": "ஆதரவு",
+    "intro": "உதவி பெறவும், கருத்துகளைப் பகிரவும் அல்லது Kilo-ஐ உங்கள் டெஸ்க்டாப், IDE அல்லது டெர்மினலில் நிறுவவும்.",
+    "contactSection": "தொடர்பு",
+    "email": "ஆதரவுக்கு மின்னஞ்சல் செய்யவும்",
+    "desktopSubtitle": "இலவசமாகப் பதிவிறக்கலாம். macOS, Windows மற்றும் Linux.",
+    "installSection": "நிறுவல் விருப்பங்கள்",
+    "install": {
+      "desktop": "Kilo Desktop-ஐப் பதிவிறக்கவும்",
+      "vscode": "VS Code நீட்டிப்பு",
+      "jetbrains": "JetBrains IDEகள்",
+      "all": "அனைத்து நிறுவல் விருப்பங்களையும் பார்க்கவும்"
+    }
   }
 }

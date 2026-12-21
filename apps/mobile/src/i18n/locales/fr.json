@@ -5357,5 +5357,19 @@
     "attentionPastDue": "Un paiement de régularisation est requis avant le {{date}}.",
     "attentionPendingCancellation": "L'accès reste actif jusqu'au {{date}}.",
     "staleRefresh": "Impossible d'actualiser vos forfaits de codage."
+  },
+  "support": {
+    "title": "Assistance",
+    "intro": "Obtenez de l'aide, partagez votre avis ou installez Kilo sur votre ordinateur, votre IDE ou votre terminal.",
+    "contactSection": "Contact",
+    "email": "Contacter l'assistance par e-mail",
+    "desktopSubtitle": "Téléchargement gratuit. macOS, Windows et Linux.",
+    "installSection": "Options d'installation",
+    "install": {
+      "desktop": "Télécharger Kilo Desktop",
+      "vscode": "Extension VS Code",
+      "jetbrains": "IDE JetBrains",
+      "all": "Voir toutes les options d'installation"
+    }
   }
 }

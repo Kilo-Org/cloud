@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Betaling skal genoprettes før {{date}}.",
     "attentionPendingCancellation": "Adgangen er fortsat aktiv indtil {{date}}.",
     "staleRefresh": "Kunne ikke opdatere dine kodeplaner."
+  },
+  "support": {
+    "title": "Support",
+    "intro": "Få hjælp, del feedback, eller installer Kilo på din computer, i din IDE eller i din terminal.",
+    "contactSection": "Kontakt",
+    "email": "E-mail support",
+    "desktopSubtitle": "Gratis at downloade. macOS, Windows og Linux.",
+    "installSection": "Installationsmuligheder",
+    "install": {
+      "desktop": "Download Kilo Desktop",
+      "vscode": "VS Code-udvidelse",
+      "jetbrains": "JetBrains IDE'er",
+      "all": "Se alle installationsmuligheder"
+    }
   }
 }

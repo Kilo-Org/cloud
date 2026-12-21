@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Rekiperasyon peman obligatwa anvan {{date}}.",
     "attentionPendingCancellation": "Aksè a rete aktif jiska {{date}}.",
     "staleRefresh": "Pa t kapab rafrechi Plan Kodaj ou yo."
+  },
+  "support": {
+    "title": "Sipò",
+    "intro": "Jwenn èd, pataje fidbak, oswa enstale Kilo sou desktop ou, nan IDE, oswa nan tèminal ou.",
+    "contactSection": "Kontak",
+    "email": "Sipò pa imèl",
+    "desktopSubtitle": "Gratis pou telechaje. macOS, Windows ak Linux.",
+    "installSection": "Opsyon enstalasyon",
+    "install": {
+      "desktop": "Telechaje Kilo Desktop",
+      "vscode": "Ekstansyon VS Code",
+      "jetbrains": "IDE JetBrains",
+      "all": "Wè tout opsyon enstalasyon yo"
+    }
   }
 }

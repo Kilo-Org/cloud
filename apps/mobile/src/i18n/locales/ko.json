@@ -5174,5 +5174,19 @@
     "attentionPastDue": "{{date}} 전에 결제를 복구해야 합니다.",
     "attentionPendingCancellation": "{{date}}까지 액세스가 유지됩니다.",
     "staleRefresh": "코딩 플랜을 새로고침하지 못했습니다."
+  },
+  "support": {
+    "title": "지원",
+    "intro": "도움을 받고, 피드백을 공유하거나 데스크톱, IDE, 터미널에 Kilo를 설치하세요.",
+    "contactSection": "연락처",
+    "email": "이메일 지원",
+    "desktopSubtitle": "무료 다운로드. macOS, Windows & Linux.",
+    "installSection": "설치 옵션",
+    "install": {
+      "desktop": "Kilo Desktop 다운로드",
+      "vscode": "VS Code 확장",
+      "jetbrains": "JetBrains IDE",
+      "all": "모든 설치 옵션 보기"
+    }
   }
 }

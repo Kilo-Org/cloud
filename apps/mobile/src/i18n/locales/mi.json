@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Me whakaora te utu i mua i te {{date}}.",
     "attentionPendingCancellation": "Ka hohe tonu te uru tae atu ki te {{date}}.",
     "staleRefresh": "Kāore i taea te whakahou i ō Mahere Waehere."
+  },
+  "support": {
+    "title": "Tautoko",
+    "intro": "Whiwhi āwhina, tohatoha urupare, whakauru rānei i a Kilo ki tō rorohiko papamahi, IDE, tauranga rānei.",
+    "contactSection": "Whakapā",
+    "email": "Tautoko īmēra",
+    "desktopSubtitle": "He kore utu te tikiake. macOS, Windows me Linux.",
+    "installSection": "Ngā kōwhiringa whakauru",
+    "install": {
+      "desktop": "Tikiake Kilo Desktop",
+      "vscode": "Toronga VS Code",
+      "jetbrains": "Ngā IDE JetBrains",
+      "all": "Tirohia ngā kōwhiringa whakauru katoa"
+    }
   }
 }

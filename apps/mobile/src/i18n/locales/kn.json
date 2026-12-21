@@ -5263,5 +5263,19 @@
     "attentionPastDue": "{{date}} ಮೊದಲು ಪಾವತಿ ಮರುಪಡೆಯುವಿಕೆ ಅಗತ್ಯವಿದೆ.",
     "attentionPendingCancellation": "{{date}} ವರೆಗೆ ಪ್ರವೇಶ ಸಕ್ರಿಯವಾಗಿರುತ್ತದೆ.",
     "staleRefresh": "ನಿಮ್ಮ ಕೋಡಿಂಗ್ ಯೋಜನೆಗಳನ್ನು ರಿಫ್ರೆಶ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ."
+  },
+  "support": {
+    "title": "ಸಹಾಯ",
+    "intro": "ಸಹಾಯ ಪಡೆಯಿರಿ, ಪ್ರತಿಕ್ರಿಯೆ ಹಂಚಿಕೊಳ್ಳಿ, ಅಥವಾ Kilo ಅನ್ನು ನಿಮ್ಮ ಡೆಸ್ಕ್‌ಟಾಪ್, IDE, ಅಥವಾ ಟರ್ಮಿನಲ್‌ನಲ್ಲಿ ಸ್ಥಾಪಿಸಿ.",
+    "contactSection": "ಸಂಪರ್ಕ",
+    "email": "ಇಮೇಲ್ ಸಹಾಯ",
+    "desktopSubtitle": "ಉಚಿತವಾಗಿ ಡೌನ್‌ಲೋಡ್ ಮಾಡಿ. macOS, Windows ಮತ್ತು Linux.",
+    "installSection": "ಸ್ಥಾಪನೆ ಆಯ್ಕೆಗಳು",
+    "install": {
+      "desktop": "Kilo ಡೆಸ್ಕ್‌ಟಾಪ್ ಡೌನ್‌ಲೋಡ್ ಮಾಡಿ",
+      "vscode": "VS Code ವಿಸ್ತರಣೆ",
+      "jetbrains": "JetBrains IDE ಗಳು",
+      "all": "ಎಲ್ಲಾ ಸ್ಥಾಪನೆ ಆಯ್ಕೆಗಳನ್ನು ವೀಕ್ಷಿಸಿ"
+    }
   }
 }

@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Kërkohet rregullimi i pagesës përpara {{date}}.",
     "attentionPendingCancellation": "Aksesi mbetet aktiv deri më {{date}}.",
     "staleRefresh": "Nuk mundëm të rifreskonim Planet e tua të Kodimit."
+  },
+  "support": {
+    "title": "Mbështetje",
+    "intro": "Merrni ndihmë, ndani komente ose instaloni Kilo në desktop, IDE ose terminalin tuaj.",
+    "contactSection": "Kontakt",
+    "email": "Mbështetje me email",
+    "desktopSubtitle": "Shkarkohet falas. macOS, Windows & Linux.",
+    "installSection": "Mundësi instalimi",
+    "install": {
+      "desktop": "Shkarko Kilo Desktop",
+      "vscode": "Zgjerimi VS Code",
+      "jetbrains": "IDE-të JetBrains",
+      "all": "Shiko të gjitha mundësitë e instalimit"
+    }
   }
 }

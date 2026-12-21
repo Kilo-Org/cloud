@@ -5183,5 +5183,19 @@
     "attentionPastDue": "A nílò ìgbàpadà ìsanwó kí {{date}} tó dé.",
     "attentionPendingCancellation": "Ìwọlé yóò ṣì wà lọ́nà títí dé {{date}}.",
     "staleRefresh": "A kò lè mú àwọn Ètò Kóòdù rẹ tuntun."
+  },
+  "support": {
+    "title": "Ìtìlẹ́yìn",
+    "intro": "Gba ìrànlọ́wọ́, pín èsì, tàbí fi Kilo sórí desktop rẹ, IDE, tàbí terminal.",
+    "contactSection": "Ìbáṣepọ̀",
+    "email": "Ìtìlẹ́yìn nípa ìméèlì",
+    "desktopSubtitle": "Ọ̀fẹ́ láti gbà wọlé. macOS, Windows àti Linux.",
+    "installSection": "Àwọn àṣàyàn ìgbékalẹ̀",
+    "install": {
+      "desktop": "Gbà Kilo Desktop wọlé",
+      "vscode": "Àfikún VS Code",
+      "jetbrains": "Àwọn IDE JetBrains",
+      "all": "Wo gbogbo àwọn àṣàyàn ìgbékalẹ̀"
+    }
   }
 }

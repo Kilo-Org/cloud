@@ -5263,5 +5263,19 @@
     "attentionPastDue": "Makse tuleb taastada enne {{date}}.",
     "attentionPendingCancellation": "Juurdepääs jääb aktiivseks kuni {{date}}.",
     "staleRefresh": "Koodimisplaane ei õnnestunud värskendada."
+  },
+  "support": {
+    "title": "Tugi",
+    "intro": "Hankige abi, jagage tagasisidet või installige Kilo oma arvutisse, IDE-sse või terminali.",
+    "contactSection": "Kontakt",
+    "email": "E-posti tugi",
+    "desktopSubtitle": "Tasuta allalaadimine. macOS, Windows ja Linux.",
+    "installSection": "Installimisvalikud",
+    "install": {
+      "desktop": "Laadi Kilo Desktop alla",
+      "vscode": "VS Code'i laiendus",
+      "jetbrains": "JetBrainsi IDE-d",
+      "all": "Vaata kõiki installimisvalikuid"
+    }
   }
 }

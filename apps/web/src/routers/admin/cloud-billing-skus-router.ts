@@ -13,6 +13,7 @@ import {
   type ContainerUsageAnalyticsResult,
 } from '@/lib/cloudflare/container-usage-analytics';
 import { sharedContainerCapacity } from '@/lib/cloudflare/container-capacity';
+import { isCloudAgentService } from '@kilocode/worker-utils/cloud-agent-compute';
 import {
   cloud_billing_sku,
   compute_usage_charge,
@@ -345,7 +346,7 @@ function providerIdentityForMeterRow(row: {
   if (row.service === 'gastown') {
     return { instanceId: row.instanceId, issue: null };
   }
-  if (row.service === 'cloud-agent-next' || row.service.startsWith('cloud-agent-next-')) {
+  if (isCloudAgentService(row.service)) {
     const metadata = cloudAgentProviderIdentitySchema.safeParse(row.metadata);
     if (!metadata.success) {
       return {

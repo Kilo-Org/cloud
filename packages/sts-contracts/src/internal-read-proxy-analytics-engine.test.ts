@@ -2,9 +2,20 @@ import { describe, expect, it, vi } from 'vitest';
 import { INTERNAL_READ_PROXY_MAX_RESULT_ROWS } from './internal-read-proxy';
 import type * as InternalReadProxyModule from './internal-read-proxy';
 import {
+  AUTO_ROUTING_CLASSIFIER_METRICS_V2_DATASET,
+  INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS,
   InternalReadProxyAeSqlRequestSchema,
   InternalReadProxyAeSqlResultSchema,
 } from './internal-read-proxy-analytics-engine';
+
+describe('Analytics Engine dataset allowlist', () => {
+  it('derives the classifier dataset entry from the exported dataset name', () => {
+    expect(AUTO_ROUTING_CLASSIFIER_METRICS_V2_DATASET).toBe('auto_routing_classifier_metrics_v2');
+    expect(INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS).toContain(
+      AUTO_ROUTING_CLASSIFIER_METRICS_V2_DATASET
+    );
+  });
+});
 
 const sql = 'SELECT blob1 FROM o11y_api_metrics';
 

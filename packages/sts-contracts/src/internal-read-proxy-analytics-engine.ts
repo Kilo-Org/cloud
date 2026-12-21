@@ -4,8 +4,10 @@ import {
   InternalReadProxyServiceErrorSchema,
 } from './internal-read-proxy';
 
+export const AUTO_ROUTING_CLASSIFIER_METRICS_V2_DATASET = 'auto_routing_classifier_metrics_v2';
+
 export const INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS = [
-  'auto_routing_classifier_metrics_v2',
+  AUTO_ROUTING_CLASSIFIER_METRICS_V2_DATASET,
   'kiloclaw_events',
   'kiloclaw_controller_telemetry',
   'kilo_internal_auth',

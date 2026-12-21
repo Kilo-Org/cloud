@@ -6,6 +6,7 @@ import {
 import type { Handler } from 'hono';
 import * as z from 'zod';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
+import { AUTO_ROUTING_CLASSIFIER_METRICS_V2_DATASET } from '@kilocode/sts-contracts';
 import type { HonoEnv } from './hono-env';
 import { readAutoRoutingSecret, requestContext } from './secrets';
 
@@ -14,7 +15,7 @@ import { readAutoRoutingSecret, requestContext } from './secrets';
 // (mirrored full bodies, invalid_body statuses) that cannot be deleted from
 // Analytics Engine; it stops receiving writes and ages out of retention by
 // ~September 2026.
-const ANALYTICS_DATASET = 'auto_routing_classifier_metrics_v2';
+const ANALYTICS_DATASET = AUTO_ROUTING_CLASSIFIER_METRICS_V2_DATASET;
 
 const PERIODS = {
   '1h': { interval: "INTERVAL '1' HOUR" },

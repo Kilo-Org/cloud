@@ -8,6 +8,7 @@ import {
   credentialRemovalFences,
   passkeyCredentials,
   pendingMailboxMoves,
+  REVOKING_TOMBSTONE_OPERATIONS,
   signInMethods,
   subjectTombstones,
 } from '../db/schema';
@@ -27,6 +28,7 @@ import { freshReadiness } from './readiness-store';
 import type { ImportInput, ImportRow } from './store';
 
 const READINESS_EXPIRED = Symbol('authority readiness expired');
+const revokingTombstoneOperations = new Set<string>(REVOKING_TOMBSTONE_OPERATIONS);
 const stale = { outcome: 'refused', error: 'stale' } as const;
 const ssoMismatch = { outcome: 'refused', error: 'sso_authority_mismatch' } as const;
 const unverified = { outcome: 'refused', error: 'unverified_primary_email' } as const;
@@ -222,10 +224,7 @@ export function tombstoneRevocationCutoff(
 ): string | null {
   return tombstones.reduce<string | null>(
     (latest, row) =>
-      (row.operation === 'revoke' ||
-        row.operation === 'credential_reset_sync' ||
-        row.operation === 'workos_relink_sync') &&
-      (latest === null || row.createdAt > latest)
+      revokingTombstoneOperations.has(row.operation) && (latest === null || row.createdAt > latest)
         ? row.createdAt
         : latest,
     null

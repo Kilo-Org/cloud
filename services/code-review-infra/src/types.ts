@@ -16,6 +16,7 @@ import {
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import type { MintBinding } from '@kilocode/service-token-client';
+import type { TraceContext } from './trace';
 import { CLOUD_AGENT_TERMINAL_REASONS } from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
   CODE_REVIEW_PLATFORMS,
@@ -117,6 +118,8 @@ export interface CodeReview {
   repositorySize?: string | null;
   /** Forward-shaped review agent selections (only agents[0] consumed today). */
   reviewAgents?: ReviewAgentsConfig;
+  /** Validated W3C trace context carried across the Durable Object lifecycle. */
+  traceContext?: TraceContext;
 }
 
 export type CodeReviewStatusResponse = CodeReviewWorkerStatusResponse;

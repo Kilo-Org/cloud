@@ -1,5 +1,10 @@
 import type { R2Client } from '@kilocode/worker-utils';
-import { CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS, type Attachments } from '../router/schemas.js';
+import {
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX,
+  isDeniedAttachmentExtension,
+} from '@kilocode/worker-utils/cloud-agent-attachments';
+import type { Attachments } from '../router/schemas.js';
 
 export type AttachmentService = 'app-builder' | 'cloud-agent';
 
@@ -11,16 +16,6 @@ export type PresignedAttachment = {
 
 const MESSAGE_UUID_REGEX =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
-
-/**
- * Relaxed post-S2 filename regex: UUID + any 1-16 character lowercase
- * alphanumeric extension. The deny-list is enforced as a second pass in
- * `validateAttachments`.
- */
-const ATTACHMENT_RELAXED_FILENAME_REGEX =
-  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.[a-z0-9]{1,16}$/;
-
-const DENIED_EXTENSION_SET = new Set<string>(CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS);
 
 export function deriveAttachmentService(createdOnPlatform?: string): AttachmentService {
   return createdOnPlatform === 'app-builder' ? 'app-builder' : 'cloud-agent';
@@ -39,16 +34,19 @@ function validateAttachments(attachments: Attachments): void {
     throw new Error('Invalid attachment message UUID');
   }
 
-  if (attachments.files.length === 0 || attachments.files.length > 5) {
+  if (
+    attachments.files.length === 0 ||
+    attachments.files.length > CLOUD_AGENT_ATTACHMENT_MAX_COUNT
+  ) {
     throw new Error('Invalid attachment file count');
   }
 
   for (const filename of attachments.files) {
-    if (!ATTACHMENT_RELAXED_FILENAME_REGEX.test(filename)) {
+    if (!CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX.test(filename)) {
       throw new Error('Invalid attachment filename');
     }
     const suffix = filename.slice(filename.lastIndexOf('.') + 1).toLowerCase();
-    if (DENIED_EXTENSION_SET.has(suffix)) {
+    if (isDeniedAttachmentExtension(suffix)) {
       throw new Error(`Attachment extension "${suffix}" is not allowed`);
     }
   }

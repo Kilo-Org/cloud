@@ -3,9 +3,9 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { TRPCError } from '@trpc/server';
 import { randomUUID } from 'crypto';
 import {
-  CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS,
   CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION,
   CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS,
+  isDeniedAttachmentExtension,
   normalizeAttachmentExtension,
   type CloudAgentAttachmentAllowedType,
 } from '@/lib/cloud-agent/constants';
@@ -45,7 +45,7 @@ export async function generateCloudAgentAttachmentUploadUrl({
   const suffix = extension
     ? (() => {
         const normalized = normalizeAttachmentExtension(extension);
-        if ((CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS as readonly string[]).includes(normalized)) {
+        if (isDeniedAttachmentExtension(normalized)) {
           throw new TRPCError({
             code: 'BAD_REQUEST',
             message: `Attachment extension "${normalized}" is not allowed`,

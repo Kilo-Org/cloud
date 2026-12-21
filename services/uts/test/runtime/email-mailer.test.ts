@@ -1,4 +1,5 @@
 import { createExecutionContext } from 'cloudflare:test';
+import { UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { UtsConfig } from '../../src/env';
 import { handleRequest } from '../../src/http';
@@ -19,7 +20,16 @@ import type { NoticeStore, NoticesAccess } from '../../src/notices/store';
  * non-production environment, and the routes being off unless every mail setting is set.
  */
 
+// A distinct lifetime proves email routes, recovery bindings and message copy derive from the
+// contract constant.
+vi.mock('@kilocode/uts-contracts', async importOriginal => {
+  const actual = await importOriginal<typeof import('@kilocode/uts-contracts')>();
+  return { ...actual, UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS: 900 };
+});
+
 const ISSUER = config.endpoints.issuer;
+const EMAIL_LIFETIME_MS = UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS * 1000;
+const EMAIL_LIFETIME_MINUTES = UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS / 60;
 const MAILGUN_KEY = 'synthetic-mailgun-sending-key';
 const TURNSTILE_SECRET = 'synthetic-turnstile-secret';
 const TOKEN = 'synthetic-turnstile-token';
@@ -177,7 +187,7 @@ describe('email start with Turnstile and Mailgun', () => {
         returnTo,
       });
       if (!recovery) throw new Error('fixture must seal');
-      const deadline = new Date(Date.parse(observedAt) + 600_000);
+      const deadline = new Date(Date.parse(observedAt) + EMAIL_LIFETIME_MS);
       const startEmail = vi.spyOn(store, 'startEmail').mockImplementation(async input => {
         if (!input.recovery) throw new Error('recovery cannot start as ordinary email');
         return {
@@ -245,7 +255,9 @@ describe('email start with Turnstile and Mailgun', () => {
         expect(content).toContain(
           `only in the browser where you started, until ${deadline.toISOString().slice(11, 19)} UTC`
         );
-        expect(content).not.toMatch(/original-account|original-subject|10 minutes/);
+        expect(content).not.toMatch(
+          new RegExp(`original-account|original-subject|${EMAIL_LIFETIME_MINUTES} minutes`)
+        );
         expect(content).not.toContain(recovery.selector);
       }
     }
@@ -346,7 +358,7 @@ describe('email start with Turnstile and Mailgun', () => {
     );
     const text = textField(formOf(calls[1]), 'text');
     expect(text).not.toContain('code');
-    expect(text).toContain('The link works for 10 minutes');
+    expect(text).toContain(`The link works for ${EMAIL_LIFETIME_MINUTES} minutes`);
   });
 
   it('answers a form without a token with the check step, and stores, sends and counts nothing', async () => {

@@ -952,6 +952,33 @@ describe('mint', () => {
     ).toHaveLength(1);
   });
 
+  it('refuses a grant whose installation has no matching policy grant', async () => {
+    const installed = fake();
+    const policy = authority.policies.get('development', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const result = await getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        config.environment,
+        'ci-app-token'
+      ),
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId: '1' },
+      },
+      grant: { ...grant, installation: 'kwf-readonly' },
+      repositories: grant.repositories,
+      permissions: grant.permissions,
+      requestedAt: Date.now(),
+    });
+    expect(result).toEqual({ status: 'denied', reason: 'grant_not_allowed' });
+    expect(installed.calls).toEqual([]);
+  });
+
   it('refuses when the App key is missing from the minting folder', async () => {
     const installed = fake();
     installed.faults.omitKey = true;

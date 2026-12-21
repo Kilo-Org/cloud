@@ -9,6 +9,10 @@ import {
   BotRuntimePurposeSchema,
   isBotSessionScope,
   parseBotSessionScope,
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
+  UTS_REVIEW_SESSION_START_SCOPE,
+  UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
+  UTS_SECURITY_ANALYSIS_INFERENCE_SCOPE,
   UtsInstallationTargetSchema,
   WebWorkGrantRevokeSchema,
   WorkGrantDeriveSchema,
@@ -123,6 +127,52 @@ describe('bot work-grant canonical contract', () => {
     expect(
       UtsInstallationTargetSchema.safeParse(target.replace('4b1d2c3e', '4B1D2C3E')).success
     ).toBe(false);
+  });
+});
+
+describe('work-grant scope constants', () => {
+  it('pin the wire values used by schemas, the registry, and the exchange policy', () => {
+    expect(UTS_SECURITY_ANALYSIS_CONTROL_SCOPE).toBe('cloud-agent-next:security-analysis.control');
+    expect(UTS_SECURITY_ANALYSIS_INFERENCE_SCOPE).toBe('kilo-gateway:security-analysis.inference');
+    expect(UTS_REVIEW_SESSION_START_SCOPE).toBe('cloud-agent-next:review-session.start');
+    expect(UTS_REVIEW_SESSION_RESUME_SCOPE).toBe('cloud-agent-next:review-session.resume');
+
+    for (const scope of [UTS_REVIEW_SESSION_START_SCOPE, UTS_REVIEW_SESSION_RESUME_SCOPE]) {
+      expect(
+        WorkGrantDeriveSchema.safeParse({
+          grant_id: uuid(1),
+          scope,
+          target: `review-attempt:${uuid(2)}`,
+        }).success
+      ).toBe(true);
+      expect(UTS_SCOPE_REGISTRY[scope]).toBeDefined();
+    }
+    for (const scope of [
+      UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
+      UTS_SECURITY_ANALYSIS_INFERENCE_SCOPE,
+    ]) {
+      expect(
+        WorkGrantDeriveSchema.safeParse({
+          grant_id: uuid(1),
+          scope,
+          target: `finding:${uuid(2)}:${'a'.repeat(64)}`,
+        }).success
+      ).toBe(true);
+      expect(UTS_SCOPE_REGISTRY[scope]).toBeDefined();
+    }
+    expect(
+      WorkGrantDeriveSchema.safeParse({
+        grant_id: uuid(1),
+        scope: UTS_REVIEW_SESSION_START_SCOPE.replace('start', 'starrt'),
+        target: `review-attempt:${uuid(2)}`,
+      }).success
+    ).toBe(false);
+    expect(
+      (UTS_EXCHANGE_POLICY['kilo-code-review-worker'] ?? []).map(rule => rule.targetScope)
+    ).toEqual([UTS_REVIEW_SESSION_START_SCOPE, UTS_REVIEW_SESSION_RESUME_SCOPE]);
+    expect(
+      (UTS_EXCHANGE_POLICY['security-auto-analysis'] ?? []).map(rule => rule.targetScope)
+    ).toEqual([UTS_SECURITY_ANALYSIS_CONTROL_SCOPE, UTS_SECURITY_ANALYSIS_INFERENCE_SCOPE]);
   });
 });
 

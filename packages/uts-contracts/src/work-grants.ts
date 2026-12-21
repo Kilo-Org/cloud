@@ -185,21 +185,22 @@ export const UtsWorkGrantRootTargetSchema = z.union([
   UtsReviewInstallationTargetSchema,
 ]);
 
+/** The canonical wire scopes of the Security Analysis work-grant schemas and registry. */
+export const UTS_SECURITY_ANALYSIS_CONTROL_SCOPE = 'cloud-agent-next:security-analysis.control';
+export const UTS_SECURITY_ANALYSIS_INFERENCE_SCOPE = 'kilo-gateway:security-analysis.inference';
+/** The canonical wire scopes of the Review Session work-grant schemas and registry. */
+export const UTS_REVIEW_SESSION_START_SCOPE = 'cloud-agent-next:review-session.start';
+export const UTS_REVIEW_SESSION_RESUME_SCOPE = 'cloud-agent-next:review-session.resume';
+
 const SecurityRunInput = z.strictObject({
   grant_id: z.uuid(),
   target: SecurityAttemptTargetSchema,
-  scope: z.enum([
-    'cloud-agent-next:security-analysis.control',
-    'kilo-gateway:security-analysis.inference',
-  ]),
+  scope: z.enum([UTS_SECURITY_ANALYSIS_CONTROL_SCOPE, UTS_SECURITY_ANALYSIS_INFERENCE_SCOPE]),
 });
 const ReviewRunInput = z.strictObject({
   grant_id: z.uuid(),
   target: UtsReviewAttemptTargetSchema,
-  scope: z.enum([
-    'cloud-agent-next:review-session.start',
-    'cloud-agent-next:review-session.resume',
-  ]),
+  scope: z.enum([UTS_REVIEW_SESSION_START_SCOPE, UTS_REVIEW_SESSION_RESUME_SCOPE]),
 });
 export const WorkGrantDeriveSchema = z.union([SecurityRunInput, ReviewRunInput]);
 export const WorkGrantLinkSchema = z.union([

@@ -250,12 +250,12 @@ export function createRepositoryPreparation(
     return last as ExecResult;
   }
 
-  async function cloneRepository(input: CloneInput): Promise<void> {
+  async function cloneRepository(input: CloneInput): Promise<{ singleBranch: boolean }> {
     const { directory, env, redact, signal, onProgress } = input;
     const spec = input;
     onProgress();
     await mkdir(directory);
-    if (!spec.git || (await hasGit(directory))) return;
+    if (!spec.git || (await hasGit(directory))) return { singleBranch: false };
     const gitRoute: GitRouteClass = spec.git.token ? 'managed' : 'direct';
     const cloneUrl = credentialFreeGitUrl(spec.git.url);
     const gitConfigArgs = managedGitHubPreparationGitArgs(spec, 'clone');
@@ -337,6 +337,27 @@ export function createRepositoryPreparation(
       await sleep(CLONE_RETRY_BACKOFF_MS[attempt - 1] ?? 0, signal);
     }
     if (lastError) throw lastError;
+    if (useSingleBranch) {
+      // Restore normal fetch refspec and tag behavior after the narrowed clone so
+      // in-session fetches, Sync/Restack, and tag lookups work identically to a
+      // full-ref clone without downloading unrelated remote branches up front.
+      const refspec = await runGit(
+        ['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
+        { cwd: directory, env, inheritEnv: false, signal }
+      );
+      if (refspec.exitCode !== 0) {
+        throw gitOperationError(refspec, 'clone', redact, gitRoute);
+      }
+      const tagOpt = await runGit(['config', '--unset', 'remote.origin.tagOpt'], {
+        cwd: directory,
+        env,
+        inheritEnv: false,
+        signal,
+      });
+      if (tagOpt.exitCode !== 0 && tagOpt.exitCode !== 5) {
+        throw gitOperationError(tagOpt, 'clone', redact, gitRoute);
+      }
+    }
     let filterHonored = false;
     if (useBlobless && !filterRejected) {
       const promisor = await runGit(['config', '--get', 'remote.origin.promisor'], {
@@ -351,6 +372,7 @@ export function createRepositoryPreparation(
     log(
       `control-plane clone complete session=${spec.sessionId} mode=${mode} attempts=${cloneAttempts} durationMs=${Date.now() - startedAt}`
     );
+    return { singleBranch: useSingleBranch };
   }
 
   async function runSetupCommands(

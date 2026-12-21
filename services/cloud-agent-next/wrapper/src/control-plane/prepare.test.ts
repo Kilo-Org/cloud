@@ -2182,9 +2182,70 @@ describe('createPreparationManager', () => {
       expect(clone).toContain('--filter=blob:none');
       expect(clone).toContain('--single-branch');
       expect(clone).toContain('--no-tags');
+      expect(harness.gitCalls).toContainEqual([
+        'config',
+        'remote.origin.fetch',
+        '+refs/heads/*:refs/remotes/origin/*',
+      ]);
+      expect(harness.gitCalls).toContainEqual(['config', '--unset', 'remote.origin.tagOpt']);
+      expect(
+        harness.gitCalls.some(
+          args =>
+            args.includes('fetch') &&
+            args.includes('--no-tags') &&
+            args.includes('origin') &&
+            args.includes('session/kilo-test')
+        )
+      ).toBe(true);
       const checkout = harness.gitCalls.find(args => args.includes('checkout'));
       expect(checkout).toContain('http.https://github.com/.proactiveAuth=basic');
       expect(checkout).toContain('http.https://github.com/.followRedirects=false');
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    });
+
+    it('fails closed when probing a remote working branch fails with a network error after single-branch clone', async () => {
+      const harness = createHarness();
+      harness.setGit(args => {
+        if (args[0] === 'show-ref' && args.at(-1) === 'refs/heads/session/kilo-resumed') {
+          return result(1);
+        }
+        if (args.includes('fetch') && args.includes('session/kilo-resumed')) {
+          return result(128, 'fatal: unable to access: Could not resolve host');
+        }
+        return result(0);
+      });
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'webhook',
+          branch: 'session/kilo-resumed',
+          branchMode: 'working',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+        })
+      );
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        subtype: 'git_network_failed',
+      });
+    });
+
+    it('creates a fresh local working branch when remote probe reports missing ref after single-branch clone', async () => {
+      const harness = createHarness();
+      harness.setGit(args => {
+        if (args[0] === 'show-ref') return result(1);
+        if (args.includes('fetch') && args.includes('session/kilo-fresh')) {
+          return result(128, "fatal: couldn't find remote ref session/kilo-fresh");
+        }
+        return result(0);
+      });
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'webhook',
+          branch: 'session/kilo-fresh',
+          branchMode: 'working',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+        })
+      );
+      expect(harness.gitCalls).toContainEqual(['checkout', '-b', 'session/kilo-fresh']);
       expect(lastFrame(harness.frames)?.type).toBe('session.ready');
     });
 

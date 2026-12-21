@@ -844,7 +844,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
   ): Promise<void> {
     const { spec, directory } = root;
     if (writeRootCredential) await writeRootGitCredential(env.HOME, spec.git);
-    await repository.cloneRepository({
+    const cloned = await repository.cloneRepository({
       git: spec.git,
       sessionId: spec.sessionId,
       createdOnPlatform: spec.createdOnPlatform,
@@ -864,7 +864,16 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     });
     if (!spec.git) return;
     onCheckout();
-    await checkoutWorkspace(root, env, redact, signal, false, undefined, writeRootCredential);
+    await checkoutWorkspace(
+      root,
+      env,
+      redact,
+      signal,
+      false,
+      undefined,
+      writeRootCredential,
+      cloned.singleBranch
+    );
   }
 
   /**
@@ -878,7 +887,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     signal: AbortSignal,
     restoring: boolean,
     startRef?: string,
-    writeRootCredential = true
+    writeRootCredential = true,
+    singleBranchClone = false
   ): Promise<void> {
     const { spec, directory } = root;
     emitProgress(
@@ -1075,6 +1085,21 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         }
         checkoutArgs = ['checkout', branch];
         if (existingBranch.exitCode === 1) {
+          if (singleBranchClone && spec.branchMode !== 'default') {
+            const fetchedBranch = await runWorkspaceNetworkGit(
+              root,
+              ['fetch', '--no-tags', 'origin', branch],
+              { cwd: directory, env, inheritEnv: false, signal },
+              redact,
+              signal,
+              runBoundedFetch,
+              writeRootCredential
+            );
+            signal.throwIfAborted();
+            if (fetchedBranch.exitCode !== 0 && !isMissingRemoteRef(fetchedBranch)) {
+              throw gitOperationError(fetchedBranch, 'checkout', redact, gitRoute);
+            }
+          }
           const remoteBranch = await runBranchGit([
             'show-ref',
             '--verify',

@@ -546,15 +546,18 @@ function isJsonContentType(value: string | null): boolean {
 
 /**
  * Fetches and checks the document of `clientId`, which `clientIdUrlProblem` already accepted.
- * `etag` revalidates a cached copy. Every failure is an outcome, never a throw.
+ * `etag` revalidates a cached copy, and `storedCacheSeconds` is the cached copy's effective cache
+ * time, retained when a `304` omits `Cache-Control` (RFC 9111 sections 3.2 and 4.3.4). Every
+ * failure is an outcome, never a throw.
  */
 export async function fetchClientMetadata(
   clientId: string,
   etag: string | null,
-  fetcher: MetadataFetcher
+  fetcher: MetadataFetcher,
+  storedCacheSeconds: number | null = null
 ): Promise<MetadataFetchOutcome> {
   return await withTimeoutSignal(CLIENT_METADATA_TIMEOUT_MS, signal =>
-    fetchClientMetadataWithSignal(clientId, etag, fetcher, signal)
+    fetchClientMetadataWithSignal(clientId, etag, fetcher, storedCacheSeconds, signal)
   );
 }
 
@@ -562,6 +565,7 @@ async function fetchClientMetadataWithSignal(
   clientId: string,
   etag: string | null,
   fetcher: MetadataFetcher,
+  storedCacheSeconds: number | null,
   signal: AbortSignal
 ): Promise<MetadataFetchOutcome> {
   let response: Response;
@@ -582,6 +586,11 @@ async function fetchClientMetadataWithSignal(
   if (response.status === 304) {
     void response.body?.cancel().catch(() => undefined);
     if (etag === null) return { kind: 'refused', reason: 'unexpected 304' };
+    if (cacheControl === null) {
+      return storedCacheSeconds === null
+        ? { kind: 'refused', reason: CLIENT_METADATA_NOT_CACHEABLE_REASON }
+        : { kind: 'not_modified', cacheSeconds: storedCacheSeconds, omitEtag: false };
+    }
     const cachePolicy = cachePolicyOf(cacheControl);
     const cacheSeconds = cachePolicy.seconds;
     return cacheSeconds === null

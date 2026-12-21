@@ -63,6 +63,8 @@ export type CachedClient =
       etag: string | null;
       /** When the stored document was fetched; a save names it to replace only this version. */
       fetchedAt: string;
+      /** The effective cache lifetime stored with the document, kept across a 304. */
+      cacheSeconds: number;
       /** Whether the copy is inside its cache time; a stale copy is revalidated first. */
       fresh: boolean;
     };
@@ -293,6 +295,7 @@ const clientFields = {
   fetchedAt: thirdPartyClients.fetchedAt,
   authorizationCode: sql<boolean>`NOT (${thirdPartyClients.document} ? 'grant_types') OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.authorizationCode] })}::jsonb`,
   deviceGrant: declaresDeviceGrant,
+  cacheSeconds: thirdPartyClients.cacheSeconds,
 };
 
 const clientFresh = gt(thirdPartyClients.cacheExpiresAt, sql`now()`);
@@ -356,7 +359,7 @@ function cachedClient(
   clientId: string,
   row: Pick<
     typeof thirdPartyClients.$inferSelect,
-    'status' | 'redirectUris' | 'etag' | 'fetchedAt'
+    'status' | 'redirectUris' | 'etag' | 'fetchedAt' | 'cacheSeconds'
   > & {
     name: string;
     fresh: boolean;
@@ -376,6 +379,7 @@ function cachedClient(
     },
     etag: row.etag,
     fetchedAt: row.fetchedAt,
+    cacheSeconds: row.cacheSeconds,
     fresh: row.fresh,
   };
 }
@@ -470,10 +474,12 @@ function identityStoreThirdPartyWithRunner(
           expectedFetchedAt === null
             ? await tx.execute<{ fetched_at: string }>(sql`
                 INSERT INTO ${thirdPartyClients} (
-                  client_id, client_name, redirect_uris, document, etag, fetched_at, cache_expires_at
+                  client_id, client_name, redirect_uris, document, etag, fetched_at, cache_expires_at,
+                  cache_seconds
                 ) VALUES (
                   ${clientId}, ${metadata.client_name}, ${sql.param(metadata.redirect_uris)}::text[],
-                  ${JSON.stringify(metadata)}::jsonb, ${etag}, ${fetchedAt}, ${cacheExpiresAt}
+                  ${JSON.stringify(metadata)}::jsonb, ${etag}, ${fetchedAt}, ${cacheExpiresAt},
+                  ${cacheSeconds}
                 )
                 ON CONFLICT ON CONSTRAINT third_party_clients_pkey DO NOTHING
                 RETURNING fetched_at::text AS fetched_at
@@ -485,7 +491,8 @@ function identityStoreThirdPartyWithRunner(
                   document = ${JSON.stringify(metadata)}::jsonb,
                   etag = ${etag},
                   fetched_at = ${fetchedAt},
-                  cache_expires_at = ${cacheExpiresAt}
+                  cache_expires_at = ${cacheExpiresAt},
+                  cache_seconds = ${cacheSeconds}
                 WHERE client_id = ${clientId}
                   AND status = 'active'
                   AND fetched_at = ${expectedFetchedAt}::timestamptz
@@ -501,6 +508,7 @@ function identityStoreThirdPartyWithRunner(
             deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
             etag,
             fetchedAt: written.rows[0].fetched_at,
+            cacheSeconds,
             fresh: true,
           });
         }
@@ -525,7 +533,11 @@ function identityStoreThirdPartyWithRunner(
           // `fetched_at` stays the generation `saveClient`'s compare-and-set replaces, so a fetch
           // that started from it still replaces this row. A qualified `private` naming `etag`
           // forbids a shared cache from storing that field, so the ETag clears with the extension.
-          .set(omitEtag ? { cacheExpiresAt, etag: null } : { cacheExpiresAt })
+          .set(
+            omitEtag
+              ? { cacheExpiresAt, cacheSeconds, etag: null }
+              : { cacheExpiresAt, cacheSeconds }
+          )
           .where(
             and(
               eq(thirdPartyClients.clientId, clientId),

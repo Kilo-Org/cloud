@@ -52,19 +52,33 @@ async function stored(name = 'Example MCP client'): Promise<string> {
 }
 
 describe('client metadata revalidation', () => {
-  it('extends the cache time only for the revalidated ETag', async () => {
+  it('extends the cache time only for the revalidated ETag and persists its lifetime', async () => {
     const clientId = await stored();
+    expect(await thirdParty.readClient(clientId)).toMatchObject({
+      status: 'active',
+      cacheSeconds: 600,
+    });
     expect(await thirdParty.extendClient(clientId, 900, '"v1"')).toMatchObject({
       status: 'active',
       etag: '"v1"',
+      cacheSeconds: 900,
       fresh: true,
     });
-    expect(await thirdParty.readClient(clientId)).toMatchObject({ fresh: true });
+    expect(await thirdParty.readClient(clientId)).toMatchObject({
+      cacheSeconds: 900,
+      fresh: true,
+    });
+    const persisted = await owner.query(
+      'SELECT cache_seconds FROM uts.third_party_clients WHERE client_id = $1',
+      [clientId]
+    );
+    expect(persisted.rows).toEqual([{ cache_seconds: 900 }]);
 
     // A 304 for another ETag leaves the row alone: `extendClient` answers what it read.
     expect(await thirdParty.extendClient(clientId, 1800, '"other"')).toMatchObject({
       status: 'active',
       etag: '"v1"',
+      cacheSeconds: 900,
       fresh: true,
     });
   });
@@ -74,11 +88,13 @@ describe('client metadata revalidation', () => {
     expect(await thirdParty.extendClient(clientId, 900, '"v1"', true)).toMatchObject({
       status: 'active',
       etag: null,
+      cacheSeconds: 900,
       fresh: true,
     });
     expect(await thirdParty.readClient(clientId)).toMatchObject({
       status: 'active',
       etag: null,
+      cacheSeconds: 900,
       fresh: true,
     });
   });

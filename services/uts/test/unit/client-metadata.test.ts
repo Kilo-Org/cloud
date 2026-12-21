@@ -225,11 +225,11 @@ describe('metadata fetch', () => {
     expect(requests[0].init.signal).toBeInstanceOf(AbortSignal);
   });
 
-  it('revalidates with the ETag and keeps the cached copy on 304', async () => {
+  it('revalidates with the ETag and replaces the stored cache time on a 304 with Cache-Control', async () => {
     const { fetcher, requests } = answering(
       new Response(null, { status: 304, headers: { 'Cache-Control': 'max-age=1200' } })
     );
-    expect(await fetchClientMetadata(CLIENT_ID, '"v1"', fetcher)).toEqual({
+    expect(await fetchClientMetadata(CLIENT_ID, '"v1"', fetcher, 7200)).toEqual({
       kind: 'not_modified',
       cacheSeconds: 1200,
       omitEtag: false,
@@ -237,20 +237,29 @@ describe('metadata fetch', () => {
     expect(new Headers(requests[0].init.headers).get('If-None-Match')).toBe('"v1"');
   });
 
-  it('uses the default cache time on a 304 without Cache-Control, and refuses a no-store 304', async () => {
+  it('keeps the stored cache time on a 304 without Cache-Control, and refuses a no-store 304', async () => {
+    expect(
+      await fetchClientMetadata(
+        CLIENT_ID,
+        '"v1"',
+        answering(new Response(null, { status: 304 })).fetcher,
+        7200
+      )
+    ).toEqual({ kind: 'not_modified', cacheSeconds: 7200, omitEtag: false });
     expect(
       await fetchClientMetadata(
         CLIENT_ID,
         '"v1"',
         answering(new Response(null, { status: 304 })).fetcher
       )
-    ).toEqual({ kind: 'not_modified', cacheSeconds: 3600, omitEtag: false });
+    ).toEqual({ kind: 'refused', reason: CLIENT_METADATA_NOT_CACHEABLE_REASON });
     expect(
       await fetchClientMetadata(
         CLIENT_ID,
         '"v1"',
         answering(new Response(null, { status: 304, headers: { 'Cache-Control': 'no-store' } }))
-          .fetcher
+          .fetcher,
+        7200
       )
     ).toEqual({ kind: 'refused', reason: CLIENT_METADATA_NOT_CACHEABLE_REASON });
   });

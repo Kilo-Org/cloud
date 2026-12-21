@@ -8,7 +8,13 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 
 import migrations from '../../drizzle-tenant/migrations';
-import { createdSessions, leases, usage, userErasure } from '../db/tenant-sqlite-schema';
+import {
+  ACTIVE_SESSION_STATUSES,
+  createdSessions,
+  leases,
+  usage,
+  userErasure,
+} from '../db/tenant-sqlite-schema';
 import type { Env } from '../env';
 import {
   LIMITS,
@@ -57,8 +63,6 @@ const lookupInputSchema = z
   });
 
 const LIST_DEFAULT_LIMIT = 50;
-/** Statuses that keep a waiting session visible in an active/recent list. */
-const ACTIVE_SESSION_STATUSES = ['busy', 'question', 'permission', 'retry'] as const;
 /** 90 IDs plus the two tenant binds stay below the DO SQLite 100-parameter cap. */
 const SUMMARY_QUERY_CHUNK = 90;
 const cursorTupleSchema = z.tuple([z.number().int().nonnegative(), z.string().max(2048)]);

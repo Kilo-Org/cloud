@@ -38,6 +38,14 @@ beforeAll(async () => {
   ({ EmbeddingService } = await import('./embedding-providers'));
 });
 
+describe('embedding provider configuration', () => {
+  test('mistral uses the shared default embedding dimension', async () => {
+    const { DEFAULT_EMBEDDING_DIMENSIONS, EMBEDDING_CONFIGS } =
+      await import('./embedding-providers');
+    expect(EMBEDDING_CONFIGS.mistral.dimensions).toBe(DEFAULT_EMBEDDING_DIMENSIONS);
+  });
+});
+
 function response(embedding: number[] = [1, 2]): MockEmbeddingResponse {
   return { data: [{ embedding }] };
 }

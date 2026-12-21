@@ -238,7 +238,7 @@ export const INVARIANTS: {
       '| where _time between (datetime({start}) .. datetime({end}))',
       "  and event in ('job_started', 'job_completed') and isnotempty(jobName)",
       '| summarize',
-      "    runningSinceMs=tolong(datetime_diff('millisecond', minif(_time, event == 'job_started'), datetime(1970-01-01))),",
+      "    runningSinceMs=tolong(datetime_diff('millisecond', todatetime(minif(_time, event == 'job_started')), datetime(1970-01-01))),",
       "    completionsInWindow=countif(event == 'job_completed'),",
       '    expectedIntervalMinutes=any(expectedIntervalMinutes)',
       '  by jobName=jobName',

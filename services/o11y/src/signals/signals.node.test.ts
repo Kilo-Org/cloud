@@ -320,6 +320,9 @@ describe('invariants', () => {
       if (definition.source === 'axiom') {
         expect(spec, definition.id).toBeUndefined();
         expect(definition.query).toContain("datetime_diff('millisecond'");
+        // `minif(_time, ...)` returns a float (epoch ns) in Axiom, so it must
+        // be re-wrapped in `todatetime(...)` before `datetime_diff` accepts it.
+        expect(definition.query).toContain('todatetime(minif(_time');
         for (const field of [
           'jobName',
           'runningSinceMs',

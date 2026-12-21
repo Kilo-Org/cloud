@@ -845,6 +845,7 @@ describe('remote MCP server connection', () => {
   it.each([
     endpoint(ipv6('', '', LOOPBACK_V4)),
     endpoint(ipv6('', '', 'ffff', '0', LOOPBACK_V4)),
+    endpoint(ipv6('', '', 'ffff', PUBLIC_V4)),
     endpoint(ipv6('100', '', '1')),
     endpoint(ipv6('2001', '', '1')),
     endpoint(ipv6('2001', '2', '', '1')),
@@ -865,18 +866,16 @@ describe('remote MCP server connection', () => {
     }).toThrow(/public host/u);
   });
 
-  it.each([
-    endpoint(PUBLIC_V4),
-    'https://mcp.example.com/token',
-    endpoint(PUBLIC_V6),
-    endpoint(ipv6('', '', 'ffff', PUBLIC_V4)),
-  ])('allows public HTTPS OAuth endpoint host %s', target => {
-    expect(() => {
-      assertAllowedRemoteMcpRequestUrl(new URL(target), new URL('https://mcp.example.com/'), {
-        allowCrossOrigin: true,
-      });
-    }).not.toThrow();
-  });
+  it.each([endpoint(PUBLIC_V4), 'https://mcp.example.com/token', endpoint(PUBLIC_V6)])(
+    'allows public HTTPS OAuth endpoint host %s',
+    target => {
+      expect(() => {
+        assertAllowedRemoteMcpRequestUrl(new URL(target), new URL('https://mcp.example.com/'), {
+          allowCrossOrigin: true,
+        });
+      }).not.toThrow();
+    }
+  );
 
   it('classifies reserved and single-label hostnames as non-public', () => {
     for (const hostname of [

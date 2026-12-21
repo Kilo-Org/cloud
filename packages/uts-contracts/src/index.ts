@@ -48,3 +48,4 @@ export * from './authority-heartbeat';
 export * from './token';
 export * from './work-grants';
 export * from './workflow-grants';
+export { isIpAddress, isPublicIp } from '@kilocode/sts-contracts/service-names';

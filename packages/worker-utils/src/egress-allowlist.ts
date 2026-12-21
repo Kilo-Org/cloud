@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+export { isIpAddress, isPublicIp } from '@kilocode/sts-contracts/service-names';
+
 export const egressDomainSchema = z
   .string()
   .max(254)

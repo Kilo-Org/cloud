@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+export { isIpAddress, isPublicIp } from './public-ip';
+
 /**
  * Canonical audience/scope spellings and UTS verification wire names shared by the STS and UTS
  * contract packages. Leaf: imports only zod, so uts-contracts consumes it via the `service-names`

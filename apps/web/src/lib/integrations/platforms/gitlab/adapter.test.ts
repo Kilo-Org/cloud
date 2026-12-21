@@ -1798,12 +1798,12 @@ describe('validatePersonalAccessToken', () => {
         'group/project',
         'REVIEW.md',
         'main',
-        'https://[2002:808:808::]/'
+        'https://[2606:4700::6810:85e5]/'
       )
     ).rejects.toThrow('GitLab response exceeded size limit');
 
     expect(mockFetch).toHaveBeenCalledWith(
-      'https://[2002:808:808::]/api/v4/projects/group%2Fproject/repository/files/REVIEW.md/raw?ref=main',
+      'https://[2606:4700::6810:85e5]/api/v4/projects/group%2Fproject/repository/files/REVIEW.md/raw?ref=main',
       expect.objectContaining({ redirect: 'manual' })
     );
   });
@@ -1826,7 +1826,7 @@ describe('validatePersonalAccessToken', () => {
         'group/project',
         'REVIEW.md',
         'main',
-        'https://[2002:808:808::]/'
+        'https://[2606:4700::6810:85e5]/'
       )
     ).rejects.toThrow('GitLab response exceeded size limit');
   });
@@ -1843,7 +1843,7 @@ describe('validatePersonalAccessToken', () => {
       'group/project',
       'REVIEW.md',
       'main',
-      'https://[2002:808:808::]/'
+      'https://[2606:4700::6810:85e5]/'
     );
 
     expect(result).toBe('ok');

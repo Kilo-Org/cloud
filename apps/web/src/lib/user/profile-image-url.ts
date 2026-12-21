@@ -1,40 +1,16 @@
+import { isIpAddress, isPublicIp } from '@kilocode/sts-contracts/service-names';
+
 const MAX_IMAGE_URL_LENGTH = 2048;
 const MAX_SEARCHABLE_DISPLAY_NAME_LENGTH = 200;
 export const MAX_SELF_SERVE_DISPLAY_NAME_LENGTH = 100;
 const CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]/u;
 const INVISIBLE_FILLER_RE = /[\u115f\u1160\u2800\u3164\uffa0]/;
 const PLACEHOLDER_DISPLAY_NAME_RE = /^(undefined|null)(\s+(undefined|null))?$/i;
-const IPV4_LITERAL_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-
-function isDisallowedIpv4(host: string): boolean {
-  const match = IPV4_LITERAL_RE.exec(host);
-  if (!match) return false;
-  const a = Number(match[1]);
-  const b = Number(match[2]);
-  const c = Number(match[3]);
-  const d = Number(match[4]);
-  if (a > 255 || b > 255 || c > 255 || d > 255) return true;
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
-  return false;
-}
-
-function isDisallowedIpv6(bracketedHost: string): boolean {
-  const ip = bracketedHost.slice(1, -1).toLowerCase();
-  if (ip === '::' || ip === '::1') return true;
-  if (ip.startsWith('::ffff:')) return true;
-  if (/^fe[89ab][0-9a-f]:/.test(ip)) return true;
-  if (/^f[cd][0-9a-f]{2}:/.test(ip)) return true;
-  return false;
-}
 
 function isDisallowedImageHost(hostname: string): boolean {
   if (!hostname) return true;
-  if (hostname.startsWith('[') && hostname.endsWith(']')) {
-    return isDisallowedIpv6(hostname);
+  if (isIpAddress(hostname)) {
+    return !isPublicIp(hostname);
   }
   const host = hostname.toLowerCase().replace(/\.+$/, '');
   if (!host) return true;
@@ -46,7 +22,7 @@ function isDisallowedImageHost(hostname: string): boolean {
   ) {
     return true;
   }
-  return isDisallowedIpv4(host);
+  return false;
 }
 
 /**

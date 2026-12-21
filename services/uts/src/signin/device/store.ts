@@ -178,6 +178,7 @@ export async function readDeviceCode(
         clientId: c.clientId,
         scopes: c.scopes,
         orgId: c.orgId,
+        authorizationDetails: c.authorizationDetails,
         createdAt: c.createdAt,
         expiresAt: c.expiresAt,
         userAgent: c.userAgent,
@@ -190,7 +191,7 @@ export async function readDeviceCode(
       .where(pendingUserCode(entry.userCodeHash))
   );
   if (result.outcome !== 'found') return { outcome: result.outcome };
-  const { id: deviceCodeId, ...code } = result.row;
+  const { id: deviceCodeId, authorizationDetails: rawAuthorizationDetails, ...code } = result.row;
   if (code.accountEmail === null) throw new Error('pending device code has no account email');
   const context = await approvalContext(tx, live, entry.rpId);
   const organization =
@@ -221,6 +222,7 @@ export async function readDeviceCode(
     hasFreshStepUp: context.hasFreshStepUp,
     sessionId: live.id,
     ...(organization === undefined ? {} : { organization }),
+    ...storedAuthorizationDetails(rawAuthorizationDetails),
   };
   return identifyClient(code.clientId).kind === 'third_party'
     ? { ...view, outcome: 'pending_third_party' }

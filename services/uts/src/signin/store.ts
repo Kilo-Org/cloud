@@ -346,6 +346,8 @@ export type PendingDevice = {
   sessionId: string;
   /** The organization a first-party code is bound to; absent for a personal sign-in. */
   organization?: DeviceOrganization;
+  /** Validated RFC 9396 `authorization_details` on a third-party device code, when present. */
+  authorizationDetails?: UtsAuthorizationDetails;
 };
 
 export type DeviceCodeRead =

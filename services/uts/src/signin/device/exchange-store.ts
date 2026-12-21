@@ -537,10 +537,7 @@ export async function exchangeDeviceCode(
   ) {
     return { outcome: 'invalid_target', feedEntries: [] };
   }
-  const chosen = selectTokenScopes(stored.scopes, {
-    ...input,
-    resources: input.resources ?? approvedAudiences,
-  });
+  const chosen = selectTokenScopes(stored.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
   const origin = await gatePassOrigin(tx, stored.gatePassId);
@@ -832,11 +829,7 @@ async function exchangeThirdPartyDeviceCode(
   ) {
     return { outcome: 'invalid_target', feedEntries: [] };
   }
-  const chosen = selectTokenScopes(
-    family.scopes,
-    { ...input, resources: input.resources ?? approvedAudiences },
-    role
-  );
+  const chosen = selectTokenScopes(family.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
   if (!allowed) {

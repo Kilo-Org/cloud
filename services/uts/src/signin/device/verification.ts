@@ -11,7 +11,11 @@ import { readForm, type Params } from '../../oauth/params';
 import type { FeedPublish } from '../../revocation/publish';
 import { jsonResponse } from '../../responses';
 import { localSsoActivation } from '../../subjects/selected-sso';
-import { consentLines, consentOrganizationPicker } from '../../third-party/consent';
+import {
+  authorizationDetailLines,
+  consentLines,
+  consentOrganizationPicker,
+} from '../../third-party/consent';
 import { base64url, sha256 } from '../../token/credentials';
 import { CLI_ORG_SSO_CONTINUATION, cliOrgSsoContinuation } from '../cli-org-continuation';
 import type { SignInDeps } from '../deps';
@@ -751,13 +755,23 @@ async function renderDeviceLookupInScope(
         const noEligibleOrganization = !picker.allowPersonal && picker.organizations.length === 0;
         const { ssoAvailable, redirect } = await pendingSsoGate(read, noEligibleOrganization);
         if (redirect !== null) return redirect;
-        // A choice proof authenticates the displayed set, so the browser only has to echo the
-        // chosen proof, not every organization on the page.
+        const detailLines =
+          read.authorizationDetails === undefined
+            ? undefined
+            : authorizationDetailLines(read.authorizationDetails);
+        // A choice proof authenticates the displayed set (including RFC 9396 details), so the
+        // browser only has to echo the chosen proof, not every organization on the page.
         const options = picker.organizations.map(org => org.id);
         const page = base64url(
           await userCodeHash(
             key,
-            JSON.stringify(['uts-third-party-device-page', context, options, picker.allowPersonal])
+            JSON.stringify([
+              'uts-third-party-device-page',
+              context,
+              options,
+              picker.allowPersonal,
+              read.authorizationDetails ?? null,
+            ])
           )
         );
         const [deny, personal, ...organizations] = await Promise.all([
@@ -781,6 +795,7 @@ async function renderDeviceLookupInScope(
             organizations: new Map(organizations),
             lines,
             picker,
+            ...(detailLines === undefined ? {} : { authorizationDetails: detailLines }),
           },
           undefined,
           undefined,

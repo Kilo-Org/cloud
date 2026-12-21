@@ -14,27 +14,9 @@ function workflow(name) {
 const SHA = 'a'.repeat(40);
 
 // Every production release surface that must emit an Axiom deploy annotation.
+// Worker deploys stay out: their workflow_run STS policies cannot grant bundle
+// secrets, so an annotate job there could never read the token.
 const TARGETS = [
-  {
-    file: 'deploy-workers',
-    job: 'annotate-deploy',
-    needs: 'deploy-changed-sts',
-    workload: 'ci-deploy-cloud',
-    datasets: 'cloudflare-logpush',
-    service: 'cloudflare-workers',
-    // workflow_run deploy policies cannot grant bundle secrets yet (STS schema);
-    // the read fails soft until that carve-out lands.
-    policyGrants: false,
-  },
-  {
-    file: 'deploy-uts',
-    job: 'annotate-deploy',
-    needs: 'deploy',
-    workload: 'ci-deploy-uts',
-    datasets: 'cloudflare-logpush,cloudflare-workers-uts',
-    service: 'uts',
-    policyGrants: false,
-  },
   {
     file: 'kilo-app-release',
     job: 'annotate-release',
@@ -42,7 +24,6 @@ const TARGETS = [
     workload: 'ci-kilo-app-release',
     datasets: 'vercel',
     service: 'kilo-app',
-    policyGrants: true,
   },
   {
     file: 'extension-store-release',
@@ -51,7 +32,6 @@ const TARGETS = [
     workload: 'ci-cloud-extension-release',
     datasets: 'vercel',
     service: 'kilo-extension',
-    policyGrants: true,
   },
 ];
 
@@ -88,19 +68,16 @@ describe('Axiom deploy annotation wiring', () => {
       assert.match(String(annotate.with.sha), /github\.sha/);
       assert.match(String(annotate.with.token), /AXIOM_ANNOTATION_TOKEN/);
 
-      // Where the STS schema allows bundle secrets, the policy must grant the
-      // key the job reads; the workflow_run deploy policies cannot yet, and
-      // their reads stay fail-soft (asserted above via continue-on-error).
+      // The STS policy of the workload must grant the key the job reads.
       const policy = load(
         readFileSync(
           new URL(`../services/sts/policy/${target.workload}.yaml`, import.meta.url),
           'utf8'
         )
       );
-      assert.equal(
+      assert.ok(
         policy.secrets.includes('AXIOM_ANNOTATION_TOKEN'),
-        target.policyGrants,
-        `${target.workload} AXIOM_ANNOTATION_TOKEN grant`
+        `${target.workload} must grant AXIOM_ANNOTATION_TOKEN`
       );
     });
   }
@@ -159,8 +136,8 @@ function runAnnotate(env) {
 
 const BASE_ENV = {
   INPUT_TOKEN: 'test-token',
-  INPUT_DATASETS: 'cloudflare-logpush,cloudflare-workers-uts',
-  INPUT_SERVICE: 'uts',
+  INPUT_DATASETS: 'vercel,kilocode-app',
+  INPUT_SERVICE: 'kilo-app',
   INPUT_SHA: SHA,
   INPUT_VERSION: '1.2.3',
   INPUT_URL: 'https://example.invalid/run',
@@ -179,10 +156,10 @@ describe('axiom-deploy-annotation script', () => {
     const payloadLine = args.split('\n').find(line => line.startsWith('{'));
     assert.ok(payloadLine, `payload missing from curl args: ${args}`);
     const payload = JSON.parse(payloadLine);
-    assert.deepEqual(payload.datasets, ['cloudflare-logpush', 'cloudflare-workers-uts']);
-    assert.equal(payload.type, 'uts-production-deployment');
-    assert.match(payload.title, /uts · aaaaaaaa/);
-    assert.match(payload.description, new RegExp(`service=uts sha=${SHA} version=1\\.2\\.3`));
+    assert.deepEqual(payload.datasets, ['vercel', 'kilocode-app']);
+    assert.equal(payload.type, 'kilo-app-production-deployment');
+    assert.match(payload.title, /kilo-app · aaaaaaaa/);
+    assert.match(payload.description, new RegExp(`service=kilo-app sha=${SHA} version=1\\.2\\.3`));
     assert.equal(payload.url, 'https://example.invalid/run');
     assert.match(payload.time, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
   });

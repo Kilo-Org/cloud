@@ -1,6 +1,8 @@
 # Kilo-Org/cloud's kilo-app store release: the `build-and-submit` job of
 # kilo-app-release.yml in GitHub environment release. The `preflight` job reads
 # ci-kilo-app-release-preflight in release-expo-preflight and cannot mint App tokens.
+# The `annotate-release` job reads only AXIOM_ANNOTATION_TOKEN for its best-effort
+# Axiom deploy annotation.
 workload: ci-kilo-app-release
 environments: [production]
 identity:

@@ -6,7 +6,7 @@ inputs:
     required: false
     default: ''
   datasets:
-    description: 'Comma-separated Axiom datasets the annotation scopes to, for example cloudflare-logpush'
+    description: 'Comma-separated Axiom datasets the annotation scopes to, for example vercel'
     required: true
   service:
     description: 'Service name in the annotation title and type, lowercase kebab-case'

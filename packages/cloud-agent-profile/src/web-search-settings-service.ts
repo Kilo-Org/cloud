@@ -1,19 +1,12 @@
+import {
+  webSearchPreferenceSchema,
+  type WebSearchPreference,
+} from '@kilocode/app-shared/cloud-agent';
 import { cloud_agent_user_settings } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
-import * as z from 'zod';
 import type { ProfileDatabase } from './types';
 
-/**
- * Mirrors `services/cloud-agent-next/src/shared/web-search-provider.ts`
- * `webSearchPreferenceSchema`. The profile package must not import from the
- * service, so `web-search-provider.parity.test.ts` guards the two unions.
- */
-export const webSearchPreferenceSchema = z.union([
-  z.literal('default'),
-  z.enum(['exa', 'firecrawl', 'parallel', 'tavily', 'tinyfish']),
-  z.literal('off'),
-]);
-export type WebSearchPreference = z.infer<typeof webSearchPreferenceSchema>;
+export { webSearchPreferenceSchema, type WebSearchPreference };
 
 export function parseWebSearchPreference(
   row: { enabled?: boolean | null; provider?: string | null } | undefined

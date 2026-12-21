@@ -16,7 +16,7 @@ import {
   webSearchPreferenceSchema,
   webSearchProviderSchema,
   webSearchProviders,
-} from '@cloud-agent-shared/web-search-provider';
+} from '@kilocode/app-shared/cloud-agent';
 
 export function WebSearchSection() {
   const id = useId();

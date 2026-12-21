@@ -7,6 +7,13 @@
  * reject invalid input before it reaches the API.
  */
 
+import {
+  MAX_INSTRUCTION_CONTENT_LENGTH,
+  MAX_INSTRUCTION_COUNT,
+  MAX_INSTRUCTION_NAME_LENGTH,
+  RESERVED_INSTRUCTION_NAMES,
+} from '@kilocode/app-shared/agent-profile';
+
 import { foldForSearch } from '@/i18n/fold-for-search';
 
 /** Server bound: `agent-profiles-router.ts`'s `name: z.string().min(1).max(100)`. */
@@ -202,16 +209,13 @@ export function validateSkillInput(input: { name: string; content: string }): Sk
  * The server counts every instruction of a profile, enabled or not, so the
  * screen compares the loaded list's length against it before a create.
  */
-export const MAX_PROFILE_INSTRUCTIONS = 50;
+export const MAX_PROFILE_INSTRUCTIONS = MAX_INSTRUCTION_COUNT;
 
-/** Server bound: `import/instructions.ts`'s `MAX_IMPORT_INSTRUCTION_NAME_LENGTH`. */
-export const INSTRUCTION_NAME_MAX_LENGTH = 100;
+/** Server bound shared with profile instruction storage and import. */
+export const INSTRUCTION_NAME_MAX_LENGTH = MAX_INSTRUCTION_NAME_LENGTH;
 
-/** Server bound: `import/instructions.ts`'s `MAX_IMPORT_INSTRUCTION_LENGTH`. */
-export const INSTRUCTION_CONTENT_MAX_LENGTH = 100_000;
-
-/** Server rule: the one `RESERVED_INSTRUCTION_NAMES` entry, the Cloud-Agent rules file. */
-const RESERVED_INSTRUCTION_NAME = 'cloud-agent';
+/** Server bound shared with profile instruction storage and import. */
+export const INSTRUCTION_CONTENT_MAX_LENGTH = MAX_INSTRUCTION_CONTENT_LENGTH;
 
 export type InstructionInputError =
   | 'empty'
@@ -259,7 +263,7 @@ export function validateInstructionInput(input: {
   if (name.length === 0) {
     return 'bad-name';
   }
-  if (name === RESERVED_INSTRUCTION_NAME) {
+  if (RESERVED_INSTRUCTION_NAMES.has(name)) {
     return 'reserved';
   }
   if (input.content.trim().length === 0) {

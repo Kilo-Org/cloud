@@ -16,7 +16,7 @@ import {
 export * from '../shared/runtime-profile.js';
 import * as z from 'zod';
 import { aadBoundGcpKmsEnvelopeSchema } from '@kilocode/encryption/gcp-kms';
-import { webSearchProviderSchema } from '../shared/web-search-provider.js';
+import { webSearchProviderSchema } from '@kilocode/app-shared/cloud-agent';
 import { networkSecretsSchema } from '@kilocode/worker-utils/network-secrets';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
 import { AgentVariantSchema, Limits } from '../schema.js';

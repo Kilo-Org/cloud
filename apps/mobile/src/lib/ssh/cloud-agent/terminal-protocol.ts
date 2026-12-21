@@ -30,19 +30,26 @@ const RETRYABLE_MESSAGES = [
 ] as const;
 
 /**
- * UTS refusals of the terminal ticket that a retry cannot change: the grant
- * lacks the scope or has ended, the organization denies the ticket, or this
- * build has no signer for the ticket proof. Any other refusal is transient.
+ * Transient UTS ticket refusals worth another attempt. Every other OAuth error
+ * code (`invalid_dpop_proof`, `invalid_request`, `invalid_client`,
+ * `unauthorized_client`, `server_error`, `widget_signer_unavailable`, etc.) is
+ * treated as final so the terminal fails fast instead of looping.
  */
-const FINAL_TICKET_REFUSALS = new Map<string, 'forbidden' | 'unavailable'>([
-  ['access_denied', 'forbidden'],
-  ['invalid_target', 'forbidden'],
-  ['invalid_scope', 'forbidden'],
-  ['invalid_grant', 'forbidden'],
-  ['resource_not_available', 'forbidden'],
-  ['superseded', 'forbidden'],
-  ['widget_signer_unavailable', 'unavailable'],
-]);
+const RETRYABLE_TICKET_REFUSALS = {
+  temporarily_unavailable: true,
+  use_dpop_nonce: true,
+  invalid_response: true,
+} as const;
+
+/** UTS ticket refusals that represent a definite authorization/scope denial. */
+const FORBIDDEN_TICKET_REFUSALS = {
+  access_denied: true,
+  invalid_target: true,
+  invalid_scope: true,
+  invalid_grant: true,
+  resource_not_available: true,
+  superseded: true,
+} as const;
 
 /** A socket payload: the shell's bytes, or the text of a Worker control frame. */
 export type TerminalFrame = { kind: 'binary'; data: ArrayBuffer } | { kind: 'text'; text: string };
@@ -167,10 +174,13 @@ function isRetryableMessage(message: string): boolean {
  */
 export function classifyTerminalFailure(error: unknown): TerminalFailure {
   if (error instanceof MobileUtsError) {
-    const reason = FINAL_TICKET_REFUSALS.get(error.code);
-    return reason === undefined
-      ? { kind: 'retry', waitingForWorkspace: false }
-      : { kind: 'final', reason };
+    if (Object.hasOwn(RETRYABLE_TICKET_REFUSALS, error.code)) {
+      return { kind: 'retry', waitingForWorkspace: false };
+    }
+    return {
+      kind: 'final',
+      reason: Object.hasOwn(FORBIDDEN_TICKET_REFUSALS, error.code) ? 'forbidden' : 'unavailable',
+    };
   }
 
   const code = readErrorCode(error);

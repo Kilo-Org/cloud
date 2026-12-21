@@ -115,6 +115,7 @@ export class TerminalConnection {
   private ptyId: string | null = null;
   private size: TerminalSize | null = null;
   private attempt = 0;
+  private consecutiveHandshakeCloses = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private stoppedBy: 'unmount' | 'sleep' | null = null;
   private socketOpen = false;
@@ -219,6 +220,7 @@ export class TerminalConnection {
       }
       this.socketOpen = true;
       this.attempt = 0;
+      this.consecutiveHandshakeCloses = 0;
       this.publish({ kind: 'connected' });
       this.resizePty();
     });
@@ -242,12 +244,13 @@ export class TerminalConnection {
       if (this.socket !== socket) {
         return;
       }
+      const wasOpen = this.socketOpen;
       this.socket = null;
       this.socketOpen = false;
       if (this.stoppedBy !== null) {
         return;
       }
-      this.handleSocketClose(event);
+      this.handleSocketClose(event, wasOpen);
     });
   }
 
@@ -260,18 +263,21 @@ export class TerminalConnection {
     }
   }
 
-  private handleSocketClose(event: { code: number; reason: string }): void {
+  private handleSocketClose(event: { code: number; reason: string }, wasOpen: boolean): void {
     const outcome = classifyTerminalClose(event);
     if (outcome.kind === 'retry') {
+      // After 3 consecutive pre-open closes, drop `ptyId` so the next reconnect re-authorizes
+      // through `create` instead of looping on a deleted session or dead PTY.
+      this.consecutiveHandshakeCloses =
+        !wasOpen && this.ptyId !== null ? this.consecutiveHandshakeCloses + 1 : 0;
+      if (this.consecutiveHandshakeCloses >= 3) {
+        this.closePty();
+      }
       this.scheduleReconnect();
       return;
     }
 
-    const ptyId = this.ptyId;
-    this.ptyId = null;
-    if (ptyId !== null) {
-      this.options.operations.close({ ptyId });
-    }
+    this.closePty();
 
     if (outcome.kind === 'exited') {
       this.publish({ kind: 'exited' });
@@ -307,13 +313,14 @@ export class TerminalConnection {
       this.enterSleeping();
       return;
     }
-    this.ptyId = null;
+    this.closePty();
     this.publish({ kind: 'failed', reason: failure.reason });
   }
 
   private enterSleeping(): void {
     this.clearReconnect();
     this.attempt = 0;
+    this.consecutiveHandshakeCloses = 0;
     this.ptyId = null;
     this.closeSocket('Terminal sleeping');
     this.publish({ kind: 'stopped' });
@@ -342,14 +349,19 @@ export class TerminalConnection {
     }
   }
 
-  private teardown(): void {
-    this.clearReconnect();
-    this.closeSocket('Terminal closed');
+  private closePty(): void {
     const ptyId = this.ptyId;
     this.ptyId = null;
+    this.consecutiveHandshakeCloses = 0;
     if (ptyId !== null) {
       this.options.operations.close({ ptyId });
     }
+  }
+
+  private teardown(): void {
+    this.clearReconnect();
+    this.closeSocket('Terminal closed');
+    this.closePty();
     this.attempt = 0;
   }
 }

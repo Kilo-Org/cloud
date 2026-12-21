@@ -43,40 +43,6 @@ export async function canonicalGitLabProjectUrl(
 }
 
 /**
- * The repository entry for a selected repository. The entry schema is strict, so
- * each platform sets exactly its own fields. A V1 create spreads the same entry
- * into its identity scalars. GitLab builds its clone URL from the owner's
- * instance.
- */
-export async function toEnvironmentRepositoryEntry(
-  repository: z.infer<typeof createRepositorySchema>,
-  userId: string,
-  organizationId: string | undefined
-): Promise<EnvironmentRepositoryEntry> {
-  switch (repository.platform) {
-    case 'github':
-      return { platform: 'github', repoFullName: repository.fullName };
-    case 'gitlab':
-      return {
-        platform: 'gitlab',
-        repoFullName: repository.projectPath,
-        gitlabCloneUrl: await canonicalGitLabProjectUrl(
-          repository.projectPath,
-          userId,
-          organizationId
-        ),
-      };
-    case 'bitbucket':
-      return {
-        platform: 'bitbucket',
-        repoFullName: repository.fullName,
-        bitbucketWorkspaceUuid: repository.workspaceUuid,
-        bitbucketRepositoryUuid: repository.repositoryUuid,
-      };
-  }
-}
-
-/**
  * Converts a batch of submitted repositories, resolving the owner's GitLab
  * instance URL at most once for the whole batch regardless of how many GitLab
  * entries it contains.

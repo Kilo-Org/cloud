@@ -45,15 +45,17 @@ export function isControlPlaneSessionId(
   return id.startsWith(CONTROL_PLANE_SESSION_PREFIX);
 }
 
+/**
+ * The `cloud_agent_session_id` of a stored session row: the id the row was
+ * created with. Rows keep that id, including ids minted before the
+ * `workspace_<uuid>` shape, so a reader stays loose on purpose.
+ * `cloudAgentSessionIdSchema` governs the ids this system mints; it is not the
+ * rule a reader of an existing row can be held to.
+ */
+export const storedCloudAgentSessionIdSchema = z.string().min(1).max(256);
+
 export const cloudAgentSessionScopeAssertionSchema = z.object({
-  /**
-   * The `cloud_agent_session_id` of the session row this assertion addresses,
-   * which is the id the row was created with. Rows keep that id, including ids
-   * minted before the `workspace_<uuid>` shape, so a v1 reader stays loose on
-   * purpose. `cloudAgentSessionIdSchema` governs the ids this system mints; it
-   * is not the rule an assertion about an existing row can be held to.
-   */
-  cloudAgentSessionId: z.string().min(1).max(256),
+  cloudAgentSessionId: storedCloudAgentSessionIdSchema,
   rootKiloSessionId: containedKiloSessionIdSchema,
   protocolVersion: z.literal(cloudAgentSessionScopeProtocolVersion),
 });

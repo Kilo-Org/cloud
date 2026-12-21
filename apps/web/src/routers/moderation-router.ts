@@ -16,8 +16,10 @@ import {
 } from '@kilocode/db/schema';
 import {
   CURRENT_UGC_TERMS_VERSION,
+  MODERATION_APPEAL_STATUS,
   MODERATION_REASONS,
   MODERATION_SURFACES,
+  MODERATION_TRIAGE_STATUS,
   UGC_AGE_POSTURE,
 } from '@kilocode/app-shared/moderation';
 
@@ -67,7 +69,7 @@ const HiddenUserInput = z.object({ githubLogin: z.string().min(1) });
 
 const AcceptTermsInput = z.object({
   version: z.string(),
-  agePosture: z.literal('13_plus'),
+  agePosture: z.literal(UGC_AGE_POSTURE),
 });
 
 /** Reads the caller's stored GitHub login without any GitHub HTTP call. */
@@ -250,7 +252,7 @@ export const moderationRouter = createTRPCRouter({
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'report_insert_failed' });
       }
 
-      return { receiptId: row.receipt_id, triageStatus: 'received' as const };
+      return { receiptId: row.receipt_id, triageStatus: MODERATION_TRIAGE_STATUS.received };
     }),
 
   reportUser: baseProcedure
@@ -273,7 +275,7 @@ export const moderationRouter = createTRPCRouter({
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'report_insert_failed' });
       }
 
-      return { receiptId: row.receipt_id, triageStatus: 'received' as const };
+      return { receiptId: row.receipt_id, triageStatus: MODERATION_TRIAGE_STATUS.received };
     }),
 
   getReportReceipt: baseProcedure
@@ -310,18 +312,19 @@ export const moderationRouter = createTRPCRouter({
       const row = await getOwnedReport(input.receiptId, ctx.user.id);
 
       const appealable =
-        row.appeal_status === 'none' &&
-        (row.triage_status === 'actioned' || row.triage_status === 'rejected');
+        row.appeal_status === MODERATION_APPEAL_STATUS.none &&
+        (row.triage_status === MODERATION_TRIAGE_STATUS.actioned ||
+          row.triage_status === MODERATION_TRIAGE_STATUS.rejected);
       if (!appealable) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'appeal_not_allowed' });
       }
 
       await db
         .update(content_moderation_reports)
-        .set({ appeal_status: 'submitted' })
+        .set({ appeal_status: MODERATION_APPEAL_STATUS.submitted })
         .where(eq(content_moderation_reports.receipt_id, input.receiptId));
 
-      return { appealStatus: 'submitted' as const };
+      return { appealStatus: MODERATION_APPEAL_STATUS.submitted };
     }),
 
   blockUser: baseProcedure

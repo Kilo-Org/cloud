@@ -9,12 +9,39 @@ import {
   user_moderation_mutes,
   user_terms_acceptances,
 } from '@kilocode/db/schema';
-import { CURRENT_UGC_TERMS_VERSION } from '@kilocode/app-shared/moderation';
+import {
+  CURRENT_UGC_TERMS_VERSION,
+  MODERATION_APPEAL_STATUS,
+  MODERATION_APPEAL_STATUSES,
+  MODERATION_TRIAGE_STATUS,
+  MODERATION_TRIAGE_STATUSES,
+  UGC_AGE_POSTURE,
+} from '@kilocode/app-shared/moderation';
 import { createCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
 
 let user: User;
+
+describe('moderation shared contract', () => {
+  it('keeps the canonical moderation wire values stable', () => {
+    expect(UGC_AGE_POSTURE).toBe('13_plus');
+    expect(MODERATION_TRIAGE_STATUS).toEqual({
+      received: 'received',
+      open: 'open',
+      actioned: 'actioned',
+      rejected: 'rejected',
+    });
+    expect(MODERATION_TRIAGE_STATUSES).toEqual(['received', 'open', 'actioned', 'rejected']);
+    expect(MODERATION_APPEAL_STATUS).toEqual({
+      none: 'none',
+      submitted: 'submitted',
+      accepted: 'accepted',
+      rejected: 'rejected',
+    });
+    expect(MODERATION_APPEAL_STATUSES).toEqual(['none', 'submitted', 'accepted', 'rejected']);
+  });
+});
 
 describe('moderation-router', () => {
   beforeAll(async () => {
@@ -251,7 +278,7 @@ describe('moderation-router', () => {
     const caller = await createCallerForUser(user.id);
 
     await expect(
-      caller.moderation.acceptTerms({ version: 'stale-version', agePosture: '13_plus' })
+      caller.moderation.acceptTerms({ version: 'stale-version', agePosture: UGC_AGE_POSTURE })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
@@ -268,7 +295,7 @@ describe('moderation-router', () => {
 
     await caller.moderation.acceptTerms({
       version: CURRENT_UGC_TERMS_VERSION,
-      agePosture: '13_plus',
+      agePosture: UGC_AGE_POSTURE,
     });
 
     const after = await caller.moderation.getTermsStatus();
@@ -276,7 +303,7 @@ describe('moderation-router', () => {
       currentVersion: CURRENT_UGC_TERMS_VERSION,
       acceptedVersion: CURRENT_UGC_TERMS_VERSION,
       accepted: true,
-      agePosture: '13_plus',
+      agePosture: UGC_AGE_POSTURE,
     });
   });
 

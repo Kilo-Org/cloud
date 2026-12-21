@@ -1,3 +1,4 @@
+import { MODERATION_APPEAL_STATUS } from '@kilocode/app-shared/moderation';
 import { FlashList } from '@shopify/flash-list';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
@@ -217,7 +218,7 @@ export function ReportReceiptsScreen() {
               // the same word (a rejected report and a declined appeal share
               // one), and a bare second status reads as the report's own.
               const appeal =
-                item.appealStatus === 'none'
+                item.appealStatus === MODERATION_APPEAL_STATUS.none
                   ? undefined
                   : t('profile.reportReceipt.appealStatusLine', {
                       status: statusLabel(APPEAL_KEYS, item.appealStatus),

@@ -570,9 +570,7 @@ async function forwardUtsControlToken(
     // The extension and mobile hold personal grants. A server-named organization (a session row)
     // is reachable only through a current membership, never a client header.
     const [membershipResult, policyResult] = await Promise.allSettled([
-      tokenOrganizationId === undefined
-        ? assertCurrentOrganizationMembership(user.id, targetOrganizationId)
-        : Promise.resolve(),
+      assertCurrentOrganizationMembership(user.id, targetOrganizationId),
       policyApplies
         ? resolveOrganizationSsoPolicyOrUnavailable(targetOrganizationId)
         : Promise.resolve<EffectiveOrganizationSsoPolicy | null>(null),

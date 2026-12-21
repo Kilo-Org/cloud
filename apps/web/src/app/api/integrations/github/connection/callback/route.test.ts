@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { captureMessage } from '@sentry/nextjs';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { consumeGitHubConnectionOAuthState } from '@/lib/integrations/github/connection-state';
 import {
@@ -24,6 +25,10 @@ jest.mock('@/lib/integrations/github/installation-authorization');
 jest.mock('@kilocode/web-shared/routers/organizations/utils');
 jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
   getGitHubAppCredentials: () => ({ appId: '7' }),
+}));
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
+  captureMessage: jest.fn(),
 }));
 
 const attemptId = '00000000-0000-4000-8000-000000000001';
@@ -62,6 +67,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 
 const mockedGetUser = jest.mocked(getUserFromAuth);
 const mockedConsumeState = jest.mocked(consumeGitHubConnectionOAuthState);
+const mockedCaptureMessage = jest.mocked(captureMessage);
 const mockedExchange = jest.mocked(exchangeGitHubOAuthCode);
 const mockedDiscover = jest.mocked(discoverAuthorizedGitHubInstallations);
 const mockedVerify = jest.mocked(verifyGitHubInstallationAuthorization);
@@ -81,6 +87,7 @@ beforeEach(() => {
 
 test('records only server-authorized discovery candidates', async () => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'discover',
     verifierRef: 'ref',
@@ -93,7 +100,7 @@ test('records only server-authorized discovery candidates', async () => {
   });
   const { GET } = await import('./route');
   const response = await GET(
-    new NextRequest(`http://localhost/callback?state=state&code=code`) as never
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
   );
   expect(mockedRecordDiscovery).toHaveBeenCalledWith({
     attemptId,
@@ -106,6 +113,7 @@ test('records only server-authorized discovery candidates', async () => {
 
 test('rechecks GitHub and Kilo authority before completing confirmation', async () => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'confirm',
     verifierRef: 'ref',
@@ -119,7 +127,7 @@ test('rechecks GitHub and Kilo authority before completing confirmation', async 
   });
   const { GET } = await import('./route');
   const response = await GET(
-    new NextRequest(`http://localhost/callback?state=state&code=code`) as never
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
   );
   expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledTimes(2);
   expect(response.headers.get('location')).toContain('github_connection=success');
@@ -127,6 +135,7 @@ test('rechecks GitHub and Kilo authority before completing confirmation', async 
 
 test('fails closed when destination administration was revoked', async () => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'confirm',
     verifierRef: 'ref',
@@ -135,7 +144,7 @@ test('fails closed when destination administration was revoked', async () => {
   mockedEnsureMemberOrganizationAccess.mockRejectedValue(new Error('revoked'));
   const { GET } = await import('./route');
   const response = await GET(
-    new NextRequest(`http://localhost/callback?state=state&code=code`) as never
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
   );
   expect(mockedExchange).not.toHaveBeenCalled();
   expect(response.headers.get('location')).toContain(
@@ -148,6 +157,7 @@ test('fails closed when destination administration was revoked', async () => {
 
 test('redirects a known organization attempt failure to its integration page', async () => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'discover',
     verifierRef: 'ref',
@@ -156,7 +166,7 @@ test('redirects a known organization attempt failure to its integration page', a
   mockedExchange.mockRejectedValue(new Error('transport failure'));
   const { GET } = await import('./route');
   const response = await GET(
-    new NextRequest(`http://localhost/callback?state=state&code=code`) as never
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
   );
   expect(response.headers.get('location')).toContain(
     `/organizations/${organizationId}/integrations/github`
@@ -166,6 +176,7 @@ test('redirects a known organization attempt failure to its integration page', a
 
 test('reports the discovery listing outcome at the page bound', async () => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'discover',
     verifierRef: 'ref',
@@ -180,7 +191,7 @@ test('reports the discovery listing outcome at the page bound', async () => {
   );
   const { GET } = await import('./route');
   const response = await GET(
-    new NextRequest(`http://localhost/callback?state=state&code=code`) as never
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
   );
   expect(mockedRecordDiscovery).not.toHaveBeenCalled();
   expect(response.headers.get('location')).toContain(
@@ -193,6 +204,7 @@ test('reports the discovery listing outcome at the page bound', async () => {
 
 test('reports the confirmation listing outcome at the page bound', async () => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'confirm',
     verifierRef: 'ref',
@@ -207,7 +219,7 @@ test('reports the confirmation listing outcome at the page bound', async () => {
   );
   const { GET } = await import('./route');
   const response = await GET(
-    new NextRequest(`http://localhost/callback?state=state&code=code`) as never
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
   );
   expect(mockedComplete).not.toHaveBeenCalled();
   expect(response.headers.get('location')).toContain(
@@ -220,6 +232,7 @@ test('reports the confirmation listing outcome at the page bound', async () => {
 
 test('reports a membership read at the bound as a generic connection failure', async () => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'discover',
     verifierRef: 'ref',
@@ -234,7 +247,7 @@ test('reports a membership read at the bound as a generic connection failure', a
   );
   const { GET } = await import('./route');
   const response = await GET(
-    new NextRequest(`http://localhost/callback?state=state&code=code`) as never
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
   );
   expect(mockedRecordDiscovery).not.toHaveBeenCalled();
   expect(response.headers.get('location')).toContain(
@@ -243,18 +256,59 @@ test('reports a membership read at the bound as a generic connection failure', a
   expect(response.headers.get('location')).toContain('github_connection_error=connection_failed');
 });
 
+test('logs a storage failure safely and redirects as a connection failure', async () => {
+  mockedConsumeState.mockResolvedValue({
+    status: 'storage_error',
+    reason: 'storage_unavailable',
+  });
+  const { GET } = await import('./route');
+  const state = 'synthetic-sensitive-state';
+  const response = await GET(
+    new NextRequest(`https://example.test/callback?state=${state}&code=synthetic-code`) as never
+  );
+  expect(response.headers.get('location')).toContain('github_connection_error=connection_failed');
+  expect(mockedCaptureMessage).toHaveBeenCalledTimes(1);
+  expect(mockedCaptureMessage).toHaveBeenCalledWith(
+    'GitHub connection callback storage failure',
+    expect.objectContaining({
+      level: 'error',
+      tags: {
+        endpoint: 'github/connection/callback',
+        stage: 'consume_state',
+        reason: 'storage_unavailable',
+      },
+      extra: expect.objectContaining({ hasCode: true, hasState: true }),
+    })
+  );
+  const telemetry = JSON.stringify(mockedCaptureMessage.mock.calls);
+  for (const sensitive of [state, 'synthetic-code', 'oauth/user']) {
+    expect(telemetry).not.toContain(sensitive);
+  }
+});
+
+test('redirects invalid state as invalid_state without storage diagnostic', async () => {
+  mockedConsumeState.mockResolvedValue({ status: 'invalid', reason: 'payload_invalid' });
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
+  );
+  expect(response.headers.get('location')).toContain('github_connection_error=invalid_state');
+  expect(mockedCaptureMessage).not.toHaveBeenCalled();
+});
+
 test.each([
   ['?state=state&error=access_denied', 'access_denied'],
   ['?state=state', 'missing_code'],
 ])('redirects known OAuth failure %s to the organization destination', async (query, error) => {
   mockedConsumeState.mockResolvedValue({
+    status: 'consumed',
     attemptId,
     stage: 'discover',
     verifierRef: 'ref',
     codeVerifier: 'verifier',
   });
   const { GET } = await import('./route');
-  const response = await GET(new NextRequest(`http://localhost/callback${query}`) as never);
+  const response = await GET(new NextRequest(`https://example.test/callback${query}`) as never);
   expect(response.headers.get('location')).toContain(
     `/organizations/${organizationId}/integrations/github`
   );

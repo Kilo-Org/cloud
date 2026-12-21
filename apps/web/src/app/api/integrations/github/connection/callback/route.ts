@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { captureMessage } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { consumeGitHubConnectionOAuthState } from '@/lib/integrations/github/connection-state';
@@ -18,6 +19,7 @@ import { github_connection_attempts } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
+import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
 
 function redirect(path: string, error?: string) {
   const url = new URL(path, APP_URL);
@@ -28,11 +30,21 @@ function redirect(path: string, error?: string) {
 export async function GET(request: NextRequest) {
   const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
   if (authFailedResponse) return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
-  const state = await consumeGitHubConnectionOAuthState(
-    request.nextUrl.searchParams.get('state'),
-    user.id
-  );
-  if (!state) return redirect('/github-app', 'invalid_state');
+  const searchParams = request.nextUrl.searchParams;
+  const state = await consumeGitHubConnectionOAuthState(searchParams.get('state'), user.id);
+  if (state.status === 'storage_error') {
+    captureMessage('GitHub connection callback storage failure', {
+      level: 'error',
+      tags: {
+        endpoint: 'github/connection/callback',
+        stage: 'consume_state',
+        reason: state.reason,
+      },
+      extra: safeCallbackContext(searchParams),
+    });
+    return redirect('/github-app', 'connection_failed');
+  }
+  if (state.status === 'invalid') return redirect('/github-app', 'invalid_state');
   const [attempt] = await db
     .select()
     .from(github_connection_attempts)

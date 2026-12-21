@@ -6,6 +6,7 @@ import {
   createOAuthState,
   OAUTH_STATE_TTL_SECONDS,
   verifyOAuthStateDetailed,
+  type OAuthStateVerificationFailureReason,
 } from '@/lib/integrations/oauth-state';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { githubConnectionPkceRedisKey } from '@kilocode/web-shared/lib/redis-keys';
@@ -53,28 +54,59 @@ export async function createGitHubConnectionOAuthState(
   };
 }
 
-export async function consumeGitHubConnectionOAuthState(state: string | null, userId: string) {
+export type GitHubConnectionOAuthStateResult =
+  | {
+      status: 'consumed';
+      attemptId: string;
+      stage: 'discover' | 'confirm';
+      verifierRef: string;
+      codeVerifier: string;
+      selectedInstallationId?: string;
+    }
+  | {
+      status: 'invalid';
+      reason:
+        | OAuthStateVerificationFailureReason
+        | 'user_mismatch'
+        | 'flow_mismatch'
+        | 'payload_invalid'
+        | 'verifier_missing';
+    }
+  | { status: 'storage_error'; reason: 'storage_unavailable' };
+
+export async function consumeGitHubConnectionOAuthState(
+  state: string | null,
+  userId: string
+): Promise<GitHubConnectionOAuthStateResult> {
   const verified = await verifyOAuthStateDetailed(state);
-  if (
-    verified.status === 'invalid' ||
-    verified.state.provider !== 'github' ||
-    verified.state.userId !== userId ||
-    !verified.state.owner.startsWith(PREFIX)
-  )
-    return null;
+  if (verified.status === 'invalid') return verified;
+  if (verified.state.provider !== 'github') return { status: 'invalid', reason: 'flow_mismatch' };
+  if (verified.state.userId !== userId) return { status: 'invalid', reason: 'user_mismatch' };
+  if (!verified.state.owner.startsWith(PREFIX)) {
+    return { status: 'invalid', reason: 'flow_mismatch' };
+  }
+
+  let payload: z.infer<typeof Payload>;
   try {
     const parsed = Payload.safeParse(
       JSON.parse(
         Buffer.from(verified.state.owner.slice(PREFIX.length), 'base64url').toString('utf8')
       )
     );
-    if (!parsed.success) return null;
+    if (!parsed.success) return { status: 'invalid', reason: 'payload_invalid' };
+    payload = parsed.data;
+  } catch {
+    return { status: 'invalid', reason: 'payload_invalid' };
+  }
+
+  try {
     const redis = await getRedisClient();
     const codeVerifier = await redis.getdel<string>(
-      githubConnectionPkceRedisKey(parsed.data.verifierRef)
+      githubConnectionPkceRedisKey(payload.verifierRef)
     );
-    return codeVerifier ? { ...parsed.data, codeVerifier } : null;
+    if (!codeVerifier) return { status: 'invalid', reason: 'verifier_missing' };
+    return { status: 'consumed', ...payload, codeVerifier };
   } catch {
-    return null;
+    return { status: 'storage_error', reason: 'storage_unavailable' };
   }
 }

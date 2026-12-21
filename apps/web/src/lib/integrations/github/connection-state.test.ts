@@ -48,13 +48,17 @@ describe('GitHub connection OAuth state', () => {
       if (typeof verifier !== 'string') throw new Error('Expected string verifier');
       expect(created.codeChallenge).toBe(createHash('sha256').update(verifier).digest('base64url'));
       await expect(consumeGitHubConnectionOAuthState(created.state, userId)).resolves.toEqual({
+        status: 'consumed',
         attemptId,
         stage,
         verifierRef: expect.any(String),
         codeVerifier: verifier,
         ...(stage === 'confirm' ? { selectedInstallationId: '123' } : {}),
       });
-      await expect(consumeGitHubConnectionOAuthState(created.state, userId)).resolves.toBeNull();
+      await expect(consumeGitHubConnectionOAuthState(created.state, userId)).resolves.toEqual({
+        status: 'invalid',
+        reason: 'verifier_missing',
+      });
     }
   );
 
@@ -66,11 +70,41 @@ describe('GitHub connection OAuth state', () => {
     });
     await expect(
       consumeGitHubConnectionOAuthState(created.state, 'oauth/other-user')
-    ).resolves.toBeNull();
+    ).resolves.toEqual({ status: 'invalid', reason: 'user_mismatch' });
     expect(mockedGetDel).not.toHaveBeenCalled();
     await expect(consumeGitHubConnectionOAuthState(created.state, userId)).resolves.toMatchObject({
+      status: 'consumed',
       attemptId,
     });
+  });
+
+  test('classifies storage failures separately from invalid verifiers', async () => {
+    const created = await createGitHubConnectionOAuthState({
+      attemptId,
+      userId,
+      stage: 'discover',
+    });
+    mockedGetDel.mockRejectedValueOnce(new Error('synthetic-sensitive-redis-details'));
+    await expect(consumeGitHubConnectionOAuthState(created.state, userId)).resolves.toEqual({
+      status: 'storage_error',
+      reason: 'storage_unavailable',
+    });
+    expect(mockedGetDel).toHaveBeenCalledTimes(1);
+  });
+
+  test('rejects malformed payloads without touching storage', async () => {
+    const { createOAuthState } = await import('@/lib/integrations/oauth-state');
+    const state = await createOAuthState(
+      `github-connection:${Buffer.from('not-json').toString('base64url')}`,
+      userId,
+      undefined,
+      { provider: 'github' }
+    );
+    await expect(consumeGitHubConnectionOAuthState(state, userId)).resolves.toEqual({
+      status: 'invalid',
+      reason: 'payload_invalid',
+    });
+    expect(mockedGetDel).not.toHaveBeenCalled();
   });
 
   test('fails before issuing state when PKCE storage is unavailable', async () => {

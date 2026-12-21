@@ -4,6 +4,7 @@ import { ReasoningFormat } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/
 import { ReasoningDetailType } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
 import { GEMINI_THOUGHT_TAG_MARKER } from '@kilocode/web-shared/lib/ai-gateway/reasoning-details-transform';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { getChatReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 function setGeminiThoughtSignature(value: Record<string, unknown>, signature: string) {
@@ -107,9 +108,7 @@ export function applyGeminiReasoningRequestTransform(request: OpenRouterChatComp
   // The effort comes as `reasoning_effort` or in OpenRouter's `reasoning` object, which Kilo
   // clients send and Gemini does not know.
   const reasoningEffort =
-    request.reasoning_effort ??
-    request.reasoning?.effort ??
-    (request.reasoning?.enabled === false ? 'none' : undefined);
+    getChatReasoningEffort(request) ?? (request.reasoning?.enabled === false ? 'none' : undefined);
   const extra = request as typeof request & { google?: unknown };
   delete extra.reasoning_effort;
   delete extra.reasoning;

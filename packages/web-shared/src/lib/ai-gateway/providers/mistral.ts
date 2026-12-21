@@ -2,6 +2,7 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 import { dropToolStrictProperties } from '@kilocode/web-shared/lib/ai-gateway/tool-calling';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { isReasoningExplicitlyDisabled } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
+import { getChatReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
 import { ReasoningFormat } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/format';
 import {
   ReasoningDetailType,
@@ -64,9 +65,8 @@ const MISTRAL_DEFAULT_REASONING_EFFORT = 'high';
  */
 export function applyMistralDefaultReasoningEffort(request: GatewayRequest) {
   if (request.kind !== 'chat_completions' || isReasoningExplicitlyDisabled(request)) return;
-  const body = request.body;
-  if ((body.reasoning?.effort ?? body.reasoning_effort) == null) {
-    body.reasoning_effort = MISTRAL_DEFAULT_REASONING_EFFORT;
+  if (getChatReasoningEffort(request.body) == null) {
+    request.body.reasoning_effort = MISTRAL_DEFAULT_REASONING_EFFORT;
   }
 }
 
@@ -82,7 +82,7 @@ export function applyMistralThinkingRequestTransform(request: GatewayRequest) {
   // Mistral reasons only when asked to, while OpenRouter's reasoning models reason by default.
   body.reasoning_effort = isReasoningExplicitlyDisabled(request)
     ? 'none'
-    : (body.reasoning?.effort ?? body.reasoning_effort ?? MISTRAL_DEFAULT_REASONING_EFFORT);
+    : (getChatReasoningEffort(body) ?? MISTRAL_DEFAULT_REASONING_EFFORT);
   delete body.reasoning;
 
   for (const message of body.messages) {

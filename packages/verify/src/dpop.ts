@@ -46,11 +46,15 @@ export type DpopReplayCheck = (
  */
 export function createDpopReplayCache(maxEntries = 10_000): DpopReplayCheck {
   const seen = new Map<string, number>();
-  return (jti: string, iat: number, jkt?: string): boolean => {
+  return (jti: string, _iat: number, jkt?: string): boolean => {
     const nowSeconds = Math.floor(Date.now() / 1000);
     const entryKey = jkt !== undefined ? `${jkt}.${jti}` : jti;
     const existing = seen.get(entryKey);
-    if (existing !== undefined && existing > nowSeconds) return false;
+    if (existing !== undefined) {
+      if (existing > nowSeconds) return false;
+      // Delete before re-inserting so Map insertion order stays strictly monotonic with expiry.
+      seen.delete(entryKey);
+    }
     if (seen.size >= maxEntries) {
       for (const [key, exp] of seen) {
         if (exp > nowSeconds) break;
@@ -62,7 +66,10 @@ export function createDpopReplayCache(maxEntries = 10_000): DpopReplayCheck {
         if (oldest !== undefined) seen.delete(oldest);
       }
     }
-    const expiresAt = Math.max(nowSeconds, iat) + TOKEN_CLOCK_SKEW_SECONDS * 2;
+    // Every accepted proof satisfies |nowSeconds - iat| <= TOKEN_CLOCK_SKEW_SECONDS, so
+    // `nowSeconds + TOKEN_CLOCK_SKEW_SECONDS * 2` covers the full remaining ±skew window while
+    // keeping Map insertion order strictly monotonic with expiry.
+    const expiresAt = nowSeconds + TOKEN_CLOCK_SKEW_SECONDS * 2;
     seen.set(entryKey, expiresAt);
     return true;
   };

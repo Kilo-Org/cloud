@@ -196,10 +196,8 @@ export async function claimDueBackchannelLogouts(
   const leaseCutoffIso = new Date(
     now.getTime() - BACKCHANNEL_LOGOUT_CLAIM_LEASE_SECONDS * 1000
   ).toISOString();
-  const perClientLimit = Math.max(
-    1,
-    options?.perClientLimit ?? BACKCHANNEL_LOGOUT_PER_CLIENT_SWEEP_LIMIT
-  );
+  const perClientLimit =
+    options?.perClientLimit !== undefined ? Math.max(1, options.perClientLimit) : undefined;
   const { rows } =
     sids !== undefined
       ? await tx.execute<ClaimedRowSql>(sql`
@@ -251,8 +249,11 @@ export async function claimDueBackchannelLogouts(
             SELECT o.id, o.client_id
             FROM ${backchannelLogoutOutbox} AS o
             INNER JOIN ranked ON ranked.id = o.id
-            WHERE ranked.client_rank <= ${perClientLimit}
-            ORDER BY ranked.next_attempt_at ASC, ranked.created_at ASC
+            WHERE o.status = 'pending'
+              AND o.next_attempt_at <= ${nowIso}::timestamptz
+              AND (o.claimed_at IS NULL OR o.claimed_at < ${leaseCutoffIso}::timestamptz)
+              ${perClientLimit !== undefined ? sql`AND ranked.client_rank <= ${perClientLimit}` : sql``}
+            ORDER BY ranked.client_rank ASC, ranked.next_attempt_at ASC, ranked.created_at ASC
             LIMIT ${limit}
             FOR UPDATE OF o SKIP LOCKED
           )

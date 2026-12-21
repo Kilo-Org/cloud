@@ -546,15 +546,31 @@ export async function endBrowserSessionGrants(
   return endSubjectSessionGrants(tx, subject, reason, true, feedMode, feedOut);
 }
 
+async function canRevokeBackchannelOidcFamilies(tx: UtsDb): Promise<boolean> {
+  const { rows } = await tx.execute<{ allowed: boolean }>(sql`
+    SELECT (
+      has_table_privilege(current_user, 'uts.third_party_clients', 'SELECT')
+      AND has_column_privilege(current_user, 'uts.backchannel_logout_outbox', 'client_id', 'INSERT')
+    ) AS allowed
+  `);
+  return rows[0]?.allowed === true;
+}
+
 export async function endBrowserSessionsOf(
   tx: UtsDb,
   subject: string,
   reason: RevokeReason,
   feedMode: FeedMode,
-  feedOut?: string[]
+  feedOut?: string[],
+  options?: { revokeOidcFamilies?: boolean }
 ) {
   const endedIds = await endBrowserSessionRowIds(tx, subject, reason);
-  if (feedMode === 'credential' && endedIds.length > 0) {
+  if (
+    feedMode === 'credential' &&
+    options?.revokeOidcFamilies !== false &&
+    endedIds.length > 0 &&
+    (await canRevokeBackchannelOidcFamilies(tx))
+  ) {
     await revokeBackchannelOidcFamiliesForSessions(tx, subject, endedIds);
   }
   return (

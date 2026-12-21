@@ -241,11 +241,15 @@ export async function applyBackchannelLogout(
       await lockSubject(tx, accountId);
       if (!(await lockAccount(tx, accountId))) continue;
       affectedAccounts.add(accountId);
+      // Account-wide `revokeThirdPartyFamilies` immediately below revokes, counts, and enqueues
+      // all OIDC families for `accountId` with reason `session_ended`.
       const browsersEnded = await endBrowserSessionsOf(
         tx,
         accountId,
         'session_ended',
-        'credential'
+        'credential',
+        undefined,
+        { revokeOidcFamilies: false }
       );
       browserSessionCount += browsersEnded;
       const thirdPartyFamiliesEnded = (

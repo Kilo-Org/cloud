@@ -293,7 +293,16 @@ describe('requests idempotency_key column and index', () => {
         `INSERT INTO requests (
           id, timestamp, method, path, headers, body, process_status, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run('req-legacy', '2026-01-01T00:00:00.000Z', 'POST', '/', '{}', '{}', 'success', 1700000000);
+      ).run(
+        'req-legacy',
+        '2026-01-01T00:00:00.000Z',
+        'POST',
+        '/',
+        '{}',
+        '{}',
+        'success',
+        1700000000
+      );
       const before = db.prepare('SELECT * FROM requests ORDER BY id').all() as Row[];
 
       await executeMigration(db, '0014_requests_idempotency_key.sql');

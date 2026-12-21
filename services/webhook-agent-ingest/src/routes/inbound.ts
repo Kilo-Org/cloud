@@ -145,9 +145,7 @@ async function handleWebhookCapture(
       resSuccess({
         requestId: result.requestId,
         ...(result.deduplicated ? { deduplicated: true } : {}),
-        message: result.deduplicated
-          ? 'Webhook already captured'
-          : 'Webhook captured successfully',
+        message: result.deduplicated ? 'Webhook already captured' : 'Webhook captured successfully',
       })
     );
   } catch (error) {

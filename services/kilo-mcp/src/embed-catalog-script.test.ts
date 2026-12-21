@@ -420,6 +420,21 @@ describe('parseCatalog', () => {
     const subscription = rowOf('agentProfiles.onChanged', 'subscription');
     expect(() => parseCatalog({ 'agentProfiles.onChanged': subscription })).toThrow(/not a valid/);
   });
+
+  it('rejects malformed admin and debug guard markers', () => {
+    const base = rowOf('debug.ping', 'query');
+    expect(() => parseCatalog({ 'debug.ping': { ...base, admin: false } })).toThrow(/not a valid/);
+    expect(() => parseCatalog({ 'debug.ping': { ...base, debug: 'true' } })).toThrow(/not a valid/);
+    expect(() => parseCatalog({ 'debug.ping': { ...base, admin: null } })).toThrow(/not a valid/);
+    expect(() => parseCatalog({ 'debug.ping': { ...base, debug: 1 } })).toThrow(/not a valid/);
+  });
+
+  it('accepts literal-true admin and debug guard markers', () => {
+    const debug = { ...rowOf('debug.ping', 'query'), debug: true as const };
+    expect(parseCatalog({ 'debug.ping': debug })).toEqual({ 'debug.ping': debug });
+    const admin = { ...rowOf('admin.users.list', 'query'), admin: true as const };
+    expect(parseCatalog({ 'admin.users.list': admin })).toEqual({ 'admin.users.list': admin });
+  });
 });
 
 describe('auth retry (401 code 10000)', () => {

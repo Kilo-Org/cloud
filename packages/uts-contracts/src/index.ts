@@ -18,6 +18,7 @@ export * from './discord-stream';
 export * from './home-widget';
 export * from './jwks';
 export * from './key-revocation';
+export * from './mcp-catalog';
 export * from './mcp-invoke';
 export * from './metadata';
 export * from './native-signin';

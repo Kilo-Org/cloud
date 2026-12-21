@@ -179,10 +179,7 @@ export function signingAlgOfJwt(jwt: string): IdTokenSigningAlg {
  * - `ML-DSA-87`: left 32 octets of `SHAKE256(ASCII(accessToken), 64)` base64url-encoded (43 chars).
  * - `EdDSA` (Ed25519): left 32 octets of `SHA-512(ASCII(accessToken))` base64url-encoded (43 chars).
  */
-export async function computeAtHash(
-  accessToken: string,
-  alg: IdTokenSigningAlg
-): Promise<string> {
+export async function computeAtHash(accessToken: string, alg: IdTokenSigningAlg): Promise<string> {
   if (alg === 'ML-DSA-87') {
     const digest = createHash('shake256', { outputLength: 64 })
       .update(accessToken, 'ascii')

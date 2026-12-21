@@ -138,7 +138,10 @@ export function authorizationServerMetadata(
       ...(attestReady ? [UTS_ATTEST_JWT_CLIENT_AUTH] : []),
     ],
     ...(webClientReady
-      ? { revocation_endpoint_auth_signing_alg_values_supported: WebAssertionAlgorithmSchema.options }
+      ? {
+          revocation_endpoint_auth_signing_alg_values_supported:
+            WebAssertionAlgorithmSchema.options,
+        }
       : {}),
     // First-party clients enforce DPoP out-of-band (including on `/introspect`, which serves
     // first-party DPoP clients only per RFC 7662 section 2.1), while third-party clients are

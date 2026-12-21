@@ -218,7 +218,9 @@ function fakeStore(
         }
       }
       return {
-        rows: [{ active: true, dpop_consumed: dpopConsumed, assertion_consumed: assertionConsumed }],
+        rows: [
+          { active: true, dpop_consumed: dpopConsumed, assertion_consumed: assertionConsumed },
+        ],
       };
     },
   };

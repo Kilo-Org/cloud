@@ -122,6 +122,19 @@ test.each(['missing_credential', 'ended'] as const)(
   }
 );
 
+test('a supplied authority snapshot is reused without re-reading the authority row or headers', async () => {
+  const authorityRead: BrowserAuthorityRead = { kind: 'ended', authority: endedIdentityFree };
+  const requestHeaders = new Headers({ cookie: bindingOnly });
+  mockReadBrowserAuthority.mockResolvedValue({ kind: 'ended', authority: endedIdentityFree });
+  mockHeaders.mockResolvedValue(requestHeaders);
+
+  expect(await server.getBrowserSessionState({ authorityRead, requestHeaders })).toEqual({
+    status: 'signed_out',
+  });
+  expect(mockReadBrowserAuthority).not.toHaveBeenCalled();
+  expect(mockHeaders).not.toHaveBeenCalled();
+});
+
 test('an unknown binding fails closed and gives an unavailable status without legacy hydration', async () => {
   mockHeaders.mockResolvedValue(new Headers({ cookie: bindingOnly }));
   mockReadBrowserAuthority.mockResolvedValue({ kind: 'unavailable' });

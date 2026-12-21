@@ -11,7 +11,7 @@ import type {
   BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { POST } from './route';
-import { createOrUpdateUser, findUserByEmail, findUserIdByAuthProvider } from '@/lib/user';
+import { createOrUpdateUser, findUserByAuthProvider, findUserByEmail } from '@/lib/user';
 import type * as UserModule from '@/lib/user';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { getBrowserSessionState, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -76,8 +76,9 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
 }));
 jest.mock('@/lib/user', () => ({
   createOrUpdateUser: jest.fn(),
-  findUserIdByAuthProvider: jest.fn(),
+  findUserByAuthProvider: jest.fn(),
   findUserByEmail: jest.fn(),
+  findUserIdByAuthProvider: jest.fn(),
 }));
 jest.mock('@/lib/user/sso', () => ({ processSSOUserLogin: jest.fn() }));
 jest.mock('@/lib/user/next-auth-options', () => ({
@@ -205,6 +206,18 @@ function complete(header = cookie, sourceOrigin = origin) {
   );
 }
 
+test('preflight resolves the provider user in one lookup and reuses the entry browser authority snapshot', async () => {
+  const response = await complete();
+
+  expect(response.status).toBe(200);
+  expect(findUserByAuthProvider).toHaveBeenCalledWith('apple', 'provider-fixture');
+  expect(findUserByAuthProvider).toHaveBeenCalledTimes(1);
+  expect(getBrowserSessionState).toHaveBeenCalledWith({
+    authorityRead: { kind: 'initial', authority },
+    requestHeaders: expect.any(Headers),
+  });
+});
+
 const switchEnvironment = process.env.UTS_BROWSER_SESSIONS;
 
 afterEach(() => {
@@ -246,7 +259,7 @@ beforeEach(() => {
   jest.mocked(reserveBrowserAuthority).mockResolvedValue(true);
   jest.mocked(releaseBrowserAuthority).mockResolvedValue(undefined);
   jest.mocked(ownsBrowserReservation).mockReturnValue(false);
-  jest.mocked(findUserIdByAuthProvider).mockResolvedValue(account.id);
+  jest.mocked(findUserByAuthProvider).mockResolvedValue({ userId: account.id, user: account });
   jest.mocked(findUserById).mockResolvedValue(account);
   jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'signed_out' });
   jest.mocked(createOrUpdateUser).mockResolvedValue({ success: true, user: account, isNew: false });
@@ -289,10 +302,13 @@ test.each(['BLOCKED', 'SSO-REQUIRED'] as const)(
       ...proof,
       facts: { ...proof.facts, utsImportHandoffId: handoffId },
     });
-    jest.mocked(findUserById).mockResolvedValueOnce({
-      ...account,
-      google_user_email: 'fixture@example.test',
-      blocked_reason: error === 'BLOCKED' ? 'Fixture access block' : null,
+    jest.mocked(findUserByAuthProvider).mockResolvedValueOnce({
+      userId: account.id,
+      user: {
+        ...account,
+        google_user_email: 'fixture@example.test',
+        blocked_reason: error === 'BLOCKED' ? 'Fixture access block' : null,
+      },
     });
     jest.mocked(resolveSsoAuthorityForDomain).mockResolvedValueOnce({
       status: 'required',
@@ -315,7 +331,7 @@ test('a refusal once the provider is known writes a durable failed sign-in row',
     blocked_reason: 'Fixture access block',
   };
   jest.mocked(readBrowserContinuation).mockResolvedValueOnce({ ...proof, user_id: blocked.id });
-  jest.mocked(findUserIdByAuthProvider).mockResolvedValue(blocked.id);
+  jest.mocked(findUserByAuthProvider).mockResolvedValue({ userId: blocked.id, user: blocked });
   jest.mocked(findUserById).mockResolvedValue(blocked);
   jest
     .mocked(recordAuthEvent)
@@ -346,7 +362,7 @@ test('a refusal once the provider is known writes a durable failed sign-in row',
 test('attributes a provider collision to the target account in the sign-in audit', async () => {
   const targetUserId = `legacy-collision-${crypto.randomUUID()}`;
   jest.mocked(readBrowserContinuation).mockResolvedValueOnce({ ...proof, user_id: null });
-  jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);
+  jest.mocked(findUserByAuthProvider).mockResolvedValueOnce(null);
   jest.mocked(createOrUpdateUser).mockResolvedValueOnce({
     success: false,
     error: 'DIFFERENT-OAUTH',
@@ -414,7 +430,9 @@ test.each([false, true])(
     jest
       .mocked(readBrowserContinuation)
       .mockResolvedValue({ ...chatGptProof, user_id: isNew ? null : account.id });
-    jest.mocked(findUserIdByAuthProvider).mockResolvedValue(isNew ? null : account.id);
+    jest
+      .mocked(findUserByAuthProvider)
+      .mockResolvedValue(isNew ? null : { userId: account.id, user: account });
     jest.mocked(createOrUpdateUser).mockResolvedValue({ success: true, user: account, isNew });
     const response = await complete();
     expect(response.status).toBe(200);
@@ -424,7 +442,7 @@ test.each([false, true])(
       location: '/profile',
       offerChatGptConnection: true,
     });
-    expect(findUserIdByAuthProvider).toHaveBeenCalledWith(
+    expect(findUserByAuthProvider).toHaveBeenCalledWith(
       'openai',
       `${OPENAI_ISSUER}#chatgpt-fixture`
     );
@@ -607,7 +625,6 @@ test('a no-account parked proof whose pepper rotates during settlement is refuse
   jest.mocked(readBrowserContinuation).mockResolvedValue({ ...proof, user_id: null });
   jest
     .mocked(findUserById)
-    .mockResolvedValueOnce({ ...account, web_session_pepper: 'at-proof-read' })
     .mockResolvedValue({ ...account, web_session_pepper: 'rotated-during-settlement' });
 
   const response = await complete();
@@ -627,7 +644,6 @@ test('a named-account parked proof whose pepper rotates during settlement is ref
   // refuse and publish nothing, even though settlement itself ran.
   jest
     .mocked(findUserById)
-    .mockResolvedValueOnce(account)
     .mockResolvedValueOnce(account)
     .mockResolvedValue({ ...account, web_session_pepper: 'rotated-during-settlement' });
 
@@ -652,11 +668,14 @@ test('a named-account WorkOS proof whose pepper rotates during settlement is ref
   // Existing-account read and the pre-settlement sibling-binding read pass
   // with the parked pepper; the primary re-read after `processSSOUserLogin`
   // (the exact row handed to publication) carries the rotated pepper.
+  jest.mocked(findUserById).mockResolvedValueOnce(account);
   jest
-    .mocked(findUserById)
-    .mockResolvedValueOnce(account)
-    .mockResolvedValueOnce(account)
-    .mockResolvedValue({ ...account, web_session_pepper: 'rotated-during-settlement' });
+    .mocked(findUserByAuthProvider)
+    .mockResolvedValueOnce({ userId: account.id, user: account })
+    .mockResolvedValue({
+      userId: account.id,
+      user: { ...account, web_session_pepper: 'rotated-during-settlement' },
+    });
 
   const response = await complete();
 
@@ -716,7 +735,7 @@ test.each([true, false])(
       status: 'not_required',
       domain: 'gmail.com',
     });
-    jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);
+    jest.mocked(findUserByAuthProvider).mockResolvedValueOnce(null);
     jest.mocked(findUserByEmail).mockResolvedValueOnce(undefined);
     jest.mocked(replaceOAuthStartWithVerification).mockResolvedValueOnce(true);
     jest.mocked(verifyTurnstileJwtValue).mockResolvedValueOnce({
@@ -799,7 +818,7 @@ function settleUnverifiedParkedAppleCallback(email: string) {
       verifiedEmail: false,
     },
   });
-  jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);
+  jest.mocked(findUserByAuthProvider).mockResolvedValueOnce(null);
   return complete();
 }
 
@@ -856,7 +875,7 @@ test('passes the stored verifiedEmail fact to settlement without an account atte
     user_id: null,
     facts: { ...proof.facts, verifiedEmail: true, githubMailboxProof: null },
   });
-  jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);
+  jest.mocked(findUserByAuthProvider).mockResolvedValueOnce(null);
 
   const response = await complete();
 
@@ -965,7 +984,7 @@ test('a parked signup proof is refused, not settled, after the flow is gone', as
   };
   jest.mocked(readBrowserContinuation).mockResolvedValue(signupProof);
   jest.mocked(consumeBrowserContinuation).mockResolvedValue(signupProof);
-  jest.mocked(findUserIdByAuthProvider).mockResolvedValue(null);
+  jest.mocked(findUserByAuthProvider).mockResolvedValue(null);
 
   const response = await complete();
   expect(response.status).toBe(409);

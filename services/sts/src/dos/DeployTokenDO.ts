@@ -677,8 +677,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     const { selectedTags } = selection;
     if (input.attestationJti !== undefined) {
       const nowMs = Date.now();
-      const jtiExpiresAtMs =
-        ((input.attestationExp ?? Math.floor(nowMs / 1000) + 600) + 60) * 1000;
+      const jtiExpiresAtMs = ((input.attestationExp ?? Math.floor(nowMs / 1000) + 600) + 60) * 1000;
       if (!consumeOidcJti(this.ctx.storage, input.attestationJti, jtiExpiresAtMs, nowMs)) {
         return { status: 'refused', reason: 'identity_rejected' };
       }

@@ -23,8 +23,7 @@ export const ACCESS_TOKEN_TYPE = 'at+jwt';
 /** RFC 9068 section 4: `at+jwt` or `application/at+jwt`, compared case-insensitively. */
 export function isAccessTokenType(typ: unknown): typ is string {
   return (
-    typeof typ === 'string' &&
-    typ.toLowerCase().replace(/^application\//, '') === ACCESS_TOKEN_TYPE
+    typeof typ === 'string' && typ.toLowerCase().replace(/^application\//, '') === ACCESS_TOKEN_TYPE
   );
 }
 

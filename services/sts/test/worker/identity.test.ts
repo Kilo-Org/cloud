@@ -1355,8 +1355,10 @@ describe('OIDC verifier hardening (algorithms, JWKS validation, discovery TTL, j
             discoveryCalls += 1;
             return Response.json({ issuer: GITHUB_ISSUER, jwks_uri: currentJwksUrl });
           }
-          if (url === `${GITHUB_ISSUER}/.well-known/jwks-v1`) return Response.json({ keys: [jwk1] });
-          if (url === `${GITHUB_ISSUER}/.well-known/jwks-v2`) return Response.json({ keys: [jwk2] });
+          if (url === `${GITHUB_ISSUER}/.well-known/jwks-v1`)
+            return Response.json({ keys: [jwk1] });
+          if (url === `${GITHUB_ISSUER}/.well-known/jwks-v2`)
+            return Response.json({ keys: [jwk2] });
           return new Response('not found', { status: 404 });
         },
       });

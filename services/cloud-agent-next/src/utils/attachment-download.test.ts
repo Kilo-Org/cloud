@@ -54,6 +54,39 @@ describe('buildPresignedAttachments', () => {
     });
   });
 
+  it('enforces the shared attachment count cap at download time', async () => {
+    const messageUuid = '123e4567-e89b-12d3-a456-426614174000';
+    const files = Array.from(
+      { length: 5 },
+      (_, index) => `123e4567-e89b-12d3-a456-${String(index).padStart(12, '0')}.pdf`
+    );
+
+    await expect(
+      buildPresignedAttachments(
+        createR2Client(),
+        'attachments',
+        'session',
+        'user-123',
+        'cloud-agent',
+        { path: messageUuid, files }
+      )
+    ).resolves.toHaveLength(5);
+
+    await expect(
+      buildPresignedAttachments(
+        createR2Client(),
+        'attachments',
+        'session',
+        'user-123',
+        'cloud-agent',
+        {
+          path: messageUuid,
+          files: [...files, '123e4567-e89b-12d3-a456-426614174999.pdf'],
+        }
+      )
+    ).rejects.toThrow('Invalid attachment file count');
+  });
+
   it('rejects client-provided path prefixes', async () => {
     await expect(
       buildPresignedAttachments(

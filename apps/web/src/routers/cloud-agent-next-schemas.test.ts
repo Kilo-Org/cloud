@@ -18,6 +18,7 @@ import {
   type SandboxStatusSnapshot,
   baseWorktreeChangesNextSchema,
   baseWorktreeFileNextSchema,
+  cloudAgentAttachmentsSchema,
   cloudAgentGetAttachmentDownloadUrlSchema,
   cloudAgentGetAttachmentUploadUrlSchema,
   cloudAgentRelaxedAttachmentFilenameSchema,
@@ -574,6 +575,23 @@ describe('cloudAgentRelaxedAttachmentFilenameSchema', () => {
     expect(
       cloudAgentRelaxedAttachmentFilenameSchema.safeParse(`${ATTACHMENT_ID}.abcdefghijklmnopq`)
         .success
+    ).toBe(false);
+  });
+});
+
+describe('cloudAgentAttachmentsSchema', () => {
+  const filesFor = (count: number) =>
+    Array.from(
+      { length: count },
+      (_, index) => `12345678-1234-4234-9234-${String(index).padStart(12, '0')}.pdf`
+    );
+
+  it('accepts five attachments and rejects a sixth', () => {
+    expect(
+      cloudAgentAttachmentsSchema.safeParse({ path: MESSAGE_UUID, files: filesFor(5) }).success
+    ).toBe(true);
+    expect(
+      cloudAgentAttachmentsSchema.safeParse({ path: MESSAGE_UUID, files: filesFor(6) }).success
     ).toBe(false);
   });
 });

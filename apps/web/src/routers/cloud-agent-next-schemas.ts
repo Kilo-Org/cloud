@@ -44,14 +44,17 @@ import {
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { worktreeBranchOperationResultSchema } from '@kilocode/worker-utils/cloud-agent-worktree-operations';
 import {
-  CLOUD_AGENT_ATTACHMENT_ALLOWED_TYPES,
-  CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS,
+  AttachmentsSchema,
+  attachmentFilenameSchema,
   CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX,
-  CLOUD_AGENT_ATTACHMENT_MAX_CONTENT_TYPE_LENGTH,
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  isCloudAgentAttachmentDeniedExtension,
+} from '@kilocode/worker-utils/cloud-agent-attachments';
+import {
+  CLOUD_AGENT_ATTACHMENT_ALLOWED_TYPES,
+  CLOUD_AGENT_ATTACHMENT_MAX_CONTENT_TYPE_LENGTH,
   CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
   CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX,
-  CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX,
 } from '@/lib/cloud-agent/constants';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-port';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
@@ -79,56 +82,12 @@ export type {
  * Uses V2 WebSocket-based API only.
  */
 
-const DENIED_EXTENSION_SET = new Set<string>(CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS);
-
 /**
- * Shared relaxed-filename regex for the post-S2 world: a UUID with any
- * `^[a-z0-9]{1,16}$` suffix. The deny-list is enforced separately by
- * `cloudAgentRelaxedAttachmentFilenameSchema` so callers that need a
- * deny-list-validated basename (download presign, attachment list) can use
- * the same regex without re-implementing the check.
+ * Web-facing aliases for the canonical attachment schemas in
+ * `@kilocode/worker-utils/cloud-agent-attachments`.
  */
-const cloudAgentRelaxedAttachmentFilenameShapeSchema = z
-  .string()
-  .regex(CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX);
-
-/**
- * Filename schema that combines the relaxed regex with the deny-list check.
- * Used by every layer that accepts an R2 object basename.
- */
-export const cloudAgentRelaxedAttachmentFilenameSchema = z.string().superRefine((value, ctx) => {
-  const shape = cloudAgentRelaxedAttachmentFilenameShapeSchema.safeParse(value);
-  if (!shape.success) {
-    ctx.addIssue({
-      code: 'custom',
-      message:
-        'Attachment filename must be a UUID with a 1-16 character lowercase alphanumeric extension',
-      path: [],
-    });
-    return;
-  }
-  const suffix = value.slice(value.lastIndexOf('.') + 1).toLowerCase();
-  if (DENIED_EXTENSION_SET.has(suffix)) {
-    ctx.addIssue({
-      code: 'custom',
-      message: `Attachment extension "${suffix}" is not allowed`,
-      path: [],
-    });
-  }
-});
-
-/**
- * Send-time attachment reference (`prepareSession`, `sendMessage`). Accepts
- * every basename the upload presign can issue, so a file uploaded with a
- * relaxed extension is not rejected when the message is sent.
- */
-export const cloudAgentAttachmentsSchema = z.object({
-  path: z.uuid(),
-  files: z
-    .array(cloudAgentRelaxedAttachmentFilenameSchema)
-    .min(1)
-    .max(CLOUD_AGENT_ATTACHMENT_MAX_COUNT),
-});
+export const cloudAgentRelaxedAttachmentFilenameSchema = attachmentFilenameSchema;
+export const cloudAgentAttachmentsSchema = AttachmentsSchema;
 
 /**
  * Upload-presign input. When `extension` is provided, the caller is opting
@@ -148,7 +107,7 @@ export const cloudAgentGetAttachmentUploadUrlSchema = z
       .string()
       .regex(CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX)
       .superRefine((extension, ctx) => {
-        if (DENIED_EXTENSION_SET.has(extension.toLowerCase())) {
+        if (isCloudAgentAttachmentDeniedExtension(extension)) {
           ctx.addIssue({
             code: 'custom',
             message: `Attachment extension "${extension}" is not allowed`,

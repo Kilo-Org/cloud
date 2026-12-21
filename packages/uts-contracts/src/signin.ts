@@ -158,16 +158,22 @@ export function ticketMappingOfAudience(audience: string): UtsTicketScopeMapping
   );
 }
 
-/**
- * The exact Cloud Agent object an entry ticket opens: one session's event stream, or one
- * server-issued PTY of one session. The Web app mints and the Worker redeems with the same value,
- * so a ticket for another session or PTY redeems nothing.
- */
-export function cloudAgentEntryTicketResource(
-  target:
-    | { purpose: 'stream'; cloudAgentSessionId: string }
-    | { purpose: 'terminal'; cloudAgentSessionId: string; ptyId: string }
-): string {
+/** The Cloud Agent entry-ticket target; the Web app mints and the Worker redeems it. */
+export type CloudAgentEntryTicketTarget =
+  | { purpose: 'stream'; cloudAgentSessionId: string }
+  | { purpose: 'terminal'; cloudAgentSessionId: string; ptyId: string };
+
+export function cloudAgentEntryTicketScopeAndAudience(
+  purpose: CloudAgentEntryTicketTarget['purpose']
+): { scope: string; audience: string } {
+  const scope = `cloud-agent-next:${purpose}`;
+  const mapping = ticketMappingOfScope(scope);
+  if (mapping === null) throw new Error(`No ticket mapping for ${scope}`);
+  return { scope, audience: mapping.audience };
+}
+
+/** The exact Cloud Agent object an entry ticket opens: one session stream, or one PTY of it. */
+export function cloudAgentEntryTicketResource(target: CloudAgentEntryTicketTarget): string {
   return target.purpose === 'stream'
     ? `stream:${target.cloudAgentSessionId}`
     : `terminal:${target.cloudAgentSessionId}:${target.ptyId}`;

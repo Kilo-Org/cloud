@@ -1,19 +1,13 @@
 import type { ServiceTokensExecutionContext } from '@kilocode/service-token-client';
 import { STS_UTS_TICKETS_REDEEM } from '@kilocode/sts-contracts/service-names';
 import { runWithFeedAuthWaitUntil, stsFeedAuthFromEnv } from '@kilocode/worker-uts-auth';
+import { redeemUtsTicket, UTS_TICKET_REDEEM_TIMEOUT_MS } from '@kilocode/worker-uts-auth/ticket';
 import {
   cloudAgentEntryTicketResource,
-  redeemUtsTicket,
-  UTS_TICKET_REDEEM_TIMEOUT_MS,
-} from '@kilocode/worker-uts-auth/ticket';
-import { STREAM_TICKET_AUDIENCE } from './auth.js';
+  cloudAgentEntryTicketScopeAndAudience,
+  type CloudAgentEntryTicketTarget,
+} from '@kilocode/uts-contracts';
 import type { Env } from './types.js';
-
-const TERMINAL_TICKET_AUDIENCE = 'cloud-agent-terminal';
-
-type EntryTarget =
-  | { purpose: 'stream'; cloudAgentSessionId: string }
-  | { purpose: 'terminal'; cloudAgentSessionId: string; ptyId: string };
 
 /**
  * Redeems a selected UTS entry ticket for exactly `target`. UTS consumes it atomically and checks
@@ -23,7 +17,7 @@ type EntryTarget =
 export async function redeemUtsEntryTicket(
   env: Env,
   ticket: string,
-  target: EntryTarget,
+  target: CloudAgentEntryTicketTarget,
   ctx?: ServiceTokensExecutionContext
 ): Promise<
   | {
@@ -63,7 +57,7 @@ export async function redeemUtsEntryTicket(
     env.UTS_TICKET_REDEEMER,
     ticket,
     {
-      audience: target.purpose === 'stream' ? STREAM_TICKET_AUDIENCE : TERMINAL_TICKET_AUDIENCE,
+      audience: cloudAgentEntryTicketScopeAndAudience(target.purpose).audience,
       purpose: target.purpose,
       resource: cloudAgentEntryTicketResource(target),
     },

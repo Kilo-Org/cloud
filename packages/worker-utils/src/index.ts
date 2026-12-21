@@ -90,6 +90,8 @@ export {
 export type { ExportDispatchTargetClaims } from './export-dispatch-target.js';
 export {
   BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX,
+  BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+  BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_VERSION,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_VERSION,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
@@ -103,6 +105,7 @@ export {
   BitbucketWorkspaceAccessTokenMetadataSchema,
   BitbucketWorkspaceWorkflowGrantMetadataSchema,
   NonEmptyBitbucketMetadataStringSchema,
+  buildBitbucketOAuthCredentialAad,
   buildBitbucketWorkspaceAccessTokenAad,
   hasBitbucketAccessTokenFamilyPrefix,
   hasBitbucketWorkspaceDisconnectingMetadata,
@@ -111,6 +114,9 @@ export {
   parseBitbucketWorkspaceWorkflowGrantMetadata,
 } from './bitbucket-workspace-access-token.js';
 export type {
+  BitbucketOAuthCredentialAadInput,
+  BitbucketOAuthCredentialOwner,
+  BitbucketOAuthCredentialSecretKind,
   BitbucketWorkspaceAccessTokenAadInput,
   BitbucketWorkspaceAccessTokenInvalidationReason,
   BitbucketWorkspaceAccessTokenMetadata,

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX,
+  BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+  BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_VERSION,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
@@ -11,6 +13,7 @@ import {
   BitbucketWorkspaceAccessTokenMetadataSchema,
   BitbucketWorkspaceWorkflowGrantMetadataSchema,
   NonEmptyBitbucketMetadataStringSchema,
+  buildBitbucketOAuthCredentialAad,
   buildBitbucketOrganizationCredentialLockKey,
   buildBitbucketWorkspaceAccessTokenAad,
   getMissingBitbucketWorkspaceAccessTokenScopes,
@@ -100,6 +103,35 @@ describe('Bitbucket Workspace Access Token contract', () => {
     expect(
       buildBitbucketOrganizationCredentialLockKey('123e4567-e89b-12d3-a456-426614174030')
     ).toBe('bitbucket-oauth-owner:org:123e4567-e89b-12d3-a456-426614174030');
+  });
+
+  it('pins the exact persisted Bitbucket OAuth credential AAD layout', () => {
+    expect(BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME).toBe(
+      'bitbucket-oauth-credential-rsa-aes-256-gcm'
+    );
+    expect(BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_VERSION).toBe(1);
+    expect(
+      buildBitbucketOAuthCredentialAad({
+        credentialId: 'credential-1',
+        integrationId: 'integration-1',
+        owner: { type: 'org', id: 'organization-1' },
+        authorizedByUserId: null,
+        kind: 'refresh',
+      })
+    ).toBe(
+      '{"scheme":"bitbucket-oauth-credential-rsa-aes-256-gcm","version":1,"platform":"bitbucket","credentialId":"credential-1","integrationId":"integration-1","owner":{"type":"org","id":"organization-1"},"authorizedByUserId":null,"kind":"refresh"}'
+    );
+    expect(
+      buildBitbucketOAuthCredentialAad({
+        credentialId: 'credential-2',
+        integrationId: 'integration-2',
+        owner: { type: 'user', id: 'user-1' },
+        authorizedByUserId: 'user-1',
+        kind: 'access',
+      })
+    ).toBe(
+      '{"scheme":"bitbucket-oauth-credential-rsa-aes-256-gcm","version":1,"platform":"bitbucket","credentialId":"credential-2","integrationId":"integration-2","owner":{"type":"user","id":"user-1"},"authorizedByUserId":"user-1","kind":"access"}'
+    );
   });
 
   it('builds deterministic organization-owned AAD without a Kilo user', () => {

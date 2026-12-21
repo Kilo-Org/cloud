@@ -21,10 +21,13 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { BitbucketOAuthTokens, BitbucketUser } from './adapter';
+import {
+  BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+  buildBitbucketOAuthCredentialAad,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { BitbucketIntegrationMetadataSchema, type BitbucketWorkspace } from './metadata';
 
-export const BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME =
-  'bitbucket-oauth-credential-rsa-aes-256-gcm';
+export { BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME, buildBitbucketOAuthCredentialAad };
 
 export class BitbucketIntegrationAuthorizationError extends Error {}
 export class BitbucketIntegrationConnectionConflictError extends Error {
@@ -32,25 +35,6 @@ export class BitbucketIntegrationConnectionConflictError extends Error {
     super('Bitbucket is already connected for this owner');
     this.name = 'BitbucketIntegrationConnectionConflictError';
   }
-}
-
-export function buildBitbucketOAuthCredentialAad(input: {
-  credentialId: string;
-  integrationId: string;
-  owner: Owner;
-  authorizedByUserId: string;
-  kind: 'access' | 'refresh';
-}): string {
-  return JSON.stringify({
-    scheme: BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-    version: 1,
-    platform: PLATFORM.BITBUCKET,
-    credentialId: input.credentialId,
-    integrationId: input.integrationId,
-    owner: input.owner,
-    authorizedByUserId: input.authorizedByUserId,
-    kind: input.kind,
-  });
 }
 
 export type StoreBitbucketIntegrationInput = {

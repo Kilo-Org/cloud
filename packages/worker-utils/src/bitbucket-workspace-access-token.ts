@@ -213,6 +213,43 @@ export function buildBitbucketOrganizationCredentialLockKey(organizationId: stri
   return `bitbucket-oauth-owner:org:${organizationId}`;
 }
 
+export const BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME =
+  'bitbucket-oauth-credential-rsa-aes-256-gcm';
+export const BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_VERSION = 1;
+
+export type BitbucketOAuthCredentialOwner =
+  | { type: 'user'; id: string }
+  | { type: 'org'; id: string };
+
+export type BitbucketOAuthCredentialSecretKind = 'access' | 'refresh';
+
+export type BitbucketOAuthCredentialAadInput = {
+  credentialId: string;
+  integrationId: string;
+  owner: BitbucketOAuthCredentialOwner;
+  authorizedByUserId: string | null;
+  kind: BitbucketOAuthCredentialSecretKind;
+};
+
+function normalizeBitbucketOAuthCredentialOwner(
+  owner: BitbucketOAuthCredentialOwner
+): BitbucketOAuthCredentialOwner {
+  return { type: owner.type, id: owner.id };
+}
+
+export function buildBitbucketOAuthCredentialAad(input: BitbucketOAuthCredentialAadInput): string {
+  return JSON.stringify({
+    scheme: BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+    version: BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_VERSION,
+    platform: BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
+    credentialId: input.credentialId,
+    integrationId: input.integrationId,
+    owner: normalizeBitbucketOAuthCredentialOwner(input.owner),
+    authorizedByUserId: input.authorizedByUserId,
+    kind: input.kind,
+  });
+}
+
 export type BitbucketWorkspaceAccessTokenAadInput = {
   credentialId: string;
   integrationId: string;

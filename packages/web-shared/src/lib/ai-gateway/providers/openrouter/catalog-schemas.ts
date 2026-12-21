@@ -5,48 +5,9 @@ import * as z from 'zod';
 import {
   OpenRouterCatalogPricingSchema,
   OpenRouterClientCatalogModelSchema,
+  OpenRouterProviderSchema,
 } from '@kilocode/app-shared/model-variants';
 import { EnkryptPublishedBenchmarkSchema, OpenCodeSettingsSchema } from '@kilocode/db/schema-types';
-
-const OpenRouterProviderSchema = z.object({
-  name: z.string(),
-  displayName: z.string(),
-  slug: z.string(),
-  baseUrl: z.string().optional(),
-  dataPolicy: z
-    .object({
-      /** Stores prompts for feedback or training; governed by `data_collection`. */
-      training: z.boolean().optional(),
-      /**
-       * Routinely stores prompts, including for compliance; governed by `zdr`. False still allows
-       * retention for abuse prevention.
-       */
-      retainsPrompts: z.boolean().optional(),
-      canPublish: z.boolean().optional(),
-      termsOfServiceURL: z.string().optional(),
-      privacyPolicyURL: z.string().optional(),
-    })
-    .optional(),
-  headquarters: z.string().optional(),
-  datacenters: z.array(z.string()).optional(),
-  hasChatCompletions: z.boolean().optional(),
-  hasCompletions: z.boolean().optional(),
-  isAbortable: z.boolean().optional(),
-  moderationRequired: z.boolean().optional(),
-  editors: z.array(z.string()).optional(),
-  owners: z.array(z.string()).optional(),
-  adapterName: z.string().optional(),
-  isMultipartSupported: z.boolean().optional(),
-  statusPageUrl: z.string().nullable().optional(),
-  byokEnabled: z.boolean().optional(),
-  icon: z
-    .object({
-      url: z.string(),
-      className: z.string().optional(),
-    })
-    .optional(),
-  ignoredProviderModels: z.array(z.string()).optional(),
-});
 
 export const OpenRouterProvidersResponseSchema = z.object({
   data: z.array(OpenRouterProviderSchema),

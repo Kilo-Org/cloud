@@ -370,22 +370,7 @@ export async function renderProviders(params: {
     // Sort models by name
     uniqueModels.sort((a, b) => a.name.localeCompare(b.name));
 
-    return {
-      name: data.provider.name,
-      displayName: data.provider.displayName,
-      slug: data.provider.slug,
-      dataPolicy: {
-        training: data.provider.dataPolicy.training,
-        retainsPrompts: data.provider.dataPolicy.retainsPrompts,
-        canPublish: data.provider.dataPolicy.canPublish,
-        termsOfServiceURL: data.provider.dataPolicy.termsOfServiceURL,
-        privacyPolicyURL: data.provider.dataPolicy.privacyPolicyURL,
-      },
-      headquarters: data.provider.headquarters,
-      datacenters: data.provider.datacenters,
-      icon: data.provider.icon,
-      models: uniqueModels, // Use deduplicated and sorted models
-    };
+    return { ...data.provider, models: uniqueModels };
   });
 
   const allProviders = [...normalizedProviders];

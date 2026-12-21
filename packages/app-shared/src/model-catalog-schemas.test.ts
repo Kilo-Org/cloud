@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   OpenRouterClientCatalogModelSchema,
   OpenRouterClientModelsResponseSchema,
+  OpenRouterProviderSchema,
 } from './model-catalog-schemas';
 
 describe('OpenRouterClientCatalogModelSchema', () => {
@@ -83,6 +84,50 @@ describe('OpenRouterClientCatalogModelSchema', () => {
       OpenRouterClientCatalogModelSchema.parse({ id: 'a', name: 'A', retires_on: '2026-07-01' })
         .retires_on
     ).toBe('2026-07-01');
+  });
+});
+
+describe('OpenRouterProviderSchema', () => {
+  it('accepts a minimal provider identity and strips unknown fields', () => {
+    expect(
+      OpenRouterProviderSchema.parse({
+        name: 'Anthropic',
+        displayName: 'Anthropic',
+        slug: 'anthropic',
+        unknownField: true,
+      })
+    ).toEqual({ name: 'Anthropic', displayName: 'Anthropic', slug: 'anthropic' });
+  });
+
+  it('keeps the full provider metadata contract', () => {
+    const provider = {
+      name: 'Mistral',
+      displayName: 'Mistral',
+      slug: 'mistral',
+      baseUrl: 'https://api.mistral.ai/v1',
+      dataPolicy: {
+        training: false,
+        retainsPrompts: true,
+        canPublish: false,
+        termsOfServiceURL: 'https://mistral.ai/terms',
+        privacyPolicyURL: 'https://mistral.ai/privacy',
+      },
+      headquarters: 'FR',
+      datacenters: ['Paris'],
+      hasChatCompletions: true,
+      hasCompletions: false,
+      isAbortable: true,
+      moderationRequired: false,
+      editors: ['editor'],
+      owners: ['owner'],
+      adapterName: 'mistral-adapter',
+      isMultipartSupported: true,
+      statusPageUrl: 'https://status.mistral.ai',
+      byokEnabled: true,
+      icon: { url: 'https://mistral.ai/icon.png', className: 'rounded-sm' },
+      ignoredProviderModels: ['mistral/ignored'],
+    };
+    expect(OpenRouterProviderSchema.parse(provider)).toEqual(provider);
   });
 });
 

@@ -34,6 +34,7 @@ import {
   EnkryptInputGuardrailSettingsSchema,
   ModelsSchema,
   VercelModelsSchema,
+  NormalizedProvider,
   OpenRouterPricing,
   OpenRouterProvider,
   ReasoningDetailsTransformSchema,
@@ -92,6 +93,47 @@ describe('OpenRouterProvider', () => {
     );
     expect(parsed.dataPolicy.privacyPolicyURL).toBe('https://www.anthropic.com/legal/privacy');
     expect(parsed.headquarters).toBe('US');
+  });
+
+  it('keeps the canonical provider metadata on the snapshot provider', () => {
+    const provider = {
+      name: 'Mistral',
+      displayName: 'Mistral',
+      slug: 'mistral',
+      baseUrl: 'https://api.mistral.ai/v1',
+      dataPolicy: {
+        training: false,
+        retainsPrompts: true,
+        canPublish: false,
+        termsOfServiceURL: 'https://mistral.ai/terms',
+        privacyPolicyURL: 'https://mistral.ai/privacy',
+      },
+      headquarters: 'FR',
+      datacenters: ['Paris'],
+      hasChatCompletions: true,
+      hasCompletions: false,
+      adapterName: 'mistral-adapter',
+      statusPageUrl: 'https://status.mistral.ai',
+      ignoredProviderModels: ['mistral/ignored'],
+      models: [],
+    };
+
+    expect(NormalizedProvider.parse(provider)).toEqual(provider);
+    expect(
+      NormalizedProvider.parse({
+        name: 'Old',
+        displayName: 'Old',
+        slug: 'old',
+        dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+        models: [],
+      })
+    ).toEqual({
+      name: 'Old',
+      displayName: 'Old',
+      slug: 'old',
+      dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+      models: [],
+    });
   });
 });
 

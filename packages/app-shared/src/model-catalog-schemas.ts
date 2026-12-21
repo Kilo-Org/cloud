@@ -59,6 +59,57 @@ export const OpenRouterClientModelsResponseSchema = z.object({
   data: z.array(OpenRouterClientCatalogModelSchema),
 });
 
+/** Data-policy metadata shared by provider listings, snapshots, and the web UI. */
+export const OpenRouterProviderDataPolicySchema = z.object({
+  /** Stores prompts for feedback or training; governed by `data_collection`. */
+  training: z.boolean().optional(),
+  /**
+   * Routinely stores prompts, including for compliance; governed by `zdr`. False still allows
+   * retention for abuse prevention.
+   */
+  retainsPrompts: z.boolean().optional(),
+  canPublish: z.boolean().optional(),
+  termsOfServiceURL: z.string().optional(),
+  privacyPolicyURL: z.string().optional(),
+});
+
+export const OpenRouterProviderIconSchema = z.object({
+  url: z.string(),
+  className: z.string().optional(),
+});
+
+/**
+ * Canonical OpenRouter provider metadata contract. The public catalog response, the stored
+ * snapshot provider, and the web UI provider type all derive from this schema, so metadata such
+ * as `baseUrl`, `adapterName`, and `statusPageUrl` is never redeclared or dropped in transit.
+ * Metadata fields are optional because provider listings and older snapshots omit them; the
+ * provider identity fields are always present.
+ */
+export const OpenRouterProviderSchema = z.object({
+  name: z.string(),
+  displayName: z.string(),
+  slug: z.string(),
+  baseUrl: z.string().optional(),
+  dataPolicy: OpenRouterProviderDataPolicySchema.optional(),
+  headquarters: z.string().optional(),
+  datacenters: z.array(z.string()).optional(),
+  hasChatCompletions: z.boolean().optional(),
+  hasCompletions: z.boolean().optional(),
+  isAbortable: z.boolean().optional(),
+  moderationRequired: z.boolean().optional(),
+  editors: z.array(z.string()).optional(),
+  owners: z.array(z.string()).optional(),
+  adapterName: z.string().optional(),
+  isMultipartSupported: z.boolean().optional(),
+  statusPageUrl: z.string().nullable().optional(),
+  byokEnabled: z.boolean().optional(),
+  icon: OpenRouterProviderIconSchema.optional(),
+  ignoredProviderModels: z.array(z.string()).optional(),
+});
+
 export type OpenRouterCatalogPricing = z.infer<typeof OpenRouterCatalogPricingSchema>;
 export type OpenRouterClientCatalogModel = z.infer<typeof OpenRouterClientCatalogModelSchema>;
 export type OpenRouterClientModelsResponse = z.infer<typeof OpenRouterClientModelsResponseSchema>;
+export type OpenRouterProviderDataPolicy = z.infer<typeof OpenRouterProviderDataPolicySchema>;
+export type OpenRouterProviderIcon = z.infer<typeof OpenRouterProviderIconSchema>;
+export type OpenRouterProvider = z.infer<typeof OpenRouterProviderSchema>;

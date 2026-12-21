@@ -36,7 +36,13 @@ const provider = {
   slug: 'mistral',
   name: 'Mistral',
   displayName: 'Mistral',
+  baseUrl: 'https://api.mistral.ai/v1',
   dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+  hasChatCompletions: true,
+  hasCompletions: false,
+  adapterName: 'mistral-adapter',
+  statusPageUrl: 'https://status.mistral.ai',
+  ignoredProviderModels: ['mistral/ignored'],
 };
 const card = {
   slug: id,
@@ -108,6 +114,19 @@ function mistralEndpoint(snapshot: Awaited<ReturnType<typeof render>>) {
   return snapshot.providers.find(p => p.slug === 'mistral')?.models.find(m => m.slug === id)
     ?.endpoint;
 }
+
+test('the snapshot preserves provider metadata parsed from the upstream listing', async () => {
+  const snapshot = await render();
+  const mistral = snapshot.providers.find(p => p.slug === provider.slug);
+  expect(mistral).toMatchObject({
+    baseUrl: provider.baseUrl,
+    hasChatCompletions: true,
+    hasCompletions: false,
+    adapterName: provider.adapterName,
+    statusPageUrl: provider.statusPageUrl,
+    ignoredProviderModels: provider.ignoredProviderModels,
+  });
+});
 
 test('an unavailable free card neither appears alone nor replaces its standard sibling', async () => {
   jest

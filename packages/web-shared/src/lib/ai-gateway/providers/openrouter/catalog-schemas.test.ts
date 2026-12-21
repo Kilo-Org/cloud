@@ -6,6 +6,7 @@ import {
 
 import {
   OpenRouterModelsResponseSchema,
+  OpenRouterProvidersResponseSchema,
   type OpenRouterModelsResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 
@@ -50,6 +51,33 @@ const serverModel = {
   supported_parameters: ['tools'],
   expiration_date: null,
 };
+
+describe('server provider catalog schema', () => {
+  it('keeps the canonical provider metadata fields', () => {
+    const provider = {
+      name: 'Mistral',
+      displayName: 'Mistral',
+      slug: 'mistral',
+      baseUrl: 'https://api.mistral.ai/v1',
+      dataPolicy: {
+        training: false,
+        retainsPrompts: true,
+        canPublish: false,
+        termsOfServiceURL: 'https://mistral.ai/terms',
+        privacyPolicyURL: 'https://mistral.ai/privacy',
+      },
+      headquarters: 'FR',
+      datacenters: ['Paris'],
+      hasChatCompletions: true,
+      hasCompletions: false,
+      adapterName: 'mistral-adapter',
+      statusPageUrl: 'https://status.mistral.ai',
+      ignoredProviderModels: ['mistral/ignored'],
+    };
+
+    expect(OpenRouterProvidersResponseSchema.parse({ data: [provider] }).data[0]).toEqual(provider);
+  });
+});
 
 describe('server model catalog schema', () => {
   it('keeps server-required fields strict', () => {

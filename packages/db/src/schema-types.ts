@@ -19,7 +19,11 @@ import {
   ORG_CUSTOM_ROUTER_MODEL_PREFIX,
   RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES,
 } from '@kilocode/app-shared/organizations/model-access';
-import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
+import {
+  OpenRouterProviderDataPolicySchema,
+  OpenRouterProviderSchema,
+  REASONING_EFFORTS,
+} from '@kilocode/app-shared/model-variants';
 import type { EnkryptDetectorId } from '@kilocode/usage-contracts';
 import * as z from 'zod';
 
@@ -3213,25 +3217,12 @@ export const OpenRouterSearchResponse = z.object({
 });
 
 export type OpenRouterProvider = z.infer<typeof OpenRouterProvider>;
-export const OpenRouterProvider = z.object({
-  name: z.string(),
-  displayName: z.string(),
-  slug: z.string(),
-  dataPolicy: z.object({
+export const OpenRouterProvider = OpenRouterProviderSchema.extend({
+  dataPolicy: OpenRouterProviderDataPolicySchema.extend({
     training: z.boolean(),
     retainsPrompts: z.boolean(),
     canPublish: z.boolean(),
-    termsOfServiceURL: z.string().optional(),
-    privacyPolicyURL: z.string().optional(),
   }),
-  headquarters: z.string().optional(),
-  datacenters: z.array(z.string()).optional(),
-  icon: z
-    .object({
-      url: z.string(),
-      className: z.string().optional(),
-    })
-    .optional(),
 });
 
 export type OpenRouterProvidersResponse = z.infer<typeof OpenRouterProvidersResponse>;
@@ -3243,25 +3234,7 @@ export const OpenRouterProvidersResponse = z.union([
 ]);
 
 export type NormalizedProvider = z.infer<typeof NormalizedProvider>;
-export const NormalizedProvider = z.object({
-  name: z.string(),
-  displayName: z.string(),
-  slug: z.string(),
-  dataPolicy: z.object({
-    training: z.boolean(),
-    retainsPrompts: z.boolean(),
-    canPublish: z.boolean(),
-    termsOfServiceURL: z.string().optional(),
-    privacyPolicyURL: z.string().optional(),
-  }),
-  headquarters: z.string().optional(),
-  datacenters: z.array(z.string()).optional(),
-  icon: z
-    .object({
-      url: z.string(),
-      className: z.string().optional(),
-    })
-    .optional(),
+export const NormalizedProvider = OpenRouterProvider.extend({
   /**
    * Set on a direct BYOK provider that only serves an organization's own keys in catalog mode.
    * Provider allow-lists can name it, but Kilo's own routes never use it.

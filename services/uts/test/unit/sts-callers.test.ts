@@ -1,8 +1,15 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { STS_ISSUERS, STS_UTS_PAT_LOOKUP, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  STS_ISSUERS,
+  STS_SCOPE_REGISTRY,
+  STS_UTS_PAT_LOOKUP,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
+  UTS_ACCOUNT_AUDIENCE,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_GRANTS_LIVE_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
@@ -107,6 +114,22 @@ afterEach(() => {
 });
 
 describe('deployed STS callers', () => {
+  it('accepts every registered audience-uts STS scope and the runtime-mint exception', async () => {
+    const { botTokenCallers } = callers('development');
+    const scopes = [
+      ...(STS_SCOPE_REGISTRY[UTS_ACCOUNT_AUDIENCE]?.scopes ?? []),
+      SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
+    ];
+    expect(scopes).toContain('uts:tickets.redeem');
+    for (const scope of new Set(scopes)) {
+      const token = await stsToken('web', scope);
+      expect(await botTokenCallers(`Bearer ${token}`, scope)).toEqual({
+        status: 'verified',
+        workload: 'web',
+      });
+    }
+  });
+
   it('refuses a token naming a foreign issuer', async () => {
     const foreign = 'http://127.0.0.1:8826';
     const { serviceTokens } = callers('development');

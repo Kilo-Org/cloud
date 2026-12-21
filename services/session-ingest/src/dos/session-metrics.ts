@@ -1,5 +1,14 @@
 import { z } from 'zod';
 
+import {
+  storedAssistantErrorSchema,
+  storedAssistantMessageSchema,
+  storedCompactionPartSchema,
+  storedToolPartSchema,
+  storedToolStateInput,
+  storedUserMessageSchema,
+} from '@kilocode/session-ingest-contracts';
+
 import type { SessionDataItem } from '../types/session-sync';
 
 const INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000;
@@ -68,52 +77,6 @@ const SessionSchema = z.object({
     created: z.number(),
     updated: z.number(),
   }),
-});
-
-const UserMessageSchema = z.object({
-  role: z.literal('user'),
-  time: z.object({
-    created: z.number(),
-  }),
-});
-
-const AssistantErrorSchema = z.object({
-  name: z.string().min(1),
-});
-
-const AssistantMessageSchema = z.object({
-  role: z.literal('assistant'),
-  time: z.object({
-    created: z.number(),
-    completed: z.number().optional(),
-  }),
-  tokens: z.object({
-    input: z.number(),
-    output: z.number(),
-    reasoning: z.number(),
-    cache: z.object({
-      read: z.number(),
-      write: z.number(),
-    }),
-  }),
-  cost: z.number(),
-  error: AssistantErrorSchema.optional(),
-});
-
-const ToolStateWithStatusSchema = z.object({
-  status: z.enum(['pending', 'running', 'completed', 'error']),
-  input: z.record(z.string(), z.unknown()),
-});
-
-const ToolPartSchema = z.object({
-  type: z.literal('tool'),
-  tool: z.string(),
-  state: ToolStateWithStatusSchema,
-});
-
-const CompactionPartSchema = z.object({
-  type: z.literal('compaction'),
-  auto: z.boolean(),
 });
 
 // -- Core aggregation --
@@ -206,7 +169,7 @@ function processMessage(acc: Accumulator, raw: unknown) {
   if (!isRecord(raw)) return;
 
   if (raw.role === 'user') {
-    const parsed = UserMessageSchema.safeParse(raw);
+    const parsed = storedUserMessageSchema.safeParse(raw);
     if (parsed.success) {
       acc.totalTurns++;
       const t = parsed.data.time.created;
@@ -218,7 +181,7 @@ function processMessage(acc: Accumulator, raw: unknown) {
   }
 
   if (raw.role === 'assistant') {
-    const parsed = AssistantMessageSchema.safeParse(raw);
+    const parsed = storedAssistantMessageSchema.safeParse(raw);
     if (parsed.success) {
       const msg = parsed.data;
       const t = msg.time.created;
@@ -236,9 +199,13 @@ function processMessage(acc: Accumulator, raw: unknown) {
       acc.totalTokens.cacheWrite += nonNegative(msg.tokens.cache.write);
       acc.totalCost += clampAssistantCostUsd(msg.cost);
 
-      if (msg.error) {
-        acc.totalErrors++;
-        acc.errorsByType[msg.error.name] = (acc.errorsByType[msg.error.name] ?? 0) + 1;
+      if (raw.error !== undefined) {
+        const parsedError = storedAssistantErrorSchema.safeParse(raw.error);
+        if (parsedError.success) {
+          acc.totalErrors++;
+          acc.errorsByType[parsedError.data.name] =
+            (acc.errorsByType[parsedError.data.name] ?? 0) + 1;
+        }
       }
     }
   }
@@ -253,7 +220,7 @@ function processPart(acc: Accumulator, raw: unknown) {
       break;
     }
     case 'tool': {
-      const parsed = ToolPartSchema.safeParse(raw);
+      const parsed = storedToolPartSchema.safeParse(raw);
       if (!parsed.success) break;
       const { tool, state } = parsed.data;
 
@@ -265,13 +232,13 @@ function processPart(acc: Accumulator, raw: unknown) {
       }
 
       if (state.status === 'completed' || state.status === 'error') {
-        const sig = `${tool}:${JSON.stringify(state.input)}`;
+        const sig = `${tool}:${JSON.stringify(storedToolStateInput(state))}`;
         acc.toolCallSignatures.set(sig, (acc.toolCallSignatures.get(sig) ?? 0) + 1);
       }
       break;
     }
     case 'compaction': {
-      const parsed = CompactionPartSchema.safeParse(raw);
+      const parsed = storedCompactionPartSchema.safeParse(raw);
       if (!parsed.success) break;
       acc.compactionCount++;
       if (parsed.data.auto) acc.autoCompactionCount++;
@@ -375,7 +342,7 @@ export function computeSessionMetrics(
  */
 export function assistantMessageCostUsd(data: unknown): number {
   if (!isRecord(data) || data.role !== 'assistant') return 0;
-  const parsed = AssistantMessageSchema.safeParse(data);
+  const parsed = storedAssistantMessageSchema.safeParse(data);
   return parsed.success ? clampAssistantCostUsd(parsed.data.cost) : 0;
 }
 

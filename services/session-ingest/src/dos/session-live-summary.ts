@@ -1,7 +1,10 @@
 import {
-  sdkAssistantErrorSchema,
+  EMPTY_STORED_TOOL_INPUT,
   sessionLivePlan,
   sessionLiveToolStep,
+  storedAssistantErrorSchema,
+  storedToolStateInput,
+  storedToolStateSchema,
   type SessionLiveChanges,
   type SessionLiveFailureKind,
   type SessionLiveSummary,
@@ -16,16 +19,8 @@ import { webUrlHost } from '@kilocode/worker-utils';
  * target); assistant message text is never read.
  */
 
-type ToolStatus = 'pending' | 'running' | 'completed' | 'error';
-
-const EMPTY_RECORD: Record<string, unknown> = Object.freeze({});
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isToolStatus(value: unknown): value is ToolStatus {
-  return value === 'pending' || value === 'running' || value === 'completed' || value === 'error';
 }
 
 export type SessionLiveSummaryState = SessionLiveSummary;
@@ -118,10 +113,8 @@ export function failureKindForAssistantError(name: string): SessionLiveFailureKi
 /** The failure kind an errored tool part reports, or null when it did not fail. */
 export function failureKindForToolPart(raw: unknown): SessionLiveFailureKind | null {
   if (!isRecord(raw) || raw.type !== 'tool' || typeof raw.tool !== 'string') return null;
-  const rawState = raw.state;
-  if (!isRecord(rawState) || rawState.status !== 'error') return null;
-  const input = rawState.input;
-  if (input !== undefined && !isRecord(input)) return null;
+  const parsedState = storedToolStateSchema.safeParse(raw.state);
+  if (!parsedState.success || parsedState.data.status !== 'error') return null;
   return 'tool';
 }
 
@@ -145,10 +138,10 @@ export function foldSessionLiveSummary(
   let failure: SessionLiveSummaryState['failure'] = state.failure;
   let batchStatus: string | null = null;
   let lastStepTool: string | null = null;
-  let lastStepInput: Record<string, unknown> = EMPTY_RECORD;
+  let lastStepInput: Record<string, unknown> = EMPTY_STORED_TOOL_INPUT;
   let lastStepIsThinking = false;
   let hasTodoInput = false;
-  let lastTodoInput: Record<string, unknown> = EMPTY_RECORD;
+  let lastTodoInput: Record<string, unknown> = EMPTY_STORED_TOOL_INPUT;
   let hasDiff = false;
   let lastDiffData: unknown;
   const callerBusy = isBusy(status);
@@ -163,13 +156,11 @@ export function foldSessionLiveSummary(
         const partType = data.type;
         if (partType === 'tool') {
           const name = data.tool;
-          const rawState = data.state;
-          if (typeof name !== 'string' || !isRecord(rawState)) break;
-          const toolStatus = rawState.status;
-          if (!isToolStatus(toolStatus)) break;
-          const rawInput = rawState.input;
-          if (rawInput !== undefined && !isRecord(rawInput)) break;
-          const input = rawInput ?? EMPTY_RECORD;
+          if (typeof name !== 'string') break;
+          const parsedState = storedToolStateSchema.safeParse(data.state);
+          if (!parsedState.success) break;
+          const toolStatus = parsedState.data.status;
+          const input = storedToolStateInput(parsedState.data);
           if (name.length === 9 && name.toLowerCase() === 'todowrite') {
             hasTodoInput = true;
             lastTodoInput = input;
@@ -247,12 +238,12 @@ export function foldSessionLiveSummary(
   }
 
   if (lastPendingError !== undefined) {
-    const parsedError = sdkAssistantErrorSchema.safeParse(lastPendingError);
+    const parsedError = storedAssistantErrorSchema.safeParse(lastPendingError);
     if (parsedError.success) {
       failure = { kind: failureKindForAssistantError(parsedError.data.name) };
     } else if (extraPendingErrors !== null) {
       for (let i = extraPendingErrors.length - 1; i >= 0; i--) {
-        const earlier = sdkAssistantErrorSchema.safeParse(extraPendingErrors[i]);
+        const earlier = storedAssistantErrorSchema.safeParse(extraPendingErrors[i]);
         if (earlier.success) {
           failure = { kind: failureKindForAssistantError(earlier.data.name) };
           break;

@@ -121,6 +121,22 @@ describe('computeSessionMetrics', () => {
     expect(result.totalErrors).toBe(1);
   });
 
+  it('counts a tool state that omits input as an empty record', () => {
+    const items = [
+      makeItem('part', { type: 'tool', tool: 'read_file', state: { status: 'completed' } }),
+      makeItem('part', { type: 'tool', tool: 'read_file', state: { status: 'completed' } }),
+      makeItem('part', { type: 'tool', tool: 'read_file', state: { status: 'completed' } }),
+      makeItem('part', {
+        type: 'tool',
+        tool: 'write_file',
+        state: { status: 'completed', input: [] },
+      }),
+    ];
+    const result = computeSessionMetrics(items, 'completed');
+    expect(result.toolCallsByType).toEqual({ read_file: 3 });
+    expect(result.stuckToolCallCount).toBe(3);
+  });
+
   it('detects stuck tool calls (3+ identical tool+input)', () => {
     const items = [
       makeItem('part', {
@@ -280,7 +296,7 @@ describe('computeSessionMetrics', () => {
         time: { created: 1000 },
         tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
         cost: 0,
-        error: { name: 'APIError', data: { message: 'rate limited' } },
+        error: { name: 'APIError', data: { message: 'rate limited', isRetryable: true } },
       }),
       makeItem('message', {
         role: 'assistant',
@@ -293,6 +309,24 @@ describe('computeSessionMetrics', () => {
     const result = computeSessionMetrics(items, 'completed');
     expect(result.totalErrors).toBe(2);
     expect(result.errorsByType).toEqual({ APIError: 1, MessageOutputLengthError: 1 });
+  });
+
+  it('ignores assistant errors that do not match the shared SDK error schema', () => {
+    const items = [
+      makeItem('message', {
+        role: 'assistant',
+        time: { created: 1000 },
+        tokens: { input: 10, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+        cost: 0.25,
+        error: { name: 'APIError', data: { message: 'missing isRetryable' } },
+      }),
+    ];
+    const result = computeSessionMetrics(items, 'completed');
+    expect(result.totalErrors).toBe(0);
+    expect(result.errorsByType).toEqual({});
+    // The message still contributes its tokens and cost when only its error is malformed.
+    expect(result.totalTokens.input).toBe(10);
+    expect(result.totalCost).toBeCloseTo(0.25);
   });
 
   describe('termination reason', () => {

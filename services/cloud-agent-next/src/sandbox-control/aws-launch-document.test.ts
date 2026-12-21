@@ -42,4 +42,35 @@ describe('AWS launch document limit', () => {
       expect(error).toMatchObject({ code: 'invalid_configuration' });
     }
   });
+
+  it('enforces the byte limit for multi-byte UTF-8 within the character count', () => {
+    const base = {
+      startup: { command: { argv: ['start', ''] }, env: {} },
+      providerRef: 'ref',
+      deadlineAt: 1,
+    };
+    const emptyLength = new TextEncoder().encode(renderAwsLaunchDocument(base)).byteLength;
+    const padding = AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES - emptyLength;
+    const pairs = Math.floor(padding / 2);
+    const multiBytePadding = `${padding % 2 === 0 ? '' : 'a'}${'é'.repeat(pairs)}`;
+    expect(new TextEncoder().encode(multiBytePadding).byteLength).toBe(padding);
+    const document = renderAwsLaunchDocument({
+      ...base,
+      startup: { ...base.startup, command: { argv: ['start', multiBytePadding] } },
+    });
+    expect(new TextEncoder().encode(document).byteLength).toBe(AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES);
+    expect(document.length).toBeLessThan(AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES);
+    const overLimitArg = `${multiBytePadding}a`;
+    expect(new TextEncoder().encode(overLimitArg).byteLength).toBe(padding + 1);
+    try {
+      renderAwsLaunchDocument({
+        ...base,
+        startup: { ...base.startup, command: { argv: ['start', overLimitArg] } },
+      });
+      expect.unreachable('expected multi-byte launch document over the byte limit to be rejected');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ProviderCreationError);
+      expect(error).toMatchObject({ code: 'invalid_configuration' });
+    }
+  });
 });

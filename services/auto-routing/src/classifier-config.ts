@@ -1,5 +1,6 @@
 import { formatError, ttlCached } from '@kilocode/worker-utils';
 import {
+  CLASSIFIER_MODEL_CONFIG_KEY,
   CLASSIFIER_WINNER_KV_KEY,
   ClassifierWinnerSchema,
   RoutingTableSchema,
@@ -11,7 +12,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { kvReadThrough } from './kv-read-through';
 import { fetchClassifierWinnerFromOrigin, type BenchmarkEnv } from './benchmark-origin';
 
-export const CLASSIFIER_MODEL_CONFIG_KEY = 'classifier_model';
+export { CLASSIFIER_MODEL_CONFIG_KEY };
 export const DECISION_LOG_SAMPLE_RATE_CONFIG_KEY = 'decision_log_sample_rate';
 export const MANUAL_SAMPLE_RATE_CONFIG_KEY = 'manual_sample_rate';
 export const SHADOW_ROUTING_TABLE_CONFIG_KEY = 'shadow_routing_table_v1';

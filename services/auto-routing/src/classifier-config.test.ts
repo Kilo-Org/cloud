@@ -111,6 +111,10 @@ describe('classifier config', () => {
     clearClassifierConfigCache();
   });
 
+  it('keeps the KV key shared with the benchmark replay harness stable', () => {
+    expect(CLASSIFIER_MODEL_CONFIG_KEY).toBe('classifier_model');
+  });
+
   it('falls back to the default classifier model when KV has no value', async () => {
     const { env, configGet } = makeEnv({});
 

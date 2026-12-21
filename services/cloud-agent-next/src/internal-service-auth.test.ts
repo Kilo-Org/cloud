@@ -2,7 +2,7 @@ import {
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import { CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN, LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   BALANCE_BYPASS,
@@ -223,7 +223,12 @@ describe('verifyServiceToken', () => {
     expect(verdict).toMatchObject({ ok: false, status: 403, reason: 'workload_not_allowed' });
     if (verdict.ok) throw new Error('expected a refusal');
     expect(verdict.response.headers.get('www-authenticate')).toBe(
-      `Bearer error="insufficient_scope", scope="${BALANCE_BYPASS.scope}", resource_metadata="https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource/internal"`
+      [
+        'Bearer',
+        'error="insufficient_scope",',
+        `scope="${BALANCE_BYPASS.scope}",`,
+        `resource_metadata="${CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN}/.well-known/oauth-protected-resource/internal"`,
+      ].join(' ')
     );
   });
 

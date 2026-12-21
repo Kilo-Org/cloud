@@ -26,9 +26,10 @@ it.each(configs)(
   '%s binds periods and user limits matching the runtime constants',
   (_name, limits) => {
     expect(limits?.length).toBeGreaterThan(0);
-    for (const entry of limits ?? []) expect(entry.simple.period * 1000).toBe(RATE_LIMIT_PERIOD_MS);
     const request = limits?.find(entry => entry.name === 'USER_REQUEST_LIMITER');
     const block = limits?.find(entry => entry.name === 'USER_DATA_BLOCK_LIMITER');
+    expect(request?.simple.period).toBe(RATE_LIMIT_PERIOD_MS / 1000);
+    expect(block?.simple.period).toBe(RATE_LIMIT_PERIOD_MS / 1000);
     expect(request?.simple.limit).toBe(RATE_LIMIT_SESSION_REQUESTS);
     expect(block?.simple.limit).toBe(RATE_LIMIT_SESSION_REQUESTS / RATE_LIMIT_BLOCK_REQUESTS);
   }

@@ -73,6 +73,26 @@ describe('fetchModelsForProvider', () => {
     expect(await fetchModelsForProvider(provider)).toEqual([]);
   });
 
+  it('keeps only models with at least one output the gateway can serve', async () => {
+    const card = (...outputs: string[]) => ({
+      ...model('standard'),
+      slug: `vendor/${outputs.join('-')}`,
+      output_modalities: outputs,
+    });
+    const supported = [
+      { ...card('text'), input_modalities: ['video'] },
+      card('video', 'text'),
+      card('image', 'text'),
+      card('audio', 'text'),
+      card('embeddings'),
+      card('transcription'),
+      card('decisions'),
+    ];
+    mockModels([...supported, card('video'), card('image'), card('speech'), card('rerank')]);
+
+    expect(await fetchModelsForProvider(provider)).toEqual(supported);
+  });
+
   it.each([undefined, null, 'free', 'extended'])('preserves variant %s', async variant => {
     const entry = model(variant);
     mockModels([entry]);

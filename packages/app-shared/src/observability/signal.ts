@@ -126,6 +126,13 @@ export const EpisodeStateSchema = z
         untilMs: z.number().int().nonnegative(),
         reason: z.string().min(1).max(200),
         openedAtMs: openedAtMs.optional(),
+        // The active episode a mute suspends, preserved so expiry resumes its
+        // hysteresis (kind + consecutive-below progress) instead of restarting
+        // from closed. Absent when a closed episode was muted; states stored
+        // before these fields existed carry only `openedAtMs` and resume as
+        // `open` with a zero count.
+        activeState: z.enum(['open', 'worsening', 'resolving', 'chronic']).optional(),
+        consecutiveBelowCount: z.number().int().min(0).max(2).optional(),
         cycleTimestampsMs,
       })
       .strict(),
@@ -144,6 +151,20 @@ export const EpisodeStateSchema = z
         code: 'custom',
         path: ['untilMs'],
         message: 'a mute must not exceed 30 days',
+      });
+    }
+    if (episode.activeState !== undefined && episode.openedAtMs === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['activeState'],
+        message: 'muted.activeState requires muted.openedAtMs',
+      });
+    }
+    if (episode.consecutiveBelowCount !== undefined && episode.activeState === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['consecutiveBelowCount'],
+        message: 'muted.consecutiveBelowCount requires muted.activeState',
       });
     }
   });

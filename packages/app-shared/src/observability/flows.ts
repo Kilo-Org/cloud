@@ -150,10 +150,13 @@ export function flowForRoute(route: string): CriticalFlow | undefined {
   let best: CriticalFlow | undefined;
   let bestPrefixLength = -1;
   for (const criticalFlow of CRITICAL_FLOWS) {
-    for (const prefix of criticalFlow.routes) {
+    for (const rawPrefix of criticalFlow.routes) {
+      // A normalized route never ends with `/`, so strip a prefix's trailing
+      // slash first: `/api/auth/` must also match the exact `/api/auth`.
+      const prefix =
+        rawPrefix.length > 1 && rawPrefix.endsWith('/') ? rawPrefix.slice(0, -1) : rawPrefix;
       const matches =
-        route === prefix ||
-        (route.startsWith(prefix) && (prefix.endsWith('/') || route[prefix.length] === '/'));
+        route === prefix || (route.startsWith(prefix) && route[prefix.length] === '/');
       if (matches && prefix.length > bestPrefixLength) {
         best = criticalFlow;
         bestPrefixLength = prefix.length;

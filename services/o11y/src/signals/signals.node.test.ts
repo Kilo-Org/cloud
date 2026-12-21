@@ -3,7 +3,11 @@ import { fileURLToPath, URL } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { MAX_MUTE_MS } from '@kilocode/app-shared/observability';
+import {
+  EpisodeStateSchema,
+  MAX_MUTE_MS,
+  type EpisodeState,
+} from '@kilocode/app-shared/observability';
 
 import { detectZeroSuccess } from './detectors';
 import { createClosedEpisode, muteSignalEpisode, transitionSignalEpisode } from './episode-machine';
@@ -106,6 +110,54 @@ describe('episode state machine', () => {
     const during = transitionSignalEpisode(muted, { kind: 'above', atMs: T0 + 30 * MINUTE });
     expect(during.state.state).toBe('muted');
     expect(during.notify).toBe(false);
+  });
+
+  it('caps cycleTimestampsMs at the most recent 64 entries', () => {
+    const flooded: EpisodeState = {
+      state: 'closed',
+      consecutiveBelowCount: 0,
+      cycleTimestampsMs: Array.from({ length: 100 }, (_, i) => T0 - 100 + i),
+    };
+    const result = transitionSignalEpisode(flooded, { kind: 'above', atMs: T0 });
+    expect(result.state.cycleTimestampsMs).toHaveLength(64);
+    expect(result.state.cycleTimestampsMs.at(-1)).toBe(T0);
+    expect(EpisodeStateSchema.safeParse(result.state).success).toBe(true);
+  });
+
+  it('mute expiry resumes the suspended active episode with hysteresis intact', () => {
+    // Open at T0, one clean window (resolving, count 1), then mute for 1h.
+    let state = transitionSignalEpisode(createClosedEpisode(), { kind: 'above', atMs: T0 }).state;
+    state = transitionSignalEpisode(state, { kind: 'below', atMs: T0 + MINUTE }).state;
+    expect(state.state).toBe('resolving');
+    const muted = muteSignalEpisode(state, {
+      mutedAtMs: T0 + 2 * MINUTE,
+      untilMs: T0 + HOUR,
+      reason: 'maintenance',
+    });
+    if (muted.state !== 'muted') throw new Error('expected muted');
+    expect(muted).toMatchObject({
+      openedAtMs: T0,
+      activeState: 'resolving',
+      consecutiveBelowCount: 1,
+    });
+    // After expiry a clean window is the SECOND clean window, not a restart:
+    // still resolving with the original openedAt, then the third closes.
+    const resumed = transitionSignalEpisode(muted, { kind: 'below', atMs: T0 + HOUR });
+    expect(resumed.transition).toBe('muted->resolving');
+    if (resumed.state.state !== 'resolving') throw new Error('expected resolving');
+    expect(resumed.state.openedAtMs).toBe(T0);
+    expect(resumed.state.consecutiveBelowCount).toBe(2);
+    const closed = transitionSignalEpisode(resumed.state, {
+      kind: 'below',
+      atMs: T0 + HOUR + MINUTE,
+    });
+    expect(closed.state.state).toBe('closed');
+    // Above-threshold after expiry resumes the same episode (chronic clock
+    // still runs from the original open), without a fresh notification.
+    const resumedAbove = transitionSignalEpisode(muted, { kind: 'above', atMs: T0 + HOUR });
+    expect(resumedAbove.notify).toBe(false);
+    if (resumedAbove.state.state !== 'open') throw new Error('expected open');
+    expect(resumedAbove.state.openedAtMs).toBe(T0);
   });
 
   it('marks worsening only when the caller flags acceleration', () => {
@@ -227,6 +279,34 @@ describe('invariants', () => {
     ).toBe('compliant');
   });
 
+  it('accepts pg bigint values delivered as numeric strings', () => {
+    expect(
+      evaluateInvariant(
+        'byok_errored_billed_managed',
+        [
+          {
+            requestId: 'r1',
+            credentialSource: 'byok',
+            outcome: 'errored',
+            billedSource: 'managed',
+            billedAmountMicrousd: '10',
+          },
+        ],
+        { nowMs }
+      ).kind
+    ).toBe('violation');
+    expect(
+      evaluateInvariant(
+        'live_session_null_last_activity',
+        [{ sessionId: 's1', status: 'live', lastActivityAtMs: String(T0) }],
+        { nowMs }
+      ).kind
+    ).toBe('compliant');
+    expect(INVARIANTS.byok_errored_billed_managed.query).toContain(
+      'u.cost::double precision AS "billedAmountMicrousd"'
+    );
+  });
+
   it('stuck_job_zero_completions fires only past two intervals with zero completions', () => {
     expect(
       evaluateInvariant(
@@ -234,7 +314,7 @@ describe('invariants', () => {
         [
           {
             jobName: 'reconcile',
-            runningSinceMs: T0 - 3 * HOUR,
+            lastCompletedMs: T0 - 3 * HOUR,
             completionsInWindow: 0,
             expectedIntervalMinutes: 60,
           },
@@ -248,19 +328,19 @@ describe('invariants', () => {
         [
           {
             jobName: 'reconcile',
-            runningSinceMs: T0 - HOUR,
+            lastCompletedMs: T0 - HOUR,
             completionsInWindow: 0,
             expectedIntervalMinutes: 60,
           },
           {
             jobName: 'sweep',
-            runningSinceMs: T0 - 3 * HOUR,
+            lastCompletedMs: T0 - 3 * HOUR,
             completionsInWindow: 2,
             expectedIntervalMinutes: 60,
           },
           {
             jobName: 'idle',
-            runningSinceMs: null,
+            lastCompletedMs: null,
             completionsInWindow: 0,
             expectedIntervalMinutes: 60,
           },
@@ -320,12 +400,21 @@ describe('invariants', () => {
       if (definition.source === 'axiom') {
         expect(spec, definition.id).toBeUndefined();
         expect(definition.query).toContain("datetime_diff('millisecond'");
-        // `minif(_time, ...)` returns a float (epoch ns) in Axiom, so it must
-        // be re-wrapped in `todatetime(...)` before `datetime_diff` accepts it.
-        expect(definition.query).toContain('todatetime(minif(_time');
+        // Real `scheduled_job.completed` v1 contract fields (snake_case), not
+        // invented start/completed event names. Aggregate `_time` results
+        // are floats in Axiom, so they are re-wrapped in `todatetime(...)`
+        // before `datetime_diff` accepts them.
+        expect(definition.query).toContain("event_name == 'scheduled_job.completed'");
+        expect(definition.query).toContain('event_version == 1');
+        expect(definition.query).toContain("outcome == 'succeeded'");
+        expect(definition.query).toContain('by jobName=job_name');
+        expect(definition.query).toContain('{recentStart}');
+        expect(definition.query).toContain('todatetime(max(_time))');
+        expect(definition.query).not.toContain('job_started');
+        expect(definition.query).not.toContain('job_completed');
         for (const field of [
           'jobName',
-          'runningSinceMs',
+          'lastCompletedMs',
           'completionsInWindow',
           'expectedIntervalMinutes',
         ]) {
@@ -390,6 +479,19 @@ describe('shadow runner', () => {
       enabled: true,
       dispatchMode: 'webhook',
     });
+  });
+
+  it('ignores a malformed webhook URL outside webhook mode', () => {
+    const shadow = parseSignalConfig({
+      O11Y_SIGNALS_ENABLED: 'true',
+      SIGNALS_DISPATCH_MODE: 'shadow',
+      SIGNALS_WEBHOOK_URL: 'not a url',
+    });
+    expect(shadow).toMatchObject({ enabled: true, dispatchMode: 'shadow' });
+    expect(shadow.webhookUrl).toBeUndefined();
+    const disabled = parseSignalConfig({ SIGNALS_WEBHOOK_URL: '::::' });
+    expect(disabled).toMatchObject({ enabled: false, dispatchMode: 'shadow' });
+    expect(disabled.webhookUrl).toBeUndefined();
   });
 
   it('emits structured shadow logs and never calls fetch in shadow mode', async () => {
@@ -464,6 +566,27 @@ describe('shadow runner', () => {
     expect(summary.schemaErrors).toBe(1);
     expect(summary.dispatched).toBe(0);
     expect(fetches).toBe(0);
+  });
+
+  it('does not commit episode state when payload validation fails', async () => {
+    const finding = sampleFinding();
+    const broken = { ...finding, mechanism: '' };
+    const config = parseSignalConfig({ O11Y_SIGNALS_ENABLED: 'true' });
+    const failed = await runShadowRunner([broken], config, { log: () => {}, nowMs: T0 });
+    expect(failed.schemaErrors).toBe(1);
+    // The one-time notify transition was not consumed: no state was stored,
+    // so the next valid finding for the same fingerprint still opens fresh.
+    expect(failed.episodeStates.get(finding.fingerprint)).toBeUndefined();
+    const lines: string[] = [];
+    const retried = await runShadowRunner([finding], config, {
+      log: line => lines.push(line),
+      nowMs: T0 + 1000,
+      episodeStates: failed.episodeStates,
+    });
+    expect(retried.emitted).toBe(1);
+    expect(retried.episodeStates.get(finding.fingerprint)?.state).toBe('open');
+    const parsed = JSON.parse(lines[0] as string) as { notify: boolean };
+    expect(parsed.notify).toBe(true);
   });
 
   it('evaluates nothing while disabled', async () => {

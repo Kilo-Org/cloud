@@ -92,6 +92,32 @@ describe('EpisodeStateSchema', () => {
     expect(backwards.success).toBe(false);
   });
 
+  it('rejects muted activeState without openedAtMs', () => {
+    expect(
+      EpisodeStateSchema.safeParse({
+        state: 'muted',
+        mutedAtMs: 0,
+        untilMs: 1000,
+        reason: 'x',
+        activeState: 'resolving',
+        consecutiveBelowCount: 1,
+        cycleTimestampsMs: [],
+      }).success
+    ).toBe(false);
+    expect(
+      EpisodeStateSchema.safeParse({
+        state: 'muted',
+        mutedAtMs: 0,
+        untilMs: 1000,
+        reason: 'x',
+        openedAtMs: 0,
+        activeState: 'resolving',
+        consecutiveBelowCount: 1,
+        cycleTimestampsMs: [0],
+      }).success
+    ).toBe(true);
+  });
+
   it('rejects unknown keys and mismatched discriminators', () => {
     expect(
       EpisodeStateSchema.safeParse({
@@ -176,6 +202,8 @@ describe('critical flow manifest', () => {
     expect(flowForRoute('/api/auth/device/poll')?.id).toBe('device_auth');
     expect(flowForRoute('/api/auth/native')?.id).toBe('mobile_login');
     expect(flowForRoute('/api/auth/session')?.id).toBe('sign_in');
+    // A trailing-slash prefix also matches its exact normalized route.
+    expect(flowForRoute('/api/auth')?.id).toBe('sign_in');
   });
 
   it('requires a segment boundary after a prefix', () => {

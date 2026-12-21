@@ -35,6 +35,7 @@ export const SignalEventRowSchema = z
     code: nullishString.optional(),
     deploymentId: nullishString.optional(),
     wafAction: nullishString.optional(),
+    userAgent: nullishString.optional(),
     synthetic: nullishBoolean.optional(),
     botFlagged: z.boolean().optional(),
     bouncerFlagged: z.boolean().optional(),
@@ -159,9 +160,14 @@ export function filterSignalRows(
 ): SignalEventRow[] {
   const kept: SignalEventRow[] = [];
   for (const row of rows) {
-    if (classifyNoise(row, options).noise) continue;
+    // Expand the tRPC batch first and classify each per-procedure row, so
+    // the prior-served-2xx check keys on `/api/trpc/<procedure>` routes —
+    // the unexpanded batch route never appears in the served set, and one
+    // never-served procedure must not sink its served batch-mates.
     for (const route of expandTrpcBatch(row.route)) {
-      kept.push({ ...row, route, method: row.method.toUpperCase() });
+      const expanded: SignalEventRow = { ...row, route, method: row.method.toUpperCase() };
+      if (classifyNoise(expanded, options).noise) continue;
+      kept.push(expanded);
     }
   }
   return kept;

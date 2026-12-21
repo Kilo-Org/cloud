@@ -33,7 +33,8 @@ export const ByokBillingRowSchema = z
     credentialSource: z.enum(['byok', 'managed']),
     outcome: z.enum(['completed', 'errored', 'cancelled']),
     billedSource: z.enum(['byok', 'managed', 'none']),
-    billedAmountMicrousd: z.number().int().nonnegative(),
+    // PostgreSQL `bigint` values arrive from `pg` as numeric strings.
+    billedAmountMicrousd: z.coerce.number().int().nonnegative(),
   })
   .strict();
 export type ByokBillingRow = z.infer<typeof ByokBillingRowSchema>;
@@ -52,7 +53,8 @@ export const LiveSessionRowSchema = z
   .object({
     sessionId: z.string().min(1),
     status: z.enum(['live', 'ended', 'errored']),
-    lastActivityAtMs: z.number().int().nonnegative().nullable(),
+    // `::bigint` epoch millis arrive from `pg` as a numeric string.
+    lastActivityAtMs: z.coerce.number().int().nonnegative().nullable(),
   })
   .strict();
 export type LiveSessionRow = z.infer<typeof LiveSessionRowSchema>;
@@ -70,7 +72,7 @@ export type OutboxRow = z.infer<typeof OutboxRowSchema>;
 export const JobRowSchema = z
   .object({
     jobName: z.string().min(1),
-    runningSinceMs: z.number().int().nonnegative().nullable(),
+    lastCompletedMs: z.number().int().nonnegative().nullable(),
     completionsInWindow: z.number().int().nonnegative(),
     expectedIntervalMinutes: z.number().positive(),
   })
@@ -132,7 +134,7 @@ export const INVARIANTS: {
       "  CASE WHEN m.is_user_byok THEN 'byok' ELSE 'managed' END AS \"credentialSource\",",
       "  CASE WHEN m.cancelled THEN 'cancelled' WHEN u.has_error THEN 'errored' ELSE 'completed' END AS \"outcome\",",
       "  CASE WHEN u.cost > 0 THEN 'managed' ELSE 'none' END AS \"billedSource\",",
-      '  u.cost AS "billedAmountMicrousd"',
+      '  u.cost::double precision AS "billedAmountMicrousd"',
       'FROM "microdollar_usage" u',
       'JOIN "microdollar_usage_metadata" m ON m.id = u.id',
       'WHERE m.is_user_byok IS TRUE AND u.has_error IS TRUE',
@@ -229,28 +231,38 @@ export const INVARIANTS: {
     mechanism: 'invariant:stuck_job_zero_completions',
     failure: 'scheduled_job_running_past_two_intervals_without_completions',
     description:
-      'A scheduled job that has been running for more than two of its own intervals with zero completions in the window is stuck, not slow.',
+      'A scheduled job with an established completion cadence whose last successful completion is older than two of its own intervals, with zero successful completions in the recent window, is stuck, not slow.',
     source: 'axiom',
-    // No Postgres job-health table exists; job lifecycle events are logged to
-    // Axiom, so the spec aggregates them there instead of inventing a table.
+    // Aligned with the real `scheduled_job.completed` v1 contract in
+    // `packages/worker-utils/src/scheduled-job-observability.ts`
+    // (`event_name`, `event_version`, `job_name`, `outcome`): the contract
+    // emits completion events only, so cadence is derived from successful
+    // completions themselves. {start} must be a long lookback covering
+    // long-running jobs (days, several expected intervals) or slow jobs
+    // never establish a baseline; {recentStart} bounds the recent window.
     query: [
       "['{dataset}']",
       '| where _time between (datetime({start}) .. datetime({end}))',
-      "  and event in ('job_started', 'job_completed') and isnotempty(jobName)",
+      "  and event_name == 'scheduled_job.completed' and event_version == 1",
+      "  and outcome == 'succeeded' and isnotempty(job_name)",
       '| summarize',
-      "    runningSinceMs=tolong(datetime_diff('millisecond', todatetime(minif(_time, event == 'job_started')), datetime(1970-01-01))),",
-      "    completionsInWindow=countif(event == 'job_completed'),",
-      '    expectedIntervalMinutes=any(expectedIntervalMinutes)',
-      '  by jobName=jobName',
-      '| where completionsInWindow == 0 and isnotnull(runningSinceMs)',
-      '| sort by runningSinceMs asc',
+      "    lastCompletedMs=tolong(datetime_diff('millisecond', todatetime(max(_time)), datetime(1970-01-01))),",
+      "    firstCompletedMs=tolong(datetime_diff('millisecond', todatetime(min(_time)), datetime(1970-01-01))),",
+      '    baselineCompletions=count(),',
+      '    completionsInWindow=countif(_time >= datetime({recentStart}))',
+      '  by jobName=job_name',
+      '| where baselineCompletions > 1 and completionsInWindow == 0',
+      '| extend expectedIntervalMinutes=(lastCompletedMs - firstCompletedMs) / 60000.0 / (baselineCompletions - 1)',
+      '| where expectedIntervalMinutes > 0',
+      '| project jobName, lastCompletedMs, completionsInWindow, expectedIntervalMinutes',
+      '| sort by lastCompletedMs asc',
       '| take 500',
     ].join('\n'),
     rowSchema: JobRowSchema,
     isViolating: (row, nowMs) =>
-      row.runningSinceMs !== null &&
+      row.lastCompletedMs !== null &&
       row.completionsInWindow === 0 &&
-      nowMs - row.runningSinceMs > 2 * row.expectedIntervalMinutes * 60 * 1000,
+      nowMs - row.lastCompletedMs > 2 * row.expectedIntervalMinutes * 60 * 1000,
   }),
 };
 

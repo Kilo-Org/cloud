@@ -42,11 +42,17 @@ export type SignalRunnerConfig = z.infer<typeof SignalRunnerConfigSchema>;
  * closed: disabled unless exactly `true`, shadow unless exactly `webhook`.
  */
 export function parseSignalConfig(env: Record<string, string | undefined>): SignalRunnerConfig {
+  const dispatchMode = env[SIGNALS_ENV.dispatchMode] === 'webhook' ? 'webhook' : 'shadow';
   const webhookUrl = env[SIGNALS_ENV.webhookUrl];
   return SignalRunnerConfigSchema.parse({
     enabled: env[SIGNALS_ENV.enabled] === 'true',
-    dispatchMode: env[SIGNALS_ENV.dispatchMode] === 'webhook' ? 'webhook' : 'shadow',
-    ...(webhookUrl === undefined || webhookUrl === '' ? {} : { webhookUrl }),
+    dispatchMode,
+    // The webhook URL is parsed (and must be a valid URL) only in webhook
+    // mode, so a blank or malformed value can never break shadow/disabled
+    // config parsing.
+    ...(dispatchMode !== 'webhook' || webhookUrl === undefined || webhookUrl === ''
+      ? {}
+      : { webhookUrl }),
     maxFindingsPerRun: MAX_FINDINGS_PER_RUN,
   });
 }
@@ -126,8 +132,10 @@ export async function runShadowRunner(
   for (const finding of bounded) {
     const prior = summary.episodeStates.get(finding.fingerprint) ?? createClosedEpisode();
     const transition = transitionSignalEpisode(prior, { kind: 'above', atMs: deps.nowMs });
-    summary.episodeStates.set(finding.fingerprint, transition.state);
 
+    // Build and validate the payload against the candidate state BEFORE
+    // committing it: a schema failure must not consume the transition's
+    // one-time `notify`, so the next valid finding replays the same opening.
     let payload: SignalEpisodeWebhookPayload;
     try {
       payload = buildWebhookPayload({
@@ -145,6 +153,7 @@ export async function runShadowRunner(
       });
       continue;
     }
+    summary.episodeStates.set(finding.fingerprint, transition.state);
 
     if (config.dispatchMode === 'shadow') {
       summary.emitted += 1;

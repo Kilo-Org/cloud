@@ -24,6 +24,8 @@ export { CONSECUTIVE_BELOW_TO_RESOLVE, MAX_MUTE_MS };
 export const FLAP_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const CHRONIC_CYCLES_IN_WINDOW = 3;
 export const CHRONIC_OPEN_MS = 24 * 60 * 60 * 1000;
+/** Must match the `cycleTimestampsMs` cap in `EpisodeStateSchema`. */
+export const MAX_CYCLE_TIMESTAMPS = 64;
 
 export type SignalObservation = {
   kind: 'above' | 'below' | 'no_data';
@@ -46,7 +48,13 @@ export function createClosedEpisode(): EpisodeState {
 }
 
 function cyclesWithinWindow(cycles: readonly number[], atMs: number): number[] {
-  return cycles.filter(cycle => atMs - cycle <= FLAP_WINDOW_MS);
+  // Keep only the most recent entries so sustained flapping can never build
+  // a state the 64-entry schema cap would reject.
+  return cycles.filter(cycle => atMs - cycle <= FLAP_WINDOW_MS).slice(-MAX_CYCLE_TIMESTAMPS);
+}
+
+function cappedCycles(cycles: readonly number[]): number[] {
+  return cycles.slice(-MAX_CYCLE_TIMESTAMPS);
 }
 
 function closedFrom(
@@ -65,7 +73,7 @@ function openFromClosed(
   observation: SignalObservation
 ): SignalEpisodeTransition {
   const priorCycles = cyclesWithinWindow(closed.cycleTimestampsMs, observation.atMs);
-  const cycles = [...priorCycles, observation.atMs];
+  const cycles = cappedCycles([...priorCycles, observation.atMs]);
   if (cycles.length >= CHRONIC_CYCLES_IN_WINDOW) {
     return {
       state: {
@@ -185,6 +193,46 @@ function transitionActive(
   };
 }
 
+/** Rebuild the active episode a mute suspended. Legacy muted states without `activeState` resume as `open`. */
+function resumedActiveEpisode(
+  muted: Extract<EpisodeState, { state: 'muted' }>,
+  openedAtMs: number
+): ActiveEpisode {
+  const cycleTimestampsMs = cappedCycles(muted.cycleTimestampsMs);
+  const below = muted.consecutiveBelowCount ?? 0;
+  switch (muted.activeState) {
+    case 'worsening':
+      return {
+        state: 'worsening',
+        openedAtMs,
+        consecutiveBelowCount: 0,
+        cycleTimestampsMs,
+      };
+    case 'resolving':
+      return {
+        state: 'resolving',
+        openedAtMs,
+        consecutiveBelowCount: below >= 1 ? below : 1,
+        cycleTimestampsMs,
+      };
+    case 'chronic':
+      return {
+        state: 'chronic',
+        openedAtMs,
+        consecutiveBelowCount: below,
+        cycleTimestampsMs,
+      };
+    case 'open':
+    case undefined:
+      return {
+        state: 'open',
+        openedAtMs,
+        consecutiveBelowCount: 0,
+        cycleTimestampsMs,
+      };
+  }
+}
+
 /**
  * Apply one observation. `no_data` preserves the state bit-for-bit in every
  * branch (including an expired mute: expiry is only applied on a real
@@ -207,6 +255,19 @@ export function transitionSignalEpisode(
     case 'muted': {
       if (observation.atMs < episode.untilMs) {
         return { state: episode, notify: false, stateChanged: false, transition: 'muted->muted' };
+      }
+      // Resume the suspended active episode with its original `openedAtMs`
+      // and below-count intact, then apply this observation to it, so mute
+      // expiry neither restarts the chronic clock nor discards clean-window
+      // progress made before the mute.
+      if (episode.openedAtMs !== undefined) {
+        const resumed = resumedActiveEpisode(episode, episode.openedAtMs);
+        const transition = transitionActive(resumed, observation);
+        return {
+          ...transition,
+          stateChanged: true,
+          transition: `muted->${transition.state.state}`,
+        };
       }
       const expired = closedFrom(episode.cycleTimestampsMs, observation.atMs);
       if (observation.kind === 'below') {
@@ -251,12 +312,26 @@ export function muteSignalEpisode(
       : episode.state === 'muted'
         ? episode.openedAtMs
         : episode.openedAtMs;
+  const activeState =
+    episode.state === 'closed'
+      ? undefined
+      : episode.state === 'muted'
+        ? episode.activeState
+        : episode.state;
+  const consecutiveBelowCount =
+    episode.state === 'closed'
+      ? undefined
+      : episode.state === 'muted'
+        ? episode.consecutiveBelowCount
+        : episode.consecutiveBelowCount;
   return EpisodeStateSchema.parse({
     state: 'muted',
     mutedAtMs: args.mutedAtMs,
     untilMs: args.untilMs,
     reason: args.reason,
     ...(openedAtMs === undefined ? {} : { openedAtMs }),
-    cycleTimestampsMs: [...episode.cycleTimestampsMs],
+    ...(activeState === undefined ? {} : { activeState }),
+    ...(consecutiveBelowCount === undefined ? {} : { consecutiveBelowCount }),
+    cycleTimestampsMs: cappedCycles(episode.cycleTimestampsMs),
   });
 }

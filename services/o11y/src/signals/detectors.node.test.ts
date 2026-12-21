@@ -95,6 +95,21 @@ describe('noise filters (negative controls)', () => {
     });
   });
 
+  it('checks priorServed2xx per expanded tRPC procedure, not the batch route', () => {
+    const batch = row({ route: '/api/trpc/auth.signIn,auth.devicePoll?batch=1', status: 500 });
+    const onlySignInServed = new Set([servedKey('POST', '/api/trpc/auth.signIn')]);
+    expect(
+      filterSignalRows([batch], { priorServed2xx: onlySignInServed }).map(r => r.route)
+    ).toEqual(['/api/trpc/auth.signIn']);
+    const onlyDeviceServed = new Set([servedKey('POST', '/api/trpc/auth.devicePoll')]);
+    expect(
+      filterSignalRows([batch], { priorServed2xx: onlyDeviceServed }).map(r => r.route)
+    ).toEqual(['/api/trpc/auth.devicePoll']);
+    // The unexpanded batch route as a served key must not keep either row.
+    const batchKeyServed = new Set([servedKey('POST', '/api/trpc/auth.signIn,auth.devicePoll')]);
+    expect(filterSignalRows([batch], { priorServed2xx: batchKeyServed })).toEqual([]);
+  });
+
   it('keeps a real 500 from a human actor', () => {
     expect(filterSignalRows([row()])).toHaveLength(1);
   });
@@ -318,6 +333,14 @@ describe('DETECTOR_APL_TEMPLATES', () => {
         "timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01)))"
       );
       expect(template.apl).not.toContain('unixtime_milliseconds_todatetime');
+    }
+  });
+
+  it('projects the noise-filter columns in every template', () => {
+    for (const [detectorId, template] of Object.entries(DETECTOR_APL_TEMPLATES)) {
+      expect(template.apl, detectorId).toContain('wafAction=wafAction');
+      expect(template.apl, detectorId).toContain('userAgent=userAgent');
+      expect(template.apl, detectorId).toContain('synthetic=synthetic');
     }
   });
 });

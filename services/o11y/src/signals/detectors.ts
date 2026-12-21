@@ -514,7 +514,7 @@ export const DETECTOR_APL_TEMPLATES: Record<
       '| where _time between (datetime({start}) .. datetime({end}))',
       '| project route=route, method=method, status=status, actorId=actorId,',
       "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01))), deploymentId=deploymentId,",
-      '    wafAction=wafAction, synthetic=synthetic',
+      '    wafAction=wafAction, userAgent=userAgent, synthetic=synthetic',
     ].join('\n'),
   },
   new_refusal_reason: {
@@ -523,7 +523,8 @@ export const DETECTOR_APL_TEMPLATES: Record<
       "['{dataset}']",
       '| where _time between (datetime({start}) .. datetime({end})) and status >= 400',
       '| project route=route, method=method, status=status, actorId=actorId,',
-      "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01))), event=event, reason=reason, code=code",
+      "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01))), event=event, reason=reason, code=code,",
+      '    wafAction=wafAction, userAgent=userAgent, synthetic=synthetic',
     ].join('\n'),
   },
   repetition_loop: {
@@ -532,7 +533,8 @@ export const DETECTOR_APL_TEMPLATES: Record<
       "['{dataset}']",
       '| where _time between (datetime({start}) .. datetime({end})) and isnotempty(actorId)',
       '| project route=route, method=method, status=status, actorId=actorId,',
-      "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01)))",
+      "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01))),",
+      '    wafAction=wafAction, userAgent=userAgent, synthetic=synthetic',
       '| sort by actorId asc, timestampMs asc',
     ].join('\n'),
   },
@@ -542,7 +544,8 @@ export const DETECTOR_APL_TEMPLATES: Record<
       "['{dataset}']",
       '| where _time between (datetime({start}) .. datetime({end}))',
       '| project route=route, method=method, status=status, actorId=actorId,',
-      "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01))), deploymentId=deploymentId",
+      "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01))), deploymentId=deploymentId,",
+      '    wafAction=wafAction, userAgent=userAgent, synthetic=synthetic',
     ].join('\n'),
   },
 };

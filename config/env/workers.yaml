@@ -818,6 +818,12 @@ vars:
     production: local
     targets:
       - worker:o11y-local
+  O11Y_SIGNALS_ENABLED:
+    description: Cloudflare Worker Wrangler non-secret variable `O11Y_SIGNALS_ENABLED`.
+    production: 'false'
+    targets:
+      - worker:o11y
+      - worker:o11y-local
   OIDC_AUDIENCE_BASE:
     description: Cloudflare Worker Wrangler non-secret variable `OIDC_AUDIENCE_BASE`.
     production: https://kiloclaw-gmail.kiloapps.io
@@ -1094,6 +1100,12 @@ vars:
     production: 'true'
     targets:
       - worker:session-sync-local
+  SIGNALS_DISPATCH_MODE:
+    description: Cloudflare Worker Wrangler non-secret variable `SIGNALS_DISPATCH_MODE`.
+    production: shadow
+    targets:
+      - worker:o11y
+      - worker:o11y-local
   SIGNIN_ANACONDA_CLIENT_ID:
     description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_ANACONDA_CLIENT_ID`.
     production: e71c4d81-129a-483b-aacc-706bfa923035

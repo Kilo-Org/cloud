@@ -17,6 +17,7 @@ export * from './cloud-agent-live-state';
 export * from './git-branch';
 export * from './part-text';
 export * from './tool-detail-marker';
+export * from './tool-part-detail';
 export * from './session-live-summary';
 export * from './session-live-protocol';
 export * from './cloud-agent-session-scope';

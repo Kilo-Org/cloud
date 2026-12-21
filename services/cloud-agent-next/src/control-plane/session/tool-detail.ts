@@ -1,6 +1,8 @@
 import {
   kilo2ConversationMessageSchema,
   sessionIdSchema,
+  toolPartDetailRequestSchema,
+  type CloudToolPartDetailWire,
 } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import { projectKilo2MessageForDisplay } from '../../shared/tool-display-projection.js';
@@ -12,38 +14,13 @@ import { readNativeEventPayload } from './native-events.js';
 /** Complete tool details never exceed the history page's hard cap. */
 export const MAX_TOOL_DETAIL_BYTES = MAX_SESSION_PAGE_BYTES;
 
-const nativeId = z.string().min(1).max(256);
-
-export const toolPartDetailInputSchema = z
-  .object({
-    kiloSessionId: sessionIdSchema.optional(),
-    expectedRootKiloSessionId: sessionIdSchema.optional(),
-    messageId: nativeId,
-    partId: nativeId,
-    /** Native v2 tool entries are addressed by call ID inside their message. */
-    callId: nativeId.optional(),
-  })
+export const toolPartDetailInputSchema = toolPartDetailRequestSchema
+  .extend({ expectedRootKiloSessionId: sessionIdSchema.optional() })
   .strict();
 export type ToolPartDetailInput = z.input<typeof toolPartDetailInputSchema>;
 
-export type ToolPartDetail =
-  | {
-      kind: 'found';
-      source: { version: 'v1' };
-      revision: number;
-      part: Record<string, unknown>;
-    }
-  | {
-      kind: 'found';
-      source: z.infer<typeof kilo2SourceSchema>;
-      revision: number;
-      message: Record<string, unknown>;
-      parentID?: string;
-    }
-  | { kind: 'not_found' }
-  | { kind: 'too_large'; bytes: number };
+export type ToolPartDetail = CloudToolPartDetailWire;
 
-const kilo2SourceSchema = z.custom<NonNullable<ReturnType<typeof readConversationSource>>>();
 const v1PartSchema = z
   .object({
     id: z.string(),

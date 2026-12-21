@@ -1431,29 +1431,51 @@ describe('active-sessions-router', () => {
       expect(fetchSpy).not.toHaveBeenCalled();
     });
 
-    it('defaults an omitted organizationId to the personal scoped roster', async () => {
+    it('defaults an omitted organizationId to the personal scoped roster and merges personal UserConnectionDO sessions', async () => {
       const token = await instancesToken({ scope: 'session-ingest:active-sessions.read' });
       mockMintAccountToken.mockResolvedValue({
         kind: 'ok',
         value: { token, sessionDeadline: nowSeconds() + 600 },
       });
-      const fetchSpy = jest
-        .spyOn(global, 'fetch')
-        .mockResolvedValue(Response.json({ sessions: [] }));
+      const legacySession = {
+        id: 'ses_legacy_personal',
+        title: 'VS Code CLI',
+        status: 'busy',
+        connectionId: randomUUID(),
+      };
+      const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async url => {
+        const href = String(url);
+        if (href.includes('/api/sessions/active/scoped')) {
+          return Response.json({ sessions: [] });
+        }
+        return Response.json({ sessions: [legacySession] });
+      });
       const caller = await utsCaller();
 
-      await expect(caller.activeSessions.list()).resolves.toEqual({ sessions: [] });
+      await expect(caller.activeSessions.list()).resolves.toMatchObject({
+        sessions: [
+          {
+            id: legacySession.id,
+            title: legacySession.title,
+            status: legacySession.status,
+            connectionId: legacySession.connectionId,
+          },
+        ],
+      });
       expect(mockMintAccountToken).toHaveBeenCalledWith(
         HANDLE,
         { scope: 'session-ingest:active-sessions.read' },
         expect.any(AbortSignal)
       );
-      expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual([
-        `${mockWorkerUrl}/api/sessions/active/scoped`,
-      ]);
+      expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual(
+        expect.arrayContaining([
+          `${mockWorkerUrl}/api/sessions/active/scoped`,
+          `${mockWorkerUrl}/api/sessions/active`,
+        ])
+      );
     });
 
-    it('uses the selected tenant roster and never falls back when it is unavailable', async () => {
+    it('uses the selected tenant roster, prefers scoped rows on ID collision, and fails closed when unavailable', async () => {
       const organizationId = testOrganization.id;
       const token = await instancesToken({
         scope: 'session-ingest:active-sessions.read',
@@ -1478,10 +1500,26 @@ describe('active-sessions-router', () => {
         createdOnPlatform: 'cli',
         parentSessionId: null,
       };
-      const fetchSpy = jest
-        .spyOn(global, 'fetch')
-        .mockResolvedValueOnce(Response.json({ sessions: [row] }))
-        .mockResolvedValueOnce(new Response(null, { status: 503 }));
+      let scopedCall = 0;
+      const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async url => {
+        const href = String(url);
+        if (href.includes('/api/sessions/active/scoped')) {
+          scopedCall += 1;
+          return scopedCall === 1
+            ? Response.json({ sessions: [row] })
+            : new Response(null, { status: 503 });
+        }
+        return Response.json({
+          sessions: [
+            {
+              id: row.sessionId,
+              title: 'Legacy duplicate',
+              status: 'idle',
+              connectionId: randomUUID(),
+            },
+          ],
+        });
+      });
       const caller = await utsCaller();
       await expect(caller.activeSessions.list({ organizationId })).resolves.toMatchObject({
         sessions: [
@@ -1502,7 +1540,11 @@ describe('active-sessions-router', () => {
         { scope: 'session-ingest:active-sessions.read', org: organizationId },
         expect.any(AbortSignal)
       );
-      expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual([
+      expect(
+        fetchSpy.mock.calls
+          .map(([url]) => String(url))
+          .filter(href => href.includes('/api/sessions/active/scoped'))
+      ).toEqual([
         `http://localhost:8821/api/sessions/active/scoped?organizationId=${organizationId}`,
         `http://localhost:8821/api/sessions/active/scoped?organizationId=${organizationId}`,
       ]);

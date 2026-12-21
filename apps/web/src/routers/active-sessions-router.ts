@@ -891,33 +891,51 @@ export const activeSessionsRouter = createTRPCRouter({
       }
       if (ctx.interactiveUtsBrowser === true) {
         // An omitted organization on an interactive UTS browser read is the
-        // caller's personal scope, never the account-wide roster.
+        // caller's personal scope, never the account-wide roster. Merge the
+        // tenant-scoped roster with the exact-tenant UserConnectionDO/cloud
+        // list so VS Code and CLI hosts that still connect to `/api/user/cli`
+        // remain visible while scoped-roster rows keep precedence (and their
+        // interrupt fence) on ID collision.
         const rosterOrganizationId = organizationId ?? null;
         if (rosterOrganizationId !== null) {
           assertSignedOrganizationTarget(ctx, rosterOrganizationId);
           await assertMemberOrganizationAccessAndSso(ctx, rosterOrganizationId);
         }
-        const { sessions } = await listScopedRoster(
-          ctx,
-          rosterOrganizationId,
-          AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS)
-        );
+        const [scopedResult, legacyResult] = await Promise.all([
+          listScopedRoster(
+            ctx,
+            rosterOrganizationId,
+            AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS)
+          ),
+          listActiveSessions({
+            userId: ctx.user.id,
+            organizationId: rosterOrganizationId,
+            includeCloudAgentSessions,
+            signal,
+            ...(deadlineAt === undefined ? {} : { deadlineAt }),
+          }),
+        ]);
+        const scopedSessions: ActiveSession[] = scopedResult.sessions
+          .filter(row => row.parentSessionId === null)
+          .map(row => ({
+            id: row.sessionId,
+            organizationId: row.organizationId,
+            title: row.title ?? 'Untitled session',
+            status: row.status ?? 'idle',
+            connectionId: row.connectionId,
+            scopedRosterWorktreeId: row.worktreeId,
+            scopedRosterFence: row.fence,
+            createdOnPlatform: row.createdOnPlatform ?? undefined,
+            lastActivityAt: row.lastActivityAt ?? undefined,
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+          }));
+        const scopedIds = new Set(scopedSessions.map(s => s.id));
         return {
-          sessions: sessions
-            .filter(row => row.parentSessionId === null)
-            .map(row => ({
-              id: row.sessionId,
-              organizationId: row.organizationId,
-              title: row.title ?? 'Untitled session',
-              status: row.status ?? 'idle',
-              connectionId: row.connectionId,
-              scopedRosterWorktreeId: row.worktreeId,
-              scopedRosterFence: row.fence,
-              createdOnPlatform: row.createdOnPlatform ?? undefined,
-              lastActivityAt: row.lastActivityAt ?? undefined,
-              createdAt: row.createdAt,
-              updatedAt: row.updatedAt,
-            })),
+          sessions: [
+            ...scopedSessions,
+            ...legacyResult.sessions.filter(session => !scopedIds.has(session.id)),
+          ],
         };
       }
       if (typeof organizationId === 'string') {

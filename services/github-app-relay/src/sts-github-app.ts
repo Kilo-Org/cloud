@@ -339,6 +339,65 @@ type ValidatedAccessTokenReply = {
   repository_selection: 'selected';
 };
 
+export type AccessTokenValidationFailureCheck =
+  | 'invalid_json'
+  | 'installation_unmapped'
+  | 'not_object'
+  | 'missing_token'
+  | 'invalid_expiry'
+  | 'selection_not_selected'
+  | 'repositories_missing'
+  | 'repositories_mismatch'
+  | 'permissions_invalid'
+  | 'extra_permission'
+  | 'missing_permission';
+
+export type UpstreamRepositorySelection = 'selected' | 'all' | 'absent' | 'other';
+
+/** Non-secret diagnostic summary for an unverified GitHub access-token reply. */
+export type AccessTokenValidationDetail = {
+  check: AccessTokenValidationFailureCheck;
+  selection: UpstreamRepositorySelection;
+  reposCount: number | null;
+  hasMetadataRead: boolean;
+  permissionCount: number | null;
+};
+
+type AccessTokenReplyShape = Omit<AccessTokenValidationDetail, 'check'>;
+
+function summarizeAccessTokenReplyShape(value: unknown): AccessTokenReplyShape {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return {
+      selection: 'absent',
+      reposCount: null,
+      hasMetadataRead: false,
+      permissionCount: null,
+    };
+  }
+  const rawSelection: unknown = Reflect.get(value, 'repository_selection');
+  const selection: UpstreamRepositorySelection =
+    rawSelection === 'selected'
+      ? 'selected'
+      : rawSelection === 'all'
+        ? 'all'
+        : rawSelection === undefined
+          ? 'absent'
+          : 'other';
+  const rawRepos: unknown = Reflect.get(value, 'repositories');
+  const reposCount = Array.isArray(rawRepos) ? rawRepos.length : null;
+  const rawPermissions: unknown = Reflect.get(value, 'permissions');
+  const permsObj =
+    typeof rawPermissions === 'object' && rawPermissions !== null && !Array.isArray(rawPermissions)
+      ? rawPermissions
+      : null;
+  const hasMetadataRead =
+    permsObj !== null &&
+    Object.hasOwn(permsObj, 'metadata') &&
+    Reflect.get(permsObj, 'metadata') === 'read';
+  const permissionCount = permsObj === null ? null : Object.keys(permsObj).length;
+  return { selection, reposCount, hasMetadataRead, permissionCount };
+}
+
 function extractUnverifiedToken(value: unknown): string | null {
   if (typeof value !== 'object' || value === null) return null;
   const token: unknown = Reflect.get(value, 'token');
@@ -354,65 +413,81 @@ function validateAccessTokenReply(
   requestedPermissions: Readonly<Record<string, GithubAppPermissionLevel>>,
   now: number,
   owner: string
-): { ok: true; reply: ValidatedAccessTokenReply } | { ok: false; unverifiedToken: string | null } {
+):
+  | { ok: true; reply: ValidatedAccessTokenReply }
+  | { ok: false; unverifiedToken: string | null; detail: AccessTokenValidationDetail } {
+  const shape = summarizeAccessTokenReplyShape(value);
   const unverifiedToken = extractUnverifiedToken(value);
-  if (typeof value !== 'object' || value === null || unverifiedToken === null) {
-    return { ok: false, unverifiedToken };
+  const fail = (check: AccessTokenValidationFailureCheck) => ({
+    ok: false as const,
+    unverifiedToken,
+    detail: { check, ...shape },
+  });
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return fail('not_object');
+  }
+  if (unverifiedToken === null) {
+    return fail('missing_token');
   }
   const expiresAtRaw: unknown = Reflect.get(value, 'expires_at');
   const selection: unknown = Reflect.get(value, 'repository_selection');
   const rawRepos: unknown = Reflect.get(value, 'repositories');
   const rawPermissions: unknown = Reflect.get(value, 'permissions');
+  if (typeof expiresAtRaw !== 'string' || !ISO_UTC_DATETIME.test(expiresAtRaw)) {
+    return fail('invalid_expiry');
+  }
+  const expiresAt = Date.parse(expiresAtRaw);
+  if (!Number.isFinite(expiresAt) || expiresAt <= now || expiresAt > now + MAX_EXPIRY_MS) {
+    return fail('invalid_expiry');
+  }
+  if (new Date(expiresAt).toISOString().slice(0, 19) !== expiresAtRaw.slice(0, 19)) {
+    return fail('invalid_expiry');
+  }
+  if (selection !== 'selected') {
+    return fail('selection_not_selected');
+  }
+  if (!Array.isArray(rawRepos)) {
+    return fail('repositories_missing');
+  }
   if (
-    typeof expiresAtRaw !== 'string' ||
-    !ISO_UTC_DATETIME.test(expiresAtRaw) ||
-    selection !== 'selected' ||
-    !Array.isArray(rawRepos) ||
     typeof rawPermissions !== 'object' ||
     rawPermissions === null ||
     Array.isArray(rawPermissions)
   ) {
-    return { ok: false, unverifiedToken };
-  }
-  const expiresAt = Date.parse(expiresAtRaw);
-  if (!Number.isFinite(expiresAt) || expiresAt <= now || expiresAt > now + MAX_EXPIRY_MS) {
-    return { ok: false, unverifiedToken };
-  }
-  if (new Date(expiresAt).toISOString().slice(0, 19) !== expiresAtRaw.slice(0, 19)) {
-    return { ok: false, unverifiedToken };
+    return fail('permissions_invalid');
   }
 
   const expectedRepos = new Set(requestedRepos.map(name => `${owner}/${name}`.toLowerCase()));
   const repositories: { full_name: string }[] = [];
   const seenRepos = new Set<string>();
   for (const entry of rawRepos) {
-    if (typeof entry !== 'object' || entry === null) return { ok: false, unverifiedToken };
+    if (typeof entry !== 'object' || entry === null) return fail('repositories_mismatch');
     const fullName: unknown = Reflect.get(entry, 'full_name');
     if (typeof fullName !== 'string' || fullName.length === 0) {
-      return { ok: false, unverifiedToken };
+      return fail('repositories_mismatch');
     }
     const lower = fullName.toLowerCase();
     if (!expectedRepos.has(lower) || seenRepos.has(lower)) {
-      return { ok: false, unverifiedToken };
+      return fail('repositories_mismatch');
     }
     seenRepos.add(lower);
     repositories.push({ full_name: fullName });
   }
-  if (repositories.length !== expectedRepos.size) return { ok: false, unverifiedToken };
+  if (repositories.length !== expectedRepos.size) return fail('repositories_mismatch');
 
   const permissions: Record<string, GithubAppPermissionLevel> = {};
   for (const name of Object.keys(rawPermissions)) {
     const level: unknown = Reflect.get(rawPermissions, name);
-    if (level !== 'read' && level !== 'write') return { ok: false, unverifiedToken };
+    if (level !== 'read' && level !== 'write') return fail('permissions_invalid');
     if (name === 'metadata' && level === 'read') {
       permissions[name] = level;
       continue;
     }
-    if (requestedPermissions[name] !== level) return { ok: false, unverifiedToken };
+    if (requestedPermissions[name] !== level) return fail('extra_permission');
     permissions[name] = level;
   }
   for (const [name, level] of Object.entries(requestedPermissions)) {
-    if (permissions[name] !== level) return { ok: false, unverifiedToken };
+    if (permissions[name] !== level) return fail('missing_permission');
   }
 
   return {
@@ -498,7 +573,11 @@ async function revokeUnverifiedToken(
   }
 }
 
-export type StsUpstreamResult = { response: Response; reason: string | null };
+export type StsUpstreamResult = {
+  response: Response;
+  reason: string | null;
+  detail?: AccessTokenValidationDetail;
+};
 
 export async function forwardStsGithubAppRequest(options: {
   route: StsGithubAppRoute;
@@ -604,16 +683,34 @@ export async function forwardStsGithubAppRequest(options: {
     route.installationName === null
       ? null
       : STS_GITHUB_APP_RELAY_INSTALLATIONS[route.installationName];
-  const validated =
-    parsed.ok && pinned !== null
-      ? validateAccessTokenReply(
+  const validated = !parsed.ok
+    ? {
+        ok: false as const,
+        unverifiedToken: null,
+        detail: {
+          check: 'invalid_json' as const,
+          selection: 'absent' as const,
+          reposCount: null,
+          hasMetadataRead: false,
+          permissionCount: null,
+        },
+      }
+    : pinned === null
+      ? {
+          ok: false as const,
+          unverifiedToken: extractUnverifiedToken(parsed.value),
+          detail: {
+            check: 'installation_unmapped' as const,
+            ...summarizeAccessTokenReplyShape(parsed.value),
+          },
+        }
+      : validateAccessTokenReply(
           parsed.value,
           mintRequest.repositories,
           mintRequest.permissions,
           now(),
           pinned.owner
-        )
-      : { ok: false as const, unverifiedToken: null };
+        );
   if (!validated.ok) {
     if (validated.unverifiedToken !== null) {
       await revokeUnverifiedToken(options.fetch, githubOrigin, validated.unverifiedToken, signal);
@@ -621,6 +718,7 @@ export async function forwardStsGithubAppRequest(options: {
     return {
       response: relayErrorResponse(502, 'upstream_unavailable', 'upstream_invalid_response'),
       reason: 'sts_upstream_invalid_response',
+      detail: validated.detail,
     };
   }
   return {

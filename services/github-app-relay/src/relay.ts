@@ -14,6 +14,7 @@ import {
   matchStsGithubAppTarget,
   parseStsAccessTokensBody,
   stsAppAssertionInstallation,
+  type AccessTokenValidationDetail,
   type ParsedAccessTokensRequest,
 } from './sts-github-app';
 
@@ -53,6 +54,7 @@ export type RelayLog = {
   environment: StsEnvironment | null;
   status: number;
   reason: string | null;
+  detail?: AccessTokenValidationDetail;
   ms: number;
 };
 
@@ -121,9 +123,14 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
       reason: null,
       ms: 0,
     };
-    const finish = (response: Response, reason: string | null = null): Response => {
+    const finish = (
+      response: Response,
+      reason: string | null = null,
+      detail?: AccessTokenValidationDetail
+    ): Response => {
       line.status = response.status;
       line.reason = reason;
+      if (detail !== undefined) line.detail = detail;
       line.ms = now() - started;
       deps.log(line);
       return response;
@@ -226,7 +233,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
       abortUpstream(new Error('upstream_deadline'))
     );
     try {
-      const { response, reason } = await forwardStsGithubAppRequest({
+      const { response, reason, detail } = await forwardStsGithubAppRequest({
         route,
         githubOrigin: GITHUB_ORIGIN,
         githubAuthorization,
@@ -235,7 +242,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
         signal: stop.signal,
         now,
       });
-      return finish(response, reason);
+      return finish(response, reason, detail);
     } finally {
       cancelDeadline();
       request.signal.removeEventListener('abort', forwardRequestAbort);

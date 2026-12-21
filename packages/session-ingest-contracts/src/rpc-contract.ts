@@ -13,7 +13,8 @@ import {
   KILO_SESSION_ID_PREFIX,
   storedSessionIdSchema,
 } from './kilo-session-id';
-import { storedMessageIdSchema } from './message-id';
+import { MESSAGE_ID_PREFIX, storedMessageIdSchema } from './message-id';
+import { KILO2_PART_ID_TAIL_PATTERN, KILO2_PART_ID_SUFFIX_PATTERN } from './kilo2-conversation';
 import { MAX_GIT_BRANCH_LENGTH } from './git-branch';
 import { needsPartTextRepair } from './part-text';
 import { sessionLiveSummarySchema } from './session-live-summary';
@@ -1103,23 +1104,10 @@ export const kiloSdkMessageSchema = z.discriminatedUnion('role', [
 ]);
 export type KiloSdkMessageInfo = z.infer<typeof kiloSdkMessageSchema>;
 
-/**
- * The native display part-id suffix grammar, declared once so every reader of a
- * native part id — the full-tail check, the sliced-suffix check and the schema —
- * cannot drift apart. A native part id is a stored message id, `_`, then this
- * suffix: six digits, then an optional `_summary` or `_file_<n>` marker.
- */
-const NATIVE_PART_ID_SUFFIX = '[0-9]{6}(?:_summary|_file_[0-9]+)?';
-
-/** The whole-part-id form: the message id, `_`, then the suffix. */
-const NATIVE_PART_ID_TAIL_PATTERN = new RegExp(`_${NATIVE_PART_ID_SUFFIX}$`);
-/** The suffix alone, as it appears once the message id and its `_` are sliced off. */
-const NATIVE_PART_ID_SUFFIX_PATTERN = new RegExp(`^${NATIVE_PART_ID_SUFFIX}$`);
-
 /** A native v2 display part id: a stored message id plus the display suffix. */
 export const nativePartIdSchema = storedMessageIdSchema
-  .startsWith('msg_')
-  .regex(NATIVE_PART_ID_TAIL_PATTERN);
+  .startsWith(MESSAGE_ID_PREFIX)
+  .regex(KILO2_PART_ID_TAIL_PATTERN);
 
 /**
  * The two id families a stored part can carry: the SDK's own `prt` id, and the
@@ -1140,9 +1128,9 @@ export function sdkPartIdMatchesMessage(part: Pick<KiloSdkPartBase, 'id' | 'mess
   if (part.id.startsWith(PART_ID_PREFIX)) return true;
   const prefix = `${part.messageID}_`;
   return (
-    part.messageID.startsWith('msg_') &&
+    part.messageID.startsWith(MESSAGE_ID_PREFIX) &&
     part.id.startsWith(prefix) &&
-    NATIVE_PART_ID_SUFFIX_PATTERN.test(part.id.slice(prefix.length))
+    KILO2_PART_ID_SUFFIX_PATTERN.test(part.id.slice(prefix.length))
   );
 }
 

@@ -7,11 +7,34 @@ import {
   hasUnresolvedKilo2Assets,
   isCompactionSummaryPart,
   kilo2AssetKey,
+  kilo2PartPosition,
   kilo2ToolFileId,
   readKilo2Messages,
 } from './kilo2-source-messages';
-import { kilo2MessageSchema, kilo2PartId } from '@kilocode/session-ingest-contracts';
+import {
+  KILO2_PART_ID_SUFFIX_PATTERN,
+  kilo2FilePartId,
+  kilo2MessageSchema,
+  kilo2PartId,
+  kilo2SummaryPartId,
+} from '@kilocode/session-ingest-contracts';
 import { findLatestContextUsage } from './context-usage';
+
+describe('kilo2PartPosition', () => {
+  it.each([
+    ['plain', kilo2PartId('msg_answer', 2), 2],
+    ['summary', kilo2SummaryPartId('msg_answer', 2), 2],
+    ['tool file', kilo2FilePartId('msg_answer', 2, 3), 2],
+  ])('decodes the %s suffix shared with the RPC grammar', (_label, partId, position) => {
+    expect(kilo2PartPosition('msg_answer', partId)).toBe(position);
+    expect(KILO2_PART_ID_SUFFIX_PATTERN.test(partId.slice('msg_answer_'.length))).toBe(true);
+  });
+
+  it('rejects ids with an unknown suffix or another message', () => {
+    expect(kilo2PartPosition('msg_answer', 'msg_answer_000002_other')).toBeUndefined();
+    expect(kilo2PartPosition('msg_answer', 'msg_other_000002')).toBeUndefined();
+  });
+});
 
 const session = {
   id: 'ses_source',

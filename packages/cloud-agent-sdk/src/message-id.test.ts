@@ -1,9 +1,10 @@
 import {
   buildMessageId,
   isCanonicalMessageId,
+  MESSAGE_ID_PREFIX,
   MESSAGE_ID_RANDOM_LENGTH,
 } from '@kilocode/session-ingest-contracts/message-id';
-import { generateMessageId } from './message-id';
+import { generateMessageId, messageIDFromEventID } from './message-id';
 
 describe('generateMessageId', () => {
   it('returns an id the contract validator accepts', () => {
@@ -18,5 +19,15 @@ describe('generateMessageId', () => {
     for (const length of [0, MESSAGE_ID_RANDOM_LENGTH - 1, MESSAGE_ID_RANDOM_LENGTH + 1]) {
       expect(() => buildMessageId(now, new Uint8Array(length))).toThrow(/random bytes/);
     }
+  });
+});
+
+describe('messageIDFromEventID', () => {
+  it('replaces the event prefix with the canonical message prefix', () => {
+    expect(messageIDFromEventID('evt_abc123')).toBe(`${MESSAGE_ID_PREFIX}abc123`);
+  });
+
+  it('rejects ids that are not event ids', () => {
+    expect(() => messageIDFromEventID('msg_abc123')).toThrow();
   });
 });

@@ -32,6 +32,7 @@ import {
   MAX_ENCRYPTED_DATA_LENGTH,
   MAX_ENCRYPTED_DEK_LENGTH,
   MAX_ENV_VARS,
+  MAX_MCP_TIMEOUT_MS,
   mcpCommandSchema,
   mcpEnvOrHeadersRecordSchema,
   mcpRemoteUrlSchema,
@@ -193,7 +194,7 @@ const mcpLocalServerConfigSchema = z
     command: mcpCommandSchema,
     environment: mcpEnvOrHeadersRecordSchema(mcpSecretValueSchema).optional(),
     enabled: z.boolean().optional(),
-    timeout: z.number().min(1).max(3_600_000).optional(),
+    timeout: z.number().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
   })
   .strict();
 
@@ -204,7 +205,7 @@ const mcpRemoteServerConfigSchema = z
     url: mcpRemoteUrlSchema,
     headers: mcpEnvOrHeadersRecordSchema(mcpSecretValueSchema).optional(),
     enabled: z.boolean().optional(),
-    timeout: z.number().min(1).max(3_600_000).optional(),
+    timeout: z.number().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
   })
   .strict();
 

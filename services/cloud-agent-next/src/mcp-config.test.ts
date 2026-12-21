@@ -424,7 +424,7 @@ describe('parseSessionAttachMcpServers reasons', () => {
     expect(schemaConstructions.count).toBe(0);
   });
   const remote = (extra: Record<string, unknown> = {}) => ({
-    type: 'remote',
+    type: 'remote' as const,
     url: 'https://mcp.example.com/x',
     ...extra,
   });
@@ -455,6 +455,13 @@ describe('parseSessionAttachMcpServers reasons', () => {
 
   it('maps the timeout limit without echoing the value', () => {
     expect(reasonFor({ remote: remote({ timeout: 1.5 }) })).toBe(
+      'Invalid session.attach payload: MCP server timeout must be a positive integer no greater than 3600000 ms'
+    );
+    expect(parseSessionAttachMcpServers({ remote: remote({ timeout: 3_600_000 }) })).toEqual({
+      success: true,
+      data: { remote: remote({ timeout: 3_600_000 }) },
+    });
+    expect(reasonFor({ remote: remote({ timeout: 3_600_001 }) })).toBe(
       'Invalid session.attach payload: MCP server timeout must be a positive integer no greater than 3600000 ms'
     );
   });

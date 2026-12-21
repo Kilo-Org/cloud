@@ -26,6 +26,7 @@ import { isValidSandboxId } from '../sandbox-id.js';
 import {
   MAX_ENCRYPTED_DATA_LENGTH,
   MAX_ENCRYPTED_DEK_LENGTH,
+  MAX_MCP_TIMEOUT_MS,
   mcpCommandSchema,
   mcpEnvOrHeadersRecordSchema,
   mcpRemoteUrlSchema,
@@ -159,7 +160,7 @@ function mcpServerConfigSchema<ValueSchema extends z.ZodType<MCPSecretValue>>(va
         command: mcpCommandSchema,
         environment: mcpEnvOrHeadersRecordSchema(value).optional(),
         enabled: z.boolean().optional(),
-        timeout: z.number().min(1).max(3_600_000).optional(),
+        timeout: z.number().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
       })
       .strict(),
     z
@@ -168,7 +169,7 @@ function mcpServerConfigSchema<ValueSchema extends z.ZodType<MCPSecretValue>>(va
         url: mcpRemoteUrlSchema,
         headers: mcpEnvOrHeadersRecordSchema(value).optional(),
         enabled: z.boolean().optional(),
-        timeout: z.number().min(1).max(3_600_000).optional(),
+        timeout: z.number().min(1).max(MAX_MCP_TIMEOUT_MS).optional(),
       })
       .strict(),
   ]);

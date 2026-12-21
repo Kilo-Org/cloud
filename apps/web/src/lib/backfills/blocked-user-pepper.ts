@@ -1,11 +1,7 @@
-import { and, count, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, count, isNotNull, isNull, sql } from 'drizzle-orm';
 import { kilocode_users } from '@kilocode/db';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  BACKFILL_BATCH_SIZE,
-  BACKFILL_BATCHES_PER_REQUEST,
-  type BackfillBatchResult,
-} from '@/lib/backfills/batch';
+import { runUserBackfillBatch, type BackfillBatchResult } from '@/lib/backfills/batch';
 
 /**
  * Users who are blocked but have never had an `api_token_pepper` set. Their
@@ -35,48 +31,12 @@ export async function countMissingBlockedUserPeppers(): Promise<number> {
 export async function backfillBlockedUserPepperBatch(
   onUpdated?: (userIds: string[]) => Promise<void>
 ): Promise<BackfillBatchResult> {
-  let totalProcessed = 0;
-  // A short select is the only reliable signal the candidate set is exhausted;
-  // the update shrinks the set each batch by setting a non-null pepper.
-  let reachedEnd = false;
-
-  for (let i = 0; i < BACKFILL_BATCHES_PER_REQUEST; i++) {
-    const rows = await db
-      .select({ id: kilocode_users.id })
-      .from(kilocode_users)
-      .where(blockedUserPepperBackfillCandidates)
-      .limit(BACKFILL_BATCH_SIZE);
-
-    if (rows.length === 0) {
-      reachedEnd = true;
-      break;
-    }
-
-    const updated = await db
-      .update(kilocode_users)
-      .set({
-        // Per-row rotation so each user gets a distinct pepper.
-        api_token_pepper: sql`gen_random_uuid()::text`,
-      })
-      .where(
-        and(
-          inArray(
-            kilocode_users.id,
-            rows.map(r => r.id)
-          ),
-          blockedUserPepperBackfillCandidates
-        )
-      )
-      .returning({ id: kilocode_users.id });
-
-    totalProcessed += updated.length;
-    await onUpdated?.(updated.map(r => r.id));
-
-    if (rows.length < BACKFILL_BATCH_SIZE) {
-      reachedEnd = true;
-      break;
-    }
-  }
-
-  return { processed: totalProcessed, remaining: !reachedEnd };
+  return runUserBackfillBatch(
+    blockedUserPepperBackfillCandidates,
+    {
+      // Per-row rotation so each user gets a distinct pepper.
+      api_token_pepper: sql`gen_random_uuid()::text`,
+    },
+    onUpdated
+  );
 }

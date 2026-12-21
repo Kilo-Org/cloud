@@ -6,6 +6,7 @@ import {
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
+  provisionManualRequestLabelPartitions,
   provisionUsageDailyPartitions,
   provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
@@ -13,9 +14,8 @@ import {
 /**
  * Usage Ledger Partition Maintenance
  *
- * Run daily. Creates the next two months' partitions (idempotent).
- * Old partitions are retained indefinitely because balance recomputation
- * depends on the full history of each usage ledger.
+ * Creates the current and next two months of ledger and manual label partitions.
+ * This job only provisions partitions. Balance recomputation needs the full ledger history.
  */
 export async function GET(request: Request) {
   const refusal = await cronAuthorizationRefusal(request);
@@ -25,12 +25,14 @@ export async function GET(request: Request) {
     { created: exaCreated, errors: exaErrors },
     { created: chargeCreated, errors: chargeErrors },
     { created: enkryptCreated, errors: enkryptErrors },
+    { created: manualLabelCreated, errors: manualLabelErrors },
     { created: usageHourlyCreated, errors: usageHourlyErrors },
     { created: usageDailyCreated, errors: usageDailyErrors },
   ] = await Promise.all([
     provisionExaUsageLogPartitions(db),
     provisionComputeUsageChargePartitions(db),
     provisionEnkryptUsagePartitions(db),
+    provisionManualRequestLabelPartitions(db),
     provisionUsageHourlyPartitions(db),
     provisionUsageDailyPartitions(db),
   ]);
@@ -38,6 +40,7 @@ export async function GET(request: Request) {
     ...exaCreated,
     ...chargeCreated,
     ...enkryptCreated,
+    ...manualLabelCreated,
     ...usageHourlyCreated,
     ...usageDailyCreated,
   ];
@@ -45,6 +48,7 @@ export async function GET(request: Request) {
     ...exaErrors,
     ...chargeErrors,
     ...enkryptErrors,
+    ...manualLabelErrors,
     ...usageHourlyErrors,
     ...usageDailyErrors,
   ];

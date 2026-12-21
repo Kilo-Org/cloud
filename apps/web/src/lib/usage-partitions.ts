@@ -221,3 +221,31 @@ export async function provisionUsageDailyPartitions(
   }
   return { created, errors };
 }
+
+/** Both manual label tables route by the UTC month of the original usage id. */
+export async function provisionManualRequestLabelPartitions(
+  fromDb: UsagePartitionDb,
+  now: Date = new Date()
+): Promise<UsagePartitionProvisioningResult> {
+  const created: string[] = [];
+  const errors: UsagePartitionProvisioningResult['errors'] = [];
+  for (let offset = 0; offset <= 2; offset++) {
+    const month = now.getUTCMonth() + offset;
+    const start = new Date(Date.UTC(now.getUTCFullYear(), month, 1)).toISOString();
+    const end = new Date(Date.UTC(now.getUTCFullYear(), month + 1, 1)).toISOString();
+    for (const parent of ['manual_request_labels', 'manual_request_label_attempts']) {
+      const name = `${parent}_${start.slice(0, 7).replace('-', '_')}`;
+      try {
+        await fromDb.execute(
+          sql.raw(
+            `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."${parent}" FOR VALUES FROM ('${start}') TO ('${end}')`
+          )
+        );
+        created.push(name);
+      } catch (error) {
+        errors.push({ name, error });
+      }
+    }
+  }
+  return { created, errors };
+}

@@ -15,6 +15,7 @@ import {
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
+  provisionManualRequestLabelPartitions,
   provisionUsageDailyPartitions,
   provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
@@ -96,6 +97,12 @@ beforeAll(async () => {
       throw new Error(
         `Failed to create Enkrypt usage partition ${name}: ${error instanceof Error ? error.message : String(error)}`
       );
+    }
+
+    const { errors: manualLabelErrors } = await provisionManualRequestLabelPartitions(testDb);
+    if (manualLabelErrors.length > 0) {
+      const [{ name, error }] = manualLabelErrors;
+      throw new Error(`Failed to create manual request label partition ${name}`, { cause: error });
     }
 
     const { errors: usageHourlyPartitionErrors } = await provisionUsageHourlyPartitions(testDb);

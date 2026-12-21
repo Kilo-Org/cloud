@@ -132,6 +132,10 @@ import {
   impact_conversion_reports,
   github_branch_pull_requests,
   auto_routing_custom_routers,
+  manual_request_labels,
+  manual_request_label_attempts,
+  MANUAL_REQUEST_LABEL_STATUS_CODES,
+  MANUAL_REQUEST_LABEL_STEP_KIND_CODES,
   github_install_states,
   code_review_feedback_events,
   code_review_memory_proposals,
@@ -235,7 +239,9 @@ import {
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { forceImmediateExpirationRecomputation } from '@kilocode/web-shared/lib/balanceCache';
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
+import { v7 } from 'uuid';
+import { ACCOUNT_ERASURE_LOCK_KEY } from '@kilocode/db/account-erasure-lock';
 import {
   KiloPassCadence,
   KiloPassIssuanceItemKind,
@@ -537,6 +543,8 @@ describe('User', () => {
     await db.delete(github_app_installations);
     await db.delete(byoc_connections);
     await db.delete(enkrypt_usage_v2);
+    await db.delete(manual_request_label_attempts);
+    await db.delete(manual_request_labels);
     await db.delete(support_access_grant_events);
     await db.delete(support_access_grants);
     await db.delete(organizations);
@@ -9598,6 +9606,157 @@ describe('User', () => {
           .from(auto_routing_custom_routers)
           .where(eq(auto_routing_custom_routers.owned_by_user_id, otherUser.id))
       ).toHaveLength(1);
+    });
+
+    it('erases manual labels across partitions', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      // Both users use the same external session name, so their labels share one session id.
+      const [session] = await db
+        .insert(usage_session)
+        .values({ session_id: `shared-session-${randomUUID()}` })
+        .returning();
+      const now = new Date();
+      const months = [0, 1].map(
+        offset => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1))
+      );
+      const expectedPartitions = ['manual_request_labels', 'manual_request_label_attempts'].map(
+        table =>
+          months.map(month => table + '_' + month.toISOString().slice(0, 7).replace('-', '_'))
+      );
+      const seed = async (userNumericId: number) => {
+        const labels = months.map(month => ({
+          user_numeric_id: userNumericId,
+          session_numeric_id: session.session_numeric_id,
+          request_claim: randomBytes(32),
+          step_kind: MANUAL_REQUEST_LABEL_STEP_KIND_CODES.first_step,
+          first_usage_id: v7({ msecs: month.getTime() }),
+          created_at: month.toISOString(),
+          requested_model_id: 1,
+          status: MANUAL_REQUEST_LABEL_STATUS_CODES.claimed,
+        }));
+        await db.insert(manual_request_labels).values(labels);
+        const attempts = labels.map(label => ({
+          user_numeric_id: userNumericId,
+          usage_id: label.first_usage_id,
+          created_at: label.created_at,
+          label_created_at: label.created_at,
+          request_claim: label.request_claim,
+        }));
+        await db.insert(manual_request_label_attempts).values(attempts);
+        return { labels, attempts };
+      };
+      const partitionsOf = (userNumericId: number) =>
+        Promise.all(
+          [manual_request_labels, manual_request_label_attempts].map(async table =>
+            (
+              await db
+                .select({ partition: sql<string>`${table}.tableoid::regclass::text` })
+                .from(table)
+                .where(eq(table.user_numeric_id, userNumericId))
+            )
+              .map(row => row.partition)
+              .sort()
+          )
+        );
+
+      const { rows } = await db.execute(sql`
+        SELECT table_name, column_name, data_type
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name IN ('manual_request_labels', 'manual_request_label_attempts')
+          AND column_name IN ('user_numeric_id', 'session_numeric_id', 'created_at')
+        ORDER BY table_name, column_name
+      `);
+      expect(rows.map(row => Object.values(row))).toEqual([
+        ['manual_request_label_attempts', 'created_at', 'timestamp with time zone'],
+        ['manual_request_label_attempts', 'user_numeric_id', 'integer'],
+        ['manual_request_labels', 'created_at', 'timestamp with time zone'],
+        ['manual_request_labels', 'session_numeric_id', 'bigint'],
+        ['manual_request_labels', 'user_numeric_id', 'integer'],
+      ]);
+      const delayed = await seed(user.user_numeric_id);
+      await seed(otherUser.user_numeric_id);
+
+      // Session sync adds a CLI row, but lookup identity and the original claim stay put.
+      const lookup = async () =>
+        db
+          .select({
+            claim: manual_request_labels.request_claim,
+            session: usage_session.session_numeric_id,
+          })
+          .from(manual_request_labels)
+          .innerJoin(
+            usage_session,
+            eq(usage_session.session_numeric_id, manual_request_labels.session_numeric_id)
+          )
+          .where(
+            and(
+              eq(usage_session.session_id, session.session_id),
+              eq(manual_request_labels.user_numeric_id, user.user_numeric_id),
+              eq(manual_request_labels.first_usage_id, delayed.labels[0].first_usage_id)
+            )
+          );
+      const identity = [
+        { claim: delayed.labels[0].request_claim, session: session.session_numeric_id },
+      ];
+      expect(await lookup()).toEqual(identity);
+      await db
+        .insert(cli_sessions_v2)
+        .values({ session_id: session.session_id, kilo_user_id: user.id });
+      expect(await lookup()).toEqual(identity);
+      expect(await partitionsOf(user.user_numeric_id)).toEqual(expectedPartitions);
+      expect(await partitionsOf(otherUser.user_numeric_id)).toEqual(expectedPartitions);
+
+      // With only two rows per leaf a sequential scan is cheaper. Check that every
+      // populated month has an index path available for the actual erasure predicate.
+      await db.transaction(async tx => {
+        await tx.execute(sql`SET LOCAL enable_seqscan = off`);
+        await tx.execute(sql`SET LOCAL enable_bitmapscan = off`);
+        for (const [index, table] of [
+          manual_request_labels,
+          manual_request_label_attempts,
+        ].entries()) {
+          await tx.execute(sql`ANALYZE ${table}`);
+          const plan = await tx.execute<{ 'QUERY PLAN': string }>(sql`
+            EXPLAIN (COSTS OFF) DELETE FROM ${table} WHERE user_numeric_id = ${user.user_numeric_id}
+          `);
+          const lines = plan.rows.map(row => row['QUERY PLAN']);
+          for (const leaf of expectedPartitions[index]) {
+            expect(
+              lines.some(
+                line =>
+                  line.includes(leaf) &&
+                  line.includes('Index Scan') &&
+                  line.includes('user_numeric_id')
+              )
+            ).toBe(true);
+            expect(lines.some(line => line.includes(leaf) && line.includes('Seq Scan'))).toBe(
+              false
+            );
+          }
+        }
+      });
+
+      await softDeleteUser(user.id);
+      expect(await partitionsOf(user.user_numeric_id)).toEqual([[], []]);
+
+      // A delayed writer takes the shared erasure lock before checking the account.
+      await db.transaction(async tx => {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock_shared(hashtext(${ACCOUNT_ERASURE_LOCK_KEY}))`
+        );
+        const writable = await tx.execute(sql`
+          SELECT 1 FROM ${kilocode_users}
+          WHERE id = ${user.id} AND blocked_at IS NULL AND blocked_reason IS NULL FOR SHARE
+        `);
+        if (writable.rows.length) {
+          await tx.insert(manual_request_labels).values(delayed.labels);
+          await tx.insert(manual_request_label_attempts).values(delayed.attempts);
+        }
+      });
+      expect(await partitionsOf(user.user_numeric_id)).toEqual([[], []]);
+      expect(await partitionsOf(otherUser.user_numeric_id)).toEqual(expectedPartitions);
     });
 
     it('should delete github_branch_pull_requests owned by user', async () => {

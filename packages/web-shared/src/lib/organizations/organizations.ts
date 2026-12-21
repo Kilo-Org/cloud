@@ -264,6 +264,40 @@ export async function getUserOrganizationsWithSeats(
   });
 }
 
+export type NotificationOrganization = {
+  organizationId: Organization['id'];
+  role: OrganizationRole;
+  balance: number;
+  plan: Organization['plan'];
+};
+
+export async function getUserOrganizationsForNotifications(
+  userId: User['id']
+): Promise<NotificationOrganization[]> {
+  const results = await db
+    .select({
+      organizationId: organizations.id,
+      role: organization_memberships.role,
+      totalMicrodollarsAcquired: organizations.total_microdollars_acquired,
+      microdollarsUsed: organizations.microdollars_used,
+      plan: billingOrganization.plan,
+    })
+    .from(organizations)
+    .innerJoin(
+      organization_memberships,
+      eq(organization_memberships.organization_id, organizations.id)
+    )
+    .leftJoin(billingOrganization, billingOrganizationJoin())
+    .where(userMembershipInLiveOrganization(userId));
+
+  return results.map(result => ({
+    organizationId: result.organizationId,
+    role: result.role,
+    balance: result.totalMicrodollarsAcquired - result.microdollarsUsed,
+    plan: result.plan ?? ('teams' as const),
+  }));
+}
+
 /**
  * Lightweight query returning just `{orgId, role}` for each org the user
  * belongs to (excluding soft-deleted orgs). Used to bake org memberships

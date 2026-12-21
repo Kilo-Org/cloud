@@ -91,8 +91,8 @@ type SessionConnectionTarget = { connection: string | null };
 
 /**
  * Prefetch the authority and the session connection's SSO authority in parallel before entering
- * the identity-store transaction: no network call runs inside a transaction, and `authority` is
- * awaited before `run` starts the transaction alongside the connection lookup and SSO read.
+ * the identity-store transaction: the lookup connection closes before any authority or SSO network
+ * call is awaited, and `run` opens a fresh transaction connection only after both settle.
  */
 export async function withWorkspaceGrantPrefetch<Result>(
   deps: WorkspaceGrantDeps,
@@ -110,21 +110,23 @@ export async function withWorkspaceGrantPrefetch<Result>(
   authority.catch(() => {
     authorityFailed = true;
   });
-  return withIdentityStore(deps.connectionString, deps.ctx, async store => {
-    if (authorityFailed) {
-      await authority;
-    }
-    const sessionSso = (async (): Promise<OrgAuthority | null | undefined> => {
-      const target = await sessionConnection(store);
-      if (authorityFailed || target === null) return undefined;
-      if (target.connection === null) return null;
-      return await ssoAuthorityForConnection(deps.ports.sso, target.connection);
-    })();
-    const [authorityResult, sessionResult] = await Promise.allSettled([authority, sessionSso]);
-    if (authorityResult.status === 'rejected') throw authorityResult.reason;
-    if (sessionResult.status === 'rejected') throw sessionResult.reason;
-    return run(store, authorityResult.value, sessionResult.value);
-  });
+  const sessionSso = (async (): Promise<OrgAuthority | null | undefined> => {
+    const target = await withIdentityStore(deps.connectionString, deps.ctx, async store => {
+      if (authorityFailed) {
+        await authority;
+      }
+      return await sessionConnection(store);
+    });
+    if (authorityFailed || target === null) return undefined;
+    if (target.connection === null) return null;
+    return await ssoAuthorityForConnection(deps.ports.sso, target.connection);
+  })();
+  const [authorityResult, sessionResult] = await Promise.allSettled([authority, sessionSso]);
+  if (authorityResult.status === 'rejected') throw authorityResult.reason;
+  if (sessionResult.status === 'rejected') throw sessionResult.reason;
+  return withIdentityStore(deps.connectionString, deps.ctx, store =>
+    run(store, authorityResult.value, sessionResult.value)
+  );
 }
 
 export async function handleWorktreeRuntimeGrant(

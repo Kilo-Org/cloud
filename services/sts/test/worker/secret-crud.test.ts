@@ -3972,7 +3972,7 @@ describe('secret-crud serve flow', () => {
       approvalNonce: challengeForStale.approvalNonce,
     });
     const staleResponse = await handleSecretCrudRequest({
-      request: new Request(`${config.issuer}${STS_SECRET_CRUD_APPROVE_REQUEST_PATH}`, {
+      request: new Request(`${config.issuer}${STS_SECRET_CRUD_APPROVE_PATH}`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',

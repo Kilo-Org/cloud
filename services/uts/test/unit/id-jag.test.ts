@@ -189,19 +189,36 @@ function fakeStore(
         return { rows: [{ active: false, dpop_consumed: false, assertion_consumed: false }] };
       }
       let dpopConsumed = true;
-      if (text.includes('from dpop_consumed')) {
-        const jktIndex = params.findIndex(param => param instanceof Uint8Array);
-        const jkt = params[jktIndex] as Uint8Array;
-        const jti = params[jktIndex + 1] as string;
-        const key = `${base64Url(jkt)}:${jti}`;
+      let assertionConsumed = true;
+      const uint8Indices: number[] = [];
+      for (let i = 0; i < params.length; i++) {
+        if (params[i] instanceof Uint8Array) uint8Indices.push(i);
+      }
+      let pairCursor = 0;
+      if (text.includes('from dpop_consumed') && pairCursor < uint8Indices.length) {
+        const idx = uint8Indices[pairCursor++];
+        const key = `${base64Url(params[idx] as Uint8Array)}:${String(params[idx + 1])}`;
         if (proofs.has(key)) {
           dpopConsumed = false;
         } else {
           proofs.add(key);
         }
       }
+      if (text.includes('from assertion_consumed') && pairCursor < uint8Indices.length) {
+        const idx = uint8Indices[pairCursor++];
+        if (!dpopConsumed) {
+          assertionConsumed = false;
+        } else {
+          const key = `${base64Url(params[idx] as Uint8Array)}:${String(params[idx + 1])}`;
+          if (proofs.has(key)) {
+            assertionConsumed = false;
+          } else {
+            proofs.add(key);
+          }
+        }
+      }
       return {
-        rows: [{ active: true, dpop_consumed: dpopConsumed, assertion_consumed: true }],
+        rows: [{ active: true, dpop_consumed: dpopConsumed, assertion_consumed: assertionConsumed }],
       };
     },
   };
@@ -520,6 +537,76 @@ describe('ID-JAG token response', () => {
       `DPoP realm="uts", error="invalid_client", algs="${UTS_DPOP_ALGORITHMS.join(' ')}"`
     );
     expect(reads.selects).toBe(0);
+  });
+
+  it('refuses replaying the same ID-JAG jti even with a fresh DPoP proof, and enforces strict DPoP nonces', async () => {
+    const proofs = new Set<string>();
+    const { store } = fakeStore([policy()], proofs);
+    const sameAssertion = await idJag({ jti: 'id-jag-replay-jti-0001' });
+
+    const first = await handleIdJagGrant(
+      new Request(`${UTS_ISSUER}/token`, {
+        method: 'POST',
+        headers: { DPoP: await dpopProof() },
+      }),
+      paramsOf(
+        new URLSearchParams([
+          ['assertion', sameAssertion],
+          ['client_id', BOT],
+        ])
+      ),
+      deps,
+      async work => work(store)
+    );
+    expect(first.status).toBe(200);
+
+    // Replaying the exact same ID-JAG with a brand-new DPoP proof must fail with 400 invalid_grant.
+    const replay = await handleIdJagGrant(
+      new Request(`${UTS_ISSUER}/token`, {
+        method: 'POST',
+        headers: { DPoP: await dpopProof() },
+      }),
+      paramsOf(
+        new URLSearchParams([
+          ['assertion', sameAssertion],
+          ['client_id', BOT],
+        ])
+      ),
+      deps,
+      async work => work(store)
+    );
+    expect(replay.status).toBe(400);
+    expect(await replay.json()).toMatchObject({ error: 'invalid_grant' });
+
+    // Strict DPoP nonce mode challenges a missing nonce with `use_dpop_nonce` + `DPoP-Nonce`.
+    const nonceKey = await crypto.subtle.importKey(
+      'raw',
+      new Uint8Array(32).fill(7),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const strictDeps = {
+      ...(deps as Record<string, unknown>),
+      dpopNonce: async () => ({ status: 'on', key: nonceKey, strict: true }),
+    } as never;
+    const challenge = await handleIdJagGrant(
+      new Request(`${UTS_ISSUER}/token`, {
+        method: 'POST',
+        headers: { DPoP: await dpopProof() },
+      }),
+      paramsOf(
+        new URLSearchParams([
+          ['assertion', await idJag()],
+          ['client_id', BOT],
+        ])
+      ),
+      strictDeps,
+      async work => work(store)
+    );
+    expect(challenge.status).toBe(400);
+    expect(await challenge.json()).toMatchObject({ error: 'use_dpop_nonce' });
+    expect(challenge.headers.get('DPoP-Nonce')).toMatch(/^\d+\.[A-Za-z0-9_-]{43}$/);
   });
 
   it('answers an access token without a refresh token or issued_token_type', async () => {

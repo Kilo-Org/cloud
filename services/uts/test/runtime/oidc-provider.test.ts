@@ -1,5 +1,6 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import {
   AuthorizationServerMetadataSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -28,6 +29,7 @@ import type {
   PendingAuthorization,
 } from '../../src/oauth/authorize';
 import { s256Challenge } from '../../src/oauth/pkce';
+import { computeAtHash } from '../../src/token/mint';
 import { handleOAuthRequest, type OAuthDeps } from '../../src/oauth/routes';
 import {
   type UserinfoAccount,
@@ -390,10 +392,10 @@ describe('OIDC authorization code flow', () => {
       typ: 'JWT',
       algorithms: ['ML-DSA-87', 'EdDSA'],
     });
-    // EdDSA over Ed25519: the left half of the SHA-512 digest (OpenID Token Hash Algorithms).
-    const digest = new Uint8Array(
-      await crypto.subtle.digest('SHA-512', new TextEncoder().encode(body.access_token))
-    );
+    // ML-DSA-87: left 32 octets of SHAKE256(64 bytes) (OpenID Token Hash Algorithms, table 1).
+    const digest = createHash('shake256', { outputLength: 64 })
+      .update(body.access_token, 'ascii')
+      .digest();
     expect(payload).toEqual({
       iss: ISSUER,
       sub: ACCOUNT,
@@ -410,6 +412,16 @@ describe('OIDC authorization code flow', () => {
     });
     expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBeGreaterThan(0);
     expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBeLessThanOrEqual(600);
+
+    // Distinct algorithm-matched at_hash outputs for ML-DSA-87 (SHAKE256) vs EdDSA (SHA-512).
+    const mlHash = await computeAtHash(body.access_token, 'ML-DSA-87');
+    const edHash = await computeAtHash(body.access_token, 'EdDSA');
+    expect(mlHash).toBe(payload.at_hash);
+    expect(edHash).not.toBe(mlHash);
+    const sha512 = new Uint8Array(
+      await crypto.subtle.digest('SHA-512', new TextEncoder().encode(body.access_token))
+    );
+    expect(edHash).toBe(Buffer.from(sha512.subarray(0, 32)).toString('base64url'));
   });
 
   it('puts RFC 8176 values in the ID Token, omits amr when none applies, and keeps the UTS methods on access tokens', async () => {

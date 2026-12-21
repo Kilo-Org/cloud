@@ -7,6 +7,7 @@ import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
 import type { DpopCheck } from '../oauth/dpop';
+import { sha256 } from '../token/credentials';
 import {
   type IsServiceAccountActive,
   type SignWorkloadInferenceToken,
@@ -89,6 +90,9 @@ function idJagClaimsSchema(utsIssuer: string, clientId: string, jkt: string) {
     jti: z.string().min(1).max(256),
   });
 }
+
+/** Replay retention margin past `exp`, matching `verify-jwt.ts` clock tolerance. */
+const ID_JAG_REPLAY_CLOCK_MARGIN_SECONDS = 60;
 
 function refusal(
   error: WorkloadOidcMintError['error'],
@@ -204,6 +208,20 @@ export async function exchangeIdJagAssertion(params: {
         namesWorkloadTarget(inferredScope, named, environment) &&
         request.resources.every(resource => named.includes(resource))
       );
+    },
+    // RFC 7523 §3 / ID-JAG draft §4.4: consume the ID-JAG's `jti` single-use under a
+    // domain-separated issuer key so a stolen assertion cannot be replayed with a fresh DPoP proof.
+    assertionReplay: async verified => {
+      const parsed = claims.parse(verified);
+      const [jkt, jtiDigest] = await Promise.all([
+        sha256(`id_jag:${parsed.iss}`),
+        sha256(parsed.jti),
+      ]);
+      return {
+        jkt,
+        jti: Buffer.from(jtiDigest).toString('hex'),
+        expiresAt: new Date((Math.ceil(parsed.exp) + ID_JAG_REPLAY_CLOCK_MARGIN_SECONDS) * 1000),
+      };
     },
     targetScope: inferredScope,
     dpopProof: proof,

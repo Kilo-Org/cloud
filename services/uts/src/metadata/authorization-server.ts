@@ -132,7 +132,14 @@ export function authorizationServerMetadata(
           client_attestation_pop_signing_alg_values_supported: CLIENT_ATTESTATION_ALGORITHMS,
         }
       : {}),
-    revocation_endpoint_auth_methods_supported: ['none'],
+    revocation_endpoint_auth_methods_supported: [
+      'none',
+      ...(webClientReady ? ['private_key_jwt'] : []),
+      ...(attestReady ? [UTS_ATTEST_JWT_CLIENT_AUTH] : []),
+    ],
+    ...(webClientReady
+      ? { revocation_endpoint_auth_signing_alg_values_supported: WebAssertionAlgorithmSchema.options }
+      : {}),
     // First-party clients enforce DPoP out-of-band (including on `/introspect`, which serves
     // first-party DPoP clients only per RFC 7662 section 2.1), while third-party clients are
     // refused when they send DPoP or call `/introspect`. Leaving `dpop_signing_alg_values_supported`
@@ -148,8 +155,8 @@ export function authorizationServerMetadata(
 
 /**
  * OIDC Discovery 1.0 metadata at `/.well-known/openid-configuration`: the RFC 8414 document plus
- * the OpenID Provider members. ID tokens are signed with the same Ed25519 signer keys as access
- * tokens (`EdDSA` only), subjects are the public account id, and the claims are those the
+ * the OpenID Provider members. ID tokens are signed with the same signer keys as access tokens
+ * (`ML-DSA-87` and `EdDSA`), subjects are the public account id, and the claims are those the
  * `openid` and `email` scopes release. UTS takes no request objects and no `claims` parameter;
  * `request_uri_parameter_supported` defaults to true when omitted, so all three are published as
  * false. A `request_uri` from the pushed authorization request endpoint is accepted regardless

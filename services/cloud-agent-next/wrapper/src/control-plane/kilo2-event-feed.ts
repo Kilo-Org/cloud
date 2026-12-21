@@ -497,11 +497,12 @@ export function createKilo2EventFeed(
           // It must not suppress a later full projection.
           if (stepStart && message.id !== event.data.assistantMessageID) continue;
           if (role === 'assistant' && parentID === undefined && !parentUnresolved && lookback) {
+            const cursor = lookback;
             try {
               const found = await reads.read(() =>
                 findEarlierParent(
                   id,
-                  lookback,
+                  cursor,
                   AbortSignal.any([eventSignal, AbortSignal.timeout(2000)])
                 )
               );

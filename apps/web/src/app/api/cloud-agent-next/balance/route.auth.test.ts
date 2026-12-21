@@ -38,6 +38,10 @@ jest.mock('@kilocode/worker-utils/organization-membership', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: (...args: unknown[]) => mockBalance(...args),
+  getOrganizationMemberBalance: (...args: unknown[]) => mockBalance(...args),
+}));
+jest.mock('@sentry/nextjs', () => ({
+  startInactiveSpan: jest.fn(() => ({ end: jest.fn() })),
 }));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ORGANIZATION_ID_HEADER: 'X-KiloCode-OrganizationId',

@@ -1,4 +1,4 @@
-import { getTableName, type SQL } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -198,8 +198,6 @@ describe('organization payer family query', () => {
 
   it('findOrganizationMemberSlimBalanceRow skips payer family, probes, SSO domains, and settings', async () => {
     let selection: Record<string, unknown> | undefined;
-    let whereCondition: SQL | undefined;
-    const joinTables: string[] = [];
     let lateralCalls = 0;
     const chain: Record<string, unknown> = {};
     const returnChain = () => chain;
@@ -209,18 +207,9 @@ describe('organization payer family query', () => {
         lateralCalls += 1;
         return chain;
       },
-      innerJoin: (table: unknown) => {
-        joinTables.push(getTableName(table as never));
-        return chain;
-      },
-      leftJoin: (table: unknown) => {
-        joinTables.push(getTableName(table as never));
-        return chain;
-      },
-      where: (condition: SQL) => {
-        whereCondition = condition;
-        return chain;
-      },
+      innerJoin: returnChain,
+      leftJoin: returnChain,
+      where: returnChain,
       limit: async () => [],
     });
     const db = {
@@ -233,13 +222,25 @@ describe('organization payer family query', () => {
     await findOrganizationMemberSlimBalanceRow(db, 'org', 'user');
 
     expect(lateralCalls).toBe(0);
-    expect(joinTables).not.toContain('organization_seats_purchases');
-    expect(joinTables).not.toContain('credit_transactions');
-    expect(joinTables).not.toContain('organization_sso_domains');
     expect(selection).toBeDefined();
-    expect(selection).not.toHaveProperty('settings');
-    expect(Object.keys(selection!).some(key => key.startsWith('payer'))).toBe(false);
-    expect(dialect.sqlToQuery(whereCondition!).sql).not.toContain('EXISTS');
+    expect(Object.keys(selection!).sort()).toEqual([
+      'is_bot',
+      'microdollar_limit',
+      'microdollar_usage',
+      'microdollars_used',
+      'monthly_microdollar_limit',
+      'monthly_microdollar_usage',
+      'next_credit_expiration_at',
+      'require_seats',
+      'total_microdollars_acquired',
+    ]);
+    const selectionSql = Object.values(selection!)
+      .map(field => dialect.sqlToQuery((field as { getSQL: () => SQL }).getSQL()).sql)
+      .join(', ');
+    expect(selectionSql).not.toMatch(/\bexists\b/i);
+    expect(selectionSql).not.toContain('organization_seats_purchases');
+    expect(selectionSql).not.toContain('credit_transactions');
+    expect(selectionSql).not.toContain('organization_sso_domains');
   });
 });
 

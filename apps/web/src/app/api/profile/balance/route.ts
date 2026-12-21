@@ -10,6 +10,7 @@ import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getUserFromAuth, uuidSchema } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { startInactiveSpan } from '@sentry/nextjs';
 import { NextResponse, type NextRequest } from 'next/server';
 
 export async function GET(
@@ -83,10 +84,14 @@ export async function GET(
     }
   }
 
-  const { balance } =
-    organizationId !== undefined
-      ? await getOrganizationMemberBalance(organizationId, user.id, { fromDb: readDb })
-      : await getBalanceForUser(user);
-
-  return NextResponse.json({ balance, isDepleted: balance <= 0 });
+  const balanceSpan = startInactiveSpan({ name: 'balance-check' });
+  try {
+    const { balance } =
+      organizationId !== undefined
+        ? await getOrganizationMemberBalance(organizationId, user.id, { fromDb: readDb })
+        : await getBalanceForUser(user);
+    return NextResponse.json({ balance, isDepleted: balance <= 0 });
+  } finally {
+    balanceSpan.end();
+  }
 }

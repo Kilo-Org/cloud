@@ -9,8 +9,12 @@ import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { startInactiveSpan } from '@sentry/nextjs';
 import { GET } from './route';
 
+jest.mock('@sentry/nextjs', () => ({
+  startInactiveSpan: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/user/server'),
   getUserFromAuth: jest.fn(),
@@ -31,12 +35,26 @@ const mockedGetBalanceForUser = jest.mocked(getBalanceForUser);
 const mockedResolveEffectiveOrganizationSsoPolicy = jest.mocked(
   resolveEffectiveOrganizationSsoPolicy
 );
+const mockedStartInactiveSpan = jest.mocked(startInactiveSpan);
+const mockBalanceSpanEnd = jest.fn();
+
+// Comparing a Drizzle client with a Jest matcher makes the type checker instantiate the full schema type.
+function expectOrganizationBalanceRead(organizationId: string, userId: string) {
+  expect(mockedGetOrganizationMemberBalance).toHaveBeenCalledTimes(1);
+  const [calledOrganizationId, calledUserId, options] =
+    mockedGetOrganizationMemberBalance.mock.calls[0]!;
+  expect(calledOrganizationId).toBe(organizationId);
+  expect(calledUserId).toBe(userId);
+  expect(options?.fromDb).toBe(readDb);
+}
 
 describe('GET /api/profile/balance', () => {
   const user = { id: randomUUID() } as User;
 
   beforeEach(() => {
     jest.resetAllMocks();
+    mockBalanceSpanEnd.mockClear();
+    mockedStartInactiveSpan.mockReturnValue({ end: mockBalanceSpanEnd } as never);
   });
 
   it('reads personal balance when no organizationId query parameter is given', async () => {
@@ -61,6 +79,24 @@ describe('GET /api/profile/balance', () => {
     });
     expect(mockedGetBalanceForUser).toHaveBeenCalledWith(user);
     expect(mockedGetOrganizationMemberBalance).not.toHaveBeenCalled();
+    expect(mockedStartInactiveSpan).toHaveBeenCalledWith({ name: 'balance-check' });
+    expect(mockBalanceSpanEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends the balance-check span when the balance read fails', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: undefined,
+    });
+    mockedGetBalanceForUser.mockRejectedValue(new Error('balance unavailable'));
+
+    await expect(GET(new NextRequest('https://example.test/api/profile/balance'))).rejects.toThrow(
+      'balance unavailable'
+    );
+
+    expect(mockedStartInactiveSpan).toHaveBeenCalledWith({ name: 'balance-check' });
+    expect(mockBalanceSpanEnd).toHaveBeenCalledTimes(1);
   });
 
   it('passes a canonical organizationId to UTS auth and reads the organization balance', async () => {
@@ -85,9 +121,7 @@ describe('GET /api/profile/balance', () => {
       adminOnly: false,
       uts: { scope: KILO_API_UTS_SCOPES.profileRead, organizationId: orgId },
     });
-    expect(mockedGetOrganizationMemberBalance).toHaveBeenCalledWith(orgId, user.id, {
-      fromDb: readDb,
-    });
+    expectOrganizationBalanceRead(orgId, user.id);
     expect(mockedGetBalanceForUser).not.toHaveBeenCalled();
     expect(mockedResolveEffectiveOrganizationSsoPolicy).not.toHaveBeenCalled();
   });
@@ -110,9 +144,7 @@ describe('GET /api/profile/balance', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ balance: 42, isDepleted: false });
     expect(mockedResolveEffectiveOrganizationSsoPolicy).toHaveBeenCalledWith(orgId);
-    expect(mockedGetOrganizationMemberBalance).toHaveBeenCalledWith(orgId.toUpperCase(), user.id, {
-      fromDb: readDb,
-    });
+    expectOrganizationBalanceRead(orgId.toUpperCase(), user.id);
   });
 
   it.each([
@@ -187,9 +219,7 @@ describe('GET /api/profile/balance', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ balance: 5, isDepleted: false });
     expect(mockedResolveEffectiveOrganizationSsoPolicy).not.toHaveBeenCalled();
-    expect(mockedGetOrganizationMemberBalance).toHaveBeenCalledWith(orgId, botUser.id, {
-      fromDb: readDb,
-    });
+    expectOrganizationBalanceRead(orgId, botUser.id);
   });
 
   it('admits a browser session whose SSO provenance matches the required organization', async () => {
@@ -216,9 +246,7 @@ describe('GET /api/profile/balance', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ balance: 9, isDepleted: false });
-    expect(mockedGetOrganizationMemberBalance).toHaveBeenCalledWith(orgId, user.id, {
-      fromDb: readDb,
-    });
+    expectOrganizationBalanceRead(orgId, user.id);
   });
 
   it('rejects a malformed organizationId with 400 before calling auth', async () => {

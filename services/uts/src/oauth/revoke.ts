@@ -10,6 +10,7 @@ import { anonymousWriteRetryAfter } from '../signin/limits';
 import { requestNetwork } from '../signin/network';
 import { grantIdOfFirstPartyRefreshToken, isRandomCredential, sha256 } from '../token/credentials';
 import { identifyClient } from './clients';
+import type { DpopNonceRead } from './dpop-nonce';
 import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
 import { readForm } from './params';
 import {
@@ -46,6 +47,7 @@ export type RevokeDeps = {
   publish: FeedPublish;
   web?: Pick<WebClientDeps, 'keys'>;
   clientAttesters?: () => ClientAttesters;
+  dpopNonce?: DpopNonceRead;
 };
 
 /** A compact JWS: three base64url parts, the header always starting `eyJ`. */
@@ -91,7 +93,12 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
       request,
       form.params,
       deps.config.endpoints.issuer,
-      deps.clientAttesters
+      deps.clientAttesters,
+      {
+        grants: deps.grants,
+        ...(deps.dpopNonce !== undefined ? { dpopNonce: deps.dpopNonce } : {}),
+        endpoint: 'revoke',
+      }
     );
     if (attestationFailed !== null) return attestationFailed;
     const clientId = form.params.one('client_id');

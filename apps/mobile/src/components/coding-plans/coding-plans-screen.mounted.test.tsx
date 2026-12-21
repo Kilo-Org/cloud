@@ -2,17 +2,12 @@ import { createElement, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
-import {
-  type CodingPlansListState,
-  type CodingPlanSubscription,
-  deriveCodingPlansListState,
-} from '@/lib/billing/coding-plans';
-import { formatDate } from '@/lib/format';
-import { parseTimestamp } from '@/lib/utils';
-import { act, type TestRenderer } from '@/test/renderer';
+import { type CodingPlansListState, deriveCodingPlansListState } from '@/lib/billing/coding-plans';
+import { act } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { CodingPlansListView } from './coding-plans-screen';
+import { formatTimestamp, subscription, texts } from './coding-plans-screen.test-helpers';
 
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
@@ -64,32 +59,6 @@ vi.mock('@/lib/organization-invoice-error-variant', () => ({
   selectInvoiceErrorVariant: () => 'neutral',
 }));
 
-function subscription(overrides: Partial<CodingPlanSubscription> = {}): CodingPlanSubscription {
-  return {
-    id: 'sub-active',
-    planId: 'minimax-token-plan-plus',
-    planName: 'Token Plan Plus',
-    providerName: 'MiniMax',
-    providerId: 'minimax',
-    routeLabel: 'MiniMax via Kilo Gateway',
-    features: [],
-    canQueryUsage: true,
-    hasInstalledByokKey: true,
-    status: 'active',
-    billingPeriodDays: 30,
-    currentPeriodStart: '2026-01-01T00:00:00.000Z',
-    currentPeriodEnd: '2026-01-31T00:00:00.000Z',
-    creditRenewalAt: '2026-02-20T12:00:00.000Z',
-    cancelAtPeriodEnd: false,
-    paymentGraceExpiresAt: null,
-    canceledAt: null,
-    cancellationReason: null,
-    createdAt: '2026-01-01T00:00:00.000Z',
-    costKiloCredits: 20,
-    ...overrides,
-  };
-}
-
 type ViewProps = {
   state: CodingPlansListState;
   errorVariant?: 'neutral' | 'offline' | 'permission';
@@ -114,25 +83,6 @@ function renderView(props: ViewProps) {
       onRefresh,
     })
   );
-}
-
-function texts(renderer: TestRenderer.ReactTestRenderer): string[] {
-  const collected: string[] = [];
-  const walk = (instance: TestRenderer.ReactTestInstance): void => {
-    for (const child of instance.children) {
-      if (typeof child === 'string') {
-        collected.push(child);
-      } else if (typeof child !== 'number') {
-        walk(child);
-      }
-    }
-  };
-  walk(renderer.root);
-  return collected;
-}
-
-function formatTimestamp(value: string): string {
-  return formatDate(parseTimestamp(value), i18n.language, { dateStyle: 'medium' });
 }
 
 describe('CodingPlansListView', () => {

@@ -2,16 +2,73 @@ import { describe, expect, it } from 'vitest';
 
 import {
   AGENT_SLUG_PATTERN,
+  BUILTIN_AGENT_MODES,
+  BUILTIN_AGENT_MODES_WITH_ALIASES,
+  CLOUD_AGENT_MODES,
+  isBuiltinAgentMode,
   isRedundantAgentSlug,
+  LEGACY_AGENT_MODE_ALIASES,
+  LEGACY_AGENT_MODE_SLUGS,
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
   mergePermissions,
+  normalizeAgentModeAlias,
   PERMISSION_TOOLS,
   readDisabledTools,
   readWholeToolAction,
+  RESERVED_AGENT_SLUGS,
   type PermissionTool,
 } from './agent-profile';
+
+describe('built-in agent modes and legacy aliases', () => {
+  it('keeps the canonical built-in modes in picker order', () => {
+    expect(BUILTIN_AGENT_MODES).toEqual(['code', 'plan', 'debug', 'orchestrator', 'ask']);
+  });
+
+  it('accepts only canonical built-in slugs, not legacy aliases', () => {
+    for (const mode of BUILTIN_AGENT_MODES) {
+      expect(isBuiltinAgentMode(mode), mode).toBe(true);
+    }
+    for (const mode of ['build', 'architect', 'custom', 'reviewer']) {
+      expect(isBuiltinAgentMode(mode), mode).toBe(false);
+    }
+  });
+
+  it('maps legacy aliases to canonical modes and passes other slugs through', () => {
+    for (const alias of LEGACY_AGENT_MODE_SLUGS) {
+      expect(normalizeAgentModeAlias(alias), alias).toBe(LEGACY_AGENT_MODE_ALIASES[alias]);
+    }
+    expect(LEGACY_AGENT_MODE_ALIASES).toEqual({ build: 'code', architect: 'plan' });
+    expect(normalizeAgentModeAlias('reviewer')).toBe('reviewer');
+    expect(normalizeAgentModeAlias(null)).toBe('');
+    expect(normalizeAgentModeAlias(undefined)).toBe('');
+    expect(normalizeAgentModeAlias('')).toBe('');
+  });
+
+  it('derives the accepted cloud and reserved slug lists from the shared definitions', () => {
+    expect(BUILTIN_AGENT_MODES_WITH_ALIASES).toEqual([
+      ...BUILTIN_AGENT_MODES,
+      ...LEGACY_AGENT_MODE_SLUGS,
+    ]);
+    expect(CLOUD_AGENT_MODES).toEqual([...BUILTIN_AGENT_MODES_WITH_ALIASES, 'custom']);
+    expect(RESERVED_AGENT_SLUGS).toEqual([
+      'code',
+      'plan',
+      'debug',
+      'orchestrator',
+      'ask',
+      'build',
+      'architect',
+      'custom',
+      'general',
+      'explore',
+      'compaction',
+      'title',
+      'summary',
+    ]);
+  });
+});
 
 describe('isRedundantAgentSlug', () => {
   it('matches a slug that repeats the name in lowercase', () => {

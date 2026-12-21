@@ -26,6 +26,7 @@ import {
 } from './session-page-adapter';
 import type { CloudAgentApi } from '@kilocode/cloud-agent-sdk/transport';
 import { cloudAgentSessionIdSchema, kiloSessionIdSchema } from '@kilocode/cloud-agent-sdk/schemas';
+import type { CloudAgentMode } from '@kilocode/app-shared/agent-profile';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import { createWorktreeReviewSend, type WorktreeReviewSendApi } from './worktree-review-send';
 import { MarkdownParseCacheProvider } from './markdown-parse-cache';
@@ -443,21 +444,12 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
 
       prepare: async input => {
         // PrepareInput.mode is string; tRPC schema expects the specific union
-        type AgentMode =
-          | 'code'
-          | 'plan'
-          | 'debug'
-          | 'orchestrator'
-          | 'ask'
-          | 'build'
-          | 'architect'
-          | 'custom';
         const castInput = {
           ...input,
           initialPayload: input.initialPayload
             ? normalizeTransportPayload(input.initialPayload)
             : undefined,
-          mode: input.mode as AgentMode,
+          mode: input.mode as CloudAgentMode,
         };
         const result = organizationId
           ? await trpcClient.organizations.cloudAgentNext.prepareSession.mutate({

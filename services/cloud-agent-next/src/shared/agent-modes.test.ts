@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { BUILTIN_AGENT_MODES, CLOUD_AGENT_MODES } from '@kilocode/app-shared/agent-profile';
 import {
   AgentModes,
   allowsRepositoryAgentMode,
+  InternalAgentModes,
   isBuiltinMode,
   isMappedAgentMode,
   isModeAvailableForRuntimeAgents,
@@ -10,6 +12,16 @@ import {
   resolveRuntimeAgent,
   validateModeForRuntimeAgents,
 } from './agent-modes';
+
+describe('shared cloud mode parity', () => {
+  it('keeps AgentModes equal to the shared accepted cloud modes', () => {
+    expect([...AgentModes]).toEqual([...CLOUD_AGENT_MODES]);
+  });
+
+  it('keeps InternalAgentModes equal to the shared built-in modes plus custom', () => {
+    expect([...InternalAgentModes]).toEqual([...BUILTIN_AGENT_MODES, 'custom']);
+  });
+});
 
 describe('normalizeAgentMode', () => {
   it.each([

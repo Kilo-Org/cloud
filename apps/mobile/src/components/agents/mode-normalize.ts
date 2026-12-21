@@ -7,17 +7,17 @@
  * from here for its own use.
  */
 
-import { isReservedAgentSlug } from '@kilocode/app-shared/agent-profile';
+import {
+  BUILTIN_AGENT_MODES,
+  type BuiltinAgentMode,
+  isBuiltinAgentMode,
+  isReservedAgentSlug,
+  normalizeAgentModeAlias,
+} from '@kilocode/app-shared/agent-profile';
 
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
-/**
- * The built-in agent mode slugs, in picker order. The type, the membership
- * test and the picker rows all derive from this list.
- */
-export const BUILTIN_AGENT_MODES = ['code', 'plan', 'debug', 'orchestrator', 'ask'] as const;
-
-export type BuiltinAgentMode = (typeof BUILTIN_AGENT_MODES)[number];
+export { BUILTIN_AGENT_MODES, type BuiltinAgentMode, isBuiltinAgentMode };
 
 /**
  * A valid mode for a session: a built-in slug or any custom profile-agent
@@ -65,13 +65,6 @@ type RuntimeAgent = {
   variant?: string;
 };
 
-const BUILTIN_MODE_SET: ReadonlySet<string> = new Set(BUILTIN_AGENT_MODES);
-
-/** True when `value` is one of the built-in slugs. */
-export function isBuiltinAgentMode(value: AgentMode): value is BuiltinAgentMode {
-  return BUILTIN_MODE_SET.has(value);
-}
-
 /**
  * Normalize a raw mode slug to a valid `AgentMode`.
  *
@@ -80,16 +73,7 @@ export function isBuiltinAgentMode(value: AgentMode): value is BuiltinAgentMode 
  * undefined, or an empty string becomes `code`.
  */
 export function normalizeAgentMode(mode: string | null | undefined): AgentMode {
-  if (mode === 'build') {
-    return 'code';
-  }
-  if (mode === 'architect') {
-    return 'plan';
-  }
-  if (!mode) {
-    return 'code';
-  }
-  return mode;
+  return normalizeAgentModeAlias(mode) || 'code';
 }
 
 /**

@@ -10,6 +10,7 @@
 
 import * as z from 'zod';
 
+import type { BuiltinAgentMode } from '@kilocode/app-shared/agent-profile';
 import type { AssociatedPr } from './utils/github-pr-link';
 
 import type {
@@ -152,19 +153,14 @@ export function isMessageStreaming(message: StoredMessage): boolean {
 }
 
 /**
- * Valid mode values for cloud agent sessions. Includes the cloud-agent-next
- * built-in slugs plus any custom slug from a session's profile-scoped
- * `runtimeAgents`. `(string & {})` keeps the literal completions while still
- * accepting custom slugs.
+ * Valid mode values for cloud agent sessions. Includes the shared built-in
+ * slugs plus any custom slug from a session's profile-scoped `runtimeAgents`.
+ * `(string & {})` keeps the literal completions while still accepting custom
+ * slugs.
  */
 export type AgentMode =
-  | 'code'
-  | 'plan'
-  | 'debug'
-  | 'orchestrator'
-  | 'ask'
   // eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
-  | (string & {});
+  BuiltinAgentMode | (string & {});
 
 export type StreamEventEnvelope = {
   eventId: number;

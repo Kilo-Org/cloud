@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Validator, type Schema } from '@cfworker/json-schema';
+import { BUILTIN_AGENT_MODES_WITH_ALIASES } from '@kilocode/app-shared/agent-profile';
 import { SignJWT } from 'jose';
 import {
   CloudAgentAuthoritySchema,
@@ -929,6 +930,24 @@ describe('environment setup authority', () => {
       else expect(schema).toHaveProperty('properties.requestedEnvironment');
       expect(schema).not.toHaveProperty('properties.verificationOf');
       expect(schema).toHaveProperty('additionalProperties', false);
+    }
+  });
+});
+
+describe('prepare session mode authority', () => {
+  it('accepts exactly the shared built-in and legacy alias modes', () => {
+    const procedure = 'cloudAgentNext.prepareSession';
+    for (const mode of BUILTIN_AGENT_MODES_WITH_ALIASES) {
+      expect(
+        validateCloudAgentAuthorityRequest(scope, procedure, { ...launch, mode }),
+        mode
+      ).toEqual({ ...launch, mode });
+    }
+    for (const mode of ['custom', 'reviewer']) {
+      expect(
+        () => validateCloudAgentAuthorityRequest(scope, procedure, { ...launch, mode }),
+        mode
+      ).toThrow();
     }
   });
 });

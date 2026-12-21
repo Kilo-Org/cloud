@@ -1,9 +1,11 @@
 import { describe, it, expect } from '@jest/globals';
 import type { SessionConfig as CloudAgentSessionConfig } from '@kilocode/cloud-agent-sdk';
+import { BUILTIN_AGENT_MODES, LEGACY_AGENT_MODE_ALIASES } from '@kilocode/app-shared/agent-profile';
 import {
   dedupeCustomModeOptions,
   ensureSelectedCustomOption,
   filterSessionCustomModeOptions,
+  isBuiltinAgentMode,
   isValidSessionConfig,
   modeControlValue,
   needsResumeConfiguration,
@@ -218,8 +220,23 @@ describe('normalizeAlias', () => {
     expect(normalizeAlias('architect')).toBe('plan');
   });
 
-  it.each(['code', 'plan', 'debug', 'orchestrator', 'ask'])('keeps built-in %s', mode => {
+  it.each([...BUILTIN_AGENT_MODES])('keeps built-in %s', mode => {
     expect(normalizeAlias(mode)).toBe(mode);
+  });
+
+  it.each(Object.entries(LEGACY_AGENT_MODE_ALIASES))(
+    'normalizes shared legacy alias %s to %s',
+    (alias, target) => {
+      expect(normalizeAlias(alias)).toBe(target);
+    }
+  );
+
+  it('shares built-in membership with the canonical mode list', () => {
+    for (const mode of BUILTIN_AGENT_MODES) {
+      expect(isBuiltinAgentMode(mode)).toBe(true);
+    }
+    expect(isBuiltinAgentMode('build')).toBe(false);
+    expect(isBuiltinAgentMode('architect')).toBe(false);
   });
 
   it.each([null, undefined, ''])('stays empty for %s', mode => {

@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  BUILTIN_AGENT_MODES,
   customModeOptionsFromProfileAgents,
   customModeOptionsFromRuntimeAgents,
   dedupeCustomModeOptions,
   ensureSelectedCustomOption,
+  isBuiltinAgentMode,
   lockedModelOption,
   type ModeOption,
   normalizeAgentMode,
@@ -14,16 +16,19 @@ import {
 } from '@/components/agents/mode-normalize';
 
 describe('normalizeAgentMode', () => {
-  it('aliases build to code', () => {
+  it('aliases build to code and architect to plan', () => {
     expect(normalizeAgentMode('build')).toBe('code');
-  });
-
-  it('aliases architect to plan', () => {
     expect(normalizeAgentMode('architect')).toBe('plan');
   });
 
-  it.each(['code', 'plan', 'debug', 'orchestrator', 'ask'])('keeps built-in %s', mode => {
+  it.each([...BUILTIN_AGENT_MODES])('keeps built-in %s', mode => {
     expect(normalizeAgentMode(mode)).toBe(mode);
+  });
+
+  it('uses the shared built-in mode list and rejects legacy aliases', () => {
+    expect([...BUILTIN_AGENT_MODES]).toEqual(['code', 'plan', 'debug', 'orchestrator', 'ask']);
+    expect(isBuiltinAgentMode('ask')).toBe(true);
+    expect(isBuiltinAgentMode('build') || isBuiltinAgentMode('architect')).toBe(false);
   });
 
   it('keeps an unknown custom slug', () => {

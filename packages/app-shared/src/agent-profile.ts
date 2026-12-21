@@ -1,22 +1,72 @@
 /**
+ * The built-in agent mode slugs, in picker order. Mobile's picker, web's mode
+ * control, and cloud contracts all derive from this list.
+ */
+export const BUILTIN_AGENT_MODES = ['code', 'plan', 'debug', 'orchestrator', 'ask'] as const;
+
+export type BuiltinAgentMode = (typeof BUILTIN_AGENT_MODES)[number];
+
+/**
+ * Legacy mode aliases that still arrive from stored sessions and old clients.
+ * Each maps to the canonical built-in slug it resolves to.
+ */
+export const LEGACY_AGENT_MODE_SLUGS = ['build', 'architect'] as const;
+
+export type LegacyAgentModeAlias = (typeof LEGACY_AGENT_MODE_SLUGS)[number];
+
+export const LEGACY_AGENT_MODE_ALIASES = {
+  build: 'code',
+  architect: 'plan',
+} as const satisfies Record<LegacyAgentModeAlias, BuiltinAgentMode>;
+
+/**
+ * Map a raw mode slug to its canonical form. Legacy aliases resolve to their
+ * built-in target, any other non-empty slug passes through unchanged, and an
+ * absent or empty value becomes the empty string.
+ */
+export function normalizeAgentModeAlias(mode: string | null | undefined): string {
+  if (!mode) return '';
+  if (Object.prototype.hasOwnProperty.call(LEGACY_AGENT_MODE_ALIASES, mode)) {
+    return LEGACY_AGENT_MODE_ALIASES[mode as LegacyAgentModeAlias];
+  }
+  return mode;
+}
+
+const BUILTIN_AGENT_MODE_SET: ReadonlySet<string> = new Set(BUILTIN_AGENT_MODES);
+
+/** True when `value` is one of the built-in slugs (not a legacy alias). */
+export function isBuiltinAgentMode(value: string): value is BuiltinAgentMode {
+  return BUILTIN_AGENT_MODE_SET.has(value);
+}
+
+/** Built-in modes plus their legacy aliases, in picker order. */
+export const BUILTIN_AGENT_MODES_WITH_ALIASES = [
+  ...BUILTIN_AGENT_MODES,
+  ...LEGACY_AGENT_MODE_SLUGS,
+] as const;
+
+/**
+ * Cloud Agent API accepted modes: the built-ins, their legacy aliases, and the
+ * one-off `custom` mode.
+ */
+export const CLOUD_AGENT_MODES = [...BUILTIN_AGENT_MODES_WITH_ALIASES, 'custom'] as const;
+
+export type CloudAgentMode = (typeof CLOUD_AGENT_MODES)[number];
+
+/**
  * Agent ids the Kilo CLI owns, plus the cloud mode aliases that resolve to them.
  * A profile agent, runtime agent, or council specialist uses an id of its own,
  * so every id in this list stays reserved.
  *
- * The list mirrors the agent registrations in the pinned CLI core
- * (`packages/core/src/plugin/agent.ts`: `build` via `AgentV2.defaultID`, `plan`,
- * `general`, `explore`, `compaction`, `title`, `summary`) and the cloud mode
- * names that resolve to them (`code`, `debug`, `orchestrator`, `ask`,
- * `architect`, `custom`). Keep this list in lockstep when the CLI adds an id.
+ * The list derives the cloud mode names from the shared built-in modes and
+ * legacy aliases above, and mirrors the agent registrations in the pinned CLI
+ * core (`packages/core/src/plugin/agent.ts`: `build` via `AgentV2.defaultID`,
+ * `plan`, `general`, `explore`, `compaction`, `title`, `summary`). Keep this
+ * list in lockstep when the CLI adds an id.
  */
 export const RESERVED_AGENT_SLUGS = [
-  'code',
-  'plan',
-  'debug',
-  'orchestrator',
-  'ask',
-  'build',
-  'architect',
+  ...BUILTIN_AGENT_MODES,
+  ...LEGACY_AGENT_MODE_SLUGS,
   'custom',
   'general',
   'explore',

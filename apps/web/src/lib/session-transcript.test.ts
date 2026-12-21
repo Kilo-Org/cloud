@@ -124,7 +124,10 @@ it('reconstructs ordered sync-only messages and reports incomplete messages', as
 
 it.each([
   ['staging', 'production', 'production'],
-  ['production', 'production', 'production'],
+  ['staging', 'development', 'production'],
+  ['production', 'development', 'production'],
+  ['preview', 'development', 'production'],
+  ['test', 'production', 'production'],
   [undefined, 'development', 'development'],
 ] as const)(
   'sets the Worker environment claim for target %s and NODE_ENV %s',

@@ -10,12 +10,10 @@ import { isServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fet
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
-  SESSION_TRANSCRIPT_TOKEN_AUDIENCE,
-  SESSION_TRANSCRIPT_TOKEN_ISSUER,
+  createSessionTranscriptClaims,
   SESSION_TRANSCRIPT_TOKEN_SCHEME,
-  SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS,
+  signSessionTranscriptToken,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
-import { SignJWT } from 'jose';
 import { z } from 'zod';
 import {
   fetchSessionMessagesPage,
@@ -96,24 +94,22 @@ async function fetchSyncedTranscript({ sessionId, userId, organizationId }: Tran
     const signingKey = new TextEncoder().encode(
       await untilAborted(readNextAuthSecret(), deadlineSignal)
     );
-    const env = process.env.NODE_ENV;
+    const environment = process.env.VERCEL_TARGET_ENV ?? process.env.NODE_ENV;
 
     async function request(path: string, init?: RequestInit) {
       const signal = init?.signal ? AbortSignal.any([deadlineSignal, init.signal]) : deadlineSignal;
       signal.throwIfAborted();
       const now = Math.floor(Date.now() / 1000);
-      const token = await new SignJWT({
-        sessionID: sessionId,
-        organizationID: organizationId ?? undefined,
-        env,
-      })
-        .setProtectedHeader({ alg: 'HS256' })
-        .setIssuer(SESSION_TRANSCRIPT_TOKEN_ISSUER)
-        .setAudience(SESSION_TRANSCRIPT_TOKEN_AUDIENCE)
-        .setSubject(userId)
-        .setIssuedAt(now)
-        .setExpirationTime(now + SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS)
-        .sign(signingKey);
+      const token = await signSessionTranscriptToken(
+        createSessionTranscriptClaims({
+          userId,
+          sessionId,
+          organizationId,
+          environment,
+          now,
+        }),
+        signingKey
+      );
       signal.throwIfAborted();
       const response = await untilAborted(
         fetch(new URL(path, SESSION_SYNC_WORKER_URL), {

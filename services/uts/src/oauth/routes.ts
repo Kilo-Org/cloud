@@ -8,6 +8,7 @@ import {
   UTS_END_SESSION_PATH,
   UTS_INTROSPECT_PATH,
   UTS_PAR_PATH,
+  UTS_REGISTRATION_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
   UTS_PASSKEY_STEP_UP_PATH,
   UTS_PASSKEY_VERIFY_PATH,
@@ -102,6 +103,7 @@ import {
   type ThirdPartyClientsDeps,
   thirdPartyClients,
 } from '../third-party/clients';
+import { handleClientRegistration } from '../third-party/register';
 import { consentStep, handleAppsPage } from '../third-party/consent';
 import { clientMetadataFetchBudget } from '../third-party/metadata';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
@@ -594,6 +596,7 @@ export function isOAuthPath(pathname: string): boolean {
     pathname === UTS_TOKEN_PATH ||
     pathname === UTS_REVOKE_PATH ||
     pathname === UTS_INTROSPECT_PATH ||
+    pathname === UTS_REGISTRATION_PATH ||
     pathname === UTS_TICKETS_PATH ||
     pathname === UTS_END_SESSION_PATH ||
     isBrowserSessionPath(pathname) ||
@@ -690,6 +693,9 @@ async function handleOtherOAuthRequest(
   deps: OAuthDeps
 ): Promise<Response | null> {
   if (pathname === UTS_REVOKE_PATH) return await handleRevoke(request, deps);
+  if (pathname === UTS_REGISTRATION_PATH) {
+    return await handleClientRegistration(request, { store: deps.thirdParty });
+  }
   if (pathname === UTS_END_SESSION_PATH) {
     return await handleEndSession(request, {
       config: deps.config,

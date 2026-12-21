@@ -2341,6 +2341,7 @@ describe('mint Worker wiring', () => {
       authorization_endpoint: `${config.endpoints.issuer}/authorize`,
       token_endpoint: `${config.endpoints.issuer}/token`,
       revocation_endpoint: `${config.endpoints.issuer}/revoke`,
+      registration_endpoint: `${config.endpoints.issuer}/register`,
       grant_types_supported: [
         'authorization_code',
         'refresh_token',
@@ -3002,6 +3003,7 @@ describe('CORS on stateless OAuth discovery and machine endpoints', () => {
       ['/token', 'POST, OPTIONS'],
       ['/revoke', 'POST, OPTIONS'],
       ['/introspect', 'POST, OPTIONS'],
+      ['/register', 'POST, OPTIONS'],
       ['/par', 'POST, OPTIONS'],
       ['/device_authorization', 'POST, OPTIONS'],
     ] as const) {

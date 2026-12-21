@@ -34,6 +34,20 @@ export function isPreregisteredThirdPartyClientId(
 }
 
 /**
+ * URL prefix for third-party clients created via loopback-only RFC 7591 dynamic client
+ * registration (`POST /register`). Disjoint from `/oauth/clients/<slug>` preregistered IDs and
+ * from external CIMD URLs (which cannot use a Kilo domain).
+ */
+export const UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX = 'https://uts.kiloapps.io/oauth/dcr/';
+
+const DYNAMIC_THIRD_PARTY_CLIENT_ID_PATTERN =
+  /^https:\/\/uts\.kiloapps\.io\/oauth\/dcr\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+export function isDynamicThirdPartyClientId(clientId: string): boolean {
+  return DYNAMIC_THIRD_PARTY_CLIENT_ID_PATTERN.test(clientId);
+}
+
+/**
  * UTS first-party clients (design 5.5, 5.9): pre-registered with a fixed client id. A public
  * native client authenticates with PKCE and a DPoP-bound grant and receives its code on a loopback
  * address (desktop), a private-use-scheme URI (mobile), or a browser-owned HTTPS URI (extension).

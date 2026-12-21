@@ -193,6 +193,29 @@ function isWrittenCanonically(url: URL, uri: string): boolean {
 }
 
 /**
+ * A redirect URI allowed for loopback-only dynamic client registration (RFC 7591 + RFC 8252
+ * section 7.3): a canonical `http:` URL on `127.0.0.1`, `[::1]`, or `localhost`, without a
+ * fragment or credentials.
+ */
+export function isLoopbackThirdPartyRedirect(uri: string): boolean {
+  if (uri.length > THIRD_PARTY_REDIRECT_URI_MAX_LENGTH) return false;
+  let url: URL;
+  try {
+    url = new URL(uri);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === 'http:' &&
+    LOOPBACK_HOSTS.has(url.hostname) &&
+    isWrittenCanonically(url, uri) &&
+    !uri.includes('#') &&
+    url.username === '' &&
+    url.password === ''
+  );
+}
+
+/**
  * A redirect URI a third-party client may register: an exact HTTPS URL, an HTTP loopback URL on
  * `127.0.0.1`, `[::1]`, or `localhost` (RFC 8252 section 7.3), or a private-use scheme of a native
  * app (section 7.1) that `REFUSED_SCHEMES` does not name; never a fragment or credentials.
@@ -254,7 +277,7 @@ export function thirdPartyRedirectKind(uri: string): ThirdPartyRedirectKind {
 }
 
 /** A display name: plain text without control characters, which the consent page shows escaped. */
-const ClientNameSchema = z
+export const ClientNameSchema = z
   .string()
   .trim()
   .min(1)

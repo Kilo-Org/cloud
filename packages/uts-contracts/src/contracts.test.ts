@@ -47,7 +47,14 @@ import {
   UtsTokenKidSchema,
   type UtsPublicJwk,
 } from './jwks';
+import {
+  isDynamicThirdPartyClientId,
+  isPreregisteredThirdPartyClientId,
+  UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX,
+  UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
+} from './clients';
 import { AuthorizationServerMetadataSchema, OpenIdProviderMetadataSchema } from './metadata';
+import { UTS_REGISTRATION_PATH } from './oauth';
 import {
   emailStartAttestationChallengeInput,
   UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL,
@@ -3174,5 +3181,35 @@ describe('OpenAI Web BYOK connect UTS callback relay contract', () => {
     expect(utsOpenAiWebConnectRedirectUri('development')).toBe(
       'http://localhost:8800/signin/oauth/openai/callback'
     );
+  });
+});
+
+describe('loopback dynamic client registration contract', () => {
+  it('distinguishes UUIDv4 dynamic client IDs from preregistered and external URLs', () => {
+    expect(UTS_REGISTRATION_PATH).toBe('/register');
+    const valid = `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}12345678-1234-4123-8123-123456789abc`;
+    expect(isDynamicThirdPartyClientId(valid)).toBe(true);
+    expect(isPreregisteredThirdPartyClientId(valid)).toBe(false);
+
+    for (const invalid of [
+      ...UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
+      `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}12345678-1234-4123-8123-123456789ABC`,
+      `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}12345678-1234-1123-8123-123456789abc`,
+      `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}not-a-uuid`,
+      `${valid}/extra`,
+      `${valid}?x=1`,
+      'https://client.example.com/oauth/dcr/12345678-1234-4123-8123-123456789abc',
+    ]) {
+      expect(isDynamicThirdPartyClientId(invalid)).toBe(false);
+    }
+
+    const parsed = AuthorizationServerMetadataSchema.parse({
+      issuer: 'https://uts.kiloapps.io',
+      jwks_uri: 'https://uts-feed.kiloapps.io/.well-known/jwks.json',
+      response_types_supported: ['code'],
+      grant_types_supported: ['authorization_code'],
+      registration_endpoint: 'https://uts.kiloapps.io/register',
+    });
+    expect(parsed.registration_endpoint).toBe('https://uts.kiloapps.io/register');
   });
 });

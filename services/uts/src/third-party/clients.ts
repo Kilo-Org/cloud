@@ -1,4 +1,7 @@
-import { isPreregisteredThirdPartyClientId } from '@kilocode/uts-contracts';
+import {
+  isDynamicThirdPartyClientId,
+  isPreregisteredThirdPartyClientId,
+} from '@kilocode/uts-contracts';
 import { classifyFailure } from '../oauth/errors';
 import { thirdPartyClientReference } from '../oauth/refusals';
 import type { FeedPublish } from '../revocation/publish';
@@ -103,6 +106,7 @@ export function publicClientRefusalDescription(reason: string): string {
  * `'unknown client'` for non-URL client IDs (such as typos of first-party IDs).
  */
 export function publicUnknownClientDescription(clientId: string): string {
+  if (isDynamicThirdPartyClientId(clientId)) return 'unknown client';
   if (!clientId.includes('://') && clientId.length <= THIRD_PARTY_CLIENT_ID_MAX_LENGTH)
     return 'unknown client';
   const problem = clientIdUrlProblem(clientId);
@@ -284,13 +288,19 @@ async function refresh(
 export function thirdPartyClients(deps: ThirdPartyClientsDeps): ThirdPartyClients {
   return async (clientId, address) => {
     const preregistered = isPreregisteredThirdPartyClientId(clientId);
-    if (!preregistered) {
+    const dynamic = isDynamicThirdPartyClientId(clientId);
+    if (!preregistered && !dynamic) {
       const problem = clientIdUrlProblem(clientId);
       if (problem !== null) return { kind: 'refused', reason: `client id ${problem}` };
     }
     try {
       const cached = await deps.store(store => store.readClient(clientId));
       if (cached?.status === 'blocked') return served(cached);
+      if (dynamic) {
+        return cached !== null
+          ? served(cached)
+          : { kind: 'refused', reason: 'registration unavailable' };
+      }
       if (cached?.fresh) return served(cached);
       if (preregistered) return { kind: 'refused', reason: 'registration unavailable' };
       const failed = deps.failures.get(clientId);

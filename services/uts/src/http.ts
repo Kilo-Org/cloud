@@ -53,6 +53,7 @@ import {
   UTS_DEVICE_DECISION_PATH,
   UTS_INTROSPECT_PATH,
   UTS_PAR_PATH,
+  UTS_REGISTRATION_PATH,
   UTS_REVOKE_PATH,
   UTS_SIGNIN_SCRIPT_PATH,
   UTS_SIGNUP_JA4_PATH,
@@ -668,6 +669,7 @@ function isMachinePath(pathname: string): boolean {
     pathname === UTS_TOKEN_PATH ||
     pathname === UTS_REVOKE_PATH ||
     pathname === UTS_INTROSPECT_PATH ||
+    pathname === UTS_REGISTRATION_PATH ||
     pathname === UTS_PAR_PATH ||
     pathname === UTS_USERINFO_PATH ||
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
@@ -722,6 +724,7 @@ function oauthCorsPolicy(pathname: string): OAuthCorsPolicy | null {
     case UTS_TOKEN_PATH:
     case UTS_REVOKE_PATH:
     case UTS_INTROSPECT_PATH:
+    case UTS_REGISTRATION_PATH:
     case UTS_PAR_PATH:
     case UTS_DEVICE_AUTHORIZATION_PATH:
       return OAUTH_MACHINE_CORS;

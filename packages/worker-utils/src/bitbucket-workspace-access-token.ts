@@ -342,3 +342,23 @@ export function hasRequiredBitbucketWorkspaceAccessTokenScopes(
 ): boolean {
   return getMissingBitbucketWorkspaceAccessTokenScopes(observedScopes).length === 0;
 }
+
+/**
+ * Canonical Bitbucket Code Reviewer webhook callback path. The web app builds
+ * callback URLs with the builder and git-token-service validates them with the
+ * parser so the path contract cannot drift between the two services.
+ */
+export const BITBUCKET_CODE_REVIEW_WEBHOOK_CALLBACK_PATH_PREFIX = '/api/webhooks/bitbucket';
+
+export function buildBitbucketCodeReviewWebhookCallbackPath(integrationId: string): string {
+  return `${BITBUCKET_CODE_REVIEW_WEBHOOK_CALLBACK_PATH_PREFIX}/${integrationId}`;
+}
+
+export function parseBitbucketCodeReviewWebhookCallbackPath(pathname: string): string | null {
+  const prefix = `${BITBUCKET_CODE_REVIEW_WEBHOOK_CALLBACK_PATH_PREFIX}/`;
+  if (!pathname.startsWith(prefix)) return null;
+  const integrationId = pathname.slice(prefix.length);
+  if (!z.string().uuid().safeParse(integrationId).success) return null;
+  if (pathname !== buildBitbucketCodeReviewWebhookCallbackPath(integrationId)) return null;
+  return integrationId;
+}

@@ -7,6 +7,7 @@ import { SUBTASK_TYPE_CODES } from '@kilocode/usage-contracts';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION } from '@/lib/auto-routing-usage-hourly-rollup';
 import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
 import {
   dimensionConditions,
@@ -296,12 +297,55 @@ describe('savingsRowSource', () => {
 });
 
 describe('savingsRead', () => {
+  const dialect = new PgDialect();
+  const statement = (savingsStart: string | null, options?: { classifierCharges?: boolean }) => {
+    const source = savingsRowSource(savingsStart)(
+      { rollup: [{ table: 'usage_hourly', ...WINDOW }], live: null },
+      () => [sql`u.user_numeric_id = 1`]
+    );
+    return dialect.sqlToQuery(savingsRead(WINDOW, savingsStart, options).statement(source));
+  };
+
+  // The daily savings read must not change when classifier charges are off.
+  test('without classifier charges, the statement is the answers and coverage read alone', () => {
+    const covered = statement(WINDOW.start);
+    expect(covered.sql).toMatch(
+      /^\n {8}SELECT 'answer' AS kind, a\.day, a\.subtask_type, a\.auto_model,\n {10}a\.answer_count, a\.answer_cost_microdollars, NULL::integer AS covered_hours\n {8}FROM \(\n/
+    );
+    expect(covered.sql).toContain(
+      ") a\n        UNION ALL\n        SELECT 'coverage', c.day, NULL, NULL, NULL, NULL, c.hours\n        FROM (\n"
+    );
+    expect(covered.sql).toMatch(/GROUP BY 1\) c\n {8}ORDER BY 1, 2, 3, 4$/);
+    expect(covered.params).toEqual([
+      WINDOW.start,
+      WINDOW.end,
+      WINDOW.start,
+      WINDOW.end,
+      AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION,
+      WINDOW.start,
+      WINDOW.end,
+      AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION,
+    ]);
+    expect(statement(null).sql).toMatch(/ORDER BY 1, 2, 3\) a\n {8}\n {8}ORDER BY 1, 2, 3, 4$/);
+    for (const text of [covered.sql, statement(null).sql]) {
+      expect(text).not.toContain('charges_microdollars');
+      expect(text).not.toContain('classifier');
+    }
+
+    const withCharges = statement(WINDOW.start, { classifierCharges: true }).sql;
+    expect(withCharges).toContain('covered_hours, NULL::bigint AS charges_microdollars');
+    expect(withCharges).toContain('c.hours, NULL, NULL\n');
+    expect(withCharges).toContain("SELECT 'classifier'");
+  });
+
   const render = (split?: 'mode' | 'servedModel') => {
     const source = savingsRowSource(WINDOW.start)(
       { rollup: [{ table: 'usage_hourly', ...WINDOW }], live: null },
       () => []
     );
-    return new PgDialect().sqlToQuery(savingsRead(WINDOW, WINDOW.start, split).statement(source));
+    return new PgDialect().sqlToQuery(
+      savingsRead(WINDOW, WINDOW.start, { split }).statement(source)
+    );
   };
 
   test('without a split, the daily statement has no label column and no split join', () => {

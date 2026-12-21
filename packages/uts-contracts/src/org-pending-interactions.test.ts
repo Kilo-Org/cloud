@@ -16,6 +16,12 @@ const SUBJECT = 'oauth/user-1';
 const GRANT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const ORG = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const MCP_CLIENT = 'https://mcp.example.com/client';
+const MCP_CLIENT_WITH_USERINFO = (() => {
+  const url = new URL(MCP_CLIENT);
+  url.username = 'user';
+  url.password = 'pass';
+  return url.href;
+})();
 
 type GrantClaims = Parameters<typeof orgPendingInteractionsGrant>[0];
 
@@ -116,7 +122,7 @@ describe('pending-interactions grant identity contract', () => {
       'https://mcp.example.com',
       'https://mcp.example.com/',
       'http://mcp.example.com/client',
-      'https://user:pass@mcp.example.com/client',
+      MCP_CLIENT_WITH_USERINFO,
       'https://mcp.example.com/client?x=1',
       'https://mcp.example.com/client#fragment',
       'https://mcp.example.com:443/client',

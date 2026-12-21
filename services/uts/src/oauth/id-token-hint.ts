@@ -17,8 +17,8 @@ import type { UtsConfig } from '../env';
  * able to sign out. The caller then ignores the hint, which proves nothing.
  */
 
-/** A UTS ID Token is far shorter; a longer value is refused before any decode. */
-const MAX_HINT_LENGTH = 8 * 1024;
+/** Accommodates both EdDSA and ML-DSA-87 (~6.7 KB) ID Tokens; longer values are refused early. */
+const MAX_HINT_LENGTH = 16 * 1024;
 
 const HintClaimsSchema = z.looseObject({ iss: z.string(), aud: z.string().min(1) });
 
@@ -43,16 +43,21 @@ export async function verifyIdTokenHint(
     return { status: 'invalid' };
   }
   const kid = UtsTokenKidSchema.safeParse(header.kid);
-  if (header.alg !== 'EdDSA' || header.typ !== UTS_ID_TOKEN_JWT_TYPE || !kid.success) {
+  if (
+    (header.alg !== 'EdDSA' && header.alg !== 'ML-DSA-87') ||
+    header.typ !== UTS_ID_TOKEN_JWT_TYPE ||
+    !kid.success
+  ) {
     return { status: 'invalid' };
   }
   const found = await keys(kid.data);
   if (found.status === 'unavailable') return { status: 'unavailable' };
   if (found.status === 'unknown') return { status: 'retired' };
+  if (header.alg !== found.key.alg) return { status: 'invalid' };
   let payload: unknown;
   try {
     const verified = await compactVerify(hint, await importKeyCached(kid.data, found.key), {
-      algorithms: ['EdDSA'],
+      algorithms: [found.key.alg],
     });
     payload = JSON.parse(new TextDecoder().decode(verified.payload));
   } catch {

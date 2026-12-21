@@ -26,24 +26,22 @@ export type PrivateJwk = z.infer<typeof PrivateJwkSchema>;
 export type KeyMaterial = { kid: string; publicJwk: UtsPublicJwk; privateJwk: PrivateJwk };
 
 /**
- * Generates an ML-DSA-87 (CNSA 2.0, RFC 9964 AKP) key published under the `kid` that `kidOf`
- * builds from its RFC 7638 thumbprint. Existing stored Ed25519 keys remain readable and signable
- * through the normal sliding-window rotation until drained.
+ * Step 2a rollback floor: keep generating Ed25519 keys while `PrivateJwkSchema`, `importSigningKey`,
+ * `UtsSignerDO`, `signFeedHead`, and `verifyIdTokenHint` accept and sign both `OKP`/`Ed25519` and
+ * `AKP`/`ML-DSA-87`. Once this release is live in production as the rollback floor, Step 2b flips
+ * `generateKey` to `ML-DSA-87` with zero rollback risk.
  */
 async function generateKey(kidOf: (thumbprint: string) => string): Promise<KeyMaterial> {
-  const pair = await generateKeyPair('ML-DSA-87', { extractable: true });
-  const privateJwk = MlDsa87PrivateJwkSchema.parse(await exportJWK(pair.privateKey));
-  const thumbprint = await calculateJwkThumbprint({
-    kty: 'AKP',
-    alg: 'ML-DSA-87',
-    pub: privateJwk.pub,
-  });
+  const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
+  const privateJwk = Ed25519PrivateJwkSchema.parse(await exportJWK(pair.privateKey));
+  const thumbprint = await calculateJwkThumbprint({ kty: 'OKP', crv: 'Ed25519', x: privateJwk.x });
   const kid = kidOf(thumbprint);
   const publicJwk = UtsPublicJwkSchema.parse({
-    kty: 'AKP',
-    alg: 'ML-DSA-87',
-    pub: privateJwk.pub,
+    kty: 'OKP',
+    crv: 'Ed25519',
+    x: privateJwk.x,
     kid,
+    alg: 'EdDSA',
     use: 'sig',
   });
   return { kid, publicJwk, privateJwk };

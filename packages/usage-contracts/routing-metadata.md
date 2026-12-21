@@ -32,11 +32,13 @@ The existing core `model`, `requested_model`, cost and `auto_model` tier remain 
 
 ## Storage and wire values
 
-All fields below remain additive metadata keys in `UsageRecordRequestSchema`. Storage uses nullable columns on `microdollar_usage_metadata`, with five string keys resolved to integer dictionary IDs by the Frankfurt writer. Missing keys from legacy senders parse as null. No backfill, metadata-column default, metadata index or usage-view change is required. Three dictionaries each have a serial primary key and a unique text-key index.
+All fields below remain additive metadata keys in `UsageRecordRequestSchema`. Except for the candidate list, storage uses nullable columns on `microdollar_usage_metadata`, with five string keys resolved to integer dictionary IDs by the Frankfurt writer. Missing keys from legacy senders parse as null. No backfill, metadata-column default, metadata index or usage-view change is required. Three dictionaries each have a serial primary key and a unique text-key index.
+
+The gateway archives the ranking under `kilo.routing_candidates` in the request's AI provider metadata object (`<usage_id>.json`, 360-day R2 lifecycle). Upload is best effort after the response, independent of billing. Both usage transports still carry the list for field coverage diagnostics. Only the pre-cap `routing_candidate_count` is written to `microdollar_usage_metadata`. Historical lists remain in the nullable JSONB column and are not backfilled.
 
 Closed lists use explicit positive PostgreSQL smallint codes on both the wire and in storage. The exported constants and validators in `@kilocode/usage-contracts` are the writer/reader contract. Never derive codes from array order, renumber them, or reuse retired codes. Reserve null for unknown/not applicable, including historical rows; 0 is not a code. Readers turn unrecognized or malformed values in every optional reporting field into null independently, preserving the billing record and valid sibling fields. The inferred writer types still permit only known codes or null. Deploy readers for an appended code before writers emit it to preserve that new label rather than recording unknown.
 
-| Metadata field | SQL type | Stable codes or value |
+| Metadata field | Storage | Stable codes or value |
 |---|---|---|
 | `fresh_pick_mode` | `smallint` | 1 = `cost_per_accuracy`, 2 = `best_accuracy`, 3 = `cheapest`; effective fresh-ranking mode |
 | `routing_mode_setting` | `smallint` | Same mode codes; setting before engine override |
@@ -44,7 +46,7 @@ Closed lists use explicit positive PostgreSQL smallint codes on both the wire an
 | `routing_mode_override` | `smallint` | 1 = `low_confidence`, 2 = `no_candidate_meets_threshold`; null when no override |
 | `fresh_pick_model` | `integer` via `fresh_pick_model_id` | Fresh ranking winner model; 1–512 well-formed Unicode characters without NUL, otherwise null |
 | `fresh_pick_variant` | `integer` via `fresh_pick_variant_id` | Fresh ranking winner variant; 1–128 well-formed Unicode characters without NUL, or null |
-| `routing_candidates` | `jsonb` | Up to 10 projected candidate objects in engine order; malformed or oversized lists become null |
+| `routing_candidates` | R2 JSON array | Up to 10 projected candidate objects in engine order; unknown lists are omitted from the archive |
 | `routing_candidate_count` | `integer` | Full pre-cap count, 0–2147483647; null when missing or invalid |
 | `task_type` | `smallint` | 1 = `implementation`, 2 = `debugging`, 3 = `refactoring`, 4 = `planning_design`, 5 = `investigation`, 6 = `agentic_execution` |
 | `subtask_type` | `smallint` | 1 = `feature_development`, 2 = `code_generation`, 3 = `test_creation`, 4 = `bug_fixing`, 5 = `test_repair`, 6 = `root_cause_analysis`, 7 = `code_cleanup`, 8 = `architecture_improvement`, 9 = `migration`, 10 = `architecture_design`, 11 = `technical_planning`, 12 = `system_design`, 13 = `repo_exploration`, 14 = `codebase_understanding`, 15 = `external_research`, 16 = `tool_usage`, 17 = `terminal_operations`, 18 = `multi_step_execution` |

@@ -216,16 +216,16 @@ Data Collection Policy maps to `data_collection`, never `zdr`. Provider
 
 ## R2 request logs and provider metadata
 
-The API request log bucket (`R2_API_REQUEST_LOG_BUCKET_NAME`, the bodies of
-`api_request_log_2` rows) and the AI provider metadata bucket
-(`R2_AI_PROVIDER_METADATA_BUCKET_NAME`) each have an R2 object lifecycle rule
-that deletes objects 30 days after upload. The rules are bucket configuration in
-Cloudflare, not repository code, so a deploy does not change them.
+The AI provider metadata bucket (`R2_AI_PROVIDER_METADATA_BUCKET_NAME`, including
+Auto routing candidates) deletes objects **360 days** after upload. The separate
+API request log bucket (`R2_API_REQUEST_LOG_BUCKET_NAME`, the bodies of
+`api_request_log_2` rows) deletes objects **30 days** after upload. These R2
+lifecycle rules are Cloudflare configuration, not repository code.
 
 - Code never deletes these objects. The `cleanup-api-request-log` cron deletes
   only `api_request_log_2` rows, and an object whose row insert failed is left
   to the rule.
-- The cron's 30-day row retention matches the rule; change both together.
+- The cron's 30-day row retention matches the API request log bucket; change both together.
 - Readers must handle a missing object (`NoSuchKey`), since it may have expired.
 
 ## Runtime files

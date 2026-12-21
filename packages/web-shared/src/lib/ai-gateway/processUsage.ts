@@ -1194,9 +1194,6 @@ async function insertUsageAndMetadataWithBalanceUpdate(
   setTransactionIdleTimeout = false
 ): Promise<UsageStatementResult> {
   const routingKeys = routingLookupFields(metadataFields);
-  const routingCandidates = RoutingUsageMetadataSchema.shape.routing_candidates.parse(
-    metadataFields.routing_candidates
-  );
   const transactionIdleTimeoutColumn = setTransactionIdleTimeout
     ? sql`,
             ${usageTransactionIdleTimeoutExpression()} AS transaction_idle_timeout`
@@ -1299,7 +1296,6 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               routing_mode_override,
               fresh_pick_model_id,
               fresh_pick_variant_id,
-              routing_candidates,
               routing_candidate_count,
               task_type,
               subtask_type,
@@ -1355,7 +1351,6 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               ${metadataFields.routing_mode_override ?? null},
               ${routingLookupId(sql`routing_model`, routingKeys.fresh_pick_model)},
               ${routingLookupId(sql`routing_variant`, routingKeys.fresh_pick_variant)},
-              ${routingCandidates === null ? null : JSON.stringify(routingCandidates)}::jsonb,
               ${metadataFields.routing_candidate_count ?? null},
               ${metadataFields.task_type ?? null},
               ${metadataFields.subtask_type ?? null},

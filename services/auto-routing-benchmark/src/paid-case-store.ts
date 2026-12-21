@@ -23,8 +23,15 @@
  * their own writes. D1 runs a batch as one transaction, so no read-then-write split of
  * the payer set or the case result is possible.
  */
-import type { PaidBenchmarkProgress } from '@kilocode/auto-routing-contracts';
-import { BENCHMARK_PLATFORM_PROJECT_ID } from '@kilocode/auto-routing-contracts';
+import type {
+  PaidBenchmarkCaseStatus,
+  PaidBenchmarkPauseReason,
+  PaidBenchmarkProgress,
+} from '@kilocode/auto-routing-contracts';
+import {
+  BENCHMARK_PLATFORM_PROJECT_ID,
+  PaidBenchmarkCaseStatusSchema,
+} from '@kilocode/auto-routing-contracts';
 import {
   activePlatformRequestedProfileSql,
   type PaidBenchmarkRequestCaseRowStatus,
@@ -169,7 +176,7 @@ export type PaidBenchmarkRequestRow = {
   staged_cases: number;
   /** When staging last added a slot; null until the first staged slot. */
   last_staged_at: string | null;
-  pause_reason: 'no_funds' | 'owner' | null;
+  pause_reason: PaidBenchmarkPauseReason | null;
   actor_user_id: string;
   context: string;
   created_at: string;
@@ -3558,7 +3565,7 @@ function closeRequestStatements(
     status: 'paused' | 'completed' | 'failed';
     reason?: string | null;
     retryable?: boolean;
-    pauseReason?: 'no_funds' | 'owner' | null;
+    pauseReason?: PaidBenchmarkPauseReason | null;
     requestCaseStatus: PaidBenchmarkRequestCaseRowStatus;
     now?: number;
   }
@@ -3708,7 +3715,7 @@ export function pausePaidBenchmarkRequestStatements(
   db: D1Database,
   input: {
     requestId: string;
-    reason: 'no_funds' | 'owner';
+    reason: PaidBenchmarkPauseReason;
     now?: number;
   }
 ): D1PreparedStatement[] {
@@ -4380,7 +4387,7 @@ export function failCoverageLostPaidRequestStatements(
   return statements;
 }
 
-const PROGRESS_CASE_STATUSES = ['queued', 'running', 'reused', 'done', 'failed', 'paused'] as const;
+const PROGRESS_CASE_STATUSES = PaidBenchmarkCaseStatusSchema.options;
 type ProgressUsageRow = {
   engine_identity: string;
   model: string;
@@ -4721,7 +4728,7 @@ export async function readPaidBenchmarkProgressSnapshot(
     pendingModelRequests: Number(pendingRows[0]?.owner_pending ?? 0),
     counts: Object.fromEntries(
       PROGRESS_CASE_STATUSES.map(status => [status, countMap[status] ?? 0])
-    ) as Record<(typeof PROGRESS_CASE_STATUSES)[number], number>,
+    ) as Record<PaidBenchmarkCaseStatus, number>,
     cases: page.map(row => {
       const caseId = paidCaseRunId({
         engineIdentity: row.engine_identity,

@@ -5,7 +5,11 @@ import {
   BenchmarkMicrodollarsSchema,
   PaidBenchmarkCaseStatusSchema,
   PaidBenchmarkIdSchema,
+  PaidBenchmarkPauseReasonSchema,
+  PaidBenchmarkRequestStatusSchema,
+  type PaidBenchmarkRequestStatus,
 } from './paid-benchmark';
+import { VariantSchema } from './reasoning';
 import { AutoRouterSchema } from './router';
 
 /**
@@ -23,14 +27,8 @@ export const PAID_BENCHMARK_ADMIN_ROUTING_TABLE_PATH = '/admin/paid-requests/rou
 
 const count = z.int().nonnegative();
 
-export const PaidBenchmarkAdminRequestStatusSchema = z.enum([
-  'preparing',
-  'active',
-  'completed',
-  'paused',
-  'failed',
-]);
-export type PaidBenchmarkAdminRequestStatus = z.infer<typeof PaidBenchmarkAdminRequestStatusSchema>;
+export const PaidBenchmarkAdminRequestStatusSchema = PaidBenchmarkRequestStatusSchema;
+export type PaidBenchmarkAdminRequestStatus = PaidBenchmarkRequestStatus;
 
 /**
  * Payer detail from durable per-model-request assignments and their usage receipts. The
@@ -94,7 +92,7 @@ export const PaidBenchmarkAdminRequestSchema = z.object({
    * manual pause. Spend is advisory only — nothing pauses a request for reaching an
    * amount.
    */
-  pauseReason: z.enum(['no_funds', 'owner']).nullable(),
+  pauseReason: PaidBenchmarkPauseReasonSchema.nullable(),
   counts: z.record(PaidBenchmarkCaseStatusSchema, count),
   payers: z.array(PaidBenchmarkAdminPayerSchema),
   /** Web-resolved saved pool name; null on the worker response. */
@@ -114,7 +112,7 @@ export type PaidBenchmarkAdminListResponse = z.infer<typeof PaidBenchmarkAdminLi
 export const PaidBenchmarkAdminCaseSchema = z.object({
   id: z.string(),
   model: z.string(),
-  variant: z.string().nullable(),
+  variant: VariantSchema,
   caseId: z.string(),
   repetition: count,
   status: PaidBenchmarkCaseStatusSchema,

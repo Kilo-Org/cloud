@@ -1,8 +1,20 @@
 import * as z from 'zod';
 import { OwnerIdentityShape } from './owner';
 import { CustomRouterBenchmarkContextSchema, CustomRouterSlugSchema } from './custom-router';
+import { VariantSchema } from './reasoning';
 
 export const PaidBenchmarkIdSchema = z.uuid();
+export const PaidBenchmarkRequestStatusSchema = z.enum([
+  'preparing',
+  'active',
+  'completed',
+  'paused',
+  'failed',
+]);
+export type PaidBenchmarkRequestStatus = z.infer<typeof PaidBenchmarkRequestStatusSchema>;
+
+export const PaidBenchmarkPauseReasonSchema = z.enum(['no_funds', 'owner']);
+export type PaidBenchmarkPauseReason = z.infer<typeof PaidBenchmarkPauseReasonSchema>;
 export const BenchmarkMicrodollarsSchema = z.int().nonnegative();
 const count = z.int().nonnegative();
 
@@ -46,7 +58,7 @@ const ModelRequestUsageFields = {
 const PaidBenchmarkCaseSchema = z.object({
   id: z.string(),
   model: z.string(),
-  variant: z.string().nullable(),
+  variant: VariantSchema,
   caseId: z.string(),
   repetition: count,
   status: PaidBenchmarkCaseStatusSchema,
@@ -71,17 +83,26 @@ const ProgressFields = {
 
 export const PaidBenchmarkProgressSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('empty') }),
-  z.object({ status: z.literal('preparing'), ...ProgressFields }),
-  z.object({ status: z.literal('active'), ...ProgressFields }),
-  z.object({ status: z.literal('completed'), ...ProgressFields }),
   z.object({
-    status: z.literal('paused'),
+    status: z.literal(PaidBenchmarkRequestStatusSchema.enum.preparing),
+    ...ProgressFields,
+  }),
+  z.object({
+    status: z.literal(PaidBenchmarkRequestStatusSchema.enum.active),
+    ...ProgressFields,
+  }),
+  z.object({
+    status: z.literal(PaidBenchmarkRequestStatusSchema.enum.completed),
+    ...ProgressFields,
+  }),
+  z.object({
+    status: z.literal(PaidBenchmarkRequestStatusSchema.enum.paused),
     ...ProgressFields,
     reason: z.string().nullable(),
     pausedModels: z.array(z.string()).optional(),
   }),
   z.object({
-    status: z.literal('failed'),
+    status: z.literal(PaidBenchmarkRequestStatusSchema.enum.failed),
     ...ProgressFields,
     reason: z.string(),
     retryable: z.boolean(),

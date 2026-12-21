@@ -930,4 +930,70 @@ describe('C15 deviceSessionId compatibility', () => {
     await expect(verifyDeviceToken(token, lookup)).resolves.toEqual({ userId: 'user-xyz-789' });
     expect(lookup).not.toHaveBeenCalled();
   });
+
+  function fakeCombinedLookupDb(rows: unknown[]) {
+    const limit = vi.fn(async () => rows);
+    const select = vi.fn(() => ({
+      from: () => ({ where: () => ({ limit }) }),
+    }));
+    return { db: { select }, select, limit };
+  }
+
+  it('uses the combined user and device-session lookup when no lookup hook is injected', async () => {
+    const { token } = await signDeviceToken(deviceSessionId);
+    const { db, select, limit } = fakeCombinedLookupDb([
+      {
+        api_token_pepper: 'pepper-current',
+        blocked_at: null,
+        blocked_reason: null,
+        device_session_active: true,
+        checked_at: new Date(),
+      },
+    ]);
+    vi.mocked(getWorkerDb).mockReset();
+    vi.mocked(getWorkerDb).mockReturnValue(db as unknown as ReturnType<typeof getWorkerDb>);
+
+    await expect(
+      verifyKiloBearerAgainstCurrentPepper({
+        token,
+        nextAuthSecret: TEST_JWT_SECRET,
+        workerEnv: 'production',
+        connectionString: 'postgres://test',
+      })
+    ).resolves.toEqual({ userId: 'user-xyz-789', deviceSessionId });
+
+    expect(getWorkerDb).toHaveBeenCalledExactlyOnceWith('postgres://test', {
+      connectionTimeoutMillis: 2_000,
+      query_timeout: 2_000,
+    });
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(limit).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the combined lookup to refuse a revoked session in one query', async () => {
+    const { token } = await signDeviceToken(deviceSessionId);
+    const { db, select } = fakeCombinedLookupDb([
+      {
+        api_token_pepper: 'pepper-current',
+        blocked_at: null,
+        blocked_reason: null,
+        device_session_active: false,
+        checked_at: new Date(),
+      },
+    ]);
+    vi.mocked(getWorkerDb).mockReset();
+    vi.mocked(getWorkerDb).mockReturnValue(db as unknown as ReturnType<typeof getWorkerDb>);
+
+    await expect(
+      verifyKiloBearerAgainstCurrentPepper({
+        token,
+        nextAuthSecret: TEST_JWT_SECRET,
+        workerEnv: 'production',
+        connectionString: 'postgres://test',
+      })
+    ).resolves.toBeNull();
+
+    expect(getWorkerDb).toHaveBeenCalledTimes(1);
+    expect(select).toHaveBeenCalledTimes(1);
+  });
 });

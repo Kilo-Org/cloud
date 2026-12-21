@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeProtectedHeader, jwtVerify, SignJWT } from 'jose';
+import { z } from 'zod';
+import type * as CloudAgentAuthorityModule from './cloud-agent-authority';
 import {
   LEGACY_API_TOKEN_LIFETIMES_SECONDS,
   buildModernKiloTokenPayload,
@@ -25,6 +27,23 @@ import {
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
 } from './internal-service-token-audiences.js';
+
+const authoritySchemaCalls = vi.hoisted(() => ({ parse: 0, validate: 0 }));
+
+vi.mock('./cloud-agent-authority', async importOriginal => {
+  const actual = await importOriginal<typeof CloudAgentAuthorityModule>();
+  return {
+    ...actual,
+    parseCloudAgentAuthorityTokenClaims: (claims: unknown) => {
+      authoritySchemaCalls.parse++;
+      return actual.parseCloudAgentAuthorityTokenClaims(claims);
+    },
+    validateCloudAgentAuthorityClaims: (claims: unknown) => {
+      authoritySchemaCalls.validate++;
+      return actual.validateCloudAgentAuthorityClaims(claims);
+    },
+  };
+});
 
 const SECRET = 'synthetic-policy-test-secret-at-least-32-chars';
 const NOW = new Date('2030-01-02T03:04:05.000Z');
@@ -90,6 +109,32 @@ describe('isKiloResourceAudienceAllowed', () => {
     expect(
       isKiloResourceAudienceAllowed('kilo-api', { audience: ' kilo-api', mode: 'required' })
     ).toBe(false);
+  });
+
+  it('validates audiences without invoking Zod parsing on the hot path', () => {
+    const findZodMethodPrototype = (method: 'parse' | 'safeParse') => {
+      let prototype: object | null = Object.getPrototypeOf(z.string());
+      while (prototype && prototype !== Object.prototype && !Object.hasOwn(prototype, method)) {
+        prototype = Object.getPrototypeOf(prototype);
+      }
+      if (!prototype || prototype === Object.prototype) {
+        throw new Error(`Unable to locate Zod ${method}`);
+      }
+      return prototype as unknown as Record<typeof method, (...args: never[]) => unknown>;
+    };
+    const parse = vi.spyOn(findZodMethodPrototype('parse'), 'parse');
+    const safeParse = vi.spyOn(findZodMethodPrototype('safeParse'), 'safeParse');
+    try {
+      expect(isKiloResourceAudienceAllowed(['kilo-api', 'kilo-gateway'], API_POLICY)).toBe(true);
+      expect(isKiloResourceAudienceAllowed(undefined, LEGACY_POLICY)).toBe(true);
+      expect(isKiloResourceAudienceAllowed(' kilo-api', API_POLICY)).toBe(false);
+      expect(isKiloResourceAudienceAllowed(['kilo-api', 'kilo-api'], API_POLICY)).toBe(false);
+      expect(parse).not.toHaveBeenCalled();
+      expect(safeParse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+      safeParse.mockRestore();
+    }
   });
 });
 
@@ -478,6 +523,63 @@ describe('verifyKiloTokenForResource', () => {
     await expect(
       verifyKiloTokenForResource(await sign({ version: 3, aud: 'kilo-api' }), SECRET, API_POLICY)
     ).rejects.toThrow();
+  });
+});
+
+describe('cloud agent authority token validation', () => {
+  const authority = {
+    version: 1 as const,
+    ownerId: 'synthetic-user',
+    parentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+    organizationId: null,
+    authorizationId: '22222222-2222-4222-8222-222222222222',
+    expiresAt: NOW_SECONDS + 300,
+  };
+
+  function authorityClaims() {
+    return legacyClaims({
+      aud: 'kilo-api',
+      tokenPurpose: 'delegated-workload',
+      credentialExchange: false,
+      exp: authority.expiresAt,
+      cloudAgentAuthority: authority,
+    });
+  }
+
+  function resetAuthoritySchemaCalls() {
+    authoritySchemaCalls.parse = 0;
+    authoritySchemaCalls.validate = 0;
+  }
+
+  it('validates authority claims once for policy verification', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const token = await sign(authorityClaims());
+    resetAuthoritySchemaCalls();
+
+    const context = await verifyKiloTokenForPolicy(token, SECRET, API_POLICY);
+
+    expect(context.claims.cloudAgentAuthority).toEqual(authority);
+    expect(authoritySchemaCalls).toEqual({ parse: 1, validate: 0 });
+  });
+
+  it('validates authority claims once and projects the payload for resource verification', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const token = await sign(authorityClaims());
+    resetAuthoritySchemaCalls();
+
+    const payload = await verifyKiloTokenForResource(token, SECRET, API_POLICY);
+
+    expect(payload).toEqual({
+      version: 3,
+      kiloUserId: 'synthetic-user',
+      apiTokenPepper: 'synthetic-pepper',
+      iat: NOW_SECONDS,
+      exp: authority.expiresAt,
+      cloudAgentAuthority: authority,
+    });
+    expect(authoritySchemaCalls).toEqual({ parse: 1, validate: 0 });
   });
 });
 

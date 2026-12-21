@@ -117,8 +117,16 @@ const scopedTokenClaimsSchema = z
     }
   });
 
+export type CloudAgentAuthorityTokenClaims = z.infer<typeof scopedTokenClaimsSchema>;
+
+export function parseCloudAgentAuthorityTokenClaims(
+  claims: unknown
+): CloudAgentAuthorityTokenClaims {
+  return scopedTokenClaimsSchema.parse(claims);
+}
+
 export function validateCloudAgentAuthorityClaims(claims: unknown): CloudAgentAuthority {
-  return scopedTokenClaimsSchema.parse(claims).cloudAgentAuthority;
+  return parseCloudAgentAuthorityTokenClaims(claims).cloudAgentAuthority;
 }
 
 /**

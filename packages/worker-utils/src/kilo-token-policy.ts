@@ -8,12 +8,11 @@ import {
   kiloTokenPayload,
 } from './kilo-token';
 import type { KiloTokenPayload } from './kilo-token';
-import { validateCloudAgentAuthorityClaims } from './cloud-agent-authority';
 import {
-  assertKiloTokenIssuedAt,
-  checkKiloTokenAuthorityClaims,
-  verifyKiloTokenSignature,
-} from './kilo-token-verification';
+  parseCloudAgentAuthorityTokenClaims,
+  validateCloudAgentAuthorityClaims,
+} from './cloud-agent-authority';
+import { assertKiloTokenIssuedAt, verifyKiloTokenSignature } from './kilo-token-verification';
 
 const audienceName = z
   .string()
@@ -112,17 +111,23 @@ export type KiloResourceAudiencePolicy = {
   mode: 'required' | 'allow-legacy';
 };
 
+function isAudienceName(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.trim() === value;
+}
+
 export function isKiloResourceAudienceAllowed(
   audience: unknown,
   policy: KiloResourceAudiencePolicy
 ): boolean {
-  if (!audienceName.safeParse(policy.audience).success) return false;
+  if (!isAudienceName(policy.audience)) return false;
   if (audience === undefined) return policy.mode === 'allow-legacy';
-  const parsed = audienceClaim.safeParse(audience);
-  if (!parsed.success) return false;
-  return typeof parsed.data === 'string'
-    ? parsed.data === policy.audience
-    : parsed.data.includes(policy.audience);
+  if (typeof audience === 'string') return audience === policy.audience;
+  if (!Array.isArray(audience) || audience.length === 0) return false;
+  for (let index = 0; index < audience.length; index++) {
+    const member: unknown = audience[index];
+    if (!isAudienceName(member) || audience.indexOf(member) !== index) return false;
+  }
+  return audience.includes(policy.audience);
 }
 
 function assertKiloTokenAudience(
@@ -140,13 +145,24 @@ export async function verifyKiloTokenForResource(
   audiencePolicy: KiloResourceAudiencePolicy
 ): Promise<KiloTokenPayload> {
   const { payload } = await verifyKiloTokenSignature(token, secret);
-  assertKiloTokenAudience(payload.aud, audiencePolicy);
-  if (checkKiloTokenAuthorityClaims(payload)) {
-    policyClaims.parse(payload);
-    assertKiloTokenIssuedAt(payload.iat, Math.floor(Date.now() / 1000));
+  if (Object.hasOwn(payload, 'cloudAgentAuthority')) {
+    const claims = parseCloudAgentAuthorityTokenClaims(payload);
+    assertKiloTokenAudience(claims.aud, audiencePolicy);
+    assertKiloTokenIssuedAt(claims.iat, Math.floor(Date.now() / 1000));
+    return {
+      version: claims.version,
+      kiloUserId: claims.kiloUserId,
+      apiTokenPepper: claims.apiTokenPepper,
+      ...(claims.env === undefined ? {} : { env: claims.env }),
+      ...(claims.organizationId === undefined ? {} : { organizationId: claims.organizationId }),
+      ...(claims.tokenSource === undefined ? {} : { tokenSource: claims.tokenSource }),
+      iat: claims.iat,
+      exp: claims.exp,
+      cloudAgentAuthority: claims.cloudAgentAuthority,
+    };
   }
-  const verified = kiloTokenPayload.parse(payload);
-  return verified;
+  assertKiloTokenAudience(payload.aud, audiencePolicy);
+  return kiloTokenPayload.parse(payload);
 }
 
 const verifiedAuth = Symbol('verified-kilo-policy-auth');
@@ -186,8 +202,9 @@ export async function verifyKiloTokenForPolicy(
 ): Promise<VerifiedKiloBearerContext> {
   const currentDate = new Date();
   const { payload } = await verifyKiloTokenSignature(token, secret, { currentDate });
-  const claims = policyClaims.parse(payload);
-  checkKiloTokenAuthorityClaims(payload);
+  const claims = Object.hasOwn(payload, 'cloudAgentAuthority')
+    ? parseCloudAgentAuthorityTokenClaims(payload)
+    : policyClaims.parse(payload);
   assertKiloTokenIssuedAt(claims.iat, Math.floor(currentDate.getTime() / 1000));
   assertKiloTokenAudience(claims.aud, audiencePolicy);
   freezeClaimValue(claims);

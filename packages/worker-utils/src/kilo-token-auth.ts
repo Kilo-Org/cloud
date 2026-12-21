@@ -251,6 +251,18 @@ async function verifyKiloBearer(
     );
     result = combined;
     deviceSessionActive = combined?.deviceSessionActive ?? false;
+  } else if (
+    deviceSessionId !== undefined &&
+    !params.getUserPepper &&
+    !params.getActiveDeviceSession
+  ) {
+    const combined = await findKiloUserPepperWithDeviceSession(
+      params.connectionString,
+      payload.kiloUserId,
+      deviceSessionId
+    );
+    result = combined;
+    deviceSessionActive = combined?.deviceSessionActive ?? false;
   } else {
     // The pepper and device-session reads are independent, so they share one
     // round-trip window instead of stacking on the caller's budget.

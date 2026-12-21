@@ -13,6 +13,8 @@
  * tests) sends nothing: only a sender can mint the token, and nothing falls back to the secret.
  */
 
+import { isLoopbackHostname } from '../loopback-host';
+
 /**
  * The route families of both receivers, as their `GOVERNED_ROUTES` name them (the benchmark's
  * prefixed `benchmark`); each maps to one scope (`auto-routing-sender-scopes.ts`).
@@ -39,13 +41,9 @@ const RECEIVER_PRODUCTION_ORIGINS = {
 /** The STS environments the receivers serve. */
 export type AutoRoutingReceiverEnvironment = 'production' | 'development';
 
-/** A loopback `http://localhost:<port>` / `http://127.0.0.1:<port>` origin, worktree offset included. */
+/** A loopback `http://<loopback>:<port>` origin, worktree offset included. */
 function isLoopbackOrigin(url: URL): boolean {
-  return (
-    url.protocol === 'http:' &&
-    url.port !== '' &&
-    (url.hostname === 'localhost' || url.hostname === '127.0.0.1')
-  );
+  return url.protocol === 'http:' && url.port !== '' && isLoopbackHostname(url.hostname);
 }
 
 /** Whether `url` is a destination the route's receiver admits in `environment`. */

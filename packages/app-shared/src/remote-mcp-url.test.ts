@@ -51,6 +51,10 @@ describe('normalizeRemoteMcpUrl', () => {
     expect(problemOf('http://remote.example/mcp')).toBe('insecureEndpoint');
   });
 
+  it('accepts plain HTTP on an IPv6 loopback host', () => {
+    expect(normalizeRemoteMcpUrl('http://[::1]:8080/mcp/')).toBe('http://[::1]:8080/mcp');
+  });
+
   it('rejects credentials and fragments', () => {
     const credentialed = new URL('https://remote.example/mcp');
     credentialed.username = 'token';

@@ -129,3 +129,4 @@ export {
   sameRemoteMcpEndpoint,
   type RemoteMcpUrlProblem,
 } from './remote-mcp-url';
+export { isLoopbackHostname } from './loopback-host';

@@ -14,6 +14,7 @@ import {
   type FailureReason,
   type Verifier,
 } from '@kilocode/verify';
+import { isLoopbackHostname } from '@kilocode/app-shared/utils';
 import { z } from 'zod';
 import { observeInternalAuth, type InternalAuthSink } from './internal-auth-observation';
 
@@ -239,12 +240,6 @@ type StsRouteConfig = {
   issuer: string;
 };
 
-const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
-  localhost: true,
-  '127.0.0.1': true,
-  '[::1]': true,
-};
-
 type ResourceOrigin = { origin: string; hostname: string };
 
 /** An `https:` origin, or an `http:` origin on a loopback host; `undefined` when it is neither. */
@@ -257,8 +252,7 @@ function resourceOrigin(configured: string | undefined): ResourceOrigin | undefi
     return undefined;
   }
   const allowed =
-    url.protocol === 'https:' ||
-    (url.protocol === 'http:' && Object.hasOwn(LOOPBACK_HOSTS, url.hostname));
+    url.protocol === 'https:' || (url.protocol === 'http:' && isLoopbackHostname(url.hostname));
   if (!allowed || url.origin !== configured) return undefined;
   return { origin: configured, hostname: url.hostname };
 }
@@ -293,7 +287,7 @@ function stsRouteConfig(
   if (
     env.WORKER_ENV === 'development' &&
     resolved === 'development' &&
-    Object.hasOwn(LOOPBACK_HOSTS, resource.hostname)
+    isLoopbackHostname(resource.hostname)
   ) {
     const configuredIssuer = env.STS_ISSUER;
     if (configuredIssuer === undefined) return { error: 'sts_issuer' };
@@ -305,7 +299,7 @@ function stsRouteConfig(
     }
     if (
       localIssuer.protocol !== 'http:' ||
-      !Object.hasOwn(LOOPBACK_HOSTS, localIssuer.hostname) ||
+      !isLoopbackHostname(localIssuer.hostname) ||
       localIssuer.origin !== configuredIssuer
     ) {
       return { error: 'sts_issuer' };

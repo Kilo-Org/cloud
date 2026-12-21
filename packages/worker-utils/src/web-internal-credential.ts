@@ -4,6 +4,7 @@ import type {
   ServiceTokenRequest,
   ServiceTokensExecutionContext,
 } from '@kilocode/service-token-client';
+import { isLoopbackHostname } from '@kilocode/app-shared/utils';
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { readStsToken } from './sts-sender';
 
@@ -110,7 +111,7 @@ export function isLocalWebOrigin(url: string): boolean {
       parsed.password === '' &&
       parsed.protocol === 'http:' &&
       parsed.port !== '' &&
-      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+      isLoopbackHostname(parsed.hostname)
     );
   } catch {
     return false;

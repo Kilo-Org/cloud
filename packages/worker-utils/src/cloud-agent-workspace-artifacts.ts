@@ -1,3 +1,4 @@
+import { isLoopbackHostname } from '@kilocode/app-shared/utils';
 import { z } from 'zod';
 
 export const WORKSPACE_ARTIFACT_MAX_FILES = 1_000;
@@ -138,13 +139,11 @@ export const listWorkspaceArtifactsOutputSchema = z
   })
   .strict();
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-
 /** https, or http to a loopback host for the local storage emulator. */
 function isSafeDownloadUrl(value: string): boolean {
   const url = new URL(value);
   if (url.protocol === 'https:') return true;
-  return url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname);
+  return url.protocol === 'http:' && isLoopbackHostname(url.hostname);
 }
 
 export const getWorkspaceArtifactDownloadUrlOutputSchema = z

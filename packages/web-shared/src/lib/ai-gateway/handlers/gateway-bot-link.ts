@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { STS_WEB_BOT_LINK_VALIDATE } from '@kilocode/sts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { isLoopbackHostname } from '@kilocode/web-shared/lib/loopback-host';
 import {
   parseInternalServiceEndpoint,
   parseInternalServiceUrl,
@@ -36,10 +37,7 @@ function validatorBase(): string | null {
   // origin, so it validates nothing rather than send its token to production.
   if (process.env.VERCEL !== undefined || process.env.VERCEL_ENV !== undefined) return null;
   const local = parseInternalServiceUrl(APP_URL);
-  return local !== null &&
-    (local.hostname === 'localhost' || local.hostname === '127.0.0.1' || local.hostname === '[::1]')
-    ? APP_URL
-    : null;
+  return local !== null && isLoopbackHostname(local.hostname) ? APP_URL : null;
 }
 
 export async function validateGatewayBotLink({

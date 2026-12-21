@@ -1,3 +1,5 @@
+import { isLoopbackHostname } from './loopback-host';
+
 export type RemoteMcpUrlProblem = 'invalidUrl' | 'credentials' | 'fragment' | 'insecureEndpoint';
 
 export class RemoteMcpUrlError extends Error {
@@ -49,7 +51,7 @@ export function normalizeRemoteMcpUrl(raw: string): string {
 
   if (
     url.protocol !== 'https:' &&
-    !(url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1'))
+    !(url.protocol === 'http:' && isLoopbackHostname(url.hostname))
   ) {
     throw new RemoteMcpUrlError('insecureEndpoint');
   }

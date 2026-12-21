@@ -7,6 +7,7 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import {
+  CODE_REVIEW_ATTEMPT_PROOF_HEADER_NAME,
   CloudAgentNextBillingError,
   CloudAgentNextError,
   type CloudAgentSessionHealthOutput,
@@ -120,7 +121,7 @@ async function callbackTargetForAttempt(
       ...(await derivedCallbackHeaders(callbackTokenSecret, reviewId, attemptId)),
       ...(attemptId
         ? {
-            'X-Code-Review-Attempt-Proof': await deriveReviewAttemptProof(
+            [CODE_REVIEW_ATTEMPT_PROOF_HEADER_NAME]: await deriveReviewAttemptProof(
               callbackTokenSecret,
               reviewId,
               attemptId

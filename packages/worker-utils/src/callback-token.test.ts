@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { deriveCallbackToken, verifyCallbackToken } from './callback-token.js';
+import {
+  CALLBACK_TOKEN_HEADER_NAME,
+  CODE_REVIEW_ATTEMPT_PROOF_HEADER_NAME,
+  CODE_REVIEW_ATTEMPT_PROOF_TOKEN_SCOPE,
+  CODE_REVIEW_STATUS_CALLBACK_TOKEN_SCOPE,
+  deriveCallbackToken,
+  verifyCallbackToken,
+} from './callback-token.js';
 import { resetInternalAuthObservation } from './internal-auth-observation.js';
 
 const SECRET = 'test-callback-token-secret';
@@ -10,6 +17,13 @@ const BASE_PARAMS = {
 } as const;
 
 describe('callback tokens', () => {
+  it('pins the shared callback scopes and headers to their wire values', () => {
+    expect(CODE_REVIEW_STATUS_CALLBACK_TOKEN_SCOPE).toBe('code-review-status-callback');
+    expect(CODE_REVIEW_ATTEMPT_PROOF_TOKEN_SCOPE).toBe('code-review-attempt-proof');
+    expect(CALLBACK_TOKEN_HEADER_NAME).toBe('X-Callback-Token');
+    expect(CODE_REVIEW_ATTEMPT_PROOF_HEADER_NAME).toBe('X-Code-Review-Attempt-Proof');
+  });
+
   it('derives the same token for the same scope and resource parts', async () => {
     const first = await deriveCallbackToken(BASE_PARAMS);
     const second = await deriveCallbackToken(BASE_PARAMS);

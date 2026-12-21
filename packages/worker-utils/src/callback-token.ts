@@ -2,6 +2,15 @@ import { callerLabel, observeInternalAuth } from './internal-auth-observation';
 
 const CALLBACK_TOKEN_HEX_PATTERN = /^[0-9a-f]{64}$/;
 
+/** Header carrying the legacy shared-secret callback token. */
+export const CALLBACK_TOKEN_HEADER_NAME = 'X-Callback-Token';
+/** Header carrying the per-attempt proof for STS-authenticated callbacks. */
+export const CODE_REVIEW_ATTEMPT_PROOF_HEADER_NAME = 'X-Code-Review-Attempt-Proof';
+/** Derived-token scope for code review status callbacks. */
+export const CODE_REVIEW_STATUS_CALLBACK_TOKEN_SCOPE = 'code-review-status-callback';
+/** Derived-token scope for code review attempt proofs. */
+export const CODE_REVIEW_ATTEMPT_PROOF_TOKEN_SCOPE = 'code-review-attempt-proof';
+
 export type CallbackTokenParams = {
   secret: string | null | undefined;
   scope: string;

@@ -204,7 +204,14 @@ export { chunkArray } from './chunk-array.js';
 
 export { webUrlHost } from './web-url-host.js';
 
-export { deriveCallbackToken, verifyCallbackToken } from './callback-token.js';
+export {
+  CALLBACK_TOKEN_HEADER_NAME,
+  CODE_REVIEW_ATTEMPT_PROOF_HEADER_NAME,
+  CODE_REVIEW_ATTEMPT_PROOF_TOKEN_SCOPE,
+  CODE_REVIEW_STATUS_CALLBACK_TOKEN_SCOPE,
+  deriveCallbackToken,
+  verifyCallbackToken,
+} from './callback-token.js';
 export type { CallbackTokenParams, VerifyCallbackTokenParams } from './callback-token.js';
 
 export {

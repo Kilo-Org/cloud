@@ -15,6 +15,7 @@ import {
 import { describe, expect, it, test } from '@jest/globals';
 import { z } from 'zod';
 import {
+  AgentConfigSchema,
   BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS,
   ByokPrivateProviderConnectionSchema,
   ByokPrivateProviderDefinitionSchema,
@@ -32,7 +33,16 @@ import {
   EnkryptInputDetectorsSchema,
   EnkryptPiiGroupSchema,
   EnkryptInputGuardrailSettingsSchema,
+  MAX_AGENT_OPTIONS_BYTES,
+  MAX_AGENT_OPTIONS_ENTRIES,
+  MAX_AGENT_OPTIONS_KEY_LENGTH,
+  MAX_AGENT_OPTIONS_NESTING_DEPTH,
+  MAX_PERMISSION_KEY_LENGTH,
+  MAX_PERMISSION_PATTERNS_PER_TOOL,
+  MAX_PERMISSION_TOOLS,
+  MAX_PERMISSION_TOTAL_PATTERNS,
   ModelsSchema,
+  PermissionConfigSchema,
   VercelModelsSchema,
   OpenRouterPricing,
   OpenRouterProvider,
@@ -1625,5 +1635,131 @@ describe('Enkrypt guardrail contracts', () => {
 describe('organization role contract', () => {
   it('re-exports the canonical role list by reference', () => {
     expect(ORGANIZATION_ROLES).toBe(APP_SHARED_ORGANIZATION_ROLES);
+  });
+});
+
+function nestOption(value: unknown, depth: number): unknown {
+  let current = value;
+  for (let index = 0; index < depth; index += 1) current = { n: current };
+  return current;
+}
+
+describe('AgentConfigSchema option bounds', () => {
+  it('accepts normal option bags', () => {
+    expect(
+      AgentConfigSchema.safeParse({
+        options: { model: 'anthropic/claude-sonnet-4', retries: 2, nested: { tags: ['a', null] } },
+      }).success
+    ).toBe(true);
+  });
+
+  it('rejects options nested beyond the depth limit without recursing on the call stack', () => {
+    expect(
+      AgentConfigSchema.safeParse({
+        options: nestOption('leaf', MAX_AGENT_OPTIONS_NESTING_DEPTH + 200),
+      }).success
+    ).toBe(false);
+  });
+
+  it('rejects overlong option keys', () => {
+    expect(
+      AgentConfigSchema.safeParse({
+        options: { ['k'.repeat(MAX_AGENT_OPTIONS_KEY_LENGTH + 1)]: true },
+      }).success
+    ).toBe(false);
+  });
+
+  it('rejects option maps with too many entries', () => {
+    const options = Object.fromEntries(
+      Array.from({ length: MAX_AGENT_OPTIONS_ENTRIES + 1 }, (_, index) => [`key${index}`, index])
+    );
+    expect(AgentConfigSchema.safeParse({ options }).success).toBe(false);
+  });
+
+  it('rejects options whose serialized size exceeds the byte budget', () => {
+    expect(
+      AgentConfigSchema.safeParse({
+        options: { data: 'x'.repeat(MAX_AGENT_OPTIONS_BYTES + 1) },
+      }).success
+    ).toBe(false);
+  });
+
+  it('accepts acyclic option values shared between sibling keys', () => {
+    const shared = { a: 1 };
+    expect(
+      AgentConfigSchema.safeParse({ options: { first: shared, second: shared } }).success
+    ).toBe(true);
+  });
+});
+
+describe('PermissionConfigSchema bounds', () => {
+  it('accepts CLI permission configurations', () => {
+    expect(PermissionConfigSchema.safeParse('allow').success).toBe(true);
+    expect(
+      PermissionConfigSchema.safeParse({
+        read: { 'src/**': 'allow' },
+        bash: { 'git *': 'ask' },
+        edit: 'deny',
+        websearch: null,
+      }).success
+    ).toBe(true);
+  });
+
+  it('rejects too many tools', () => {
+    const tools = Object.fromEntries(
+      Array.from({ length: MAX_PERMISSION_TOOLS + 1 }, (_, index) => [`tool${index}`, 'allow'])
+    );
+    expect(PermissionConfigSchema.safeParse(tools).success).toBe(false);
+  });
+
+  it('rejects too many patterns for one tool', () => {
+    const patterns = Object.fromEntries(
+      Array.from({ length: MAX_PERMISSION_PATTERNS_PER_TOOL + 1 }, (_, index) => [
+        `path${index}`,
+        'allow',
+      ])
+    );
+    expect(PermissionConfigSchema.safeParse({ bash: patterns }).success).toBe(false);
+  });
+
+  it('rejects too many patterns across tools', () => {
+    const toolCount =
+      Math.ceil(MAX_PERMISSION_TOTAL_PATTERNS / MAX_PERMISSION_PATTERNS_PER_TOOL) + 1;
+    const tools = Object.fromEntries(
+      Array.from({ length: toolCount }, (_, toolIndex) => [
+        `tool${toolIndex}`,
+        Object.fromEntries(
+          Array.from({ length: MAX_PERMISSION_PATTERNS_PER_TOOL }, (_, patternIndex) => [
+            `path${patternIndex}`,
+            'allow',
+          ])
+        ),
+      ])
+    );
+    expect(PermissionConfigSchema.safeParse(tools).success).toBe(false);
+  });
+
+  it('rejects overlong tool and pattern keys', () => {
+    expect(
+      PermissionConfigSchema.safeParse({ ['t'.repeat(MAX_PERMISSION_KEY_LENGTH + 1)]: 'allow' })
+        .success
+    ).toBe(false);
+    expect(
+      PermissionConfigSchema.safeParse({
+        bash: { ['p'.repeat(MAX_PERMISSION_KEY_LENGTH + 1)]: 'allow' },
+      }).success
+    ).toBe(false);
+  });
+
+  it('rejects an oversized serialized permission map', () => {
+    const patterns = Object.fromEntries(
+      Array.from({ length: 100 }, (_, index) => [`${'p'.repeat(1000)}${index}`, 'allow'])
+    );
+    expect(PermissionConfigSchema.safeParse({ bash: patterns }).success).toBe(false);
+  });
+
+  it('accepts a shared permission rule used by multiple tools', () => {
+    const rule = { 'src/**': 'allow' as const };
+    expect(PermissionConfigSchema.safeParse({ read: rule, edit: rule }).success).toBe(true);
   });
 });

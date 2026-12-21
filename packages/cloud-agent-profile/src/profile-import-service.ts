@@ -173,36 +173,106 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const MAX_FIELD_CHANGE_DEPTH = 32;
+const MAX_FIELD_CHANGE_PATH_LENGTH = 512;
+const MAX_FIELD_CHANGES_PER_ITEM = 200;
+
 function valuesEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (isPlainObject(a) && isPlainObject(b)) {
-    const aKeys = Object.keys(a);
-    if (aKeys.length !== Object.keys(b).length) return false;
-    return aKeys.every(
-      key => Object.prototype.hasOwnProperty.call(b, key) && valuesEqual(a[key], b[key])
-    );
+  const stack: Array<[unknown, unknown]> = [[a, b]];
+  while (stack.length > 0) {
+    const [left, right] = stack.pop()!;
+    if (left === right) continue;
+    if (isPlainObject(left) && isPlainObject(right)) {
+      const leftKeys = Object.keys(left);
+      if (leftKeys.length !== Object.keys(right).length) return false;
+      for (const key of leftKeys) {
+        if (!Object.prototype.hasOwnProperty.call(right, key)) return false;
+        stack.push([left[key], right[key]]);
+      }
+      continue;
+    }
+    if (Array.isArray(left) && Array.isArray(right)) {
+      if (left.length !== right.length) return false;
+      for (let index = 0; index < left.length; index += 1) {
+        stack.push([left[index], right[index]]);
+      }
+      continue;
+    }
+    return false;
   }
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((value, index) => valuesEqual(value, b[index]));
+  return true;
+}
+
+type FieldChangeCollector = {
+  changes: ImportFieldChange[];
+  collapsedFields: Set<string>;
+  capped: boolean;
+};
+
+function pushCollapsedChange(
+  collector: FieldChangeCollector,
+  field: string,
+  before: unknown,
+  after: unknown
+): void {
+  if (collector.collapsedFields.has(field)) return;
+  if (collector.changes.length >= MAX_FIELD_CHANGES_PER_ITEM) {
+    collector.capped = true;
+    return;
   }
-  return false;
+  collector.collapsedFields.add(field);
+  collector.changes.push({ field, before: before ?? null, after: after ?? null });
+}
+
+function pushLeafChange(
+  collector: FieldChangeCollector,
+  field: string,
+  before: unknown,
+  after: unknown,
+  parent: { path: string; before: unknown; after: unknown }
+): void {
+  if (collector.capped) return;
+  if (collector.changes.length >= MAX_FIELD_CHANGES_PER_ITEM - 1) {
+    collector.capped = true;
+    pushCollapsedChange(collector, parent.path, parent.before, parent.after);
+    return;
+  }
+  collector.changes.push({ field, before: before ?? null, after: after ?? null });
 }
 
 function collectFieldChanges(
   before: unknown,
   after: unknown,
   path: string,
-  changes: ImportFieldChange[]
+  depth: number,
+  collector: FieldChangeCollector,
+  parent: { path: string; before: unknown; after: unknown }
 ): void {
-  if (valuesEqual(before, after)) return;
+  if (collector.capped || before === after) return;
   if (isPlainObject(before) && isPlainObject(after)) {
+    if (depth > MAX_FIELD_CHANGE_DEPTH) {
+      if (!valuesEqual(before, after)) pushCollapsedChange(collector, path, before, after);
+      return;
+    }
     const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
     for (const key of keys) {
-      collectFieldChanges(before[key], after[key], path ? `${path}.${key}` : key, changes);
+      if (collector.capped) return;
+      const nextPath = path ? `${path}.${key}` : key;
+      if (nextPath.length > MAX_FIELD_CHANGE_PATH_LENGTH) {
+        if (valuesEqual(before[key], after[key])) continue;
+        pushCollapsedChange(collector, path, before, after);
+        return;
+      }
+      collectFieldChanges(before[key], after[key], nextPath, depth + 1, collector, {
+        path,
+        before,
+        after,
+      });
     }
     return;
   }
-  changes.push({ field: path, before: before ?? null, after: after ?? null });
+  if (valuesEqual(before, after)) return;
+  pushLeafChange(collector, path, before, after, parent);
 }
 
 function buildCategoryPreview<TCurrent, TImported, TCanonical>(
@@ -225,9 +295,19 @@ function buildCategoryPreview<TCurrent, TImported, TCanonical>(
       continue;
     }
     const before = normalizeCurrent(currentItem);
-    const changes: ImportFieldChange[] = [];
-    collectFieldChanges(before, after, '', changes);
-    if (changes.length > 0) changed.push({ id, before, after, changes });
+    const collector: FieldChangeCollector = {
+      changes: [],
+      collapsedFields: new Set(),
+      capped: false,
+    };
+    collectFieldChanges(before, after, '', 0, collector, {
+      path: '',
+      before,
+      after,
+    });
+    if (collector.changes.length > 0) {
+      changed.push({ id, before, after, changes: collector.changes });
+    }
   }
 
   return { added, changed };

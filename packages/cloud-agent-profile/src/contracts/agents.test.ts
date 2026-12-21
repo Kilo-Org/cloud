@@ -22,6 +22,44 @@ describe('agentCreateInputSchema slug', () => {
   });
 });
 
+describe('agent input config bounds', () => {
+  test('rejects deeply nested options and oversized permission maps', () => {
+    let options: unknown = 'leaf';
+    for (let level = 0; level < 200; level += 1) options = { nested: options };
+    expect(
+      agentCreateInputSchema.safeParse({
+        slug: 'reviewer',
+        name: 'Reviewer',
+        config: { options },
+      }).success
+    ).toBe(false);
+
+    const patterns = Object.fromEntries(
+      Array.from({ length: 500 }, (_, index) => [`path-${index}`, 'allow'])
+    );
+    expect(
+      agentCreateInputSchema.safeParse({
+        slug: 'reviewer',
+        name: 'Reviewer',
+        config: { permission: { bash: patterns } },
+      }).success
+    ).toBe(false);
+  });
+
+  test('accepts normal options and permission configurations', () => {
+    expect(
+      agentCreateInputSchema.safeParse({
+        slug: 'reviewer',
+        name: 'Reviewer',
+        config: {
+          options: { model: 'anthropic/claude-sonnet-4', retries: 2 },
+          permission: { read: { 'src/**': 'allow' }, bash: { 'git *': 'ask' }, edit: 'deny' },
+        },
+      }).success
+    ).toBe(true);
+  });
+});
+
 describe('agentUpdateInputSchema slug', () => {
   test.each([...RESERVED_AGENT_SLUGS])('refuses an id that belongs to the CLI: %j', slug => {
     expect(agentUpdateInputSchema.safeParse({ slug }).success).toBe(false);

@@ -2117,19 +2117,213 @@ export type EditGroupConfig = z.infer<typeof EditGroupConfigSchema>;
 // stored config is passed through to `KILO_CONFIG_CONTENT.agent.<slug>`
 // almost verbatim; no runtime migration is needed.
 
+export const MAX_PERMISSION_TOOLS = 64;
+export const MAX_PERMISSION_PATTERNS_PER_TOOL = 256;
+export const MAX_PERMISSION_TOTAL_PATTERNS = 1024;
+export const MAX_PERMISSION_KEY_LENGTH = 1024;
+export const MAX_PERMISSION_BYTES = 64 * 1024;
+
+export const MAX_AGENT_OPTIONS_NESTING_DEPTH = 32;
+export const MAX_AGENT_OPTIONS_KEY_LENGTH = 200;
+export const MAX_AGENT_OPTIONS_ENTRIES = 2000;
+export const MAX_AGENT_OPTIONS_BYTES = 64 * 1024;
+
+const utf8Encoder = new TextEncoder();
+
+type JsonBounds = {
+  maxDepth: number;
+  maxEntries: number;
+  maxKeyLength: number;
+  maxBytes: number;
+};
+
+type JsonBoundsViolation = 'depth' | 'entries' | 'key-length' | 'bytes' | 'cycle';
+
+function scalarSerializedSize(value: unknown): number {
+  if (value === null) return 4;
+  switch (typeof value) {
+    case 'string':
+      return utf8Encoder.encode(JSON.stringify(value)).byteLength;
+    case 'number':
+      return String(value).length;
+    case 'boolean':
+      return value ? 4 : 5;
+    case 'undefined':
+      return 0;
+    default:
+      return utf8Encoder.encode(String(value)).byteLength;
+  }
+}
+
+/**
+ * Iteratively walks an untrusted JSON-like value so oversized or deeply nested
+ * values are rejected without recursing on the JS call stack. Counts every
+ * object key and array element as an entry and approximates the serialized
+ * UTF-8 JSON size as it goes, stopping as soon as a bound is crossed.
+ */
+function findJsonBoundsViolation(value: unknown, bounds: JsonBounds): JsonBoundsViolation | null {
+  // Track only the active ancestor path so true cycles are rejected while
+  // acyclic references shared between sibling branches remain valid.
+  const active = new Set<object>();
+  const stack: Array<{ exit: object } | { value: unknown; depth: number; key: string | null }> = [
+    { value, depth: 0, key: null },
+  ];
+  let entries = 0;
+  let bytes = 0;
+  const addBytes = (count: number): boolean => {
+    bytes += count;
+    return bytes > bounds.maxBytes;
+  };
+
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if ('exit' in current) {
+      active.delete(current.exit);
+      continue;
+    }
+    if (current.key !== null) {
+      if (current.key.length > bounds.maxKeyLength) return 'key-length';
+      if (addBytes(scalarSerializedSize(current.key) + 1)) return 'bytes';
+    }
+
+    const item = current.value;
+    if (item === null || typeof item !== 'object') {
+      if (addBytes(scalarSerializedSize(item))) return 'bytes';
+      continue;
+    }
+    if (current.depth > bounds.maxDepth) return 'depth';
+    if (active.has(item)) return 'cycle';
+    active.add(item);
+    stack.push({ exit: item });
+    if (addBytes(2)) return 'bytes';
+
+    if (Array.isArray(item)) {
+      for (let index = 0; index < item.length; index += 1) {
+        entries += 1;
+        if (entries > bounds.maxEntries) return 'entries';
+        stack.push({ value: item[index], depth: current.depth + 1, key: null });
+      }
+      continue;
+    }
+
+    for (const key of Object.keys(item)) {
+      entries += 1;
+      if (entries > bounds.maxEntries) return 'entries';
+      stack.push({
+        value: (item as Record<string, unknown>)[key],
+        depth: current.depth + 1,
+        key,
+      });
+    }
+  }
+  return null;
+}
+
+function jsonBoundsMessage(
+  violation: JsonBoundsViolation,
+  label: string,
+  bounds: JsonBounds
+): string {
+  switch (violation) {
+    case 'depth':
+      return `${label} must not nest deeper than ${bounds.maxDepth} levels`;
+    case 'entries':
+      return `${label} must not contain more than ${bounds.maxEntries} entries`;
+    case 'key-length':
+      return `${label} keys must not exceed ${bounds.maxKeyLength} characters`;
+    case 'bytes':
+      return `${label} must not exceed ${bounds.maxBytes} serialized bytes`;
+    case 'cycle':
+      return `${label} must not contain cycles`;
+  }
+}
+
+function addJsonBoundsIssue(
+  ctx: z.RefinementCtx,
+  value: unknown,
+  label: string,
+  bounds: JsonBounds
+): void {
+  const violation = findJsonBoundsViolation(value, bounds);
+  if (violation) {
+    ctx.addIssue({ code: 'custom', message: jsonBoundsMessage(violation, label, bounds) });
+  }
+}
+
 /** Permission action — `null` is the CLI's "delete" sentinel. */
 const PermissionActionSchema = z.enum(['allow', 'ask', 'deny']);
 const PermissionActionOrNullSchema = z.union([PermissionActionSchema, z.null()]);
+
+const PermissionPatternMapSchema = z
+  .record(z.string(), PermissionActionOrNullSchema)
+  .superRefine((rule, ctx) => {
+    const patterns = Object.keys(rule);
+    if (patterns.length > MAX_PERMISSION_PATTERNS_PER_TOOL) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `A permission rule must not define more than ${MAX_PERMISSION_PATTERNS_PER_TOOL} patterns`,
+      });
+      return;
+    }
+    addJsonBoundsIssue(ctx, rule, 'A permission rule', {
+      maxDepth: 1,
+      maxEntries: MAX_PERMISSION_PATTERNS_PER_TOOL,
+      maxKeyLength: MAX_PERMISSION_KEY_LENGTH,
+      maxBytes: MAX_PERMISSION_BYTES,
+    });
+  });
 
 /**
  * Permission rule: either a single action, or a per-pattern map of glob →
  * action. Used for tools like `read`, `edit`, `bash` that accept per-path
  * restrictions.
  */
-const PermissionRuleSchema = z.union([
-  PermissionActionOrNullSchema,
-  z.record(z.string(), PermissionActionOrNullSchema),
-]);
+const PermissionRuleSchema = z.union([PermissionActionOrNullSchema, PermissionPatternMapSchema]);
+
+function checkPermissionConfigBounds(value: Record<string, unknown>, ctx: z.RefinementCtx): void {
+  const tools = Object.keys(value);
+  if (tools.length > MAX_PERMISSION_TOOLS) {
+    ctx.addIssue({
+      code: 'custom',
+      message: `Permission config must not define more than ${MAX_PERMISSION_TOOLS} tools`,
+    });
+    return;
+  }
+  let totalPatterns = 0;
+  for (const tool of tools) {
+    if (tool.length > MAX_PERMISSION_KEY_LENGTH) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Permission tool names must not exceed ${MAX_PERMISSION_KEY_LENGTH} characters`,
+      });
+      return;
+    }
+    const rule = value[tool];
+    if (rule === null || typeof rule !== 'object' || Array.isArray(rule)) continue;
+    const patterns = Object.keys(rule);
+    if (patterns.length > MAX_PERMISSION_PATTERNS_PER_TOOL) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `A permission rule must not define more than ${MAX_PERMISSION_PATTERNS_PER_TOOL} patterns`,
+      });
+      return;
+    }
+    totalPatterns += patterns.length;
+    if (totalPatterns > MAX_PERMISSION_TOTAL_PATTERNS) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Permission config must not define more than ${MAX_PERMISSION_TOTAL_PATTERNS} patterns in total`,
+      });
+      return;
+    }
+  }
+  addJsonBoundsIssue(ctx, value, 'Permission config', {
+    maxDepth: 2,
+    maxEntries: MAX_PERMISSION_TOOLS + MAX_PERMISSION_TOTAL_PATTERNS,
+    maxKeyLength: MAX_PERMISSION_KEY_LENGTH,
+    maxBytes: MAX_PERMISSION_BYTES,
+  });
+}
 
 /**
  * Permission config. Either a bare action (shorthand for "all tools at this
@@ -2159,7 +2353,8 @@ export const PermissionConfigSchema = z.union([
       skill: PermissionRuleSchema.optional(),
       agent_manager: PermissionRuleSchema.optional(),
     })
-    .catchall(PermissionRuleSchema),
+    .catchall(PermissionRuleSchema)
+    .superRefine(checkPermissionConfigBounds),
 ]);
 
 export type PermissionAction = z.infer<typeof PermissionActionSchema>;
@@ -2179,6 +2374,15 @@ const AgentColorSchema = z.union([
  * All fields optional — the CLI pulls defaults from the model and profile
  * layers. An empty `{}` is a valid agent.
  */
+const AgentOptionsSchema = z.record(z.string(), z.unknown()).superRefine((options, ctx) => {
+  addJsonBoundsIssue(ctx, options, 'Agent config options', {
+    maxDepth: MAX_AGENT_OPTIONS_NESTING_DEPTH,
+    maxEntries: MAX_AGENT_OPTIONS_ENTRIES,
+    maxKeyLength: MAX_AGENT_OPTIONS_KEY_LENGTH,
+    maxBytes: MAX_AGENT_OPTIONS_BYTES,
+  });
+});
+
 export const AgentConfigSchema = z
   .object({
     prompt: z.string().max(50_000).optional(),
@@ -2194,7 +2398,7 @@ export const AgentConfigSchema = z
     color: AgentColorSchema.optional(),
     permission: PermissionConfigSchema.optional(),
     /** Freeform bag — CLI rolls unknown top-level keys into here. */
-    options: z.record(z.string(), z.unknown()).optional(),
+    options: AgentOptionsSchema.optional(),
   })
   // Variant keys are model-specific (each model defines its own
   // `opencode.variants` map), so a `variant` without a `model` has no

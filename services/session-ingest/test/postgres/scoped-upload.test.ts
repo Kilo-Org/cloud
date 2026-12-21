@@ -239,6 +239,9 @@ describe('scoped upload retirement read inside the lock transaction', () => {
         'INSERT INTO cli_session_retirements (kilo_user_id, session_id, erase_root_session_id) VALUES ($1, $2, $2)',
         [user, sessionId]
       );
+      const holderPidResult = await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const holderPid = holderPidResult.rows[0]?.pid;
+      if (holderPid === undefined) throw new Error('holder backend pid missing');
 
       // A standalone pre-transaction read cannot see the uncommitted
       // retirement: this is the race the in-transaction read closes.
@@ -247,13 +250,15 @@ describe('scoped upload retirement read inside the lock transaction', () => {
       // Connection B runs the scoped ingest transaction's exact sequence:
       // lock first, then read retirement on the same transaction.
       let settled = false;
+      let waiterPid: number | undefined;
       const checked = concurrent.db
         .transaction(async tx => {
+          const pidResult = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+          waiterPid = pidResult.rows[0]?.pid;
           const authorization = await lockScopedUploadAccess(tx, user, sessionId, null);
+          if (await isSessionRetired(tx, user, sessionId)) return 'retired' as const;
           if (!authorization) return 'unauthorized' as const;
-          return (await isSessionRetired(tx, user, sessionId))
-            ? ('retired' as const)
-            : ('authorized' as const);
+          return 'authorized' as const;
         })
         .then(result => {
           settled = true;
@@ -262,10 +267,13 @@ describe('scoped upload retirement read inside the lock transaction', () => {
 
       const deadline = Date.now() + 5_000;
       for (;;) {
-        const { rows } = await holder.query<{ waiting: number }>(
-          'SELECT count(*)::int AS waiting FROM pg_locks WHERE NOT granted'
-        );
-        if ((rows[0]?.waiting ?? 0) > 0) break;
+        if (waiterPid !== undefined) {
+          const { rows } = await holder.query<{ blocked: boolean }>(
+            'SELECT $1 = ANY(pg_blocking_pids($2)) AS blocked',
+            [holderPid, waiterPid]
+          );
+          if (rows[0]?.blocked === true) break;
+        }
         if (Date.now() > deadline) throw new Error('scoped lock never waited on the holder');
         await new Promise(resolve => setTimeout(resolve, 20));
       }

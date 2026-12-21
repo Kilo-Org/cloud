@@ -92,6 +92,8 @@ export async function serveGithubAppToken(
           grant: matched.grant,
           repositories: matched.repositories,
           permissions: matched.permissions,
+          ...(caller.attestationJti === undefined ? {} : { attestationJti: caller.attestationJti }),
+          ...(caller.attestationExp === undefined ? {} : { attestationExp: caller.attestationExp }),
           requestedAt,
           policyIdentityDigest: identityDigest,
         },

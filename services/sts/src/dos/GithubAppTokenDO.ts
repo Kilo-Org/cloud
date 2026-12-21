@@ -66,6 +66,7 @@ import {
 } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
 import {
+  consumeGithubOidcJti,
   ensureSchemaVersion,
   GithubAppTokenCallerSchema,
   errorName,
@@ -89,6 +90,10 @@ export type GithubAppTokenMintRequest = {
   /** The caller's subset of the grant, already checked and narrowed by STS. */
   repositories: string[];
   permissions: Record<string, 'read' | 'write'>;
+  /** Single-use OIDC `jti` from a verified GitHub token, when present. */
+  attestationJti?: string;
+  /** Verified OIDC token `exp` (epoch seconds), used to bound the replay tombstone lifetime. */
+  attestationExp?: number;
   /** When STS called this object (epoch milliseconds): the mint budget runs from here. */
   requestedAt: number;
 };
@@ -100,6 +105,8 @@ const GithubAppTokenMintRequestSchema = z.strictObject({
   grant: GithubAppTokenGrantSchema,
   repositories: z.array(GithubRepositoryNameSchema).min(1).max(32),
   permissions: GithubAppPermissionMapSchema,
+  attestationJti: z.string().min(1).max(256).optional(),
+  attestationExp: z.number().positive().optional(),
   requestedAt: z.number().int().positive(),
 });
 
@@ -107,10 +114,14 @@ export type GithubAppTokenMintResult =
   | { status: 'minted'; token: string; expiresAt: number }
   | { status: 'limited'; reason: GithubAppTokenLimitedReason; retryAfterSeconds: number }
   /**
-   * The caller's request is not inside the policy's grant (a stub call can skip STS's check), or
-   * the installation does not cover a repository or permission the policy names.
+   * The caller's request is not inside the policy's grant (a stub call can skip STS's check),
+   * the installation does not cover a repository or permission the policy names, or a GitHub OIDC
+   * `jti` was replayed.
    */
-  | { status: 'denied'; reason: 'request_exceeds_grant' | 'grant_not_allowed' }
+  | {
+      status: 'denied';
+      reason: 'request_exceeds_grant' | 'grant_not_allowed' | 'identity_rejected';
+    }
   /** STS's App setup is incomplete: no key, a key for another App, or no installation. */
   | { status: 'refused'; reason: 'not_configured' }
   | { status: 'unavailable'; retryAfterSeconds: number };
@@ -403,6 +414,17 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       }
     }
     if (caller.identity === 'github') {
+      if (
+        input.attestationJti !== undefined &&
+        !consumeGithubOidcJti(
+          this.ctx.storage,
+          input.attestationJti,
+          input.attestationExp,
+          callStartedAt
+        )
+      ) {
+        return { status: 'denied', reason: 'identity_rejected' };
+      }
       if (grant.maxPerHour > GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING) {
         return { status: 'denied', reason: 'request_exceeds_grant' };
       }

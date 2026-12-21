@@ -152,11 +152,13 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
   return instance;
 }
 
+/** RFC 6750 section 2.1: `Bearer` (case-insensitive, RFC 9110 §11.1), 1*SP, and a b64token. */
+const BEARER_HEADER = /^Bearer +([A-Za-z0-9\-._~+/]+=*)$/i;
+
 function bearerToken(request: Request): string {
   const authorization = request.headers.get('authorization');
   if (authorization === null) return '';
-  const match = /^Bearer\s+(.+)$/i.exec(authorization.trim());
-  return match?.[1]?.trim() ?? '';
+  return BEARER_HEADER.exec(authorization)?.[1] ?? '';
 }
 
 /** Maps a mint result to its HTTP response; exported for the response-shape tests. */
@@ -680,6 +682,7 @@ type VerifiedHttpCaller = {
   identity: IdentityProvider;
   run: GithubRun | null;
   attestationExp: number;
+  attestationJti?: string;
   claims: Record<string, string>;
 };
 
@@ -698,6 +701,8 @@ async function oidcRoute<Body, Result>(
   policies: PolicyIndex,
   route: {
     route: string;
+    /** Fail closed when a verified GitHub OIDC token lacks a `jti` on single-use CI mint routes. */
+    requireGithubJti?: boolean;
     denyIdentity: (
       subject: { workload: string; claims: Record<string, string> },
       reason: DeniedReason,
@@ -752,11 +757,24 @@ async function oidcRoute<Body, Result>(
     }
     return respond({ status: 'denied', reason: outcome.reason });
   }
+  if (
+    route.requireGithubJti === true &&
+    outcome.provider === 'github' &&
+    outcome.attestationJti === undefined
+  ) {
+    route.denyIdentity(
+      { workload: outcome.workload, claims: { provider: outcome.provider } },
+      'identity_rejected',
+      waitUntil
+    );
+    return respond({ status: 'denied', reason: 'identity_rejected' });
+  }
   const caller: VerifiedHttpCaller = {
     workload: outcome.workload,
     identity: outcome.provider,
     run: outcome.run,
     attestationExp: outcome.attestationExp,
+    ...(outcome.attestationJti === undefined ? {} : { attestationJti: outcome.attestationJti }),
     claims: { provider: outcome.provider },
   };
 
@@ -891,6 +909,7 @@ export async function handleRequest(
     const { policies } = authority;
     return await oidcRoute<unknown, CloudflareDeployTokenResult>(request, ctx, config, policies, {
       route: 'deploy token',
+      requireGithubJti: true,
       maxBodyBytes: DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES,
       emptyBody: 'empty',
       schema: ANY_JSON,
@@ -928,6 +947,7 @@ export async function handleRequest(
     const { policies } = authority;
     return await oidcRoute<unknown, GithubAppTokenResult>(request, ctx, config, policies, {
       route: 'github app token',
+      requireGithubJti: true,
       maxBodyBytes: GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
       emptyBody: 'empty',
       schema: ANY_JSON,
@@ -947,6 +967,7 @@ export async function handleRequest(
     const { policies } = authority;
     return await oidcRoute<unknown, DbMigrationLeaseResult>(request, ctx, config, policies, {
       route: 'db migration lease',
+      requireGithubJti: true,
       maxBodyBytes: DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
       emptyBody: 'empty',
       schema: ANY_JSON,

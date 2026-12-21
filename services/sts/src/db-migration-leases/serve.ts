@@ -120,6 +120,8 @@ export async function serveDbMigrationLease(
           grant,
           ttlSeconds,
           ...(statementTimeoutMs === undefined ? {} : { statementTimeoutMs }),
+          ...(caller.attestationJti === undefined ? {} : { attestationJti: caller.attestationJti }),
+          ...(caller.attestationExp === undefined ? {} : { attestationExp: caller.attestationExp }),
           requestedAt,
           policyIdentityDigest: identityDigest,
         },

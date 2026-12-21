@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import { serveBundle, serveWorkerCall } from '../../src/broker';
 import { TOKEN_KEY_SET_DEADLINE_MS } from '../../src/constants';
+import { consumeGithubOidcJti, consumeOidcJti } from '../../src/dos/common';
 import { getBundleStub, getDenialStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
 import {
   bundleResponse,
@@ -449,6 +450,25 @@ describe('HTTP denials', () => {
     expect(logged).not.toContain(token);
   });
 
+  it.each([
+    ['tab separator', 'Bearer\tabc.def.ghi'],
+    ['empty token', 'Bearer '],
+    ['embedded whitespace', 'Bearer abc def'],
+    ['non-b64token character', 'Bearer abc!def'],
+  ])('rejects malformed RFC 6750 Bearer header (%s) as missing', async (_label, header) => {
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const response = await SELF.fetch(`${config.issuer}/v1/ci/github-app-token`, {
+      method: 'POST',
+      headers: { authorization: header },
+    });
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(warnings).toHaveBeenCalledWith(
+      'sts: github app token request refused: no bearer token',
+      { stage: 'authorization', outcome: 'missing', issuer: config.issuer }
+    );
+  });
+
   it('logs an empty bearer on a CI route with its stage, outcome and issuer', async () => {
     const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const response = await SELF.fetch(`${config.issuer}/v1/ci/github-app-token`, {
@@ -492,6 +512,69 @@ describe('issuer configuration', () => {
   it('caches an unchanged env', () => {
     const primary = readConfig(env);
     expect(readConfig(env)).toBe(primary);
+  });
+});
+
+describe('OIDC jti single-use replay guard', () => {
+  it('accepts a fresh jti once, rejects replay, prunes oldest-expiring first, and enforces DO-side exp + margin', async () => {
+    const results = await runInDurableObject(getDenialStub(env, config), (_instance, state) => {
+      try {
+        const t0 = 1_700_000_000_000;
+        const first = consumeOidcJti(state.storage, 'jti-1', t0 + 60_000, t0);
+        const replay = consumeOidcJti(state.storage, 'jti-1', t0 + 60_000, t0 + 1_000);
+        const afterExpiry = consumeOidcJti(state.storage, 'jti-1', t0 + 120_000, t0 + 61_000);
+        // Insert 70 live entries with lexically earlier keys (`a-*`), plus one lexically later
+        // expired entry (`z-expired`), and confirm expiry-ordered pruning still removes `z-expired`.
+        for (let i = 0; i < 70; i += 1) {
+          consumeOidcJti(state.storage, `a-live-${String(i).padStart(2, '0')}`, t0 + 500_000, t0);
+        }
+        consumeOidcJti(state.storage, 'z-expired', t0 + 1_000, t0);
+        consumeOidcJti(state.storage, 'jti-trigger', t0 + 500_000, t0 + 61_000);
+        const lexicallyLateExpiredPruned = state.storage.kv.get('oidc-jti:z-expired') === undefined;
+
+        // DO-side expiry boundary + 60s margin past exp + 60s.
+        const expSec = Math.floor(t0 / 1000) + 300;
+        const freshGh = consumeGithubOidcJti(state.storage, 'gh-1', expSec, t0);
+        const lateReplayPastAcceptance = consumeGithubOidcJti(
+          state.storage,
+          'gh-1',
+          expSec,
+          (expSec + 60) * 1000
+        );
+        const freshTokenPastAcceptance = consumeGithubOidcJti(
+          state.storage,
+          'gh-fresh-too-late',
+          expSec,
+          (expSec + 60) * 1000
+        );
+        const tombstoneStillLiveAtExpPlus90 =
+          (state.storage.kv.get<number>('oidc-jti:gh-1') ?? 0) > (expSec + 90) * 1000;
+        return {
+          first,
+          replay,
+          afterExpiry,
+          lexicallyLateExpiredPruned,
+          freshGh,
+          lateReplayPastAcceptance,
+          freshTokenPastAcceptance,
+          tombstoneStillLiveAtExpPlus90,
+        };
+      } finally {
+        for (const [k] of state.storage.kv.list({ prefix: 'oidc-jti' })) {
+          state.storage.kv.delete(k);
+        }
+      }
+    });
+    expect(results).toEqual({
+      first: true,
+      replay: false,
+      afterExpiry: true,
+      lexicallyLateExpiredPruned: true,
+      freshGh: true,
+      lateReplayPastAcceptance: false,
+      freshTokenPastAcceptance: false,
+      tombstoneStillLiveAtExpPlus90: true,
+    });
   });
 });
 

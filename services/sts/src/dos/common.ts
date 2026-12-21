@@ -61,3 +61,72 @@ export const GithubAppTokenCallerSchema = z
   });
 
 export type GithubAppTokenCaller = z.infer<typeof GithubAppTokenCallerSchema>;
+
+const OIDC_JTI_KEY_PREFIX = 'oidc-jti:';
+const OIDC_JTI_EXP_PREFIX = 'oidc-jti-exp:';
+const OIDC_JTI_PRUNE_LIMIT = 64;
+const OIDC_CLOCK_SKEW_SECONDS = 60;
+/** Margin past worker acceptance (`exp + 60s`) so a late-arriving DO RPC cannot outlive its tombstone. */
+const OIDC_JTI_TOMBSTONE_MARGIN_SECONDS = 60;
+
+function oidcJtiExpKey(expiresAtMs: number, jti: string): string {
+  const clamped = Math.max(0, Math.floor(expiresAtMs));
+  return `${OIDC_JTI_EXP_PREFIX}${String(clamped).padStart(16, '0')}:${jti}`;
+}
+
+/**
+ * Consumes a single-use OIDC `jti` in Durable Object KV until `expiresAtMs`. Returns `false` if
+ * the same `jti` is still live (replay). Maintains an expiry-ordered secondary index so bounded
+ * pruning always removes the oldest expired tombstones first, regardless of lexical `jti` order.
+ */
+export function consumeOidcJti(
+  storage: DurableObjectStorage,
+  jti: string,
+  expiresAtMs: number,
+  nowMs: number
+): boolean {
+  const key = `${OIDC_JTI_KEY_PREFIX}${jti}`;
+  const existing = storage.kv.get<unknown>(key);
+  if (typeof existing === 'number' && existing > nowMs) return false;
+  if (typeof existing === 'number') {
+    storage.kv.delete(oidcJtiExpKey(existing, jti));
+  }
+  for (const [expKey, indexedJti] of storage.kv.list<unknown>({
+    prefix: OIDC_JTI_EXP_PREFIX,
+    limit: OIDC_JTI_PRUNE_LIMIT,
+  })) {
+    const rest = expKey.slice(OIDC_JTI_EXP_PREFIX.length);
+    const sep = rest.indexOf(':');
+    const expMs = sep === -1 ? NaN : Number(rest.slice(0, sep));
+    if (Number.isFinite(expMs) && expMs > nowMs) break;
+    storage.kv.delete(expKey);
+    if (typeof indexedJti === 'string' && indexedJti !== jti) {
+      const currentExp = storage.kv.get<unknown>(`${OIDC_JTI_KEY_PREFIX}${indexedJti}`);
+      if (typeof currentExp !== 'number' || currentExp <= nowMs) {
+        storage.kv.delete(`${OIDC_JTI_KEY_PREFIX}${indexedJti}`);
+      }
+    }
+  }
+  storage.kv.put(key, expiresAtMs);
+  storage.kv.put(oidcJtiExpKey(expiresAtMs, jti), jti);
+  return true;
+}
+
+/**
+ * Enforces DO-side GitHub OIDC attestation expiry (`nowMs < (exp + 60s) * 1000`) and consumes
+ * `jti` with a tombstone that outlives worker acceptance + DO RPC budget (`exp + 120s`).
+ */
+export function consumeGithubOidcJti(
+  storage: DurableObjectStorage,
+  jti: string,
+  attestationExp: number | undefined,
+  nowMs: number
+): boolean {
+  if (attestationExp !== undefined && nowMs >= (attestationExp + OIDC_CLOCK_SKEW_SECONDS) * 1000) {
+    return false;
+  }
+  const baseExpSeconds = attestationExp ?? Math.floor(nowMs / 1000) + 600;
+  const tombstoneExpiresAtMs =
+    (baseExpSeconds + OIDC_CLOCK_SKEW_SECONDS + OIDC_JTI_TOMBSTONE_MARGIN_SECONDS) * 1000;
+  return consumeOidcJti(storage, jti, tombstoneExpiresAtMs, nowMs);
+}

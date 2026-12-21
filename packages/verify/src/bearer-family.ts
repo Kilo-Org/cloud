@@ -30,6 +30,11 @@ export function decodeBase64UrlJsonSegment(segment: string): unknown {
   }
 }
 
+/** RFC 9068 section 4: `at+jwt` or `application/at+jwt`, compared case-insensitively. */
+function isAccessTokenTyp(typ: unknown): boolean {
+  return typeof typ === 'string' && typ.toLowerCase().replace(/^application\//, '') === 'at+jwt';
+}
+
 /** Whether a decoded protected header names a UTS access token: an allowed algorithm, `typ: at+jwt`. */
 export function isUtsProtectedHeader(header: unknown): boolean {
   return (
@@ -38,7 +43,7 @@ export function isUtsProtectedHeader(header: unknown): boolean {
     'alg' in header &&
     (header.alg === 'EdDSA' || header.alg === 'ML-DSA-87') &&
     'typ' in header &&
-    header.typ === 'at+jwt'
+    isAccessTokenTyp(header.typ)
   );
 }
 

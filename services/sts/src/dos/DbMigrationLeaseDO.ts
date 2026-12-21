@@ -62,6 +62,7 @@ import {
 } from '../policy/schema';
 import {
   GithubHttpCallerSchema,
+  consumeGithubOidcJti,
   ensureSchemaVersion,
   errorName,
   retryAfterSeconds,
@@ -207,6 +208,10 @@ export type DbMigrationLeaseIssueRequest = {
   ttlSeconds: number;
   /** Operator targets only: the resolved `statement_timeout`, clamped to the grant maximum. */
   statementTimeoutMs?: number;
+  /** Single-use OIDC `jti` from the verified GitHub token, when present. */
+  attestationJti?: string;
+  /** Verified OIDC token `exp` (epoch seconds), used to bound the replay tombstone lifetime. */
+  attestationExp?: number;
   requestedAt: number;
 };
 
@@ -222,6 +227,8 @@ const DbMigrationLeaseIssueRequestSchema = z
       .min(DB_MIGRATION_LEASE_MIN_TTL_SECONDS)
       .max(DB_MIGRATION_LEASE_MAX_TTL_SECONDS),
     statementTimeoutMs: DbOperatorStatementTimeoutMsSchema.optional(),
+    attestationJti: z.string().min(1).max(256).optional(),
+    attestationExp: z.number().positive().optional(),
     requestedAt: z.number().int().positive(),
   })
   .refine(req => req.ttlSeconds <= req.grant.ttlSeconds, {
@@ -249,7 +256,7 @@ export type DbMigrationLeaseIssueResult =
       statementTimeoutMs?: number;
     }
   | { status: 'limited'; reason: DbMigrationLeaseLimitedReason; retryAfterSeconds: number }
-  | { status: 'refused'; reason: 'not_configured' | 'grant_not_allowed' }
+  | { status: 'refused'; reason: 'not_configured' | 'grant_not_allowed' | 'identity_rejected' }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
 export type DbMigrationLeaseRevokeRequest = {
@@ -410,6 +417,18 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         target: grant.target,
       });
       return UNAVAILABLE;
+    }
+
+    if (
+      input.attestationJti !== undefined &&
+      !consumeGithubOidcJti(
+        this.ctx.storage,
+        input.attestationJti,
+        input.attestationExp,
+        callStartedAt
+      )
+    ) {
+      return { status: 'refused', reason: 'identity_rejected' };
     }
 
     const limited = this.#limitFor(input.caller, grant, callStartedAt);

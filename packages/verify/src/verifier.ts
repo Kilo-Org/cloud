@@ -1,7 +1,7 @@
 import {
   ACCESS_TOKEN_ALGORITHMS,
-  ACCESS_TOKEN_TYPE,
   AccessTokenClaimsSchema,
+  isAccessTokenType,
   AudienceSchema,
   STS_ENVIRONMENTS,
   STS_SCOPE_REGISTRY,
@@ -855,7 +855,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     const kid = header.kid;
     if (typeof kid !== 'string' || kid === '') return failures.invalidToken('kid_missing');
-    if (header.typ !== ACCESS_TOKEN_TYPE) return failures.invalidToken('type');
+    if (!isAccessTokenType(header.typ)) return failures.invalidToken('type');
 
     // Rows 3 and 14: the route's one issuer; the key comes only from that issuer's set.
     const payload = jws.payload;

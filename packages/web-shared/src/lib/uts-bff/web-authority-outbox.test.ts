@@ -205,9 +205,12 @@ describe('withWebAuthorityWriter', () => {
 
   it('awaits pushCommittedWebAuthority before resolving when awaitDelivery is true', async () => {
     let delivered = false;
-    const { promise, resolve } = Promise.withResolvers<void>();
+    let settled = false;
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
     jest.mocked(pushCommittedWebAuthority).mockImplementation(async () => {
-      await promise;
+      started.resolve();
+      await gate.promise;
       delivered = true;
     });
     const { database } = enqueueingTransactor();
@@ -218,14 +221,22 @@ describe('withWebAuthorityWriter', () => {
         return 'committed';
       },
       { database, awaitDelivery: true }
-    );
+    ).then(value => {
+      settled = true;
+      return value;
+    });
 
-    await Promise.resolve();
+    await started.promise;
+    const turn = Promise.withResolvers<void>();
+    setImmediate(turn.resolve);
+    await turn.promise;
+    expect(settled).toBe(false);
     expect(delivered).toBe(false);
     expect(waitUntil).not.toHaveBeenCalled();
 
-    resolve();
+    gate.resolve();
     await expect(pending).resolves.toBe('committed');
+    expect(settled).toBe(true);
     expect(delivered).toBe(true);
     expect(pushCommittedWebAuthority).toHaveBeenCalledWith(['op-1']);
   });

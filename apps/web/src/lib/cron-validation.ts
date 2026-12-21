@@ -1,5 +1,16 @@
 import 'server-only';
 import { Cron } from 'croner';
+import {
+  MIN_CRON_INTERVAL_MS,
+  validateCronExpression as validateCronExpressionWithFactory,
+  enforcesMinimumInterval as enforcesMinimumIntervalWithFactory,
+  isValidTimezone,
+  type CronFactory,
+} from '@kilocode/worker-utils/webhook-trigger-target';
+
+const createCron: CronFactory = (expression, options) => new Cron(expression, options);
+
+export { MIN_CRON_INTERVAL_MS, isValidTimezone };
 
 /**
  * Validate a cron expression. Returns { valid: true } or { valid: false, error: string }.
@@ -7,43 +18,17 @@ import { Cron } from 'croner';
 export function validateCronExpression(
   expression: string
 ): { valid: true } | { valid: false; error: string } {
-  try {
-    new Cron(expression);
-    return { valid: true };
-  } catch (e) {
-    return { valid: false, error: e instanceof Error ? e.message : 'Invalid cron expression' };
-  }
+  return validateCronExpressionWithFactory(expression, createCron);
 }
 
 /**
  * Check that the minimum interval between consecutive runs is at least `minMs` milliseconds.
- * Default minimum is 60000ms (1 minute).
+ * Default minimum is MIN_CRON_INTERVAL_MS (1 minute).
  */
 export function enforcesMinimumInterval(
   expression: string,
   timezone: string,
-  minMs: number = 60_000
+  minMs: number = MIN_CRON_INTERVAL_MS
 ): boolean {
-  try {
-    const job = new Cron(expression, { timezone });
-    const first = job.nextRun();
-    if (!first) return false;
-    const second = job.nextRun(first);
-    if (!second) return false;
-    return second.getTime() - first.getTime() >= minMs;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Check if a string is a valid IANA timezone identifier.
- */
-export function isValidTimezone(tz: string): boolean {
-  try {
-    Intl.DateTimeFormat(undefined, { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
+  return enforcesMinimumIntervalWithFactory(expression, timezone, createCron, minMs);
 }

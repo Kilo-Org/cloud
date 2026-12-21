@@ -12,7 +12,10 @@ import {
   type MintFromRequestSessionInput,
   type MintFromRequestSessionOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  isBrowserSessionBindingCurrent,
+  isLiveRequestSession,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   browserReservationIsLive,
   readBrowserAuthority,
@@ -61,7 +64,7 @@ export function resolveScopedBrowserSession(
     throw errors.stale();
   }
   const session = ctx.utsBrowserSession;
-  if (session === undefined || session.generation === null) throw errors.stale();
+  if (!isLiveRequestSession(session)) throw errors.stale();
   const setup = existingBrowserSessionSetup();
   const origin = setup && resourceOriginOf(setup.environment, CLOUD_AGENT_NEXT_AUDIENCE);
   if (setup === null || origin === null) throw errors.unavailable();
@@ -90,6 +93,8 @@ export async function assertCurrentBrowserAuthority(
   const read = readBrowserAuthority(resolved.headersList.get('cookie'), SECURE_BROWSER);
   const authority = budget ? await untilAborted(read, budget, errors.unavailable) : await read;
   if (budget?.aborted || authority.kind === 'unavailable') throw errors.unavailable();
+  // The session may have expired while the authority read was in flight.
+  if (!isLiveRequestSession(session)) throw errors.stale();
   if (
     authority.kind !== 'current' ||
     authority.authority.family !== 'uts' ||

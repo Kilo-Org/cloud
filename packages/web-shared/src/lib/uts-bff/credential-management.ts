@@ -38,7 +38,10 @@ import {
   isAppOriginSubmission,
   mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  isLiveRequestSession,
+  type RequestSessionMintSession,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import type { AccountTokenTarget } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
@@ -126,9 +129,7 @@ export async function getCredentialCardReference(
   const resolved = auth ?? (await getUserFromSessionForCredentialIssuance());
   if (resolved.user?.id !== userId || resolved.browserSessionFamily !== 'uts') return null;
   const session = resolved.utsBrowserSession;
-  return session !== undefined && session.generation !== null && !session.reservationLive
-    ? credentialSessionRef(session.generation)
-    : null;
+  return isLiveRequestSession(session) ? credentialSessionRef(session.generation) : null;
 }
 
 async function boundedJson(
@@ -322,9 +323,7 @@ async function verifiedCardSession(
   if (
     auth.browserSessionFamily !== 'uts' ||
     auth.webSessionId === undefined ||
-    session === undefined ||
-    session.generation === null ||
-    session.reservationLive ||
+    !isLiveRequestSession(session) ||
     reference !== credentialSessionRef(session.generation)
   ) {
     return { ok: false, response: staleSession() };
@@ -348,6 +347,7 @@ async function verifiedCardSession(
 async function stillCurrent(session: VerifiedCardSession): Promise<Response | null> {
   const current = await readBrowserAuthority(session.cookieHeader, SECURE_BROWSER);
   if (current.kind === 'unavailable') return unavailable();
+  if (!isLiveRequestSession(session.session)) return staleSession();
   if (
     current.kind !== 'current' ||
     current.authority.family !== 'uts' ||

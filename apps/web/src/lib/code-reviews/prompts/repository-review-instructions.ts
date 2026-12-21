@@ -28,6 +28,7 @@ export function normalizeRepositoryReviewInstructions(
   };
 }
 
+// eslint-disable-next-line no-control-regex -- strip C0 controls except tab/LF/CR, plus DEL
 const UNSAFE_CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 
 export function cleanReviewInstructions(rawContent: string): string {

@@ -55,6 +55,8 @@ export function parseJsonStringsDeep(value: unknown): unknown {
   if (isPlainObject(value)) {
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(value).sort()) {
+      // Use defineProperty so keys like "__proto__" become ordinary own properties
+      // instead of invoking the Object.prototype setter and changing the prototype.
       Object.defineProperty(out, key, {
         value: parseJsonStringsDeep(value[key]),
         enumerable: true,
@@ -88,6 +90,8 @@ export function getTypeSignature(value: unknown): MessageTypeSignature {
   if (isPlainObject(value)) {
     const out: { [key: string]: MessageTypeSignature } = {};
     for (const key of Object.keys(value).sort()) {
+      // Use defineProperty so keys like "__proto__" become ordinary own properties
+      // instead of invoking the Object.prototype setter and changing the prototype.
       Object.defineProperty(out, key, {
         value: getTypeSignature(value[key]),
         enumerable: true,

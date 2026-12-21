@@ -161,6 +161,7 @@ import {
   selectSessionAssociatedPrColumns,
   selectSessionAssociatedPrRefreshColumns,
 } from '@kilocode/db';
+import { HOSTED_DELETE_INTENT, hostedDeleteOperationKey } from '@kilocode/db/operation-ledger';
 
 import {
   changeWatchPr,
@@ -3362,8 +3363,8 @@ export const cliSessionsV2Router = createTRPCRouter({
               and(
                 eq(operation_ledgers.kilo_user_id, ctx.user.id),
                 eq(operation_ledgers.domain, 'session'),
-                eq(operation_ledgers.intent, 'delete_hosted_session'),
-                eq(operation_ledgers.operation_key, `delete_hosted:${session_id}`)
+                eq(operation_ledgers.intent, HOSTED_DELETE_INTENT),
+                eq(operation_ledgers.operation_key, hostedDeleteOperationKey(session_id))
               )
             )
             .limit(1);

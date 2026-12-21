@@ -25,7 +25,12 @@ import {
   consumeAnalysisCallbackBatch,
   SecurityAnalysisCallbackPayloadSchema,
 } from './callbacks.js';
-import { consumeManualAnalysisBatch, ManualAnalysisStartRequestSchema } from './manual-analysis.js';
+import {
+  MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
+  ManualAnalysisStartRequestSchema,
+  type ManualAnalysisStartSuccessResponse,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
+import { consumeManualAnalysisBatch } from './manual-analysis.js';
 import {
   ApplyAutoRemediationCommandSchema,
   CancelRemediationRequestSchema,
@@ -203,10 +208,7 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
 
   if (request.method === 'POST' && url.pathname === '/internal/manual-analysis-start') {
     if (env.MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED === 'false') {
-      return Response.json(
-        { error: 'Manual analysis Worker routing is disabled' },
-        { status: 503 }
-      );
+      return Response.json({ error: MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR }, { status: 503 });
     }
     const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.manualAnalysisStart);
     if (refusal !== null) return refusal;
@@ -242,7 +244,14 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
       await markSecurityAgentCommandQueueAdmissionFailed(db, command.id, 'Queue admission failed');
       throw error;
     }
-    return Response.json({ success: true, accepted: true, commandId: command.id }, { status: 202 });
+    return Response.json(
+      {
+        success: true,
+        accepted: true,
+        commandId: command.id,
+      } satisfies ManualAnalysisStartSuccessResponse,
+      { status: 202 }
+    );
   }
 
   if (request.method === 'POST' && url.pathname === '/internal/remediation/start') {

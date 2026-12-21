@@ -20,7 +20,8 @@ import {
   prepareActiveAnalysisRestart,
   setFindingPending,
 } from './db/queries.js';
-import { consumeManualAnalysisBatch, type ManualAnalysisStartCommand } from './manual-analysis.js';
+import type { ManualAnalysisStartCommand } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import { consumeManualAnalysisBatch } from './manual-analysis.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
 import { STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, type MintRequest } from '@kilocode/sts-contracts';
 import { mintPrepareToken } from './sts-token.test-fixture.js';
@@ -723,7 +724,7 @@ describe('manual analysis command replay', () => {
           ? expect.objectContaining({ status: 'ready' })
           : operation === 'reserve'
             ? 'written'
-            : { transitioned: true }
+            : { transitioned: true, fromState: 'pending', attemptCount: 0 }
       );
     }
   );

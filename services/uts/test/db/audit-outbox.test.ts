@@ -510,7 +510,7 @@ describe('relay batches', () => {
     );
     expect(rows.map(row => String(row.id))).toEqual(expected.rows.map(row => row.id_text));
 
-    const read = rows.map(row => row.event);
+    const read = rows.map(row => AuditEventSchema.parse(JSON.parse(row.event)));
     const messages = await encodeWithSplits(read);
     await expectMessagesCarry(messages, read);
     console.info(

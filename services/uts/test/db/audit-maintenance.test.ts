@@ -210,7 +210,7 @@ describe('audit reads at volume', () => {
           [3, AUDIT_BATCH_MAX_EVENTS]
         );
         expect(read.rows.map(row => String(row.id))).toEqual(expected.rows.map(row => row.id_text));
-        for (const row of read.rows) expect(row.event).toBeTypeOf('object');
+        for (const row of read.rows) expect(row.event).toBeTypeOf('string');
       },
       { timeout: 30_000, interval: 100 }
     );

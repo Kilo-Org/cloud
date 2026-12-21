@@ -190,17 +190,11 @@ export class UtsAuditRelayDO extends DurableObject<Env> {
         shard: phase.shard,
         stream: phase.stream,
         send: async batch => {
-          // The outbox read validated every event envelope once at the DB boundary, so the
-          // relay encodes the prevalidated events without a second Zod pass over the batch.
-          await queue.send(
-            await encodePrevalidatedAuditBatchJson({
-              stream: batch.stream,
-              fromSeq: batch.fromSeq,
-              toSeq: batch.toSeq,
-              rawEventJsons: batch.events.map(event => JSON.stringify(event)),
-            }),
-            { contentType: 'bytes' }
-          );
+          // The outbox read returns event JSON text already validated by the table constraints,
+          // so the relay encodes the prevalidated batch without parsing or re-serializing events.
+          await queue.send(await encodePrevalidatedAuditBatchJson(batch), {
+            contentType: 'bytes',
+          });
         },
       })
     );

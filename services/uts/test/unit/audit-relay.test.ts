@@ -8,7 +8,10 @@ import {
   type AuditBatch,
   type AuditEvent,
 } from '@kilocode/sts-contracts';
-import { describe, expect, it } from 'vitest';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { describe, expect, it, vi } from 'vitest';
+import { identityStoreOutbox } from '../../src/audit/outbox';
 import {
   AuditRowTooLargeError,
   RELAY_MAX_READS_PER_RUN,
@@ -17,9 +20,12 @@ import {
   auditStreamName,
   relayShard,
   type AuditOutbox,
+  type OutboxRead,
   type OutboxRow,
+  type RelayBatch,
   type ShardWatermark,
 } from '../../src/audit/relay';
+import type { IdentityStore } from '../../src/db/client';
 
 const SHARD = 3;
 const STREAM = auditStreamName('development', SHARD);
@@ -63,7 +69,7 @@ class MemoryOutbox implements AuditOutbox {
     this.rows = Array.from({ length: count }, (_, index) => ({
       txid: BigInt(1000 + index),
       id: BigInt(index + 1),
-      event: makeEvent(index),
+      event: JSON.stringify(makeEvent(index)),
     }));
   }
 
@@ -138,12 +144,45 @@ class StreamSink {
   }
 }
 
+function eventsOf(outbox: MemoryOutbox): AuditEvent[] {
+  return outbox.rows.map(row => JSON.parse(row.event) as AuditEvent);
+}
+
 function sender(sink: StreamSink, sent: AuditBatch[] = []) {
-  return async (batch: AuditBatch) => {
-    await encodeAuditBatch(batch);
-    sent.push(batch);
-    sink.accept(batch);
+  return async (batch: RelayBatch) => {
+    const decoded = await decodeAuditBatch(await encodePrevalidatedAuditBatchJson(batch));
+    sent.push(decoded);
+    sink.accept(decoded);
   };
+}
+
+const DIALECT = new PgDialect();
+
+function fakeStore(input: {
+  readRows?: Record<string, unknown>[];
+  advanceRows?: Record<string, unknown>[];
+}) {
+  const statements: string[] = [];
+  const db = {
+    execute: async (statement: SQL) => {
+      statements.push(DIALECT.sqlToQuery(statement).sql);
+      return { rows: input.readRows ?? [] };
+    },
+    _: {
+      session: {
+        prepareQuery: (query: { sql: string }) => ({
+          execute: async () => {
+            statements.push(query.sql);
+            return { rows: input.advanceRows ?? [] };
+          },
+        }),
+      },
+    },
+  };
+  const store = {
+    drizzle: async (work: (handle: typeof db) => Promise<unknown>) => await work(db),
+  } as unknown as IdentityStore;
+  return { store, statements };
 }
 
 describe('UTS audit outbox relay', () => {
@@ -201,7 +240,7 @@ describe('UTS audit outbox relay', () => {
       [1_001, 1_200],
     ]);
     expect(outbox.watermark).toEqual({ txid: 2_199n, id: 1_200n, seq: 1_200n });
-    expect(sink.archived).toEqual(outbox.rows.map(row => row.event));
+    expect(sink.archived).toEqual(eventsOf(outbox));
   });
 
   it('advances and reads the next full batch in one round trip', async () => {
@@ -217,7 +256,7 @@ describe('UTS audit outbox relay', () => {
     expect(outbox.reads).toBe(1);
     expect(outbox.advanceReads).toBe(2);
     expect(outbox.advances).toBe(1);
-    expect(sink.archived).toEqual(outbox.rows.map(row => row.event));
+    expect(sink.archived).toEqual(eventsOf(outbox));
   });
 
   it('does not prefetch past the read budget or after a partial batch', async () => {
@@ -277,7 +316,7 @@ describe('UTS audit outbox relay', () => {
     const sent: AuditBatch[] = [];
     await relayShard({ outbox, shard: SHARD, stream: STREAM, send: sender(sink, sent) });
     expect(sent.map(batch => [batch.fromSeq, batch.toSeq])).toEqual([[1, 10]]);
-    expect(sink.archived).toEqual(outbox.rows.map(row => row.event));
+    expect(sink.archived).toEqual(eventsOf(outbox));
   });
 
   it('resends a batch the queue took before a stop, and the sink sees a duplicate and no gap', async () => {
@@ -290,7 +329,7 @@ describe('UTS audit outbox relay', () => {
     ).rejects.toThrow('connection lost');
     expect(outbox.watermark.seq).toBe(0n);
 
-    outbox.rows.push({ txid: 5_000n, id: 701n, event: event() });
+    outbox.rows.push({ txid: 5_000n, id: 701n, event: JSON.stringify(event()) });
     await relayShard({ outbox, shard: SHARD, stream: STREAM, send: sender(sink, sent) });
     expect(sent.map(batch => [batch.fromSeq, batch.toSeq])).toEqual([
       [1, 500],
@@ -299,7 +338,7 @@ describe('UTS audit outbox relay', () => {
     ]);
     expect(sent[1]).toEqual(sent[0]);
     expect(sink.duplicates).toBe(500);
-    expect(sink.archived).toEqual(outbox.rows.map(row => row.event));
+    expect(sink.archived).toEqual(eventsOf(outbox));
     expect(outbox.watermark.seq).toBe(701n);
   });
 
@@ -313,7 +352,7 @@ describe('UTS audit outbox relay', () => {
       expect(batch.fromSeq).toBe(index === 0 ? 1 : sent[index - 1].toSeq + 1);
     });
     expect(sent.at(-1)?.toSeq).toBe(RELAY_READ_LIMIT);
-    expect(sink.archived).toEqual(outbox.rows.map(row => row.event));
+    expect(sink.archived).toEqual(eventsOf(outbox));
   });
 
   it('stops with the watermark in place on a single row the encoder refuses', async () => {
@@ -362,7 +401,7 @@ describe('UTS audit outbox relay', () => {
   it('stops when another runner moved the watermark', async () => {
     const outbox = new MemoryOutbox(5);
     const sink = new StreamSink();
-    const racing = async (batch: AuditBatch) => {
+    const racing = async (batch: RelayBatch) => {
       await sender(sink)(batch);
       outbox.watermark = { txid: 1_004n, id: 5n, seq: 5n };
     };
@@ -375,7 +414,7 @@ describe('UTS audit outbox relay', () => {
   it('stops when the watermark moves before a prefetched advanceAndRead', async () => {
     const outbox = new PrefetchOutbox(RELAY_READ_LIMIT);
     const sink = new StreamSink();
-    const racing = async (batch: AuditBatch) => {
+    const racing = async (batch: RelayBatch) => {
       await sender(sink)(batch);
       outbox.watermark = { txid: 9_999n, id: 1n, seq: 9_999n };
     };
@@ -385,5 +424,143 @@ describe('UTS audit outbox relay', () => {
     expect(outbox.reads).toBe(1);
     expect(outbox.advanceReads).toBe(1);
     expect(outbox.advances).toBe(0);
+  });
+
+  it('passes prevalidated event JSON text through without parsing or re-serializing', async () => {
+    const raw = JSON.stringify(event({ filler: 'spaces' }), null, 2);
+    const outbox = new MemoryOutbox(1);
+    const [row] = outbox.rows;
+    if (row === undefined) throw new Error('expected one row');
+    row.event = raw;
+    const batches: RelayBatch[] = [];
+    const parse = vi.spyOn(JSON, 'parse');
+    const stringify = vi.spyOn(JSON, 'stringify');
+    let result: Awaited<ReturnType<typeof relayShard>> | undefined;
+    let parseCalls = 0;
+    let stringifyCalls = 0;
+    try {
+      result = await relayShard({
+        outbox,
+        shard: SHARD,
+        stream: STREAM,
+        send: async batch => {
+          batches.push(batch);
+        },
+      });
+      parseCalls = parse.mock.calls.length;
+      stringifyCalls = stringify.mock.calls.length;
+    } finally {
+      parse.mockRestore();
+      stringify.mockRestore();
+    }
+    expect(result).toEqual({ status: 'drained', sent: 1 });
+    expect(batches).toEqual([{ stream: STREAM, fromSeq: 1, toSeq: 1, rawEventJsons: [raw] }]);
+    expect(parseCalls).toBe(0);
+    expect(stringifyCalls).toBe(0);
+  });
+});
+
+describe('the identity store outbox', () => {
+  const rawEvent = JSON.stringify(event());
+  const readRow = {
+    id: '7',
+    txid: '42',
+    event: rawEvent,
+    watermark_seq: '3',
+    waiting_behind_horizon: false,
+  };
+  const advanceRow = {
+    current_seq: '2',
+    horizon: '99',
+    moved_seq: '512',
+    id: '7',
+    txid: '42',
+    event: rawEvent,
+    waiting_behind_horizon: false,
+  };
+
+  it('returns raw event JSON text and validates rows without parsing events', async () => {
+    // Zod compiles schemas lazily and serializes property names during compilation; warm the
+    // row schema before counting JSON calls so the assertion covers only the row conversion.
+    await identityStoreOutbox(fakeStore({ readRows: [readRow] }).store).read(SHARD, 500);
+    const { store, statements } = fakeStore({ readRows: [readRow] });
+    const parse = vi.spyOn(JSON, 'parse');
+    const stringify = vi.spyOn(JSON, 'stringify');
+    let read: OutboxRead | undefined;
+    let parseCalls = 0;
+    let stringifyCalls = 0;
+    try {
+      read = await identityStoreOutbox(store).read(SHARD, 500);
+      parseCalls = parse.mock.calls.length;
+      stringifyCalls = stringify.mock.calls.length;
+    } finally {
+      parse.mockRestore();
+      stringify.mockRestore();
+    }
+    expect(read).toEqual({
+      status: 'rows',
+      watermarkSeq: 3n,
+      rows: [{ txid: 42n, id: 7n, event: rawEvent }],
+    });
+    expect(statements[0]).toContain('event.event::text AS event');
+    expect(parseCalls).toBe(0);
+    expect(stringifyCalls).toBe(0);
+  });
+
+  it('returns raw event JSON text from advanceAndRead without parsing events', async () => {
+    // Warm the lazily compiled row schemas before counting JSON calls, as in the read test.
+    const warm = identityStoreOutbox(fakeStore({ advanceRows: [advanceRow] }).store);
+    if (warm.advanceAndRead === undefined) throw new Error('advanceAndRead is not defined');
+    await warm.advanceAndRead(SHARD, 2n, { txid: 42n, id: 6n, seq: 511n }, 500);
+    const { store, statements } = fakeStore({ advanceRows: [advanceRow] });
+    const parse = vi.spyOn(JSON, 'parse');
+    const stringify = vi.spyOn(JSON, 'stringify');
+    let read: OutboxRead | false | undefined;
+    let parseCalls = 0;
+    let stringifyCalls = 0;
+    try {
+      const outbox = identityStoreOutbox(store);
+      if (outbox.advanceAndRead === undefined) throw new Error('advanceAndRead is not defined');
+      read = await outbox.advanceAndRead(SHARD, 2n, { txid: 42n, id: 6n, seq: 511n }, 500);
+      parseCalls = parse.mock.calls.length;
+      stringifyCalls = stringify.mock.calls.length;
+    } finally {
+      parse.mockRestore();
+      stringify.mockRestore();
+    }
+    expect(read).toEqual({
+      status: 'rows',
+      watermarkSeq: 512n,
+      rows: [{ txid: 42n, id: 7n, event: rawEvent }],
+    });
+    expect(statements[0]).toContain('batch.event::text AS event');
+    expect(parseCalls).toBe(0);
+    expect(stringifyCalls).toBe(0);
+  });
+
+  it.each([
+    ['a non-string event', { event: event() }],
+    ['an empty event', { event: '' }],
+    ['a non-decimal id', { id: '12abc' }],
+    ['a non-decimal txid', { txid: '-1' }],
+    ['a non-decimal watermark_seq', { watermark_seq: '0x10' }],
+  ])('fails closed on %s in read', async (_name, change) => {
+    const { store } = fakeStore({ readRows: [{ ...readRow, ...change }] });
+    await expect(identityStoreOutbox(store).read(SHARD, 500)).rejects.toThrow();
+  });
+
+  it.each([
+    ['a non-string event', { event: event() }],
+    ['an empty event', { event: '' }],
+    ['a non-decimal id', { id: '12abc' }],
+    ['a non-decimal txid', { txid: '-1' }],
+    ['a non-decimal moved_seq', { moved_seq: 'not-a-number' }],
+  ])('fails closed on %s in advanceAndRead', async (_name, change) => {
+    const { store } = fakeStore({ advanceRows: [{ ...advanceRow, ...change }] });
+    const outbox = identityStoreOutbox(store);
+    if (outbox.advanceAndRead === undefined) throw new Error('advanceAndRead is not defined');
+    await expect(
+      outbox.advanceAndRead(SHARD, 2n, { txid: 42n, id: 6n, seq: 511n }, 500)
+    ).rejects.toThrow();
   });
 });

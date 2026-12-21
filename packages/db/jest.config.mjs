@@ -21,9 +21,10 @@ const databaseBackedSuites = [
 export default {
   testEnvironment: 'node',
   // The database-backed suites above are filtered out in environments without a
-  // migrated database. Explicitly targeting one of them should not fail as
-  // "no tests found" in those environments.
-  passWithNoTests: true,
+  // migrated database. When explicitly targeting one of them in such an
+  // environment, pass `--passWithNoTests` on that command line instead of
+  // enabling it for the package's `test` script, so a broken or empty suite
+  // run cannot report success.
   transform: {
     '^.+\\.(t|j)sx?$': [
       '@swc/jest',

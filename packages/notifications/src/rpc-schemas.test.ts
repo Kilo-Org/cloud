@@ -1,4 +1,3 @@
-import { SECURITY_FINDING_NOTIFICATION_KINDS } from '@kilocode/app-shared/security-agent';
 import { describe, expect, it } from 'vitest';
 import {
   internalDispatchSecurityFindingRequestSchema,
@@ -33,10 +32,37 @@ describe('agent briefing dispatch', () => {
 });
 
 describe('internalDispatchSecurityFindingRequestSchema', () => {
-  it('validates notification kinds against the canonical vocabulary', () => {
+  const request = {
+    kind: 'security_finding',
+    recipientUserId: 'user-a',
+    notificationId: 'notification-1',
+    findingId: 'finding-1',
+    scope: 'repo',
+    notificationKind: 'new_finding',
+    severity: 'high',
+    repoFullName: 'org/repo',
+    title: 'Dependency vulnerability',
+  };
+
+  it('accepts a request with a persisted notification kind', () => {
+    expect(internalDispatchSecurityFindingRequestSchema.parse(request)).toEqual(request);
+  });
+
+  it('keeps the notification kind vocabulary pinned to the persisted check vocabulary', () => {
+    const persistedKinds = ['new_finding', 'sla_warning', 'sla_breach'];
+
     expect(internalDispatchSecurityFindingRequestSchema.shape.notificationKind.options).toEqual(
-      SECURITY_FINDING_NOTIFICATION_KINDS
+      persistedKinds
     );
+  });
+
+  it('rejects an unknown notification kind', () => {
+    const result = internalDispatchSecurityFindingRequestSchema.safeParse({
+      ...request,
+      notificationKind: 'unknown_kind',
+    });
+
+    expect(result.success).toBe(false);
   });
 });
 

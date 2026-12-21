@@ -12,7 +12,6 @@ import { parseParam } from '@/lib/route-params';
 
 export {
   GATE_THRESHOLDS,
-  PERSONAL_CODE_REVIEW_PLATFORMS,
   REVIEW_FOCUS_AREAS,
   REVIEW_STYLES,
 } from '@kilocode/app-shared/code-review';

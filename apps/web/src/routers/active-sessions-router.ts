@@ -934,7 +934,15 @@ export const activeSessionsRouter = createTRPCRouter({
             updatedAt: row.updatedAt,
           }));
         if (!legacyOutcome.ok) {
-          if (scopedSessions.length > 0) return { sessions: scopedSessions };
+          if (scopedSessions.length > 0) {
+            console.warn({
+              event: 'active_sessions_legacy_merge_failed',
+              scopedCount: scopedSessions.length,
+              errorClass:
+                legacyOutcome.error instanceof Error ? legacyOutcome.error.name : 'UnknownError',
+            });
+            return { sessions: scopedSessions };
+          }
           throw legacyOutcome.error;
         }
         const scopedIds = new Set(scopedSessions.map(s => s.id));

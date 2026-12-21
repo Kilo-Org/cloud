@@ -1558,6 +1558,46 @@ describe('active-sessions-router', () => {
       ]);
     });
 
+    it('keeps scoped roster rows when the legacy read fails, and rethrows when scoped is empty', async () => {
+      const token = await instancesToken({ scope: 'session-ingest:active-sessions.read' });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token, sessionDeadline: nowSeconds() + 600 },
+      });
+      const row = {
+        sessionId: `ses_scoped_fallback_${randomUUID().slice(0, 8)}`,
+        organizationId: null,
+        title: 'Scoped CLI',
+        status: 'busy',
+        worktreeId: null,
+        connectionId: randomUUID(),
+        fence: randomUUID(),
+        leaseExpiresAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        lastActivityAt: null,
+        createdOnPlatform: 'cli',
+        parentSessionId: null,
+      };
+      let scopedCall = 0;
+      jest.spyOn(global, 'fetch').mockImplementation(async url => {
+        const href = String(url);
+        if (href.includes('/api/sessions/active/scoped')) {
+          scopedCall += 1;
+          return Response.json({ sessions: scopedCall === 1 ? [row] : [] });
+        }
+        return new Response(null, { status: 503 });
+      });
+      const caller = await utsCaller();
+
+      await expect(caller.activeSessions.list()).resolves.toMatchObject({
+        sessions: [{ id: row.sessionId, scopedRosterFence: row.fence }],
+      });
+      await expect(caller.activeSessions.list()).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
+    });
+
     it('mints the instance roster from the UTS browser session', async () => {
       const minted = await instancesToken({ scope: 'session-ingest:instances.read' });
       mockMintAccountToken.mockResolvedValue({

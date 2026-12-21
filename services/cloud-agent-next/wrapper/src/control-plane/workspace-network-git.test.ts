@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { git, type ExecResult, type ProcessOptions } from '../utils.js';
 import { fetchIsolatedWorkspace, setIsolatedWorkspaceHead } from './workspace-network-git.js';
+import { REVIEW_ALL_HEADS_REFSPEC } from '../git-review-ref.js';
 import { handOverWorkspace, runWorkloadGit } from './workload-identity.js';
 
 type GitRunner = (args: string[], options: ProcessOptions) => Promise<ExecResult>;
@@ -397,6 +398,19 @@ it('handles targeted fetches, pruning, and annotated tags', async () => {
       newRevision
     );
     expect(localCalls.some(args => args.includes('fetch') && args.includes('--prune'))).toBe(true);
+    await gitOutput(fixture.source, ['branch', 'other-head'], fixture.env);
+    await gitOutput(fixture.source, ['tag', '--no-sign', 'other-tag'], fixture.env);
+    expect(await fetchIsolatedWorkspace(input, REVIEW_ALL_HEADS_REFSPEC)).toMatchObject({
+      exitCode: 0,
+    });
+    expect(
+      await gitOutput(
+        fixture.checkout,
+        ['rev-parse', 'refs/remotes/origin/other-head'],
+        fixture.env
+      )
+    ).toBe(newRevision);
+    expect(await gitOutput(fixture.checkout, ['tag', '--list', 'other-tag'], fixture.env)).toBe('');
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

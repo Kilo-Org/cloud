@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   checkoutSyntheticReviewRef,
   type ReviewCheckoutProbe,
+  type ReviewCheckoutSnapshot,
   type ReviewCheckoutTimings,
 } from './git-review-ref';
 import { git } from './utils';
@@ -89,7 +90,7 @@ async function runProbe(options: {
     });
   }
   const calls: Array<{ args: string[]; stderr: string }> = [];
-  let timings: ReviewCheckoutTimings | undefined;
+  let snapshot: ReviewCheckoutSnapshot | undefined;
   let probe: ReviewCheckoutProbe | undefined;
   const settled = Promise.withResolvers<ReviewCheckoutProbe>();
   await checkoutSyntheticReviewRef({
@@ -109,15 +110,15 @@ async function runProbe(options: {
     workspacePath: workspace,
     branchName: 'refs/pull/1/head',
     onReviewCheckout: value => {
-      timings = value;
+      snapshot = value;
     },
     onReviewCheckoutProbe: value => {
       probe = value;
       settled.resolve(value);
     },
   });
-  if (timings === undefined) throw new Error('missing checkout timings');
-  return { timings, probe: probe ?? (await settled.promise), calls };
+  if (snapshot === undefined) throw new Error('missing checkout timings');
+  return { timings: snapshot().timings, probe: probe ?? (await settled.promise), calls };
 }
 
 describe('review checkout metadata probe', () => {

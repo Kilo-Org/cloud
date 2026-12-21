@@ -3837,6 +3837,45 @@ describe('SandboxControlV2 routes and forwarding', () => {
     );
   });
 
+  it('logs partial review timings when the shared clone budget expires during fetch', async () => {
+    const provider = createFakeProvider();
+    const { stub } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    const reviewCheckout = {
+      rootLfsRule: 'unknown',
+      cloneScope: 'review_base',
+      cloneMs: 310_000,
+      reviewRefFetchMs: 50_000,
+      checkoutMs: 0,
+      reviewTimeoutPhase: 'review_ref_fetch',
+      reviewTimeoutSource: 'shared_budget',
+    } as const;
+    const fields = vi.spyOn(logger, 'withFields');
+    try {
+      wrapper.send({
+        type: 'session.failed',
+        sessionId: SESSION,
+        reason: 'workspace_setup_failed',
+        step: 'checkout',
+        subtype: 'git_clone_timeout',
+        reviewCheckout,
+      });
+      await waitFor(() =>
+        expect(fields).toHaveBeenCalledWith(
+          expect.objectContaining({
+            diagnosticEvent: 'route_failed',
+            subtype: 'git_clone_timeout',
+            ...reviewCheckout,
+          })
+        )
+      );
+    } finally {
+      fields.mockRestore();
+    }
+  });
+
   it('logs the closed git classifier evidence and step on an unmatched failure', async () => {
     const provider = createFakeProvider();
     const { stub, peer } = await setup(provider);

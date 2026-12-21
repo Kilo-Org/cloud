@@ -27,6 +27,7 @@ import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.j
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import { sameOrganizationId } from '../../shared/organization-id.js';
+import { matchesProviderReviewRef } from '../../shared/git-branch.js';
 import type { TRPCContext } from '../../types.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 
@@ -219,6 +220,15 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
         branch: input.upstreamBranch,
       };
     }
+  }
+
+  if (
+    input.createdOnPlatform === CODE_REVIEW_PLATFORM &&
+    input.reviewBaseBranch &&
+    (repository.type === 'github' || repository.type === 'gitlab') &&
+    matchesProviderReviewRef(repository.type, repository.branch ?? '')
+  ) {
+    repository.reviewBaseBranch = input.reviewBaseBranch;
   }
 
   repository = {

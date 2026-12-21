@@ -1242,6 +1242,8 @@ Delivery is best effort; clients also refetch on view open, focus and reconnect.
   on the WebSocket upgrade. The Sandbox DO retains this capability in the socket attachment across
   hibernation and omits `expectedHeadSha` from both `session.prepare` and `session.attach` for older
   wrappers, whose strict schemas reject the field. The stored route spec keeps the expected commit.
+- `x-kilo-review-base-branch: 1` independently enables `reviewBaseBranch` on prepare and attach.
+  Older wrappers receive no hint and keep their ordinary clone behavior.
 - Profile instruction cleanup removes only files tracked in `$HOME/.kilocode/profile-instructions.json`.
   Invalid entries are skipped individually without losing ownership of valid entries. Restored HOMEs
   from wrappers predating this manifest retain untracked rules, including stale profile rules: their
@@ -1363,6 +1365,15 @@ throttled `detail` line within the step (git clone and checkout percentages, clo
 history loading); the detail is display text, not route state. A route already prepared in this
 process (checkout present, Kilo session open) returns `session.ready` at once. A `session.prepare`
 for a failed route starts fresh, including a new Kilo restart budget.
+
+Fresh, single-repository GitHub and GitLab code reviews with a matching provider review ref and
+valid target branch clone the target tip without tags, restore its full history with a blobless
+unshallow, then fetch the provider ref. A missing target can use a remaining clone attempt for
+the default branch.
+If a GitHub pull ref disappears, a narrow clone can recover the advertised branch heads
+before repeating local verification of the recorded commit. It never fetches an arbitrary SHA.
+Review diagnostics report clone scope and elapsed clone, review-ref fetch and checkout times;
+timeouts identify the active phase and whether the command or shared budget expired.
 
 Every in-sandbox git process authenticates through the platform's read-only credential helper
 (`scripts/kilo-git-credential`, pinned by `SYSTEM_GIT_CONFIG_ENV`), which reads the per-session

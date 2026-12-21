@@ -13,6 +13,7 @@ import { WrapperBootstrapError } from '../bootstrap-error.js';
 import { cleanTerminalOutput, gitOperationError, type GitRouteClass } from '../git-errors.js';
 import { credentialFreeGitUrl } from '../control/git-credentials.js';
 import { createOutputRedactor } from '../redact-output.js';
+import { matchesProviderReviewRef } from '../../../src/shared/git-branch.js';
 import { isSyntheticReviewRef } from '../git-review-ref.js';
 import { isBloblessReviewCloneEligible, createGitProgressReporter } from '../session-bootstrap.js';
 import {
@@ -177,6 +178,8 @@ export type CloneInput = {
   branch?: string;
   branchMode?: ControlPlaneRouteSpec['branchMode'];
   baseSha?: string;
+  reviewBaseBranch?: string;
+  onCloneAttempt?: (scope: 'review_base' | 'default_branch' | 'all') => void;
   git: RepositoryGit | undefined;
   directory: string;
   cloneCwd?: string;
@@ -295,7 +298,7 @@ export function createRepositoryPreparation(
       isSyntheticReviewRef(spec.branch) &&
       spec.branchMode !== 'working';
     const useSingleBranch = isSingleBranchCloneEligible(spec);
-    // Two-step bitmap-backed blobless clone: cloning HEAD with --depth=1 lets
+    // Two-step bitmap-backed blobless clone: cloning the tip with --depth=1 lets
     // GitHub/GitLab serve all working-tree blobs from a precomputed reachability
     // bitmap in one packfile instead of forcing checkout to issue a 20k+ individual
     // blob promisor fetch. Step 2 then deepens recent commit/tree metadata bloblessly
@@ -309,12 +312,24 @@ export function createRepositoryPreparation(
       /(?:filter(?:ing)?[^\r\n]*(?:not supported|not recognized|rejected)|(?:does not support|unsupported|invalid)[^\r\n]*filter)/i.test(
         `${res.stderr}\n${res.stdout}`
       );
+    // Clone the target; the provider's synthetic head (including forks) is
+    // fetched separately, never by source branch.
+    let reviewBase =
+      useSingleBranch &&
+      noCheckout &&
+      spec.branchMode === undefined &&
+      matchesProviderReviewRef(spec.git.platform, spec.branch ?? '')
+        ? spec.reviewBaseBranch
+        : undefined;
     const startedAt = Date.now();
     let cloneAttempts = 0;
     let filterRejected = false;
     const runClone = async (): Promise<ExecResult> => {
       signal.throwIfAborted();
       cloneAttempts += 1;
+      input.onCloneAttempt?.(
+        reviewBase ? 'review_base' : useSingleBranch ? 'default_branch' : 'all'
+      );
       const cloned = await runGit(
         [
           ...gitConfigArgs,
@@ -327,6 +342,7 @@ export function createRepositoryPreparation(
                 ...(useSingleBranch ? ['--single-branch', '--no-tags'] : []),
               ]),
           ...(noCheckout ? ['--no-checkout'] : []),
+          ...(reviewBase ? [`--branch=${reviewBase}`] : []),
           cloneUrl,
           directory,
         ],
@@ -358,6 +374,17 @@ export function createRepositoryPreparation(
       if (cloned.exitCode === 0) {
         lastError = undefined;
         break;
+      }
+      // A base deleted since dispatch need not prevent fetching the review.
+      // Spend a remaining attempt on the default branch, under the same deadline.
+      if (
+        reviewBase &&
+        attempt < CLONE_RETRY_ATTEMPTS &&
+        !cloned.terminationReason &&
+        cloned.stderr.includes(`Remote branch ${reviewBase} not found in upstream`)
+      ) {
+        reviewBase = undefined;
+        continue;
       }
       lastError = gitOperationError(cloned, 'clone', redact, gitRoute);
       const { subtype } = lastError;

@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import {
   parseRuntimeHarness,
+  REVIEW_BASE_BRANCH_HEADER,
+  REVIEW_BASE_BRANCH_VERSION,
   REVIEW_EXPECTED_HEAD_HEADER,
   REVIEW_EXPECTED_HEAD_VERSION,
   REVIEW_PUBLICATION_HEADER,
@@ -71,6 +73,7 @@ const wrapperSocketAttachmentSchema = z.object({
   reviewPublication: z.literal(true).optional(),
   /** The wrapper advertised review expected-head commit support on the upgrade. */
   reviewExpectedHead: z.literal(true).optional(),
+  reviewBaseBranch: z.literal(true).optional(),
   kiloCliVersion: SandboxRuntimeVersionSchema.optional(),
   wrapperVersion: SandboxRuntimeVersionSchema.optional(),
   billingCheckedAt: z.number().finite().nonnegative().optional(),
@@ -368,6 +371,9 @@ export async function acceptWrapperSocket(
       : {}),
     ...(request.headers.get(REVIEW_EXPECTED_HEAD_HEADER) === REVIEW_EXPECTED_HEAD_VERSION
       ? { reviewExpectedHead: true as const }
+      : {}),
+    ...(request.headers.get(REVIEW_BASE_BRANCH_HEADER) === REVIEW_BASE_BRANCH_VERSION
+      ? { reviewBaseBranch: true as const }
       : {}),
     ...(request.headers.get(CLOUD_WAKEUP_HEADER) === CLOUD_WAKEUP_CAPABILITY
       ? { cloudWakeups: true as const }

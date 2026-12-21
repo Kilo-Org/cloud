@@ -18,6 +18,7 @@ import { webSearchProviderSchema } from './web-search-provider.js';
 import { customerBillingFailureSchema } from './cloud-agent-billing.js';
 import type { CloudAgentRunContainer } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { RUNTIME_HARNESSES } from './control-plane-runtime-contract.js';
+import { optionalReviewBaseBranchSchema } from './git-branch.js';
 import {
   branchSelectionFields,
   gitAuthorSchema,
@@ -650,6 +651,8 @@ const routeSpecObjectSchema = z
       )
       .optional(),
     ...branchSelectionFields,
+    /** Target branch to fetch alongside the synthetic review ref, not a stacked workspace base. */
+    reviewBaseBranch: optionalReviewBaseBranchSchema,
     /** Exact head commit recorded for a synthetic review checkout. */
     expectedHeadSha: z
       .string()
@@ -1721,8 +1724,12 @@ export const controlPlaneReviewCheckoutDiagnosticsSchema = z
     treeEntryCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
     /** Root `.gitattributes` only; nested attribute files are not inspected. */
     rootLfsRule: z.enum(['declared', 'not_declared', 'unknown']),
+    cloneMs: z.number().int().nonnegative().max(86_400_000).optional(),
+    cloneScope: z.enum(['review_base', 'default_branch', 'all']).optional(),
     reviewRefFetchMs: z.number().int().nonnegative().max(86_400_000),
     checkoutMs: z.number().int().nonnegative().max(86_400_000),
+    reviewTimeoutPhase: z.enum(['clone', 'review_ref_fetch', 'checkout']).optional(),
+    reviewTimeoutSource: z.enum(['command', 'shared_budget']).optional(),
     checkoutPhase: z.enum(CONTROL_PLANE_CHECKOUT_PHASES).optional(),
     /** Present only when the stored expected head commit fallback was selected or failed verification. */
     expectedHeadFallback: z.enum(CONTROL_PLANE_REVIEW_CHECKOUT_FALLBACK_OUTCOMES).optional(),
@@ -1856,8 +1863,9 @@ const controlPlaneSessionFailedFrameSchema = z
     step: controlPlanePreparationStepSchema.optional(),
     subtype: controlPlaneWorkspaceFailureSubtypeSchema.optional().catch(undefined),
     /**
-     * Present when a fresh synthetic review checkout failed with a checkout
-     * timeout or expected head commit verification failure.
+     * Fresh synthetic review clone/fetch/checkout timeout (including the shared
+     * budget) or expected head commit verification failure. Unstarted phases
+     * have zero duration.
      */
     reviewCheckout: controlPlaneReviewCheckoutDiagnosticsSchema.optional().catch(undefined),
     /**

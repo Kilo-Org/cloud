@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { ExecResult, ProcessOptions } from '../utils.js';
+import { REVIEW_ALL_HEADS_REFSPEC } from '../git-review-ref.js';
 import {
   closePinnedDescriptor,
   openPinnedDirectory,
@@ -321,7 +322,11 @@ export async function fetchIsolatedWorkspace(
     cwd: scratch,
     env: { ...input.remoteEnv, GIT_CEILING_DIRECTORIES: path.dirname(scratch) },
   };
-  const branches = ref === undefined;
+  // An unstamped review retry may need the advertised refs of a normal clone.
+  // Only recognize the fixed refspec, never forward an arbitrary mapping.
+  const expandReview = ref === REVIEW_ALL_HEADS_REFSPEC;
+  const branches = ref === undefined || expandReview;
+  const localFetchFlags = ref === undefined ? ['--prune'] : ['--no-tags'];
   const branch = ref === undefined || ref.startsWith('refs/') ? ref : `refs/heads/${ref}`;
   const fetchRef = branches ? '+refs/heads/*:refs/heads/*' : `${branch}:refs/kilo/fetched`;
   try {
@@ -333,7 +338,7 @@ export async function fetchIsolatedWorkspace(
         ...input.remoteConfig,
         'fetch',
         '--no-write-fetch-head',
-        ...(branches ? [] : ['--no-tags']),
+        ...(ref === undefined ? [] : ['--no-tags']),
         '--',
         input.remoteUrl,
         fetchRef,
@@ -342,7 +347,7 @@ export async function fetchIsolatedWorkspace(
     );
     if (fetched.exitCode !== 0) return fetched;
     const localRef = branches
-      ? '+refs/heads/*:refs/remotes/origin/*'
+      ? REVIEW_ALL_HEADS_REFSPEC
       : branch?.startsWith('refs/heads/')
         ? `+refs/kilo/fetched:refs/remotes/origin/${branch.slice('refs/heads/'.length)}`
         : 'refs/kilo/fetched';
@@ -363,15 +368,7 @@ export async function fetchIsolatedWorkspace(
       await fs.chown(scratch, -1, input.workloadGid);
       await fs.chmod(scratch, SNAPSHOT_DIRECTORY_MODE);
       return await input.runLocal(
-        [
-          '-c',
-          'protocol.file.allow=always',
-          'fetch',
-          ...(branches ? ['--prune'] : ['--no-tags']),
-          '--',
-          bundle,
-          localRef,
-        ],
+        ['-c', 'protocol.file.allow=always', 'fetch', ...localFetchFlags, '--', bundle, localRef],
         input.options
       );
     }
@@ -381,7 +378,7 @@ export async function fetchIsolatedWorkspace(
         '-c',
         'protocol.file.allow=always',
         'fetch',
-        ...(branches ? ['--prune'] : ['--no-tags']),
+        ...localFetchFlags,
         '--upload-pack',
         "git -c safe.directory='*' -c uploadpack.hideRefs=refs/kilo/have/ upload-pack",
         '--',

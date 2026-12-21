@@ -357,6 +357,11 @@ export function buildControlPlaneSessionRegistration(
       : {}),
   };
   const createdOnPlatform = metadata.identity.createdOnPlatform;
+  const reviewBaseBranch =
+    createdOnPlatform === 'code-review' &&
+    (metadata.repository?.type === 'github' || metadata.repository?.type === 'gitlab')
+      ? metadata.repository.reviewBaseBranch
+      : undefined;
   const bitbucketReviewId = readOnlyBitbucketReview
     ? (codeReviewIdFromCallbackTarget(metadata.callback?.target) ?? undefined)
     : undefined;
@@ -409,6 +414,7 @@ export function buildControlPlaneSessionRegistration(
         };
   const spec = controlPlaneRouteSpecSchema.parse({
     ...effectiveProfile,
+    ...(reviewBaseBranch ? { reviewBaseBranch } : {}),
     ...(metadata.continuation ? { continuation: true } : {}),
     ...(Object.keys(permission).length > 0 ? { permission } : {}),
     ...(roots === undefined ? {} : { roots }),

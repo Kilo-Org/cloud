@@ -121,6 +121,7 @@ export type CloudAgentPrepareSessionInput = {
   bitbucketExpectedHeadSha?: string;
   githubPullRequestNumber?: number;
   githubExpectedHeadSha?: string;
+  reviewBaseBranch?: string;
   githubIntegrationId?: string;
   githubAccessPurpose?: 'workflow' | 'agent';
   gitlabMergeRequestIid?: number;

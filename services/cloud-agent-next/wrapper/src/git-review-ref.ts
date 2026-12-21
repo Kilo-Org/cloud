@@ -3,6 +3,7 @@ import type {
   ControlPlaneReviewCheckoutDiagnostics,
   ControlPlaneReviewCheckoutFallbackOutcome,
 } from '../../src/shared/control-plane-protocol.js';
+import { GITHUB_PULL_REF_PATTERN, GITLAB_MR_REF_PATTERN } from '../../src/shared/git-branch.js';
 import { redactSecrets } from './redact-output.js';
 import { type ExecResult, type ProcessOptions, type ProcessOutputStream } from './utils.js';
 import { type WrapperBootstrapError, workspaceBootstrapError } from './bootstrap-error.js';
@@ -28,18 +29,21 @@ const REVIEW_COMMIT_ID_MAX_OUTPUT_BYTES = 128;
 const ROOT_GITATTRIBUTES = '.gitattributes';
 const TREE_ENTRY_PATTERN = /^[0-7]{6} blob ([0-9a-f]{40}|[0-9a-f]{64})\t\.gitattributes\0$/;
 const FULL_COMMIT_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-
-const GITHUB_PULL_REF_PATTERN = /^refs\/pull\/\d+\/head$/;
-const GITLAB_MR_REF_PATTERN = /^refs\/merge-requests\/\d+\/head$/;
+export const REVIEW_ALL_HEADS_REFSPEC = '+refs/heads/*:refs/remotes/origin/*';
 
 type GitRunner = (args: string[], opts?: ProcessOptions) => Promise<ExecResult>;
 
-/** Synchronous values known when the checkout returns. */
+/** A snapshot can be read even if the shared deadline wins before Git settles. */
 export type ReviewCheckoutTimings = {
   reviewRefFetchMs: number;
   checkoutMs: number;
   checkoutPhase?: ControlPlaneCheckoutPhase;
   expectedHeadFallback?: ControlPlaneReviewCheckoutFallbackOutcome;
+};
+
+export type ReviewCheckoutSnapshot = () => {
+  phase: 'review_ref_fetch' | 'checkout';
+  timings: ReviewCheckoutTimings;
 };
 
 /** Probe fields, available only when the probe settled before the frame. */
@@ -56,10 +60,10 @@ export type GitReviewRefOptions = {
   onProgress?: (message: string) => void;
   redact?: (text: string) => string;
   /**
-   * Checkout timings, called when the checkout returns. Never paths, refs, URLs
-   * or object IDs.
+   * Registers a synchronous reader before starting Git. Never paths, refs,
+   * URLs or object IDs.
    */
-  onReviewCheckout?: (timings: ReviewCheckoutTimings) => void;
+  onReviewCheckout?: (snapshot: ReviewCheckoutSnapshot) => void;
   /**
    * Probe fields, called whenever the probe settles. The caller stores what is
    * available at frame time; it must never await the probe.
@@ -78,6 +82,7 @@ export type GitReviewRefOptions = {
    * before failing with git_branch_missing.
    */
   singleBranchClone?: boolean;
+  reviewBaseBranch?: string;
 };
 
 function checkoutPhaseOf(label: string): ControlPlaneCheckoutPhase | undefined {
@@ -320,8 +325,61 @@ export function isSyntheticReviewRef(branchName: string): boolean {
 export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): Promise<void> {
   const redact = options.redact ?? redactSecrets;
   const fetchStartedAt = monotonicMs();
+  let checkoutStartedAt: number | undefined = undefined;
+  let finishedAt: number | undefined;
+  let lastPhase: ControlPlaneCheckoutPhase | undefined;
+  let expectedHeadFallback: ControlPlaneReviewCheckoutFallbackOutcome | undefined;
+  options.onReviewCheckout?.(() => {
+    const end = finishedAt ?? monotonicMs();
+    return {
+      phase: checkoutStartedAt === undefined ? 'review_ref_fetch' : 'checkout',
+      timings: {
+        reviewRefFetchMs: Math.max(0, Math.round((checkoutStartedAt ?? end) - fetchStartedAt)),
+        checkoutMs:
+          checkoutStartedAt === undefined ? 0 : Math.max(0, Math.round(end - checkoutStartedAt)),
+        ...(lastPhase === undefined ? {} : { checkoutPhase: lastPhase }),
+        ...(expectedHeadFallback === undefined ? {} : { expectedHeadFallback }),
+      },
+    };
+  });
+  const { reviewBaseBranch } = options;
+  let narrow = options.singleBranchClone === true;
+  const expandClone = async () => {
+    const expanded = await options.runGit(
+      ['fetch', '--no-tags', '--filter=blob:none', 'origin', REVIEW_ALL_HEADS_REFSPEC],
+      longGitOptions(
+        options.workspacePath,
+        options.signal,
+        options.onProgress,
+        'Fetching branch heads for review fallback...'
+      )
+    );
+    narrow = false;
+    return expanded;
+  };
+  if (narrow && reviewBaseBranch) {
+    // Even with --no-tags, clone --branch accepts a same-named tag if the
+    // branch disappeared. Never treat that tag as the tracking branch.
+    const base = await options.runGit(
+      ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${reviewBaseBranch}`],
+      probeOptions(options, REVIEW_COMMIT_ID_MAX_OUTPUT_BYTES)
+    );
+    if (base.exitCode === 1) {
+      const expanded = await expandClone();
+      if (expanded.exitCode !== 0)
+        throw gitOperationError(expanded, 'checkout', redact, options.route);
+    } else if (base.exitCode !== 0) {
+      throw gitOperationError(base, 'checkout', redact, options.route);
+    }
+  }
   const fetchResult = await options.runGit(
-    ['fetch', '--progress', 'origin', options.branchName],
+    [
+      'fetch',
+      '--progress',
+      ...(reviewBaseBranch ? ['--no-tags'] : []),
+      'origin',
+      options.branchName,
+    ],
     longGitOptions(
       options.workspacePath,
       options.signal,
@@ -329,11 +387,10 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
       'Fetching review branch...'
     )
   );
-  const reviewRefFetchMs = Math.max(0, Math.round(monotonicMs() - fetchStartedAt));
   let checkoutTarget = 'FETCH_HEAD';
-  let expectedHeadFallback: ControlPlaneReviewCheckoutFallbackOutcome | undefined;
   if (fetchResult.exitCode !== 0) {
-    if (!isMissingRemoteRef(fetchResult)) {
+    if (fetchResult.terminationReason || !isMissingRemoteRef(fetchResult)) {
+      finishedAt = monotonicMs();
       throw gitOperationError(fetchResult, 'checkout', redact, options.route);
     }
     const expectedHeadSha = options.expectedHeadSha;
@@ -345,36 +402,21 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
     if (
       fallbackCommit === undefined &&
       fallbackApplies &&
-      options.singleBranchClone === true &&
+      narrow &&
       FULL_COMMIT_SHA_PATTERN.test(expectedHeadSha)
     ) {
-      const fallbackFetch = await options.runGit(
-        [
-          'fetch',
-          '--no-tags',
-          '--filter=blob:none',
-          'origin',
-          '+refs/heads/*:refs/remotes/origin/*',
-        ],
-        longGitOptions(
-          options.workspacePath,
-          options.signal,
-          options.onProgress,
-          'Fetching branch heads for review fallback...'
-        )
-      );
+      // A normal clone could also verify commits reachable only from another
+      // advertised branch. Restore that set, never request an arbitrary SHA.
+      const fallbackFetch = await expandClone();
+      if (fallbackFetch.terminationReason)
+        throw gitOperationError(fallbackFetch, 'checkout', redact, options.route);
       if (fallbackFetch.exitCode === 0) {
         fallbackCommit = await verifiedLocalReviewCommit(options, expectedHeadSha);
       }
     }
     if (fallbackCommit === undefined) {
-      if (fallbackApplies) {
-        options.onReviewCheckout?.({
-          reviewRefFetchMs,
-          checkoutMs: 0,
-          expectedHeadFallback: 'verification_failed',
-        });
-      }
+      finishedAt = monotonicMs();
+      if (fallbackApplies) expectedHeadFallback = 'verification_failed';
       throw missingReviewRefError(fetchResult, redact);
     }
     checkoutTarget = fallbackCommit;
@@ -390,8 +432,7 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
         options.onReviewCheckoutProbe?.(probeResult);
       });
   }
-  let lastPhase: ControlPlaneCheckoutPhase | undefined;
-  const checkoutStartedAt = monotonicMs();
+  checkoutStartedAt = monotonicMs();
   const checkoutResult = await options.runGit(
     ['checkout', '--progress', '-B', options.branchName, checkoutTarget],
     reviewCheckoutOptions(
@@ -404,13 +445,7 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
       }
     )
   );
-  const checkoutMs = Math.max(0, Math.round(monotonicMs() - checkoutStartedAt));
-  options.onReviewCheckout?.({
-    reviewRefFetchMs,
-    checkoutMs,
-    ...(lastPhase === undefined ? {} : { checkoutPhase: lastPhase }),
-    ...(expectedHeadFallback === undefined ? {} : { expectedHeadFallback }),
-  });
+  finishedAt = monotonicMs();
   if (checkoutResult.exitCode !== 0) {
     throw gitOperationError(checkoutResult, 'checkout', redact, options.route);
   }

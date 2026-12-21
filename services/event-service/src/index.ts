@@ -23,6 +23,7 @@ import {
   isTransientDurableObjectFailure,
 } from '@kilocode/worker-utils';
 import {
+  AccountLookupTimeoutError,
   authenticateBearer,
   DeviceSessionCheckError,
   type BearerAuthEnv,
@@ -77,7 +78,9 @@ type DurableObjectFailureReason =
 type TicketMintReason =
   | DurableObjectFailureReason
   | 'device_session_check_failed'
-  | 'auth_unavailable';
+  | 'auth_unavailable'
+  | 'account_query_timeout'
+  | 'account_connect_timeout';
 type TicketMintFailure =
   | 'device_session_check_failed'
   | 'auth_failed'
@@ -515,6 +518,9 @@ async function authenticateAndMintTicket(
         reason: 'device_session_check_failed',
       };
     }
+    if (err instanceof AccountLookupTimeoutError) {
+      return { outcome: 'auth_unavailable', stage, reason: err.reason };
+    }
     if (err instanceof SecretUnavailableError && err.reason === 'unavailable') {
       return { outcome: 'auth_unavailable', stage, reason: 'auth_unavailable' };
     }
@@ -585,6 +591,7 @@ app.post('/connect-ticket', async c => {
       response = retryable
         ? c.json({ error: 'Ticket mint failed' }, 503, {
             'retry-after': UNAVAILABLE_RETRY_AFTER_SECONDS,
+            'cache-control': 'no-store',
           })
         : c.json({ error: 'Ticket mint failed' }, 500);
     }

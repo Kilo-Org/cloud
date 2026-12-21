@@ -12,6 +12,7 @@ import {
   profileFailureResetAssignments,
   type ProfileFailure,
 } from './profile-failure';
+import { liveBenchmarkChunksExistSql } from './profile-entry-claims';
 import { variantToStorage } from './reasoning-effort';
 
 /**
@@ -345,9 +346,13 @@ export const PROFILE_REFRESH_RUNNING_CONFLICT_SQL = `EXISTS (
     AND running.model = json_extract(checked.value, '$.model')
     AND running.variant = json_extract(checked.value, '$.variant')
     AND running.engine_identity = ?2 AND running.repetitions = ?3
-  WHERE running.status = 'running' OR EXISTS (SELECT 1 FROM scheduler_chunks AS chunk
-    WHERE chunk.run_id = running.run_id AND chunk.model = running.model
-      AND chunk.variant = running.variant AND chunk.status IN ('queued', 'active')))`;
+  WHERE running.status = 'running' OR ${liveBenchmarkChunksExistSql({
+    router: 'running.router',
+    model: 'running.model',
+    variant: 'running.variant',
+    engineIdentity: 'running.engine_identity',
+    repetitions: 'running.repetitions',
+  })})`;
 /** Shared row-selection predicate; `readmit` only takes failed/unavailable, repair proves `repairRunIdSql`. */
 export function profileAdmissionSelectionWhereSql(repairRunIdSql: string): string {
   return `CASE WHEN ?5 = 'readmit' THEN +profile.status IN ('failed', 'unavailable')

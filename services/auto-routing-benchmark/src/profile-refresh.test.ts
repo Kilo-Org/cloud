@@ -354,6 +354,32 @@ describe('targeted benchmark refresh', () => {
     });
   });
 
+  it('refuses a failed entry with a live decider chunk owned by a different run id', async () => {
+    seedProfile('vendor/selected', 'failed');
+    seedRun('other-run');
+    sqlite
+      .prepare(`INSERT INTO scheduler_chunks (
+      id,run_id,model,variant,providers,rep,chunk,case_ids,status,slot
+    ) VALUES ('active-case','other-run','vendor/selected','','[]',0,0,'["case-a"]','active',0)`)
+      .run();
+    await expect(
+      refreshCurrentProfiles(
+        db,
+        {
+          ...current,
+          mode: 'refresh',
+          entries: [{ model: 'vendor/selected', variant: null }],
+        },
+        catalog,
+        refreshedAt
+      )
+    ).rejects.toBeInstanceOf(ProfileRefreshConflictError);
+    expect(sqlite.prepare(`SELECT status, invalidated_at FROM benchmark_profiles`).get()).toEqual({
+      status: 'failed',
+      invalidated_at: null,
+    });
+  });
+
   it('does not reset an entry claimed between the initial check and update', async () => {
     seedProfile('vendor/selected');
     let calls = 0;

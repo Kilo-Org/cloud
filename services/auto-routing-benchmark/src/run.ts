@@ -195,6 +195,7 @@ import {
   unsupportedRejection,
   type ProfileFailure,
 } from './profile-failure';
+import { liveBenchmarkChunksExistSql } from './profile-entry-claims';
 import {
   isValidNewCaseResult,
   settleProfileRunAttempts,
@@ -6259,17 +6260,13 @@ function reopenRetryableFailedPairStatements(
             WHERE owner_run.id = benchmark_profiles.run_id
               AND owner_run.status = 'running'
           )
-          AND NOT EXISTS (
-            SELECT 1 FROM scheduler_chunks AS live_chunk
-            JOIN benchmark_runs AS live_run ON live_run.id = live_chunk.run_id
-            WHERE live_run.router = benchmark_profiles.router
-              AND live_run.kind = 'decider'
-              AND live_run.engine_identity = benchmark_profiles.engine_identity
-              AND live_run.repetitions = benchmark_profiles.repetitions
-              AND live_chunk.model = benchmark_profiles.model
-              AND live_chunk.variant = benchmark_profiles.variant
-              AND live_chunk.status IN ('queued', 'active')
-          )`
+          AND NOT ${liveBenchmarkChunksExistSql({
+            router: 'benchmark_profiles.router',
+            model: 'benchmark_profiles.model',
+            variant: 'benchmark_profiles.variant',
+            engineIdentity: 'benchmark_profiles.engine_identity',
+            repetitions: 'benchmark_profiles.repetitions',
+          })}`
       )
       .bind(
         nowIso,

@@ -12,6 +12,7 @@ import {
   profileAdmissionResetRunIdSql,
   profileAdmissionSelectionWhereSql,
 } from './profile-failure-history';
+import { liveBenchmarkChunksExistSql } from './profile-entry-claims';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 
 type RefreshInput = {
@@ -232,13 +233,13 @@ export async function refreshCurrentProfiles(
       AND +requested.available = 1
       AND (?6 IN ('refresh', 'readmit') OR requested.repairRunId IS NOT NULL)
       AND NOT (${PROFILE_REFRESH_RUNNING_CONFLICT_SQL})
-      AND NOT EXISTS (
-        SELECT 1 FROM scheduler_chunks AS chunk
-        WHERE chunk.run_id = profile.run_id
-          AND chunk.model = profile.model
-          AND chunk.variant = profile.variant
-          AND chunk.status IN ('queued', 'active')
-      )
+      AND NOT ${liveBenchmarkChunksExistSql({
+        router: 'profile.router',
+        model: 'profile.model',
+        variant: 'profile.variant',
+        engineIdentity: 'profile.engine_identity',
+        repetitions: 'profile.repetitions',
+      })}
 ${siblingProofSql}`)
       .bind(
         input.router,

@@ -2507,7 +2507,7 @@ describe('SessionIngestDO integration', () => {
       });
       // Only the two over-ceiling parts keep their point reads; the other 29 added
       // parts must not add a SQLite execution each.
-      expect(many.sqlExecutions - one.sqlExecutions).toBeLessThanOrEqual(2);
+      expect(many.sqlExecutions - one.sqlExecutions).toBe(2);
 
       const freshSessionId = 'ses_sdk_page_compact_fresh_00001';
       const freshStub = getStub(kiloUserId, freshSessionId);
@@ -2531,11 +2531,13 @@ describe('SessionIngestDO integration', () => {
           { [`part/${freshInfo.id}/${r2Part.id}`]: r2Key }
         );
         const fresh = await runInDurableObject(freshStub, async (instance, state) => {
-          const doInstance = instance as unknown as { env: Record<string, unknown> };
-          const originalEnv = doInstance.env;
+          const originalEnv: unknown = Reflect.get(instance, 'env');
+          if (typeof originalEnv !== 'object' || originalEnv === null) {
+            throw new Error('Expected Durable Object env binding');
+          }
           const bucket = env.SESSION_INGEST_R2;
           let replaced = false;
-          Object.defineProperty(doInstance, 'env', {
+          Object.defineProperty(instance, 'env', {
             value: {
               ...originalEnv,
               SESSION_INGEST_R2: {
@@ -2559,7 +2561,7 @@ describe('SessionIngestDO integration', () => {
             const result = await instance.readKiloSdkMessages({ limit: 1 });
             return { result, replaced };
           } finally {
-            Object.defineProperty(doInstance, 'env', {
+            Object.defineProperty(instance, 'env', {
               value: originalEnv,
               configurable: true,
             });

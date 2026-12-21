@@ -95,7 +95,7 @@ async function verifiedClaims(token: string, audience: string) {
     issuer: config.endpoints.issuer,
     audience,
     typ: 'at+jwt',
-    algorithms: ['EdDSA'],
+    algorithms: ['ML-DSA-87', 'EdDSA'],
   });
   return { claims: UtsAccessTokenClaimsSchema.parse(payload), kid: protectedHeader.kid ?? '' };
 }

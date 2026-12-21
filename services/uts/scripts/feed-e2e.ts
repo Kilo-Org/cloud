@@ -63,7 +63,11 @@ type Opened = { kid: string; iat: number; list: RevocationListWire };
 /** Verifies a head under the feed key of the published key set, then its list by hash. */
 async function open(head: string, listOf: (hash: string) => Promise<Uint8Array>): Promise<Opened> {
   const header = z
-    .object({ alg: z.literal('EdDSA'), typ: z.literal(FEED_HEAD_TYPE), kid: z.string() })
+    .object({
+      alg: z.enum(['ML-DSA-87', 'EdDSA']),
+      typ: z.literal(FEED_HEAD_TYPE),
+      kid: z.string(),
+    })
     .parse(decodeProtectedHeader(head));
   if (!header.kid.startsWith(UTS_FEED_KID_PREFIX)) throw new Error(`not a feed kid ${header.kid}`);
   const jwks = UtsJwksSchema.parse(
@@ -71,7 +75,7 @@ async function open(head: string, listOf: (hash: string) => Promise<Uint8Array>)
   );
   const jwk = jwks.keys.find(key => key.kid === header.kid);
   if (jwk === undefined) throw new Error(`kid ${header.kid} is not in the key set`);
-  const { payload } = await compactVerify(head, await importJWK(jwk, 'EdDSA'));
+  const { payload } = await compactVerify(head, await importJWK(jwk, jwk.alg));
   const claims = FeedHeadPayloadSchema.parse(JSON.parse(new TextDecoder().decode(payload)));
   const bytes = await listOf(claims.list_hash);
   const hash = createHash('sha256').update(bytes).digest('base64url');

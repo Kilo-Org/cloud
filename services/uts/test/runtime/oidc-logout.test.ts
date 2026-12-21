@@ -386,12 +386,12 @@ describe('OIDC Back-Channel Logout', () => {
     const signed = await logoutTokenSignerAccess(env, config)(logout);
     if (signed.status !== 'signed') throw new Error(`signing failed: ${signed.status}`);
     const token = signed.token;
-    expect(decodeProtectedHeader(token)).toMatchObject({ alg: 'EdDSA', typ: 'logout+jwt' });
+    expect(decodeProtectedHeader(token)).toMatchObject({ alg: 'ML-DSA-87', typ: 'logout+jwt' });
     const { payload } = await jwtVerify(token, createLocalJWKSet(await keySet()), {
       issuer: ISSUER,
       audience: CLIENT_ID,
       typ: 'logout+jwt',
-      algorithms: ['EdDSA'],
+      algorithms: ['ML-DSA-87', 'EdDSA'],
     });
     expect(payload).toMatchObject({
       sub: ACCOUNT,

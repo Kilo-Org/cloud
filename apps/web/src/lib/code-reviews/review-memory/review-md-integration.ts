@@ -5,7 +5,7 @@ import type { ReviewMemoryPlatform } from '@kilocode/db/schema-types';
 import type { ReviewMemoryOwner } from './db';
 import { createReviewMemoryGatewayForOwner, generateReviewMemoryStructuredOutput } from './llm';
 
-const MAX_REVIEW_MD_CHARS = 30_000;
+export const MAX_REVIEW_MD_CHARS = 30_000;
 export const MAX_INTEGRATION_SUMMARY_CHARS = 1_000;
 const REVIEW_MEMORY_BRANDING_PATTERN = /\b(?:kilo\s+)?review\s+memory\b/i;
 const REVIEW_MEMORY_HEADING_PATTERN = /^#{1,6}\s+(?:kilo\s+)?review\s+memory\b/im;

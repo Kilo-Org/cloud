@@ -30,6 +30,7 @@ import { assertGitHubInstallationDeletable } from './protected-installation';
 import { gitHubEgressFetchForInstallation } from './egress';
 import { createGitHubOctokit } from './octokit';
 import { fetchGitHubBranchRefSha } from './branch-ref';
+import { GitHubContentWriteConflictError } from './content-write-conflict';
 import { encodeGitHubPath } from './safe-paths';
 import {
   GITHUB_CHECK_RUN_UPDATE_DEADLINE_MS,
@@ -1304,10 +1305,10 @@ export function decodeGitHubBase64Content(content: string): string {
 }
 
 /**
- * Fetches a root text file from a repository at a specific ref.
+ * Fetches a root text file with its blob SHA from a repository at a specific ref.
  * Returns null for missing files, directories, or unsupported content responses.
  */
-export async function fetchGitHubRootTextFileAtRef(params: {
+export async function fetchGitHubRootTextFileWithShaAtRef(params: {
   token: string;
   owner: string;
   repo: string;
@@ -1315,7 +1316,7 @@ export async function fetchGitHubRootTextFileAtRef(params: {
   ref: string;
   /** Sends the read through the shared egress; absent keeps the direct path. */
   egress?: GitHubEgressFetch | null;
-}): Promise<string | null> {
+}): Promise<{ content: string; sha: string | null } | null> {
   const { token, owner, repo, path, ref } = params;
   const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
   const encodedPath = encodeGitHubPath(path, 'content');
@@ -1331,17 +1332,41 @@ export async function fetchGitHubRootTextFileAtRef(params: {
     if (Array.isArray(data)) return null;
 
     const content = data as GitHubRepositoryContent;
-    if (content.type !== 'file' || content.encoding !== 'base64' || !content.content) {
+    if (
+      content.type !== 'file' ||
+      content.encoding !== 'base64' ||
+      typeof content.content !== 'string'
+    ) {
       return null;
     }
 
-    return decodeGitHubBase64Content(content.content);
+    return {
+      content: decodeGitHubBase64Content(content.content),
+      sha: typeof content.sha === 'string' && content.sha.length > 0 ? content.sha : null,
+    };
   } catch (error) {
     if (isHttpError(error) && error.status === 404) {
       return null;
     }
     throw error;
   }
+}
+
+/**
+ * Fetches a root text file from a repository at a specific ref.
+ * Returns null for missing files, directories, or unsupported content responses.
+ */
+export async function fetchGitHubRootTextFileAtRef(params: {
+  token: string;
+  owner: string;
+  repo: string;
+  path: string;
+  ref: string;
+  /** Sends the read through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
+}): Promise<string | null> {
+  const file = await fetchGitHubRootTextFileWithShaAtRef(params);
+  return file?.content ?? null;
 }
 
 export async function fetchGitHubRepositoryDefaultBranch(params: {
@@ -1379,6 +1404,24 @@ export async function fetchGitHubRepositoryDefaultBranchSha(params: {
   });
 }
 
+export async function fetchGitHubBranchHeadSha(params: {
+  token: string;
+  owner: string;
+  repo: string;
+  branch: string;
+  /** Sends the reads through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
+}): Promise<string> {
+  const octokit = createGitHubOctokit({ auth: params.token, egress: params.egress });
+  return fetchGitHubBranchRefSha({
+    octokit,
+    owner: params.owner,
+    repo: params.repo,
+    branch: params.branch,
+    signal: AbortSignal.timeout(10_000),
+  });
+}
+
 export async function fetchGitHubRepositorySize(params: {
   token: string;
   owner: string;
@@ -1397,7 +1440,120 @@ export async function fetchGitHubRepositorySize(params: {
   return `${Math.round(data.size / 1024)} MiB`;
 }
 
+export type GitHubBranchCreation = {
+  created: boolean;
+  branchHeadSha: string;
+};
+
 export async function createGitHubBranch(params: {
+  token: string;
+  owner: string;
+  repo: string;
+  branchName: string;
+  baseSha: string;
+  /** Sends the calls through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
+}): Promise<GitHubBranchCreation> {
+  const { token, owner, repo, branchName, baseSha } = params;
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
+
+  try {
+    await octokit.git.createRef({
+      owner,
+      repo,
+      ref: `refs/heads/${branchName}`,
+      sha: baseSha,
+      request: { signal: AbortSignal.timeout(10_000) },
+    });
+    return { created: true, branchHeadSha: baseSha };
+  } catch (error) {
+    if (
+      isHttpError(error) &&
+      error.status === 422 &&
+      /reference already exists/i.test(error.message)
+    ) {
+      const branchHeadSha = await fetchGitHubBranchRefSha({
+        octokit,
+        owner,
+        repo,
+        branch: branchName,
+        signal: AbortSignal.timeout(10_000),
+      });
+      return { created: false, branchHeadSha };
+    }
+    throw error;
+  }
+}
+
+export async function createOrUpdateGitHubRootTextFile(params: {
+  token: string;
+  owner: string;
+  repo: string;
+  path: string;
+  branch: string;
+  message: string;
+  content: string;
+  /**
+   * Blob SHA the write is anchored to: the REVIEW.md blob at the validated
+   * base commit, or null when the base had no file. The write never substitutes
+   * a freshly read branch SHA, so a concurrent edit cannot be overwritten.
+   */
+  expectedBlobSha: string | null;
+  /** Sends the calls through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
+}): Promise<void> {
+  const { token, owner, repo, path, branch, message, content, expectedBlobSha } = params;
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
+  const encodedPath = encodeGitHubPath(path, 'content');
+
+  try {
+    const { data } = await octokit.request(`GET /repos/{owner}/{repo}/contents/${encodedPath}`, {
+      owner,
+      repo,
+      ref: branch,
+      request: { signal: AbortSignal.timeout(10_000) },
+    });
+    if (!Array.isArray(data)) {
+      const existing = data as GitHubRepositoryContent;
+      if (
+        existing.type === 'file' &&
+        existing.encoding === 'base64' &&
+        typeof existing.content === 'string' &&
+        decodeGitHubBase64Content(existing.content) === content
+      ) {
+        return;
+      }
+    }
+  } catch (error) {
+    if (!isHttpError(error) || error.status !== 404) {
+      throw error;
+    }
+  }
+
+  try {
+    await octokit.request(`PUT /repos/{owner}/{repo}/contents/${encodedPath}`, {
+      owner,
+      repo,
+      branch,
+      message,
+      content: Buffer.from(content, 'utf8').toString('base64'),
+      ...(expectedBlobSha === null ? {} : { sha: expectedBlobSha }),
+      request: { signal: AbortSignal.timeout(10_000) },
+    });
+  } catch (error) {
+    if (isHttpError(error) && isGitHubContentShaConflict(error)) {
+      throw new GitHubContentWriteConflictError(error);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Legacy branch creation for the flag-off approval path. It resolves the base
+ * branch HEAD at call time and tolerates an existing branch so a retry can
+ * continue on the deterministic review-memory branch.
+ */
+export async function createGitHubBranchLegacy(params: {
   token: string;
   owner: string;
   repo: string;
@@ -1436,7 +1592,12 @@ export async function createGitHubBranch(params: {
   }
 }
 
-export async function createOrUpdateGitHubRootTextFile(params: {
+/**
+ * Legacy root text write for the flag-off approval path. It anchors the update
+ * to the branch's current file SHA and does not enforce the guarded preview
+ * conflict checks, matching the merge-base behaviour.
+ */
+export async function createOrUpdateGitHubRootTextFileLegacy(params: {
   token: string;
   owner: string;
   repo: string;
@@ -1489,6 +1650,24 @@ export async function createOrUpdateGitHubRootTextFile(params: {
   });
 }
 
+function githubErrorDetail(error: { message: string; response?: unknown }): string {
+  let nested = '';
+  try {
+    const response = error.response as { data?: unknown } | undefined;
+    if (response?.data !== undefined) nested = JSON.stringify(response.data);
+  } catch {
+    nested = '';
+  }
+  return `${error.message} ${nested}`;
+}
+
+function isGitHubContentShaConflict(error: { status: number; message: string }): boolean {
+  if (error.status !== 409 && error.status !== 422) return false;
+  const detail = githubErrorDetail(error);
+  if (/(?:does not match|doesn't match|mismatch)/i.test(detail)) return true;
+  return /\bsha\b/i.test(detail) && /(?:wasn't supplied|was not supplied|missing)/i.test(detail);
+}
+
 export async function createGitHubPullRequest(params: {
   token: string;
   owner: string;
@@ -1515,7 +1694,14 @@ export async function createGitHubPullRequest(params: {
   return { number: data.number, url: data.html_url };
 }
 
-export type GitHubHeadPullRequest = { number: number; url: string };
+export type GitHubHeadPullRequest = {
+  number: number;
+  url: string;
+  state: string;
+  baseBranch: string;
+  baseSha: string;
+  headSha: string;
+};
 
 /**
  * Lists the repository's pull requests for a head branch, preferring the open
@@ -1542,7 +1728,91 @@ export async function fetchGitHubPullRequestForHeadBranch(params: {
 
   const matching = data.filter(pull => pull.head.ref === headBranch);
   const pull = matching.find(candidate => candidate.state === 'open') ?? matching[0];
-  return pull ? { number: pull.number, url: pull.html_url } : null;
+  if (!pull) return null;
+  return {
+    number: pull.number,
+    url: pull.html_url,
+    state: typeof pull.state === 'string' ? pull.state : '',
+    baseBranch: typeof pull.base?.ref === 'string' ? pull.base.ref : '',
+    baseSha: typeof pull.base?.sha === 'string' ? pull.base.sha : '',
+    headSha: typeof pull.head?.sha === 'string' ? pull.head.sha : '',
+  };
+}
+
+export type GitHubChangedFile = {
+  filename: string;
+  status: string;
+  previousFilename: string | null;
+};
+
+function mapGitHubChangedFile(
+  file:
+    | {
+        filename?: unknown;
+        status?: unknown;
+        previous_filename?: unknown;
+      }
+    | null
+    | undefined
+): GitHubChangedFile {
+  if (file === null || typeof file !== 'object' || typeof file.filename !== 'string') {
+    return { filename: '', status: '', previousFilename: null };
+  }
+  return {
+    filename: file.filename,
+    status: typeof file.status === 'string' ? file.status : '',
+    previousFilename: typeof file.previous_filename === 'string' ? file.previous_filename : null,
+  };
+}
+
+export async function fetchGitHubPullRequestChangedFiles(params: {
+  token: string;
+  owner: string;
+  repo: string;
+  pullNumber: number;
+  /** Sends the read through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
+}): Promise<GitHubChangedFile[]> {
+  const { token, owner, repo, pullNumber } = params;
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
+  const { data } = await octokit.pulls.listFiles({
+    owner,
+    repo,
+    pull_number: pullNumber,
+    per_page: 100,
+    page: 1,
+    request: { signal: AbortSignal.timeout(10_000) },
+  });
+  return data.map(mapGitHubChangedFile);
+}
+
+export type GitHubCommitComparison = {
+  status: string;
+  files: GitHubChangedFile[];
+};
+
+export async function compareGitHubCommits(params: {
+  token: string;
+  owner: string;
+  repo: string;
+  baseSha: string;
+  headSha: string;
+  /** Sends the read through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
+}): Promise<GitHubCommitComparison> {
+  const { token, owner, repo, baseSha, headSha } = params;
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
+  const { data } = await octokit.repos.compareCommits({
+    owner,
+    repo,
+    base: baseSha,
+    head: headSha,
+    request: { signal: AbortSignal.timeout(10_000) },
+  });
+  return {
+    status: typeof data.status === 'string' ? data.status : '',
+    files: Array.isArray(data.files) ? data.files.map(mapGitHubChangedFile) : [],
+  };
 }
 
 export async function getGitHubReviewComment(

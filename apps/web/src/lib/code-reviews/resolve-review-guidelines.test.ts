@@ -1,6 +1,11 @@
 import { fetchGitHubRepositoryDefaultBranchSha } from '@/lib/integrations/platforms/github/adapter';
 import { fetchGitHubRegularFileAtCommit } from '@/lib/integrations/platforms/github/regular-file-at-commit';
-import { resolveReviewGuidelines } from './resolve-review-guidelines';
+import {
+  previewEffectiveReviewGuidance,
+  resolveReviewGuidelines,
+  type ResolvedReviewGuidanceImport,
+} from './resolve-review-guidelines';
+import { MAX_REVIEW_INSTRUCTIONS_CHARS } from './prompts/repository-review-instructions';
 
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   fetchGitHubRepositoryDefaultBranchSha: jest.fn(),
@@ -337,5 +342,135 @@ it.each([null, '', '---\ntitle: empty\n---\n'])(
     const result = await resolveReviewGuidelines({ ...defaults, rawContent });
     expect(result.used).toBe(false);
     expect(result.content).toBeNull();
+    expect(result.effectiveChars).toBe(0);
+    expect(result.droppedImports).toEqual([]);
+    expect(result.warnings).toEqual([]);
   }
 );
+
+describe('previewEffectiveReviewGuidance', () => {
+  it('reports truncation above the 20,000 character review budget', () => {
+    const preview = previewEffectiveReviewGuidance(
+      'r'.repeat(MAX_REVIEW_INSTRUCTIONS_CHARS + 1),
+      'acme/app',
+      []
+    );
+
+    expect(preview.truncated).toBe(true);
+    expect(preview.effectiveChars).toBe(MAX_REVIEW_INSTRUCTIONS_CHARS);
+    expect(preview.content).toHaveLength(MAX_REVIEW_INSTRUCTIONS_CHARS);
+    expect(preview.content).toContain('[REVIEW.md truncated after 20000 characters.]');
+    expect(preview.warnings).toEqual([expect.objectContaining({ code: 'guidance_truncated' })]);
+  });
+
+  it('counts front matter and the conflict/source headers toward the budget', () => {
+    const body = 'r'.repeat(19_970);
+    const plain = previewEffectiveReviewGuidance(body, 'acme/app', []);
+    const withFrontMatter = previewEffectiveReviewGuidance(
+      `---\nextends: [acme/guidelines:rules.md]\n---\n${body}`,
+      'acme/app',
+      ['acme/guidelines']
+    );
+
+    expect(plain.truncated).toBe(false);
+    expect(withFrontMatter.truncated).toBe(true);
+    expect(withFrontMatter.effectiveChars).toBe(MAX_REVIEW_INSTRUCTIONS_CHARS);
+    expect(withFrontMatter.warnings).toEqual([
+      expect.objectContaining({ code: 'guidance_truncated' }),
+    ]);
+  });
+
+  it('reports dropped imports with the dropped_budget reason', () => {
+    const imports: ResolvedReviewGuidanceImport[] = [
+      { source: 'acme/guidelines:first.md', status: 'imported', content: 'a'.repeat(11_000) },
+      { source: 'acme/guidelines:second.md', status: 'imported', content: 'b'.repeat(11_000) },
+      { source: 'acme/guidelines:third.md', status: 'imported', content: 'c'.repeat(11_000) },
+    ];
+    const rawContent =
+      '---\nextends:\n  - acme/guidelines:first.md\n  - acme/guidelines:second.md\n  - acme/guidelines:third.md\n---\nRepository rules.';
+
+    const preview = previewEffectiveReviewGuidance(
+      rawContent,
+      'acme/app',
+      ['acme/guidelines'],
+      imports
+    );
+
+    expect(preview.droppedImports).toEqual([
+      'acme/guidelines:second.md',
+      'acme/guidelines:third.md',
+    ]);
+    expect(preview.effectiveChars).toBeLessThanOrEqual(MAX_REVIEW_INSTRUCTIONS_CHARS);
+    expect(preview.content).toContain('a'.repeat(11_000));
+    expect(preview.content).not.toContain('b'.repeat(11_000));
+    expect(preview.warnings.filter(warning => warning.code === 'import_dropped_budget')).toEqual([
+      expect.objectContaining({ source: 'acme/guidelines:second.md' }),
+      expect.objectContaining({ source: 'acme/guidelines:third.md' }),
+    ]);
+  });
+
+  it('reports front matter and static import warnings', () => {
+    const malformed = previewEffectiveReviewGuidance(
+      '---\nextends: [invalid\n---\nLocal rules.',
+      'acme/app',
+      ['acme/guidelines']
+    );
+    expect(malformed.warnings).toEqual([expect.objectContaining({ code: 'invalid_front_matter' })]);
+
+    const scalarExtends = previewEffectiveReviewGuidance(
+      '---\nextends: acme/guidelines:a.md\n---\nLocal rules.',
+      'acme/app',
+      ['acme/guidelines']
+    );
+    expect(scalarExtends.warnings).toEqual([
+      expect.objectContaining({ code: 'extends_must_be_list' }),
+    ]);
+
+    const invalidEntries = previewEffectiveReviewGuidance(
+      '---\nextends:\n  - acme/guidelines:../bad.md\n  - acme/app:self.md\n  - other/repo:policy.md\n---\nLocal rules.',
+      'acme/app',
+      ['acme/guidelines']
+    );
+    expect(invalidEntries.warnings.map(warning => warning.code)).toEqual([
+      'invalid_import_entry',
+      'self_import',
+      'import_not_allowed',
+    ]);
+    expect(invalidEntries.warnings.map(warning => warning.source)).toEqual([
+      'acme/guidelines:../bad.md',
+      'acme/app:self.md',
+      'other/repo:policy.md',
+    ]);
+  });
+
+  it('returns an unused preview for a missing REVIEW.md', () => {
+    expect(previewEffectiveReviewGuidance(null, 'acme/app', [])).toEqual({
+      content: null,
+      used: false,
+      truncated: false,
+      effectiveChars: 0,
+      droppedImports: [],
+      warnings: [],
+    });
+  });
+});
+
+it('returns preview warnings and dropped imports from resolveReviewGuidelines', async () => {
+  fetchFile.mockImplementation(async ({ path }) => `${path}\n${'x'.repeat(11_000)}`);
+  const result = await resolveReviewGuidelines({
+    ...defaults,
+    rawContent: review(
+      ['acme/guidelines:first.md', 'acme/guidelines:second.md'],
+      'Repository rules.'
+    ),
+  });
+
+  expect(result.droppedImports).toEqual(['acme/guidelines:second.md']);
+  expect(result.effectiveChars).toBe(result.content?.length);
+  expect(result.warnings).toEqual([
+    expect.objectContaining({
+      code: 'import_dropped_budget',
+      source: 'acme/guidelines:second.md',
+    }),
+  ]);
+});

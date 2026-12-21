@@ -163,7 +163,10 @@ function copyKeyFor(
     case REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY.missing_github_app_permissions: {
       return 'codeReviewer.reviewMemory.changeRequestMissingPermissions';
     }
-    case REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY.change_request_failed: {
+    case REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY.change_request_failed:
+    case REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY.preview_invalid:
+    case REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY.review_md_changed:
+    case REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY.change_request_conflict: {
       return 'codeReviewer.reviewMemory.changeRequestFailed';
     }
     case REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY.proposal_conflict: {

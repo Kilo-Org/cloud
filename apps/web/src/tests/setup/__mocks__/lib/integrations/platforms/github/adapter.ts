@@ -306,7 +306,90 @@ export async function fetchGitHubRootTextFileAtRef(_params: {
   return null;
 }
 
-export type GitHubHeadPullRequest = { number: number; url: string };
+export async function fetchGitHubRootTextFileWithShaAtRef(_params: {
+  token: string;
+  owner: string;
+  repo: string;
+  path: string;
+  ref: string;
+}): Promise<{ content: string; sha: string | null } | null> {
+  return null;
+}
+
+export async function fetchGitHubBranchHeadSha(_params: {
+  token: string;
+  owner: string;
+  repo: string;
+  branch: string;
+}): Promise<string> {
+  return 'mock-base-commit-sha';
+}
+
+export async function createGitHubBranch(_params: {
+  token: string;
+  owner: string;
+  repo: string;
+  branchName: string;
+  baseSha: string;
+}): Promise<{ created: boolean; branchHeadSha: string }> {
+  return { created: true, branchHeadSha: _params.baseSha };
+}
+
+export async function createOrUpdateGitHubRootTextFile(_params: {
+  token: string;
+  owner: string;
+  repo: string;
+  path: string;
+  branch: string;
+  message: string;
+  content: string;
+  expectedBlobSha: string | null;
+}): Promise<void> {
+  return;
+}
+
+export async function createGitHubBranchLegacy(_params: {
+  token: string;
+  owner: string;
+  repo: string;
+  branchName: string;
+  baseBranch: string;
+}): Promise<void> {
+  return;
+}
+
+export async function createOrUpdateGitHubRootTextFileLegacy(_params: {
+  token: string;
+  owner: string;
+  repo: string;
+  path: string;
+  branch: string;
+  message: string;
+  content: string;
+}): Promise<void> {
+  return;
+}
+
+export async function createGitHubPullRequest(_params: {
+  token: string;
+  owner: string;
+  repo: string;
+  title: string;
+  body: string;
+  headBranch: string;
+  baseBranch: string;
+}): Promise<{ number: number; url: string }> {
+  return { number: 1, url: 'https://github.com/mock-owner/mock-repo/pull/1' };
+}
+
+export type GitHubHeadPullRequest = {
+  number: number;
+  url: string;
+  state: string;
+  baseBranch: string;
+  baseSha: string;
+  headSha: string;
+};
 
 export async function fetchGitHubPullRequestForHeadBranch(_params: {
   token: string;
@@ -315,4 +398,29 @@ export async function fetchGitHubPullRequestForHeadBranch(_params: {
   headBranch: string;
 }): Promise<GitHubHeadPullRequest | null> {
   return null;
+}
+
+export type GitHubChangedFile = {
+  filename: string;
+  status: string;
+  previousFilename: string | null;
+};
+
+export async function fetchGitHubPullRequestChangedFiles(_params: {
+  token: string;
+  owner: string;
+  repo: string;
+  pullNumber: number;
+}): Promise<GitHubChangedFile[]> {
+  return [];
+}
+
+export async function compareGitHubCommits(_params: {
+  token: string;
+  owner: string;
+  repo: string;
+  baseSha: string;
+  headSha: string;
+}): Promise<{ status: string; files: GitHubChangedFile[] }> {
+  return { status: 'identical', files: [] };
 }

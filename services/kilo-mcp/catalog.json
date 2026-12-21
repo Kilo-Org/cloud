@@ -46217,6 +46217,24 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "preview": {
+          "type": "object",
+          "properties": {
+            "token": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "content": {
+              "type": "string",
+              "maxLength": 30000
+            }
+          },
+          "required": [
+            "token",
+            "content"
+          ]
         }
       },
       "required": [
@@ -46229,9 +46247,10 @@
       "approveandopenchangerequest",
       "organizationid",
       "platform",
-      "proposalid"
+      "proposalid",
+      "preview"
     ],
-    "searchBlob": "reviewMemory.approveAndOpenChangeRequest Approve a review memory proposal and open a change request or pull request with its generated markdown. Use this to accept a suggested review memory update and submit it to the repository. reviewmemory approveandopenchangerequest organizationid platform proposalid organizationId platform proposalId"
+    "searchBlob": "reviewMemory.approveAndOpenChangeRequest Approve a review memory proposal and open a change request or pull request with its generated markdown. Use this to accept a suggested review memory update and submit it to the repository. reviewmemory approveandopenchangerequest organizationid platform proposalid preview organizationId platform proposalId preview"
   },
   "reviewMemory.getDashboardSummary": {
     "path": "reviewMemory.getDashboardSummary",
@@ -46386,6 +46405,84 @@
       "cursor"
     ],
     "searchBlob": "reviewMemory.listProposalsPage Fetch a paginated page of code review proposals, optionally filtered by repository and status, using a cursor for navigation. reviewmemory listproposalspage organizationid platform repofullname statuses limit cursor organizationId platform repoFullName statuses limit cursor"
+  },
+  "reviewMemory.previewGuidance": {
+    "path": "reviewMemory.previewGuidance",
+    "kind": "mutation",
+    "summary": "Preview the REVIEW.md diff and effective guidance warnings a review memory proposal would produce, returning a signed preview token for reuse when opening the pull request.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "platform": {
+          "type": "string",
+          "enum": [
+            "github"
+          ]
+        },
+        "proposalId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "platform",
+        "proposalId"
+      ]
+    },
+    "tags": [
+      "reviewmemory",
+      "previewguidance",
+      "organizationid",
+      "platform",
+      "proposalid"
+    ],
+    "searchBlob": "reviewMemory.previewGuidance Preview the REVIEW.md diff and effective guidance warnings a review memory proposal would produce, returning a signed preview token for reuse when opening the pull request. reviewmemory previewguidance organizationid platform proposalid organizationId platform proposalId"
+  },
+  "reviewMemory.recordProposalViewed": {
+    "path": "reviewMemory.recordProposalViewed",
+    "kind": "mutation",
+    "summary": "Record that a review memory proposal was viewed for the review memory proposal funnel.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "platform": {
+          "type": "string",
+          "enum": [
+            "github"
+          ]
+        },
+        "proposalId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "platform",
+        "proposalId"
+      ]
+    },
+    "tags": [
+      "reviewmemory",
+      "recordproposalviewed",
+      "organizationid",
+      "platform",
+      "proposalid"
+    ],
+    "searchBlob": "reviewMemory.recordProposalViewed Record that a review memory proposal was viewed for the review memory proposal funnel. reviewmemory recordproposalviewed organizationid platform proposalid organizationId platform proposalId"
   },
   "reviewMemory.rejectProposal": {
     "path": "reviewMemory.rejectProposal",

@@ -166,18 +166,32 @@ describe('review memory proposals', () => {
       negativeCount: 0,
       neutralCount: 0,
       database: interleaveAfterRead(async () => {
-        await markProposalOpeningChangeRequest({ proposalId: existing.id });
+        await markProposalOpeningChangeRequest({
+          proposalId: existing.id,
+          expectedUpdatedAt: existing.updated_at,
+        });
       }),
     });
 
     expect(updated).toEqual(
-      expect.objectContaining({ id: existing.id, status: 'opening_change_request' })
+      expect.objectContaining({
+        id: existing.id,
+        status: 'opening_change_request',
+        title: 'First analysis',
+        rationale: 'First rationale.',
+        proposed_markdown: 'First guidance.',
+      })
     );
     const stored = await db
       .select()
       .from(code_review_memory_proposals)
       .where(eq(code_review_memory_proposals.id, existing.id));
-    expect(stored[0]?.status).toBe('opening_change_request');
+    expect(stored[0]).toMatchObject({
+      status: 'opening_change_request',
+      title: 'First analysis',
+      rationale: 'First rationale.',
+      proposed_markdown: 'First guidance.',
+    });
   });
 });
 
@@ -266,7 +280,10 @@ async function seedFailedProposal(
     negativeCount: 1,
     neutralCount: 0,
   });
-  await markProposalOpeningChangeRequest({ proposalId: proposal.id });
+  await markProposalOpeningChangeRequest({
+    proposalId: proposal.id,
+    expectedUpdatedAt: proposal.updated_at,
+  });
   const failed = await markProposalChangeRequestFailed({ proposalId: proposal.id });
   if (!failed) throw new Error('The fixture proposal did not reach the failed status.');
   return failed;

@@ -1,10 +1,19 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Brain, ExternalLink, GitPullRequest, Loader2, RefreshCw } from 'lucide-react';
+import {
+  Brain,
+  ExternalLink,
+  Eye,
+  GitPullRequest,
+  Loader2,
+  RefreshCw,
+  TriangleAlert,
+} from 'lucide-react';
 
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -18,6 +27,9 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
+import { REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY } from '@kilocode/app-shared/code-review';
+import { MAX_REVIEW_INSTRUCTIONS_CHARS } from '@/lib/code-reviews/prompts/repository-review-instructions';
+import type { ReviewMemoryGuidancePreview } from '@/lib/code-reviews/review-memory/change-request';
 import { useTRPC } from '@/lib/trpc/utils';
 
 type ReviewMemoryPanelProps = {
@@ -41,6 +53,14 @@ const statusLabels: Record<(typeof ACTIVE_PROPOSAL_STATUSES)[number], string> = 
   change_request_failed: 'PR failed',
 };
 
+const PREVIEW_INVALIDATING_APPROVE_ERRORS = new Set<string>([
+  REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY.preview_invalid,
+  REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY.review_md_changed,
+  REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY.change_request_conflict,
+  REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY.proposal_not_actionable,
+  REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY.proposal_not_found,
+]);
+
 export function ReviewMemoryPanel({ organizationId, platform }: ReviewMemoryPanelProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -50,6 +70,9 @@ export function ReviewMemoryPanel({ organizationId, platform }: ReviewMemoryPane
   const [editTitle, setEditTitle] = useState('');
   const [editRationale, setEditRationale] = useState('');
   const [editMarkdown, setEditMarkdown] = useState('');
+  const [preview, setPreview] = useState<ReviewMemoryGuidancePreview | null>(null);
+  const viewedProposalIds = useRef(new Set<string>());
+  const viewingProposalId = useRef<string | null>(null);
 
   const summaryQuery = useQuery(trpc.reviewMemory.getDashboardSummary.queryOptions(ownerInput));
   const proposalsQuery = useQuery(
@@ -62,6 +85,7 @@ export function ReviewMemoryPanel({ organizationId, platform }: ReviewMemoryPane
 
   const summary = summaryQuery.data;
   const memoryEnabled = summary?.enabled ?? false;
+  const guidancePreviewEnabled = summary?.guidancePreviewEnabled ?? false;
   const repositories = summary?.repositories ?? [];
   const proposals = proposalsQuery.data ?? [];
   const selectedProposal = proposals.find(proposal => proposal.id === selectedProposalId) ?? null;
@@ -75,6 +99,19 @@ export function ReviewMemoryPanel({ organizationId, platform }: ReviewMemoryPane
       selectedProposal.status === 'edited' ||
       selectedProposal.status === 'change_request_failed'
     : false;
+  const activePreview =
+    guidancePreviewEnabled &&
+    selectedProposal &&
+    preview &&
+    preview.proposalId === selectedProposal.id &&
+    preview.proposalRevision === selectedProposal.proposalRevision
+      ? preview
+      : null;
+  const hasUnsavedEdits =
+    selectedProposal !== null &&
+    (editTitle !== selectedProposal.title ||
+      editRationale !== selectedProposal.rationale ||
+      editMarkdown !== selectedProposal.proposed_markdown);
 
   useEffect(() => {
     if (!selectedRepo && repositories[0]) {
@@ -115,6 +152,14 @@ export function ReviewMemoryPanel({ organizationId, platform }: ReviewMemoryPane
     setEditRationale(selectedProposal.rationale);
     setEditMarkdown(selectedProposal.proposed_markdown);
   }, [selectedProposal]);
+
+  useEffect(() => {
+    setPreview(null);
+  }, [selectedProposalId]);
+
+  useEffect(() => {
+    if (!guidancePreviewEnabled) setPreview(null);
+  }, [guidancePreviewEnabled]);
 
   const invalidateReviewMemory = async () => {
     await Promise.all([
@@ -193,6 +238,26 @@ export function ReviewMemoryPanel({ organizationId, platform }: ReviewMemoryPane
     })
   );
 
+  const { mutate: recordProposalViewed } = useMutation(
+    trpc.reviewMemory.recordProposalViewed.mutationOptions()
+  );
+
+  const previewMutation = useMutation(
+    trpc.reviewMemory.previewGuidance.mutationOptions({
+      onSuccess: data => {
+        setPreview(data);
+        if (data.status === 'already_present') {
+          toast.info('Guidance is already present in REVIEW.md');
+        } else {
+          toast.success('REVIEW.md preview ready');
+        }
+      },
+      onError: error => {
+        toast.error('Failed to preview REVIEW.md', { description: error.message });
+      },
+    })
+  );
+
   const approveProposalMutation = useMutation(
     trpc.reviewMemory.approveAndOpenChangeRequest.mutationOptions({
       onSuccess: async proposal => {
@@ -201,14 +266,37 @@ export function ReviewMemoryPanel({ organizationId, platform }: ReviewMemoryPane
         } else {
           toast.success('REVIEW.md PR opened');
         }
+        setPreview(null);
         setSelectedProposalId(proposal.id);
         await invalidateReviewMemory();
       },
       onError: error => {
+        if (PREVIEW_INVALIDATING_APPROVE_ERRORS.has(error.message)) {
+          setPreview(null);
+        }
         toast.error('Failed to open REVIEW.md PR', { description: error.message });
       },
     })
   );
+
+  useEffect(() => {
+    if (!memoryEnabled || !selectedProposal) return;
+    if (viewedProposalIds.current.has(selectedProposal.id)) return;
+    if (viewingProposalId.current === selectedProposal.id) return;
+    const proposalId = selectedProposal.id;
+    viewingProposalId.current = proposalId;
+    recordProposalViewed(
+      organizationId ? { organizationId, platform, proposalId } : { platform, proposalId },
+      {
+        onSuccess: () => {
+          viewedProposalIds.current.add(proposalId);
+        },
+        onSettled: () => {
+          if (viewingProposalId.current === proposalId) viewingProposalId.current = null;
+        },
+      }
+    );
+  }, [memoryEnabled, organizationId, platform, recordProposalViewed, selectedProposal]);
 
   const handleAnalyze = () => {
     if (!selectedRepo) return;
@@ -231,9 +319,34 @@ export function ReviewMemoryPanel({ organizationId, platform }: ReviewMemoryPane
     rejectProposalMutation.mutate({ ...ownerInput, proposalId: selectedProposal.id });
   };
 
-  const handleOpenChangeRequest = () => {
+  const handlePreview = () => {
     if (!selectedProposal) return;
-    approveProposalMutation.mutate({ ...ownerInput, proposalId: selectedProposal.id });
+    previewMutation.mutate({ ...ownerInput, proposalId: selectedProposal.id });
+  };
+
+  const handleOpenChangeRequest = () => {
+    if (!selectedProposal || hasUnsavedEdits) return;
+    if (!guidancePreviewEnabled) {
+      approveProposalMutation.mutate({
+        ...ownerInput,
+        proposalId: selectedProposal.id,
+      });
+      return;
+    }
+    if (!activePreview?.previewToken) return;
+    const previewContent =
+      activePreview.status === 'already_present'
+        ? (activePreview.existingReviewMd ?? '')
+        : activePreview.updatedReviewMd;
+    if (previewContent === null) return;
+    approveProposalMutation.mutate({
+      ...ownerInput,
+      proposalId: selectedProposal.id,
+      preview: {
+        token: activePreview.previewToken,
+        content: previewContent,
+      },
+    });
   };
 
   return (
@@ -422,46 +535,172 @@ export function ReviewMemoryPanel({ organizationId, platform }: ReviewMemoryPane
                       />
                     </div>
 
-                    <div className="space-y-2">
-                      <h4 className="text-sm font-medium">Evidence excerpts</h4>
-                      {selectedProposal.evidence.length === 0 ? (
-                        <p className="text-muted-foreground text-sm">No evidence excerpts saved.</p>
-                      ) : (
-                        <div className="space-y-2">
-                          {selectedProposal.evidence.map((item, index) => {
-                            const prLabel = item.prNumber ? `PR #${item.prNumber}` : 'PR unknown';
-                            const prUrl = item.prNumber
-                              ? `https://github.com/${selectedProposal.repo_full_name}/pull/${item.prNumber}`
-                              : null;
-                            const content = (
-                              <>
-                                <div className="text-muted-foreground mb-1 flex items-center gap-1 text-xs">
-                                  {prLabel}
-                                  {prUrl && <ExternalLink className="h-3 w-3" aria-hidden="true" />}
-                                </div>
-                                <p className="text-sm whitespace-pre-wrap">{item.excerpt}</p>
-                              </>
-                            );
+                    <div
+                      className={
+                        guidancePreviewEnabled
+                          ? 'grid gap-4 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]'
+                          : 'space-y-2'
+                      }
+                    >
+                      <div className="space-y-2">
+                        <h4 className="text-sm font-medium">
+                          {guidancePreviewEnabled ? 'Supporting PR evidence' : 'Evidence excerpts'}
+                        </h4>
+                        {selectedProposal.evidence.length === 0 ? (
+                          <p className="text-muted-foreground text-sm">
+                            No evidence excerpts saved.
+                          </p>
+                        ) : (
+                          <div className="space-y-2">
+                            {selectedProposal.evidence.map((item, index) => {
+                              const prLabel = item.prNumber ? `PR #${item.prNumber}` : 'PR unknown';
+                              const prUrl = item.prNumber
+                                ? `https://github.com/${selectedProposal.repo_full_name}/pull/${item.prNumber}`
+                                : null;
+                              const content = (
+                                <>
+                                  <div className="text-muted-foreground mb-1 flex items-center gap-1 text-xs">
+                                    {prLabel}
+                                    {prUrl && (
+                                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                                    )}
+                                  </div>
+                                  <p className="text-sm whitespace-pre-wrap">{item.excerpt}</p>
+                                </>
+                              );
 
-                            return prUrl ? (
-                              <a
-                                key={`${item.prNumber}-${index}`}
-                                href={prUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="bg-muted/30 hover:bg-muted/50 focus-visible:ring-ring/50 block rounded-lg border p-3 transition-colors focus-visible:ring-[3px] focus-visible:outline-none"
-                              >
-                                {content}
-                              </a>
-                            ) : (
+                              return prUrl ? (
+                                <a
+                                  key={`${item.prNumber}-${index}`}
+                                  href={prUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="bg-muted/30 hover:bg-muted/50 focus-visible:ring-ring/50 block rounded-lg border p-3 transition-colors focus-visible:ring-[3px] focus-visible:outline-none"
+                                >
+                                  {content}
+                                </a>
+                              ) : (
+                                <div
+                                  key={`pr-${index}`}
+                                  className="bg-muted/30 rounded-lg border p-3"
+                                >
+                                  {content}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      {guidancePreviewEnabled && (
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h4 className="text-sm font-medium">Integrated REVIEW.md preview</h4>
+                            {activePreview?.status === 'updated' && (
+                              <span className="text-muted-foreground text-xs tabular-nums">
+                                {activePreview.effectiveChars.toLocaleString()} /{' '}
+                                {MAX_REVIEW_INSTRUCTIONS_CHARS.toLocaleString()}{' '}
+                                {activePreview.reviewMdEnabled
+                                  ? 'effective characters'
+                                  : 'conditional characters (Use REVIEW.md is off)'}
+                              </span>
+                            )}
+                          </div>
+                          {previewMutation.isPending ? (
+                            <div className="bg-muted/30 text-muted-foreground flex items-center gap-2 rounded-lg border p-3 text-sm">
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                              Generating REVIEW.md preview...
+                            </div>
+                          ) : !activePreview ? (
+                            <div className="bg-muted/30 text-muted-foreground rounded-lg border p-3 text-sm">
+                              Preview the integrated REVIEW.md diff and effective guidance warnings
+                              before opening a PR.
+                            </div>
+                          ) : activePreview.status === 'already_present' ? (
+                            <Alert variant="notice">
+                              <AlertTitle>Guidance already present</AlertTitle>
+                              <AlertDescription>
+                                REVIEW.md already contains equivalent guidance. Opening a PR marks
+                                this proposal as already present.
+                              </AlertDescription>
+                            </Alert>
+                          ) : (
+                            <div className="space-y-3">
+                              {!activePreview.reviewMdEnabled && (
+                                <Alert variant="notice">
+                                  <AlertTitle>Use REVIEW.md is off</AlertTitle>
+                                  <AlertDescription>
+                                    Live code reviews will not use REVIEW.md guidance until Use
+                                    REVIEW.md is enabled in Code Reviewer settings. The diff below
+                                    is the proposed file change; any budget estimate is conditional.
+                                  </AlertDescription>
+                                </Alert>
+                              )}
+                              {activePreview.warnings.length > 0 && (
+                                <Alert variant="warning">
+                                  <TriangleAlert className="h-4 w-4" />
+                                  <AlertTitle>
+                                    {activePreview.reviewMdEnabled
+                                      ? 'Effective guidance warnings'
+                                      : 'Conditional guidance warnings'}
+                                  </AlertTitle>
+                                  <AlertDescription>
+                                    <ul className="list-disc space-y-1 pl-4">
+                                      {activePreview.warnings.map((warning, index) => (
+                                        <li key={`${warning.code}-${warning.source ?? index}`}>
+                                          {warning.message}
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </AlertDescription>
+                                </Alert>
+                              )}
                               <div
-                                key={`pr-${index}`}
-                                className="bg-muted/30 rounded-lg border p-3"
+                                role="region"
+                                aria-label="REVIEW.md diff"
+                                tabIndex={0}
+                                className="bg-muted/30 focus-visible:ring-ring/50 max-h-96 overflow-auto rounded-lg border p-3 font-mono text-xs focus-visible:ring-[3px] focus-visible:outline-none"
                               >
-                                {content}
+                                {activePreview.diff.lines.length === 0 ? (
+                                  <p className="text-muted-foreground">
+                                    No textual changes in REVIEW.md.
+                                  </p>
+                                ) : (
+                                  activePreview.diff.lines.map((line, index) => (
+                                    <div
+                                      key={index}
+                                      className={
+                                        line.type === 'add'
+                                          ? 'whitespace-pre-wrap break-words bg-green-500/10 text-green-300'
+                                          : line.type === 'remove'
+                                            ? 'whitespace-pre-wrap break-words bg-red-500/10 text-red-300'
+                                            : 'text-muted-foreground whitespace-pre-wrap break-words'
+                                      }
+                                    >
+                                      {line.type === 'add' && (
+                                        <span className="sr-only">Added: </span>
+                                      )}
+                                      {line.type === 'remove' && (
+                                        <span className="sr-only">Removed: </span>
+                                      )}
+                                      <span className="select-none pr-2" aria-hidden="true">
+                                        {line.type === 'add'
+                                          ? '+'
+                                          : line.type === 'remove'
+                                            ? '-'
+                                            : ' '}
+                                      </span>
+                                      {line.text || ' '}
+                                    </div>
+                                  ))
+                                )}
                               </div>
-                            );
-                          })}
+                              <p className="text-muted-foreground text-xs">
+                                Opening the PR commits this exact previewed REVIEW.md. If REVIEW.md
+                                changes first, preview the diff again.
+                              </p>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -490,11 +729,37 @@ export function ReviewMemoryPanel({ organizationId, platform }: ReviewMemoryPane
                           </a>
                         </Button>
                       )}
+                      {guidancePreviewEnabled && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={handlePreview}
+                          disabled={
+                            !canOpenChangeRequest ||
+                            hasUnsavedEdits ||
+                            previewMutation.isPending ||
+                            approveProposalMutation.isPending
+                          }
+                        >
+                          {previewMutation.isPending ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
+                          )}
+                          Preview REVIEW.md diff
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         variant="secondary"
                         onClick={handleOpenChangeRequest}
-                        disabled={!canOpenChangeRequest || approveProposalMutation.isPending}
+                        disabled={
+                          !canOpenChangeRequest ||
+                          hasUnsavedEdits ||
+                          approveProposalMutation.isPending ||
+                          (guidancePreviewEnabled &&
+                            (!activePreview?.previewToken || previewMutation.isPending))
+                        }
                       >
                         {approveProposalMutation.isPending ? (
                           <Loader2 className="h-4 w-4 animate-spin" />

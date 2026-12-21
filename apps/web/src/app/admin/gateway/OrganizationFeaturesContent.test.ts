@@ -14,6 +14,7 @@ const unknownId = 'cccccccc-3333-4333-8333-333333333333';
 const emptyFeatures: OrganizationFeatures = {
   byok_private_providers: [],
   org_permission_policy: [],
+  code_review_memory_preview: [],
 };
 const mockMutate = jest.fn();
 const mockRefetchConfig = jest.fn();
@@ -81,6 +82,7 @@ describe('OrganizationFeaturesContent', () => {
       data: {
         byok_private_providers: [activeId],
         org_permission_policy: [],
+        code_review_memory_preview: [],
       },
       isLoading: false,
       error: null,
@@ -153,6 +155,7 @@ describe('OrganizationFeaturesContent', () => {
     mockConfigQuery.data = {
       byok_private_providers: [activeId, unknownId],
       org_permission_policy: [deletedId, activeId],
+      code_review_memory_preview: [],
     };
     mockPreviewQuery.data?.push({ id: deletedId, name: 'Deleted organization', isDeleted: true });
     render();
@@ -160,11 +163,15 @@ describe('OrganizationFeaturesContent', () => {
     expect(container.textContent).toContain(
       ORGANIZATION_FEATURE_DESCRIPTIONS.byok_private_providers.description
     );
+    expect(container.textContent).toContain(
+      ORGANIZATION_FEATURE_DESCRIPTIONS.code_review_memory_preview.description
+    );
     expect(container.textContent).not.toContain('Advanced policies');
     const sections = Array.from(container.querySelectorAll('section'));
     expect(sections.map(section => section.querySelector('h3')?.textContent)).toEqual([
       'BYOK private providers (2)',
       'Organization permission policy (2)',
+      'Review memory guidance preview (0)',
     ]);
     expect(Array.from(sections[1].querySelectorAll('a')).map(link => link.textContent)).toEqual([
       'Deleted organization',
@@ -198,10 +205,12 @@ describe('OrganizationFeaturesContent', () => {
     mockPreviewQuery.data = [{ id: deletedId, name: 'New organization', isDeleted: false }];
     edit('byok_private_providers', ` ${deletedId.toUpperCase()} \n\n${deletedId}\n `);
     edit('org_permission_policy', deletedId);
+    edit('code_review_memory_preview', deletedId);
 
     const input = {
       byok_private_providers: [deletedId],
       org_permission_policy: [deletedId],
+      code_review_memory_preview: [deletedId],
     };
     expect(mockPreviewOptions).toHaveBeenLastCalledWith(input, {
       enabled: true,
@@ -211,8 +220,8 @@ describe('OrganizationFeaturesContent', () => {
     expect(container.textContent).not.toContain('Active organization');
     expect(
       Array.from(container.querySelectorAll('section a')).map(link => link.textContent)
-    ).toEqual(['New organization', 'New organization']);
-    expect(container.querySelectorAll('section li')).toHaveLength(2);
+    ).toEqual(['New organization', 'New organization', 'New organization']);
+    expect(container.querySelectorAll('section li')).toHaveLength(3);
     expect(button('Save').disabled).toBe(false);
     expect(mockMutate).not.toHaveBeenCalled();
     act(() => button('Save').click());
@@ -278,7 +287,7 @@ describe('OrganizationFeaturesContent', () => {
       enabled: false,
     });
     expect(Array.from(container.querySelectorAll('section p')).map(p => p.textContent)).toEqual(
-      Array.from({ length: 2 }, () => 'No organizations enabled.')
+      Array.from({ length: 3 }, () => 'No organizations enabled.')
     );
     expect(container.querySelector('[role="status"]')).toBeNull();
     expect(container.querySelector('section li')).toBeNull();

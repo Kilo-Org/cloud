@@ -112,11 +112,12 @@ export const adminGatewayConfigRouter = createTRPCRouter({
     })
     .input(OrganizationFeaturesCompatibleInputSchema)
     .mutation(async ({ input }) => {
-      const orgPermissionPolicy =
-        input.org_permission_policy ?? (await readOrganizationFeatures(db)).org_permission_policy;
+      const existing = await readOrganizationFeatures(db);
       const organization_features: OrganizationFeatures = {
         byok_private_providers: input.byok_private_providers,
-        org_permission_policy: orgPermissionPolicy,
+        org_permission_policy: input.org_permission_policy ?? existing.org_permission_policy,
+        code_review_memory_preview:
+          input.code_review_memory_preview ?? existing.code_review_memory_preview,
       };
       await mergeIntoConfig({ organization_features });
       return organization_features;

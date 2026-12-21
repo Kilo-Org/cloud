@@ -240,10 +240,15 @@ export async function upsertScopeProposal(input: {
     });
 
     if (existing) {
+      // An in-flight change request has already validated and frozen this
+      // proposal's content. Re-aggregation must return the row unchanged so the
+      // pull request it opens still matches the title, rationale and markdown
+      // the user approved.
+      if (existing.status === 'opening_change_request') return existing;
       const [updated] = await database
         .update(code_review_memory_proposals)
         .set({
-          status: existing.status === 'opening_change_request' ? existing.status : 'open',
+          status: 'open',
           title: input.title,
           rationale: input.rationale,
           proposed_markdown: input.proposedMarkdown,
@@ -475,12 +480,14 @@ export async function rejectProposal(input: {
 
 export async function markProposalOpeningChangeRequest(input: {
   proposalId: string;
+  expectedUpdatedAt: string;
   database?: ReviewMemoryDatabase;
 }): Promise<CodeReviewMemoryProposal | null> {
   return await markProposalStatus({
     proposalId: input.proposalId,
     fromStatuses: [...EDITABLE_PROPOSAL_STATUSES],
     set: { status: 'opening_change_request', change_request_url: null },
+    expectedUpdatedAt: input.expectedUpdatedAt,
     database: input.database,
   });
 }
@@ -613,18 +620,21 @@ async function markProposalStatus(input: {
   proposalId: string;
   fromStatuses: ReviewMemoryProposalStatus[];
   set: Partial<typeof code_review_memory_proposals.$inferInsert>;
+  expectedUpdatedAt?: string;
   database?: ReviewMemoryDatabase;
 }): Promise<CodeReviewMemoryProposal | null> {
   const database = input.database ?? db;
+  const conditions = [
+    eq(code_review_memory_proposals.id, input.proposalId),
+    inArray(code_review_memory_proposals.status, input.fromStatuses),
+  ];
+  if (input.expectedUpdatedAt !== undefined) {
+    conditions.push(eq(code_review_memory_proposals.updated_at, input.expectedUpdatedAt));
+  }
   const [proposal] = await database
     .update(code_review_memory_proposals)
     .set({ ...input.set, updated_at: new Date().toISOString() })
-    .where(
-      and(
-        eq(code_review_memory_proposals.id, input.proposalId),
-        inArray(code_review_memory_proposals.status, input.fromStatuses)
-      )
-    )
+    .where(and(...conditions))
     .returning();
   return proposal ?? null;
 }

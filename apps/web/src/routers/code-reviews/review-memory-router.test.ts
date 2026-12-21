@@ -152,5 +152,6 @@ describe('review memory listProposalsPage pagination', () => {
     const proposals = await caller.reviewMemory.listProposals({ platform: 'github', limit: 2 });
     expect(Array.isArray(proposals)).toBe(true);
     expect(proposals.map(proposal => proposal.repo_full_name)).toEqual(['acme/five', 'acme/four']);
+    expect(proposals[0]?.proposalRevision).toMatch(/^[a-f0-9]{64}$/);
   });
 });

@@ -33,7 +33,8 @@ import type {
   ProviderModelRow,
   ProviderRow,
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
-import { ProviderLocationDetails } from './ProviderLocationDetails';
+import { getCountryDisplayName } from '@/components/models/util';
+import { sortUniqueStrings } from './allowLists.domain';
 import { InferenceRegionFlags } from './InferenceRegionFlags';
 
 export function ProviderDetailsDialog({
@@ -128,7 +129,25 @@ export function ProviderDetailsDialog({
                 <div className="text-muted-foreground text-xs">{BYOK_ONLY_DESCRIPTION}</div>
               ) : null}
 
-              <ProviderLocationDetails providers={[infoProvider]} />
+              {infoProvider.headquarters ? (
+                <div className="text-muted-foreground text-xs">
+                  Headquarters:{' '}
+                  <span className="text-foreground">
+                    {getCountryDisplayName(infoProvider.headquarters)}
+                  </span>
+                </div>
+              ) : null}
+
+              {infoProvider.datacenters && infoProvider.datacenters.length > 0 ? (
+                <div className="text-muted-foreground text-xs">
+                  Datacenters:{' '}
+                  <span className="text-foreground">
+                    {sortUniqueStrings(infoProvider.datacenters.map(getCountryDisplayName)).join(
+                      ', '
+                    )}
+                  </span>
+                </div>
+              ) : null}
             </div>
           ) : null}
 

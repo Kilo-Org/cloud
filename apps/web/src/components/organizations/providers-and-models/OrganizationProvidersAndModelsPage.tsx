@@ -320,8 +320,6 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         !provider.byokOnly && isKiloByokOnlyOffering(infoModel.modelId, providerSlug);
       offerings.push({
         providerSlug,
-        headquarters: provider.headquarters,
-        datacenters: provider.datacenters,
         providerDisplayName: provider.displayName,
         providerIconUrl: normalizeProviderIconUrl(provider.icon?.url),
         trains: modelTrains(model, provider.dataPolicy.training),

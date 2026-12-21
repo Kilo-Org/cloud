@@ -23,7 +23,6 @@ import {
   PromptRetentionLegend,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import { InferenceRegionFlags } from '@/components/organizations/providers-and-models/InferenceRegionFlags';
-import { ProviderLocationDetails } from './ProviderLocationDetails';
 import type {
   ModelRow,
   ProviderOffering,
@@ -117,7 +116,6 @@ export function ModelDetailsDialog({
             </div>
           ) : null}
 
-          <ProviderLocationDetails providers={offerings} forModel />
           <PromptRetentionLegend />
 
           <div className="relative overflow-x-auto">

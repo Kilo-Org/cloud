@@ -35,8 +35,6 @@ export type ProviderOffering = OfferingPricing & {
   providerSlug: string;
   providerDisplayName: string;
   providerIconUrl: string | null;
-  headquarters?: string;
-  datacenters?: string[];
   trains: boolean;
   retainsPrompts: boolean;
   safetyRetention: boolean;

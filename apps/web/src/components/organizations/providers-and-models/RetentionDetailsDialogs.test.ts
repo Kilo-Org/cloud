@@ -88,8 +88,6 @@ it('shows retention and OpenRouter requirements per provider in model details', 
       offerings: policies.map((policy, index) => ({
         ...pricing,
         ...policy,
-        headquarters: index === 0 ? 'SG' : 'CN',
-        datacenters: index === 0 ? ['DE', 'FR'] : ['FR'],
         providerSlug: `provider-${index}`,
         providerDisplayName: `Provider ${index}`,
         providerIconUrl: null,
@@ -101,21 +99,23 @@ it('shows retention and OpenRouter requirements per provider in model details', 
   );
 
   expectRetentionStates(document);
-  expect(document.body.textContent).toContain('Provider headquarters: China, Singapore');
-  expect(document.body.textContent).toContain('Provider datacenters: France, Germany');
   expect(openRouterLabels(document)).toEqual([false, true, false]);
 });
 
-it.each([true, false])(
-  'shows retention and gates OpenRouter requirements and regions per model (available: %s)',
-  showGatewayAvailability => {
+it.each([
+  { showGatewayAvailability: true, datacenters: ['DE', 'FR', 'DE'] },
+  { showGatewayAvailability: false, datacenters: [] },
+  { showGatewayAvailability: true, datacenters: undefined },
+])(
+  'shows provider locations and retention, and gates regions (available: $showGatewayAvailability, datacenters: $datacenters)',
+  ({ showGatewayAvailability, datacenters }) => {
     const document = renderDialog(
       createElement(ProviderDetailsDialog, {
         ...dialogProps,
         showGatewayAvailability,
         infoProvider: {
           headquarters: 'US',
-          datacenters: ['DE', 'FR'],
+          datacenters,
           providerSlug: 'provider-0',
           providerDisplayName: 'Provider 0',
           providerIconUrl: null,
@@ -141,7 +141,11 @@ it.each([true, false])(
 
     expectRetentionStates(document);
     expect(document.body.textContent).toContain('Headquarters: United States');
-    expect(document.body.textContent).toContain('Datacenters: France, Germany');
+    if (datacenters?.length) {
+      expect(document.body.textContent).toContain('Datacenters: France, Germany');
+    } else {
+      expect(document.body.textContent).not.toContain('Datacenters:');
+    }
     expect(openRouterLabels(document)).toEqual([false, showGatewayAvailability, false]);
     expect([...document.querySelectorAll('span[title]')].map(tag => tag.textContent)).toContain(
       'Retains'

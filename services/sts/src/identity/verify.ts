@@ -390,17 +390,22 @@ function isDependencyFailure(error: unknown): boolean {
  *
  * No promise is shared across requests: workerd ties a promise to the request that created it, so
  * a request awaiting another request's pending discovery stalls or fails when that request ends
- * first. Concurrent cold requests coalesce through plain-data in-flight markers: followers poll
- * for the owner's stored result, and one follower takes over the fetch when the owner stalls or
- * is cancelled. jose's local key set holds plain data once fetched.
+ * first. Concurrent cold requests coalesce through plain-data in-flight markers: the owner marks
+ * its marker alive on a timer that workerd stops with the request, so followers wait for a healthy
+ * slow owner and one follower takes over the fetch only when that heartbeat stops. Followers are
+ * capped per issuer and bounded by one overall deadline, and re-check the cache and refused-origin
+ * guard on every pass. jose's local key set holds plain data once fetched.
  */
 const JWKS_CACHE_MS = 10 * 60_000;
 const DISCOVERED_JWKS_URI_CACHE_MS = 10 * 60_000;
 const UNTRUSTED_JWKS_URI_CACHE_MS = 30_000;
 const UNKNOWN_KID_REFRESH_COOLDOWN_MS = 30_000;
 const IN_FLIGHT_MAX_AGE_MS = 30_000;
-const COALESCED_FETCH_WAIT_MS = 1_000;
+const COALESCED_FETCH_DEADLINE_MS = PROVIDER_FETCH_TIMEOUT_MS * 2;
+const COALESCED_HEARTBEAT_MS = 100;
+const COALESCED_ABANDONED_MS = 1_000;
 const COALESCED_POLL_MS = 20;
+const MAX_COALESCED_WAITERS = 128;
 const MAX_CACHED_ISSUERS = 128;
 
 type CachedJwks = {
@@ -427,6 +432,7 @@ type LoadedJwks = {
 
 type InFlightMarker = {
   startedAt: number;
+  aliveAt: number;
   settled: boolean;
   result: LoadedJwks | null;
   error: ProviderFailure | null;
@@ -436,7 +442,8 @@ type FollowOutcome =
   | { kind: 'keyset'; keyset: JWTVerifyGetKey }
   | { kind: 'error'; error: ProviderUnavailableError }
   | { kind: 'takeover' }
-  | { kind: 'replaced' };
+  | { kind: 'replaced' }
+  | { kind: 'timeout' };
 
 function setBounded<V>(map: Map<string, V>, key: string, value: V): void {
   if (map.has(key)) map.delete(key);
@@ -475,6 +482,7 @@ export class IdentityVerifier {
   private readonly untrustedJwksUntil = new Map<string, number>();
   private readonly unknownKidRefreshUntil = new Map<string, number>();
   private readonly inFlight = new Map<string, InFlightMarker>();
+  private readonly waiters = new Map<string, Map<symbol, number>>();
   private readonly policiesByIssuer = new Map<string, Policy[]>();
   private readonly policiesForIssuer: ((issuer: string) => Policy[]) | null;
 
@@ -646,6 +654,7 @@ export class IdentityVerifier {
       this.untrustedJwksUntil.clear();
       this.unknownKidRefreshUntil.clear();
       this.inFlight.clear();
+      this.waiters.clear();
       return;
     }
     this.jwks.delete(issuer);
@@ -653,6 +662,7 @@ export class IdentityVerifier {
     this.untrustedJwksUntil.delete(issuer);
     this.unknownKidRefreshUntil.delete(issuer);
     this.inFlight.delete(issuer);
+    this.waiters.delete(issuer);
   }
 
   private liveJwks(issuer: string): JWTVerifyGetKey | undefined {
@@ -686,14 +696,45 @@ export class IdentityVerifier {
   }
 
   private startInFlight(issuer: string): InFlightMarker {
+    const now = Date.now();
     const marker: InFlightMarker = {
-      startedAt: Date.now(),
+      startedAt: now,
+      aliveAt: now,
       settled: false,
       result: null,
       error: null,
     };
     setBounded(this.inFlight, issuer, marker);
     return marker;
+  }
+
+  private admitWaiter(issuer: string, waiter: symbol, deadline: number): boolean {
+    const now = Date.now();
+    let slots = this.waiters.get(issuer);
+    if (slots === undefined) {
+      slots = new Map<symbol, number>();
+      setBounded(this.waiters, issuer, slots);
+    }
+    for (const [held, expiresAt] of slots) {
+      if (expiresAt <= now) slots.delete(held);
+    }
+    if (slots.size >= MAX_COALESCED_WAITERS) return false;
+    slots.set(waiter, deadline);
+    return true;
+  }
+
+  private releaseWaiter(issuer: string, waiter: symbol): void {
+    const slots = this.waiters.get(issuer);
+    if (slots === undefined) return;
+    slots.delete(waiter);
+    if (slots.size === 0) this.waiters.delete(issuer);
+  }
+
+  private assertNotUntrusted(issuer: string): void {
+    const until = this.untrustedJwksUntil.get(issuer);
+    if (until === undefined) return;
+    if (until > Date.now()) throw new UntrustedJwksUriError();
+    this.untrustedJwksUntil.delete(issuer);
   }
 
   private buildKeyset(
@@ -789,6 +830,15 @@ export class IdentityVerifier {
     provider: IdentityProvider,
     marker: InFlightMarker
   ): Promise<JWTVerifyGetKey> {
+    // workerd stops this timer when the owner's request ends, so silence marks an abandoned owner
+    // without mistaking a healthy slow provider fetch for one.
+    const heartbeat = setInterval(() => {
+      if (marker.settled || this.inFlight.get(issuer) !== marker) {
+        clearInterval(heartbeat);
+        return;
+      }
+      marker.aliveAt = Date.now();
+    }, COALESCED_HEARTBEAT_MS);
     try {
       const loaded = await this.fetchJwks(issuer, provider);
       const keyset = this.buildKeyset(issuer, provider, loaded.jwks);
@@ -814,8 +864,12 @@ export class IdentityVerifier {
       const failure = providerFailure(error);
       marker.error = failure;
       marker.settled = true;
+      if (failure.untrusted) {
+        setBounded(this.untrustedJwksUntil, issuer, Date.now() + UNTRUSTED_JWKS_URI_CACHE_MS);
+      }
       throw error instanceof ProviderUnavailableError ? error : providerFailureError(failure);
     } finally {
+      clearInterval(heartbeat);
       marker.settled = true;
       if (this.inFlight.get(issuer) === marker) this.inFlight.delete(issuer);
     }
@@ -824,9 +878,9 @@ export class IdentityVerifier {
   private async follow(
     issuer: string,
     provider: IdentityProvider,
-    marker: InFlightMarker
+    marker: InFlightMarker,
+    deadline: number
   ): Promise<FollowOutcome> {
-    const deadline = Date.now() + COALESCED_FETCH_WAIT_MS;
     for (;;) {
       if (marker.settled) {
         if (marker.error !== null) {
@@ -841,8 +895,12 @@ export class IdentityVerifier {
         if (marker.settled) continue;
         return { kind: 'replaced' };
       }
-      if (Date.now() >= deadline) return { kind: 'takeover' };
-      await sleep(Math.min(COALESCED_POLL_MS, Math.max(0, deadline - Date.now())));
+      const now = Date.now();
+      if (now >= deadline) return { kind: 'timeout' };
+      const abandonedAt = marker.aliveAt + COALESCED_ABANDONED_MS;
+      if (now >= abandonedAt) return { kind: 'takeover' };
+      const wakeAt = Math.min(now + COALESCED_POLL_MS, deadline, abandonedAt);
+      await sleep(Math.max(0, wakeAt - now));
     }
   }
 
@@ -851,37 +909,57 @@ export class IdentityVerifier {
     provider: IdentityProvider,
     refresh = false
   ): Promise<JWTVerifyGetKey> {
+    const deadline = Date.now() + COALESCED_FETCH_DEADLINE_MS;
+    let waiter: symbol | null = null;
     try {
-      if (!refresh) {
-        const cached = this.liveJwks(issuer);
-        if (cached !== undefined) return cached;
-      }
-      const untrustedUntil = this.untrustedJwksUntil.get(issuer);
-      if (untrustedUntil !== undefined) {
-        if (untrustedUntil > Date.now()) throw new UntrustedJwksUriError();
-        this.untrustedJwksUntil.delete(issuer);
-      }
       for (;;) {
+        if (!refresh) {
+          const cached = this.liveJwks(issuer);
+          if (cached !== undefined) return cached;
+        }
+        this.assertNotUntrusted(issuer);
         const current = this.liveInFlight(issuer);
         if (current === undefined) {
+          if (waiter !== null) {
+            this.releaseWaiter(issuer, waiter);
+            waiter = null;
+          }
           const marker = this.startInFlight(issuer);
           return await this.runOwner(issuer, provider, marker);
         }
-        const outcome = await this.follow(issuer, provider, current);
+        if (waiter === null) {
+          const candidate = Symbol();
+          if (!this.admitWaiter(issuer, candidate, deadline)) {
+            throw new ProviderUnavailableError(
+              'unavailable',
+              false,
+              refresh ? 'jwks' : 'discovery'
+            );
+          }
+          waiter = candidate;
+        }
+        const outcome = await this.follow(issuer, provider, current, deadline);
         if (outcome.kind === 'keyset') return outcome.keyset;
         if (outcome.kind === 'error') throw outcome.error;
-        if (outcome.kind === 'takeover') {
-          if (this.inFlight.get(issuer) === current && !current.settled) {
-            const marker = this.startInFlight(issuer);
-            return await this.runOwner(issuer, provider, marker);
+        if (outcome.kind === 'timeout') {
+          throw new ProviderUnavailableError('unavailable', false, refresh ? 'jwks' : 'discovery');
+        }
+        if (
+          outcome.kind === 'takeover' &&
+          this.inFlight.get(issuer) === current &&
+          !current.settled &&
+          Date.now() - current.aliveAt >= COALESCED_ABANDONED_MS
+        ) {
+          if (waiter !== null) {
+            this.releaseWaiter(issuer, waiter);
+            waiter = null;
           }
+          const marker = this.startInFlight(issuer);
+          return await this.runOwner(issuer, provider, marker);
         }
       }
-    } catch (error) {
-      if (error instanceof UntrustedJwksUriError) {
-        setBounded(this.untrustedJwksUntil, issuer, Date.now() + UNTRUSTED_JWKS_URI_CACHE_MS);
-      }
-      throw error;
+    } finally {
+      if (waiter !== null) this.releaseWaiter(issuer, waiter);
     }
   }
 

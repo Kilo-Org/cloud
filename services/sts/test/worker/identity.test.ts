@@ -1117,10 +1117,97 @@ describe('key set caching', () => {
       },
     });
     const pending = verifier.verify(token);
-    const speculativeStarted = seen.includes(jwksUrl);
+    expect(seen).toContain(discoveryUrl);
+    expect(seen).toContain(jwksUrl);
     releaseDiscovery.resolve();
-    expect(speculativeStarted).toBe(true);
     expect(await pending).toMatchObject({ status: 'verified', workload: 'fly-app' });
+  });
+
+  it('keeps a slow healthy owner instead of replacing it and caches its key set', async () => {
+    const provider = await createProvider(FLY_ISSUER, STS_ISSUER);
+    const token = await signToken(provider, FLY_CLAIMS);
+    const local = providerFetch([provider]);
+    const verifier = new IdentityVerifier({
+      policies: policies.all(),
+      environment: 'production',
+      audience: STS_ISSUER,
+      fetch: async (url, init) => {
+        await new Promise(resolve => setTimeout(resolve, 1_200));
+        return await local.fetch(url, init);
+      },
+    });
+    const results = await Promise.all([
+      verifier.verify(token),
+      verifier.verify(token),
+      verifier.verify(token),
+    ]);
+    expect(results.every(result => result.status === 'verified')).toBe(true);
+    expect(local.calls.get(`${FLY_ISSUER}/.well-known/openid-configuration`)).toBe(1);
+    expect(local.calls.get(`${FLY_ISSUER}/.well-known/jwks`)).toBe(1);
+    expect((await verifier.verify(token)).status).toBe('verified');
+    expect(local.calls.get(`${FLY_ISSUER}/.well-known/openid-configuration`)).toBe(1);
+    expect(local.calls.get(`${FLY_ISSUER}/.well-known/jwks`)).toBe(1);
+  });
+
+  it('caps coalesced waiters for one issuer', async () => {
+    const provider = await createProvider(FLY_ISSUER, STS_ISSUER);
+    const token = await signToken(provider, FLY_CLAIMS);
+    const local = providerFetch([provider]);
+    const release = Promise.withResolvers<void>();
+    let hold = true;
+    const verifier = new IdentityVerifier({
+      policies: policies.all(),
+      environment: 'production',
+      audience: STS_ISSUER,
+      fetch: async (url, init) => {
+        if (hold) await release.promise;
+        return await local.fetch(url, init);
+      },
+    });
+    const owner = verifier.verify(token);
+    const followers = Array.from({ length: 129 }, () => verifier.verify(token));
+    hold = false;
+    release.resolve();
+    const results = await Promise.all([owner, ...followers]);
+    expect(results.filter(result => result.status === 'verified')).toHaveLength(129);
+    expect(results.filter(result => result.status === 'unavailable')).toHaveLength(1);
+  });
+
+  it('does not extend the refused-origin cache when a cached refusal is answered', async () => {
+    const { provider } = await fixture('production');
+    const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS);
+    const base = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(base);
+      let discoveryCalls = 0;
+      const verifier = new IdentityVerifier({
+        policies: policies.all(),
+        environment: 'production',
+        audience: STS_ISSUER,
+        fetch: async url => {
+          const href = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+          if (href.endsWith('/.well-known/openid-configuration')) {
+            discoveryCalls += 1;
+            return Response.json({
+              issuer: FLY_ISSUER,
+              jwks_uri: 'https://evil.example/jwks.json',
+            });
+          }
+          throw new Error(`unexpected fetch ${href}`);
+        },
+      });
+      expect(await verifier.verify(token)).toMatchObject({ status: 'unavailable' });
+      expect(discoveryCalls).toBe(1);
+      vi.setSystemTime(base + 20_000);
+      expect(await verifier.verify(token)).toMatchObject({ status: 'unavailable' });
+      expect(discoveryCalls).toBe(1);
+      vi.setSystemTime(base + 31_000);
+      expect(await verifier.verify(token)).toMatchObject({ status: 'unavailable' });
+      expect(discoveryCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('uses a same-origin discovered jwks_uri when the standard endpoint fails', async () => {

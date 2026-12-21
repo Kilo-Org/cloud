@@ -575,7 +575,8 @@ const EXCEPTIONS = {
   },
   'services/sts/src/identity/verify.ts': {
     reason: 'STS workload identity: Fly, GitHub Actions, GCP and Vercel OIDC tokens',
-    signals: { primitive: 1, 'auth-library-import': 1 },
+    // Initial verification and one refresh retry after jose reports an unknown kid.
+    signals: { primitive: 2, 'auth-library-import': 1 },
     pins: [
       {
         file: 'services/sts/src/constants.ts',

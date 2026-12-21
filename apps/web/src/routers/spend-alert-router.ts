@@ -16,6 +16,7 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
+  canonicalOrganizationId,
   MICRODOLLARS_PER_USD,
   MIN_THRESHOLD_USD,
   readSpendAlertSettings,
@@ -80,12 +81,14 @@ function kindCount(
   return rules.filter(rule => rule.kind === kind).length;
 }
 
+const OrganizationIdInputSchema = z.uuid().transform(canonicalOrganizationId);
+
 const GetInputSchema = z.object({
-  organizationId: z.uuid().optional(),
+  organizationId: OrganizationIdInputSchema.optional(),
 });
 
 const SaveInputSchema = z.object({
-  organizationId: z.uuid().optional(),
+  organizationId: OrganizationIdInputSchema.optional(),
   enabled: z.boolean(),
   rules: SpendAlertRulesInputSchema,
 });

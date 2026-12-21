@@ -672,14 +672,14 @@ describe('drainPendingSpendAlertDeliveries', () => {
     const organization = await createOrganization('Spend alert uppercase drain', owner.id);
     createdOrganizationIds.push(organization.id);
     const id = await insertDelivery({
-      scope_key: organizationScopeKey(organization.id.toUpperCase()),
+      scope_key: `org:${organization.id.toUpperCase()}`,
       recipients: { userIds: [owner.id], emails: [owner.google_user_email] },
     });
     const { deps, emails } = recordingDeps();
 
     await drainPendingSpendAlertDeliveries(db, deps, { limit: 10 });
 
-    const emailed = emails.filter(input => input.scopeId === organization.id.toUpperCase());
+    const emailed = emails.filter(input => input.scopeId === organization.id);
     expect(emailed).toHaveLength(1);
     expect(emailed[0]?.scopeName).toBe('Spend alert uppercase drain');
     expect(emailed[0]?.to).toEqual([owner.google_user_email]);

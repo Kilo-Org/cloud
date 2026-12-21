@@ -751,4 +751,23 @@ describe('createSpendAlertSweepStore batched reads', () => {
       currentHourMicrodollars: 5,
     });
   });
+
+  it('maps a legacy uppercase organization settings row to its spend totals', async () => {
+    const canonical = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const legacyKey = `org:${canonical.toUpperCase()}`;
+    const database = storeDatabase(
+      [ruleRow(legacyKey)],
+      [totalsRow(`org:${canonical}`, { current_hour: 17, window_24: 33 })]
+    );
+    const store = createSpendAlertSweepStore(database.database);
+
+    const snapshots = await store.loadScopeSnapshots([legacyKey], NOW);
+
+    expect(snapshots.get(legacyKey)).toMatchObject({
+      scopeKey: legacyKey,
+      enabled: true,
+      currentHourMicrodollars: 17,
+      windowMicrodollars: { 24: 33 },
+    });
+  });
 });

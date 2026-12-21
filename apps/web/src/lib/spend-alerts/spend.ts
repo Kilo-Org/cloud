@@ -102,20 +102,20 @@ export async function readSpendTotals(
     source = 'sweep',
   }: { includeMonthly?: boolean; source?: 'sweep' | 'settings' } = {}
 ): Promise<Map<string, SpendTotals>> {
-  const users: string[] = [];
-  const orgs: string[] = [];
+  const users = new Set<string>();
+  const orgs = new Set<string>();
   for (const key of new Set(scopeKeys)) {
     const scope = parseSpendAlertScopeKey(key);
-    if (scope?.type === 'personal') users.push(scope.userId);
-    if (scope?.type === 'organization') orgs.push(scope.organizationId);
+    if (scope?.type === 'personal') users.add(scope.userId);
+    if (scope?.type === 'organization') orgs.add(scope.organizationId);
   }
   const hour = new Date(Math.floor(now.getTime() / HOUR_MS) * HOUR_MS);
   // Thresholds exclude the lower boundary; the p95 includes it at an exact hour.
   const start = new Date(hour.getTime() - (includeMonthly ? 720 - 1 : BASELINE_HOURS) * HOUR_MS);
   const since = (hours: number) => new Date(now.getTime() - hours * HOUR_MS);
   const sources: SQL[] = [];
-  if (users.length) sources.push(payerSpend('personal', users, start, now));
-  if (orgs.length) sources.push(payerSpend('organization', orgs, start, now));
+  if (users.size) sources.push(payerSpend('personal', [...users], start, now));
+  if (orgs.size) sources.push(payerSpend('organization', [...orgs], start, now));
   const totals = new Map<string, SpendTotals>();
   if (!sources.length) return totals;
 
@@ -154,8 +154,8 @@ export async function readSpendTotals(
     source,
     asOf: now.toISOString(),
     windowHours: includeMonthly ? 720 : BASELINE_HOURS,
-    users: users.length,
-    organizations: orgs.length,
+    users: users.size,
+    organizations: orgs.size,
   };
   const startedAt = performance.now();
   let rows: SpendRow[];

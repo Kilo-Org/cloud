@@ -3,6 +3,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   organizations,
+  spend_alert_settings,
   user_notification_preferences,
   user_push_tokens,
 } from '@kilocode/db/schema';
@@ -271,6 +272,32 @@ describe('spendAlertRouter', () => {
       .from(user_notification_preferences)
       .where(eq(user_notification_preferences.user_id, billingManager.id));
     expect(preferences).toEqual([]);
+  });
+
+  it('canonicalizes an uppercase organization id across save and get', async () => {
+    const caller = await createCallerForUser(billingManager.id);
+    const uppercaseId = organization.id.toUpperCase();
+
+    const saved = await caller.spendAlerts.save({
+      organizationId: uppercaseId,
+      enabled: true,
+      rules: VALID_RULES,
+    });
+    expect(saved).toMatchObject({
+      scope: 'organization',
+      scopeName: 'Spend alert router org',
+      canManage: true,
+      enabled: true,
+    });
+
+    const fetched = await caller.spendAlerts.get({ organizationId: uppercaseId });
+    expect(fetched).toMatchObject({ enabled: true, canManage: true, scope: 'organization' });
+
+    const rows = await db
+      .select({ scopeKey: spend_alert_settings.scope_key })
+      .from(spend_alert_settings)
+      .where(eq(spend_alert_settings.organization_id, organization.id));
+    expect(rows).toEqual([{ scopeKey: `org:${organization.id}` }]);
   });
 
   it('preserves a viewer’s notification opt-out when saving push rules', async () => {

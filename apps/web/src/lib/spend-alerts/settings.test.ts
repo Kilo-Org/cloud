@@ -24,6 +24,7 @@ import {
   personalScopeKey,
   readSpendAlertSettings,
   saveSpendAlertSettings,
+  spendAlertScopeKey,
   type SpendAlertRuleConfig,
 } from './settings';
 import { effectivePushFor as sharedEffectivePushFor } from './push';
@@ -62,6 +63,29 @@ describe('spend alert scope keys', () => {
     expect(parseSpendAlertScopeKey('org:org-1')).toEqual({
       type: 'organization',
       organizationId: 'org-1',
+    });
+  });
+
+  it('canonicalizes valid organization UUIDs to lowercase in org keys', () => {
+    const canonical = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const uppercase = canonical.toUpperCase();
+    const mixed = canonical
+      .split('')
+      .map((character, index) => (index % 2 === 0 ? character.toUpperCase() : character))
+      .join('');
+
+    expect(organizationScopeKey(canonical)).toBe(`org:${canonical}`);
+    expect(organizationScopeKey(uppercase)).toBe(`org:${canonical}`);
+    expect(spendAlertScopeKey({ type: 'organization', organizationId: mixed })).toBe(
+      `org:${canonical}`
+    );
+    expect(parseSpendAlertScopeKey(`org:${uppercase}`)).toEqual({
+      type: 'organization',
+      organizationId: canonical,
+    });
+    expect(parseSpendAlertScopeKey(`org:${mixed}`)).toEqual({
+      type: 'organization',
+      organizationId: canonical,
     });
   });
 
@@ -450,6 +474,44 @@ describe('saveSpendAlertSettings', () => {
     const stored = await readSpendAlertSettings(db, scope);
     expect(stored.rules.filter(rule => rule.kind === 'threshold')).toHaveLength(1);
     expect(stored.rules.filter(rule => rule.kind === 'anomaly')).toHaveLength(1);
+  });
+
+  it('collapses uppercase and mixed-case organization UUIDs onto one row', async () => {
+    const owner = await insertTestUser();
+    const organization = await createOrganization('Spend alert canonical casing', owner.id);
+    const rules = [
+      ruleConfig({ kind: 'threshold', thresholdMicrodollars: 2_000_000, windowHours: 24 }),
+      ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
+    ];
+    const mixed = organization.id
+      .split('')
+      .map((character, index) => (index % 2 === 0 ? character.toUpperCase() : character))
+      .join('');
+
+    try {
+      for (const organizationId of [organization.id, organization.id.toUpperCase(), mixed]) {
+        await saveSpendAlertSettings(
+          db,
+          { type: 'organization', organizationId },
+          { enabled: true, rules }
+        );
+      }
+
+      const rows = await db
+        .select({ scopeKey: spend_alert_settings.scope_key })
+        .from(spend_alert_settings)
+        .where(eq(spend_alert_settings.organization_id, organization.id));
+      expect(rows).toEqual([{ scopeKey: `org:${organization.id}` }]);
+
+      const stored = await readSpendAlertSettings(db, {
+        type: 'organization',
+        organizationId: organization.id.toUpperCase(),
+      });
+      expect(stored.enabled).toBe(true);
+      expect(stored.scopeKey).toBe(`org:${organization.id}`);
+    } finally {
+      await db.delete(organizations).where(eq(organizations.id, organization.id));
+    }
   });
 });
 

@@ -11,6 +11,7 @@ import type { SpendAlertRuleKind } from '@kilocode/app-shared/organizations';
 import {
   authorizedBillingContacts,
   parseSpendAlertScopeKey,
+  spendAlertScopeKey,
   type SpendAlertRecipients,
   type SpendAlertRuleView,
 } from './settings';
@@ -426,7 +427,10 @@ export function createSpendAlertSweepStore(database: Db): SpendAlertSweepStore {
 
       for (const [scopeKey, enabled] of enabledByScope) {
         const rules = rulesByScope.get(scopeKey) ?? [];
-        const totals = totalsByScope.get(scopeKey);
+        const parsedScope = parseSpendAlertScopeKey(scopeKey);
+        const totals = totalsByScope.get(
+          parsedScope === null ? scopeKey : spendAlertScopeKey(parsedScope)
+        );
 
         const windowMicrodollars: Record<number, number> = {};
         const hours = thresholdWindow.get(scopeKey);

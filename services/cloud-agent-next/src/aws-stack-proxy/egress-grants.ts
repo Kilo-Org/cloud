@@ -13,6 +13,13 @@ export type AwsStackProxyEgressPolicy = {
   build?: { environmentId: string; buildId: string };
 };
 
+/** Resolves a valid AWS IAM role ARN to its 12-digit account ID, failing closed otherwise. */
+export function awsStackProxyRoleAccountId(roleArn: string): string {
+  const accountId = awsRoleArnAccountId(roleArn);
+  if (!accountId) throw new Error('Invalid AWS role ARN');
+  return accountId;
+}
+
 /**
  * Grants and revokes one allocation's egress at its stack's proxy. The proxy intercepts every
  * standard SCM host and asks the grant's owner per request, so the grant never changes mid-allocation.
@@ -20,8 +27,8 @@ export type AwsStackProxyEgressPolicy = {
 export function awsStackProxyEgress(env: Env, policy: AwsStackProxyEgressPolicy): AwsEc2Egress {
   return {
     async grant(workspace) {
-      const accountId = awsRoleArnAccountId(workspace.config.roleArn);
-      if (!accountId) throw new Error('Invalid AWS role ARN');
+      // Fail closed before compiling an allowlist or calling the stack proxy DO.
+      const accountId = awsStackProxyRoleAccountId(workspace.config.roleArn);
       const allowlist =
         policy.allowlist === undefined
           ? undefined

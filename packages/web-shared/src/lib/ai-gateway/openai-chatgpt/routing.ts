@@ -16,6 +16,10 @@ import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/typ
 import { resolveOpenAiChatGptAccessToken } from './refresh';
 import { openAiChatGptConnectorGone } from './connector';
 import {
+  openAiChatGptAccessTokenCacheGeneration,
+  readOpenAiChatGptAccessTokenCache,
+} from './access-token-cache';
+import {
   openAiChatGptOwnerKey,
   openAiChatGptSharedServicesOwner,
   readOpenAiChatGptConnectionState,
@@ -348,7 +352,12 @@ async function eligibleUpstreamModelForOwner(
   input: OpenAiChatGptRoutingInput,
   owner: OpenAiChatGptOwner
 ): Promise<
-  | { kind: 'eligible'; upstreamModel: string; stored: OpenAiChatGptStoredConnection }
+  | {
+      kind: 'eligible';
+      upstreamModel: string;
+      stored?: OpenAiChatGptStoredConnection;
+      prefetchedGeneration?: number;
+    }
   | { kind: 'unreadable' }
   | { kind: 'unservable'; reason: Exclude<OpenAiChatGptUnservableReason, 'refresh-failed'> }
   | null
@@ -363,6 +372,24 @@ async function eligibleUpstreamModelForOwner(
     return null;
   }
 
+  // A valid cached access token means this owner's connection already served
+  // recently, so reuse it without another stored-connection read and KMS
+  // decryption. Shared-services connections still revalidate their connector.
+  const cachedToken = readOpenAiChatGptAccessTokenCache(openAiChatGptOwnerKey(owner));
+  if (cachedToken) {
+    if (owner.scope !== 'shared_services') return { kind: 'eligible', upstreamModel };
+    if (cachedToken.createdBy) {
+      if (await openAiChatGptConnectorGone({ createdBy: cachedToken.createdBy })) {
+        logSharedConnectorGone(owner.organizationId, cachedToken.createdBy);
+        return { kind: 'unservable', reason: 'connector-gone' };
+      }
+      return { kind: 'eligible', upstreamModel };
+    }
+  }
+
+  // The resolver guards its cache write with this generation. Capture it before
+  // the read so a mutation between the prefetch and resolution invalidates it.
+  const prefetchedGeneration = openAiChatGptAccessTokenCacheGeneration();
   const stored = await readServableStoredConnection(owner, logSharedConnectorGone);
   if (!stored) return null;
   if ('kind' in stored) {
@@ -371,7 +398,7 @@ async function eligibleUpstreamModelForOwner(
       : { kind: 'unservable', reason: stored.kind };
   }
 
-  return { kind: 'eligible', upstreamModel, stored };
+  return { kind: 'eligible', upstreamModel, stored, prefetchedGeneration };
 }
 
 /** A catalog entry whose BYOK tag one of the eligibility helpers may rewrite. */
@@ -782,9 +809,11 @@ export async function checkOpenAiChatGptByok(
     }
     // The connection would take the request, so a later candidate must not take it instead.
     if (eligibility.kind === 'unreadable') return { kind: 'unreadable' };
-    const { upstreamModel, stored } = eligibility;
+    const { upstreamModel, stored, prefetchedGeneration } = eligibility;
 
-    const outcome = await resolveOpenAiChatGptAccessToken(owner, stored);
+    const outcome = stored
+      ? await resolveOpenAiChatGptAccessToken(owner, stored, prefetchedGeneration)
+      : await resolveOpenAiChatGptAccessToken(owner);
 
     // This request just proved the credential dead, which later requests read from the stored
     // error state. Both report `reconnect` and let a later candidate or key serve first.

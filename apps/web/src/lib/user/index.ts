@@ -60,6 +60,7 @@ import {
   clearOpenAiChatGptConnection,
   openAiChatGptPersonalOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { deleteUserClaudeProfiles } from '@/lib/claude-billing/delete';
 import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { getWorkOsClient } from '@/lib/workos';
@@ -3512,6 +3513,7 @@ export async function softDeleteUser(userId: string) {
         return { value: undefined, effects };
       },
     });
+    invalidateOpenAiChatGptConnectorCache(userId);
     await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
     return;
   }
@@ -3522,6 +3524,7 @@ export async function softDeleteUser(userId: string) {
       const erased = await anonymizeCloudUserData(tx, userId, true, hashOpenAiIdentity);
       return erased.deletedDeviceSessionIds;
     })) ?? erasedDeviceSessionIds;
+  invalidateOpenAiChatGptConnectorCache(userId);
   await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
 }
 

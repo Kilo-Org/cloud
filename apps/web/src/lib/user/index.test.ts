@@ -194,6 +194,12 @@ import {
   web_session_signout_attempts,
 } from '@kilocode/db/schema';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import {
+  openAiChatGptConnectorCacheGeneration,
+  readOpenAiChatGptConnectorCache,
+  resetOpenAiChatGptConnectorCacheForTest,
+  writeOpenAiChatGptConnectorCache,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 
 import { eq, count, inArray, and, isNull, sql } from 'drizzle-orm';
 import { lockGitHubIdentity } from '@kilocode/db/github-identity';
@@ -5083,6 +5089,16 @@ describe('User', () => {
   });
 
   describe('softDeleteUser', () => {
+    it('invalidates the connector cache after a successful soft delete', async () => {
+      const user = await insertTestUser();
+      resetOpenAiChatGptConnectorCacheForTest();
+      writeOpenAiChatGptConnectorCache(user.id, false, openAiChatGptConnectorCacheGeneration());
+
+      await softDeleteUser(user.id);
+
+      expect(readOpenAiChatGptConnectorCache(user.id)).toBeNull();
+    });
+
     it.each([
       { path: 'queued', block: { blocked_reason: 'abuse' } },
       { path: 'direct', block: { blocked_at: new Date().toISOString() } },
@@ -10385,6 +10401,8 @@ describe('User', () => {
 
     it('should throw SoftDeletePreconditionError for active subscription', async () => {
       const user = await insertTestUser();
+      resetOpenAiChatGptConnectorCacheForTest();
+      writeOpenAiChatGptConnectorCache(user.id, false, openAiChatGptConnectorCacheGeneration());
       const stripeSubscriptionId = `sub_test_${randomUUID()}`;
       await db.insert(kilo_pass_subscriptions).values({
         kilo_user_id: user.id,
@@ -10400,6 +10418,7 @@ describe('User', () => {
         SoftDeletePreconditionError
       );
       await expect(softDeleteUser(user.id)).rejects.toThrow(SoftDeletePreconditionError);
+      expect(readOpenAiChatGptConnectorCache(user.id)).toBe(false);
       // User should not be modified
       const userAfter = await findUserById(user.id);
       expect(userAfter!.google_user_email).toBe(user.google_user_email);

@@ -655,6 +655,7 @@ export type PersistPreflightOutcomeResult =
       kind: 'applied';
       outcome: DeletionPreflightOutcome;
       accessDisabledUserId?: string;
+      postCommitInvalidation?: () => void;
     }
   | { kind: 'skipped'; reason: 'not_found' | 'not_pending' | 'already_blocked' };
 
@@ -699,10 +700,11 @@ export async function persistPreflightOutcomeTx(
   }
 
   const adoptedUserId = outcome.adoptedUserId;
+  let postCommitInvalidation: (() => void) | undefined;
   if (adoptedUserId) {
     if (preparedAccess && preparedAccess.subject !== adoptedUserId)
       throw new Error('Deletion authority target changed');
-    await disableUserAccessForDeletion(tx, {
+    postCommitInvalidation = await disableUserAccessForDeletion(tx, {
       userId: adoptedUserId,
       requestedByKiloUserId: request.requested_by_kilo_user_id,
       nowIso: preparedAccess?.nowIso ?? new Date().toISOString(),
@@ -740,7 +742,7 @@ export async function persistPreflightOutcomeTx(
   return {
     kind: 'applied',
     outcome,
-    ...(adoptedUserId ? { accessDisabledUserId: adoptedUserId } : {}),
+    ...(adoptedUserId ? { accessDisabledUserId: adoptedUserId, postCommitInvalidation } : {}),
   };
 }
 

@@ -25,6 +25,11 @@ import {
   type OpenAiChatGptSealingKey,
 } from './connection-encryption';
 import type { OpenAiChatGptConnection } from './types';
+import {
+  openAiChatGptAccessTokenCacheGeneration,
+  readOpenAiChatGptAccessTokenCache,
+  writeOpenAiChatGptAccessTokenCache,
+} from './access-token-cache';
 
 /*
  * Refreshes the delegated OpenAI access token for a "Sign in with ChatGPT"
@@ -131,7 +136,24 @@ export type OpenAiChatGptAccessTokenOutcome =
  * backs off from after the lock is released. `retryAfterMs` carries the
  * server's own `Retry-After` delay when the response provided one.
  */
-type RefreshAttempt = OpenAiChatGptAccessTokenOutcome | { kind: 'retry'; retryAfterMs?: number };
+type InternalAccessTokenOutcome = {
+  kind: 'access_token';
+  accessToken: string;
+  credentialKeyId: string;
+  /** Epoch seconds at which the token stops being usable without a refresh. */
+  usableUntilSeconds: number;
+  createdBy?: string;
+  /** The cache generation captured after the write that produced this token. */
+  cacheGeneration: number;
+};
+
+type RefreshAttempt =
+  | InternalAccessTokenOutcome
+  | { kind: 'no_connection' }
+  | { kind: 'terminal' }
+  | { kind: 'failed' }
+  | { kind: 'kms_unavailable' }
+  | { kind: 'retry'; retryAfterMs?: number };
 
 /**
  * Single-flight per owner within one process: concurrent callers share the same
@@ -272,6 +294,29 @@ function isUsableWithoutRefresh(connection: OpenAiChatGptConnection, now: number
 }
 
 /**
+ * Epoch seconds at which the stored token stops being usable without a
+ * refresh: the earlier of its expiry and the end of the refresh window, unless
+ * `earliest_refresh_at` extends that window further, but never past expiry.
+ */
+function usableUntilSeconds(connection: OpenAiChatGptConnection): number {
+  const windowDeadline = connection.expires_at - OPENAI_CHATGPT_REFRESH_WINDOW_SECONDS;
+  return Math.min(
+    connection.expires_at,
+    Math.max(windowDeadline, connection.earliest_refresh_at ?? Number.NEGATIVE_INFINITY)
+  );
+}
+
+function toPublicAccessTokenOutcome(
+  outcome: InternalAccessTokenOutcome
+): OpenAiChatGptAccessTokenOutcome {
+  return {
+    kind: 'access_token',
+    accessToken: outcome.accessToken,
+    credentialKeyId: outcome.credentialKeyId,
+  };
+}
+
+/**
  * The delay before the next retry: the exponential backoff, raised to the
  * server's `Retry-After` when it asked for longer, capped so one attempt never
  * sleeps past the gateway request budget.
@@ -311,7 +356,8 @@ async function attemptRefresh(
   owner: OpenAiChatGptOwner,
   connection: OpenAiChatGptConnection,
   sealingKey: OpenAiChatGptSealingKey,
-  clientSecret: string
+  clientSecret: string,
+  createdBy: string
 ): Promise<RefreshAttempt> {
   const refreshToken = connection.refresh_token;
   if (!refreshToken) {
@@ -354,7 +400,16 @@ async function attemptRefresh(
 
       await writeOpenAiChatGptConnection(tx, owner, updated, sealingKey);
 
-      return { kind: 'access_token', accessToken, credentialKeyId: sealingKey.keyId };
+      return {
+        kind: 'access_token',
+        accessToken,
+        credentialKeyId: sealingKey.keyId,
+        usableUntilSeconds: usableUntilSeconds(updated),
+        createdBy,
+        // The connection write above invalidated the owner's cache; guard the
+        // cache write with the generation that invalidation produced.
+        cacheGeneration: openAiChatGptAccessTokenCacheGeneration(),
+      };
     }
   }
 
@@ -417,7 +472,8 @@ async function resolveInsideLock(
   tx: OpenAiChatGptDatabase,
   owner: OpenAiChatGptOwner,
   sealingKeySource: SealingKeySource,
-  clientSecret: string
+  clientSecret: string,
+  generation: number
 ): Promise<RefreshAttempt> {
   const row = await readOpenAiChatGptConnectionRow(tx, owner, { forUpdate: true });
   if (!row || !row.is_enabled) return { kind: 'no_connection' };
@@ -438,6 +494,9 @@ async function resolveInsideLock(
       kind: 'access_token',
       accessToken: connection.access_token,
       credentialKeyId: row.encrypted_connection_envelope.key_id,
+      usableUntilSeconds: usableUntilSeconds(connection),
+      createdBy: row.created_by,
+      cacheGeneration: generation,
     };
   }
 
@@ -446,7 +505,14 @@ async function resolveInsideLock(
   const sealingKey = await sealingKeySource();
   if (!sealingKey) return { kind: 'kms_unavailable' };
 
-  const attempt = await attemptRefresh(tx, owner, connection, sealingKey, clientSecret);
+  const attempt = await attemptRefresh(
+    tx,
+    owner,
+    connection,
+    sealingKey,
+    clientSecret,
+    row.created_by
+  );
   if (attempt.kind === 'terminal') {
     await markOpenAiChatGptConnectionErrored(
       tx,
@@ -461,9 +527,11 @@ async function resolveInsideLock(
 
 async function resolveOpenAiChatGptAccessTokenUncached(
   owner: OpenAiChatGptOwner,
-  prefetched?: OpenAiChatGptStoredConnection
+  prefetched?: OpenAiChatGptStoredConnection,
+  prefetchedGeneration?: number
 ): Promise<OpenAiChatGptAccessTokenOutcome> {
   try {
+    const generation = openAiChatGptAccessTokenCacheGeneration();
     // Read per call, before the fast path, so an unconfigured client fails here exactly as
     // before; a failed read is caught below and fails the same way.
     const clientSecret = await readServerSecret('OPENAI_CLIENT_SECRET');
@@ -475,19 +543,40 @@ async function resolveOpenAiChatGptAccessTokenUncached(
       return { kind: 'failed' };
     }
 
+    const ownerKey = openAiChatGptOwnerKey(owner);
+    const cached = readOpenAiChatGptAccessTokenCache(ownerKey);
+    if (cached) {
+      return {
+        kind: 'access_token',
+        accessToken: cached.accessToken,
+        credentialKeyId: cached.credentialKeyId,
+      };
+    }
+
     // Fast path: no lock, no network call while the stored token can still
     // serve a request. A disabled row is skipped so it can never serve one.
     // The replica is enough here: a lagging row still holds an unexpired token,
     // and the refresh below re-reads the row on the primary under the lock.
     // Routing already read and decrypted this row, so reuse it when it carries
     // the data-key id instead of issuing the same query and KMS decrypt again.
+    // A connection mutated after routing's prefetch must not be served from the
+    // stale payload, nor cached under the generation that mutation produced.
+    const freshPrefetched =
+      prefetched && (prefetchedGeneration === undefined || prefetchedGeneration === generation)
+        ? prefetched
+        : undefined;
     let current: OpenAiChatGptConnection | null;
     let currentKeyId: string | undefined;
-    if (prefetched?.isEnabled === true && prefetched.credentialKeyId !== undefined) {
-      current = prefetched.connection;
-      currentKeyId = prefetched.credentialKeyId;
+    let currentCreatedBy: string | undefined;
+    if (freshPrefetched?.isEnabled === true && freshPrefetched.credentialKeyId !== undefined) {
+      current = freshPrefetched.connection;
+      currentKeyId = freshPrefetched.credentialKeyId;
+      currentCreatedBy = freshPrefetched.createdBy;
     } else {
-      const row = await readOpenAiChatGptConnectionRow(readDb, owner);
+      // A stale prefetch means a mutation happened after routing's read, and the replica may still
+      // show the pre-mutation row; read the primary so a stale token is neither served nor cached.
+      const rowDb = prefetched !== undefined && freshPrefetched === undefined ? db : readDb;
+      const row = await readOpenAiChatGptConnectionRow(rowDb, owner);
       const read =
         row?.is_enabled === true
           ? await readOpenAiChatGptConnection(row)
@@ -498,11 +587,22 @@ async function resolveOpenAiChatGptAccessTokenUncached(
       }
       current = read.connection;
       currentKeyId = row?.encrypted_connection_envelope?.key_id;
+      currentCreatedBy = row?.created_by;
     }
     // A terminal failure clears the tokens and leaves the row enabled: nothing can refresh it, and
     // rewriting it would only spend another KMS round trip. See `resolveInsideLock`.
     if (current?.status === 'error') return { kind: 'no_connection' };
     if (current && currentKeyId && isUsableWithoutRefresh(current, nowSeconds())) {
+      writeOpenAiChatGptAccessTokenCache(
+        ownerKey,
+        {
+          accessToken: current.access_token,
+          credentialKeyId: currentKeyId,
+          createdBy: currentCreatedBy,
+          usableUntilSeconds: usableUntilSeconds(current),
+        },
+        generation
+      );
       return {
         kind: 'access_token',
         accessToken: current.access_token,
@@ -517,9 +617,22 @@ async function resolveOpenAiChatGptAccessTokenUncached(
 
     for (let attempt = 1; attempt <= OPENAI_CHATGPT_REFRESH_MAX_ATTEMPTS; attempt++) {
       const decision = await db.transaction(tx =>
-        resolveInsideLock(tx, owner, sealingKeySource, clientSecret)
+        resolveInsideLock(tx, owner, sealingKeySource, clientSecret, generation)
       );
 
+      if (decision.kind === 'access_token') {
+        writeOpenAiChatGptAccessTokenCache(
+          ownerKey,
+          {
+            accessToken: decision.accessToken,
+            credentialKeyId: decision.credentialKeyId,
+            createdBy: decision.createdBy,
+            usableUntilSeconds: decision.usableUntilSeconds,
+          },
+          decision.cacheGeneration
+        );
+        return toPublicAccessTokenOutcome(decision);
+      }
       // A terminal decision has already disabled the row inside that transaction.
       if (decision.kind !== 'retry') return decision;
 
@@ -548,13 +661,18 @@ async function resolveOpenAiChatGptAccessTokenUncached(
  */
 export function resolveOpenAiChatGptAccessToken(
   owner: OpenAiChatGptOwner,
-  prefetched?: OpenAiChatGptStoredConnection
+  prefetched?: OpenAiChatGptStoredConnection,
+  prefetchedGeneration?: number
 ): Promise<OpenAiChatGptAccessTokenOutcome> {
   const key = openAiChatGptOwnerKey(owner);
   const existing = inFlightRefreshes.get(key);
   if (existing) return existing;
 
-  const pending = resolveOpenAiChatGptAccessTokenUncached(owner, prefetched).finally(() => {
+  const pending = resolveOpenAiChatGptAccessTokenUncached(
+    owner,
+    prefetched,
+    prefetchedGeneration
+  ).finally(() => {
     inFlightRefreshes.delete(key);
   });
   inFlightRefreshes.set(key, pending);

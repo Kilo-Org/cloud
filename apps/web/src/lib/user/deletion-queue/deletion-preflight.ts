@@ -95,6 +95,7 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
     ? null
     : await prepareOpenAiIdentityHasher();
   let accessDisabledUserId: string | undefined;
+  let postCommitInvalidation: (() => void) | undefined;
   let result: PreflightResult | { kind: 'hold'; subject: string };
   try {
     result = await withWebAuthorityWriter<PreflightResult | { kind: 'hold'; subject: string }>(
@@ -133,7 +134,10 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
         const persisted = await persistPreflightOutcomeTx(tx, effectiveRequest, outcome, {
           hashOpenAiIdentity,
         });
-        if (persisted.kind === 'applied') accessDisabledUserId = persisted.accessDisabledUserId;
+        if (persisted.kind === 'applied') {
+          accessDisabledUserId = persisted.accessDisabledUserId;
+          postCommitInvalidation = persisted.postCommitInvalidation;
+        }
         return toPreflightResult(persisted.kind === 'skipped' ? persisted : outcome);
       }
     );
@@ -141,6 +145,7 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
     return handlePreflightError(requestId, error);
   }
   if (result.kind !== 'hold') {
+    postCommitInvalidation?.();
     if (accessDisabledUserId)
       await scheduleDeviceSessionRealtimeClose({ kiloUserId: accessDisabledUserId });
     return result;
@@ -188,10 +193,14 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
             preparedAccess: { subject, nowIso },
             hashOpenAiIdentity,
           });
-          if (persisted.kind === 'applied') accessDisabledUserId = persisted.accessDisabledUserId;
+          if (persisted.kind === 'applied') {
+            accessDisabledUserId = persisted.accessDisabledUserId;
+            postCommitInvalidation = persisted.postCommitInvalidation;
+          }
           return { value: toPreflightResult(current.outcome), effects: current.effects };
         },
       })) ?? ({ kind: 'skipped', reason: 'retryable' } as const);
+    postCommitInvalidation?.();
     if (accessDisabledUserId)
       await scheduleDeviceSessionRealtimeClose({ kiloUserId: accessDisabledUserId });
     return heldResult;

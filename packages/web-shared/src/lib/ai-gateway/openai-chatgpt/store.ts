@@ -24,6 +24,8 @@ export type { OpenAiChatGptSealingKey } from './connection-encryption';
 import type { OpenAiChatGptConnection } from './types';
 import { isChatGptUsageLimitCurrent, type ChatGptUsageLimit } from './usage-limit';
 import { invalidateOpenAiChatGptByokEligibility } from './byok-eligibility-cache';
+import { invalidateOpenAiChatGptAccessTokenCache } from './access-token-cache';
+import { invalidateOpenAiChatGptConnectorCache } from './connector-cache';
 
 /**
  * The clean usage-limit column state. A save, a reconnect, and a successful
@@ -83,6 +85,13 @@ export function openAiChatGptPersonalOwner(kiloUserId: string): OpenAiChatGptOwn
 export function openAiChatGptOwnerKey(owner: OpenAiChatGptOwner): string {
   if (owner.scope === 'shared_services') return `shared-services:${owner.organizationId}`;
   return `${owner.kiloUserId}:${owner.organizationId ?? 'personal'}`;
+}
+
+/** Drops every per-owner cache entry after a connection mutation. */
+function invalidateOpenAiChatGptConnectionCaches(owner: OpenAiChatGptOwner): void {
+  const key = openAiChatGptOwnerKey(owner);
+  invalidateOpenAiChatGptByokEligibility(key);
+  invalidateOpenAiChatGptAccessTokenCache(key);
 }
 
 /**
@@ -477,7 +486,7 @@ export async function writeOpenAiChatGptConnection(
     .update(openai_chatgpt_connections)
     .set(connectionWriteColumns(connection, sealingKey))
     .where(openAiChatGptOwnerWhere(owner));
-  invalidateOpenAiChatGptByokEligibility(openAiChatGptOwnerKey(owner));
+  invalidateOpenAiChatGptConnectionCaches(owner);
 }
 
 /**
@@ -568,7 +577,8 @@ export async function saveOpenAiChatGptConnection(
   } else {
     await upsert(db);
   }
-  invalidateOpenAiChatGptByokEligibility(openAiChatGptOwnerKey(owner));
+  invalidateOpenAiChatGptConnectionCaches(owner);
+  invalidateOpenAiChatGptConnectorCache(createdBy);
   return { credentialKeyId: sealingKey.keyId };
 }
 
@@ -577,7 +587,7 @@ export async function clearOpenAiChatGptConnection(
   executor: OpenAiChatGptDatabase = db
 ): Promise<void> {
   await executor.delete(openai_chatgpt_connections).where(openAiChatGptOwnerWhere(owner));
-  invalidateOpenAiChatGptByokEligibility(openAiChatGptOwnerKey(owner));
+  invalidateOpenAiChatGptConnectionCaches(owner);
 }
 
 export type SetOpenAiChatGptConnectionEnabledResult = 'updated' | 'no_connection' | 'not_connected';
@@ -602,7 +612,7 @@ export async function setOpenAiChatGptConnectionEnabled(
       .set({ is_enabled: false })
       .where(openAiChatGptOwnerWhere(owner))
       .returning({ id: openai_chatgpt_connections.id });
-    invalidateOpenAiChatGptByokEligibility(openAiChatGptOwnerKey(owner));
+    invalidateOpenAiChatGptConnectionCaches(owner);
     return rows.length > 0 ? 'updated' : 'no_connection';
   }
 
@@ -615,7 +625,7 @@ export async function setOpenAiChatGptConnectionEnabled(
       .update(openai_chatgpt_connections)
       .set({ is_enabled: true })
       .where(openAiChatGptOwnerWhere(owner));
-    invalidateOpenAiChatGptByokEligibility(openAiChatGptOwnerKey(owner));
+    invalidateOpenAiChatGptConnectionCaches(owner);
     return 'updated';
   });
 }
@@ -825,7 +835,7 @@ export async function markOpenAiChatGptConnectionErrored(
     .update(openai_chatgpt_connections)
     .set(sealOpenAiChatGptConnection(errored, sealingKey))
     .where(openAiChatGptOwnerWhere(owner));
-  invalidateOpenAiChatGptByokEligibility(openAiChatGptOwnerKey(owner));
+  invalidateOpenAiChatGptConnectionCaches(owner);
 }
 
 /** A refusal by OpenAI of the account behind one stored credential. */
@@ -914,5 +924,5 @@ export async function markOpenAiChatGptNotEligible(
     }
     await markOpenAiChatGptConnectionErrored(tx, owner, connection, refusal.message, sealingKey);
   });
-  invalidateOpenAiChatGptByokEligibility(openAiChatGptOwnerKey(owner));
+  invalidateOpenAiChatGptConnectionCaches(owner);
 }

@@ -6,6 +6,12 @@ import {
   UserDeletionRequestStatus,
 } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  openAiChatGptConnectorCacheGeneration,
+  readOpenAiChatGptConnectorCache,
+  resetOpenAiChatGptConnectorCacheForTest,
+  writeOpenAiChatGptConnectorCache,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { enqueueUserDeletionTargets } from '@/lib/user/deletion-queue/deletion-enqueue';
 import { DeletionHmacError } from './deletion-hmac';
 import { runDeletionPreflight } from '@/lib/user/deletion-queue/deletion-preflight';
@@ -36,6 +42,7 @@ describe('runDeletionPreflight ticket resolution', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
     resolveTicketEmailMock.mockReset();
+    resetOpenAiChatGptConnectorCacheForTest();
   });
 
   it('parks delete-ready missing as attention', async () => {
@@ -230,5 +237,20 @@ describe('runDeletionPreflight ticket resolution', () => {
     expect(request?.user_id).toBe(user.id);
     expect(request?.target_email).toBe('ticket-user@example.com');
     expect(request?.cloud_subject_resolution).toBe(UserDeletionCloudSubjectResolution.CurrentUser);
+  });
+
+  it('invalidates the connector cache after the deletion access commits', async () => {
+    const user = await insertTestUser({ google_user_email: 'preflight-cache@example.com' });
+    resolveTicketEmailMock.mockResolvedValue({
+      kind: 'resolved',
+      email: 'preflight-cache@example.com',
+    });
+    const requestId = await enqueueTicket();
+    writeOpenAiChatGptConnectorCache(user.id, false, openAiChatGptConnectorCacheGeneration());
+
+    const result = await runDeletionPreflight(requestId);
+
+    expect(result).toEqual({ kind: 'promoted', userId: user.id });
+    expect(readOpenAiChatGptConnectorCache(user.id)).toBeNull();
   });
 });

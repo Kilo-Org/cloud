@@ -10,27 +10,25 @@
 /** Identity-only scopes: stable subject, profile, and email claims. */
 export const OPENAI_IDENTITY_SCOPE = 'openid profile email';
 
+/**
+ * The scopes that make a grant a delegated BYOK credential rather than an
+ * identity-only sign-in: `resource.invoke` calls the API on the person's
+ * behalf, `chatgpt.tokens.use.obo` spends their ChatGPT allowance, and
+ * `offline_access` makes the token renewable. This is the single source of
+ * truth for the token-sharing request and grant check; a person can decline
+ * token sharing while still granting identity, so identity-only grants none.
+ */
+const OPENAI_DELEGATED_SCOPES = [
+  'offline_access',
+  'resource.invoke',
+  'chatgpt.tokens.use.obo',
+] as const;
+
 /** Token-sharing scopes, used once a client is approved for delegated access. */
-export const OPENAI_TOKEN_SHARING_SCOPE =
-  'openid profile email offline_access resource.invoke chatgpt.tokens.use.obo';
+export const OPENAI_TOKEN_SHARING_SCOPE = `${OPENAI_IDENTITY_SCOPE} ${OPENAI_DELEGATED_SCOPES.join(' ')}`;
 
 /** The API resource that token sharing targets. */
 export const OPENAI_RESOURCE = 'https://api.openai.com/v1';
-
-/**
- * The scopes that make a grant a delegated BYOK credential rather than an
- * identity-only sign-in. `resource.invoke` is what permits calling the API
- * resource on the person's behalf, `chatgpt.tokens.use.obo` is the consent to
- * spend the person's ChatGPT allowance, and `offline_access` is what makes the
- * token renewable without another sign-in. An identity-only sign-in grants
- * none of them, and a person can decline token sharing while still granting
- * identity, so the allowance consent must be checked on its own.
- */
-const OPENAI_DELEGATED_GRANT_SCOPES = [
-  'resource.invoke',
-  'chatgpt.tokens.use.obo',
-  'offline_access',
-] as const;
 
 /**
  * True when a completed authorization granted the delegated-access scopes.
@@ -47,7 +45,7 @@ export function isOpenAiTokenSharingGrant(grant: {
   const scope = typeof grant.scope === 'string' ? grant.scope.trim() : '';
   if (scope !== '') {
     const granted = new Set(scope.split(/\s+/));
-    return OPENAI_DELEGATED_GRANT_SCOPES.every(required => granted.has(required));
+    return OPENAI_DELEGATED_SCOPES.every(required => granted.has(required));
   }
 
   return typeof grant.refresh_token === 'string' && grant.refresh_token !== '';

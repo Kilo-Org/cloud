@@ -650,7 +650,8 @@ describe('Web lifecycle authority outbox', () => {
   });
 
   it('claims a ready subject behind more than a bounded blocked prefix', async () => {
-    const blockedSubjects = Array.from({ length: 65 }, () => `blocked-${randomUUID()}`);
+    // More blocked due rows than the full bounded window budget (512).
+    const blockedSubjects = Array.from({ length: 521 }, () => `blocked-${randomUUID()}`);
     const claimable = `claimable-${randomUUID()}`;
     fixtureIds.push(...blockedSubjects, claimable);
     await db.insert(uts_web_authority_versions).values([
@@ -903,6 +904,70 @@ describe('Web lifecycle authority outbox', () => {
     expect(sent).toContain(urgentOperation);
   });
 
+  it('sizes the urgent preemption window by subjects rather than raw rows', async () => {
+    const heavy = `heavy-urgent-${randomUUID()}`;
+    const otherUrgents = Array.from({ length: 16 }, () => `urgent-${randomUUID()}`);
+    const backlog = Array.from({ length: 521 }, () => `backlog-${randomUUID()}`);
+    fixtureIds.push(heavy, ...otherUrgents, ...backlog);
+    const heavyOperation = randomUUID();
+    const otherUrgentRows = otherUrgents.map(subject => ({
+      operation_id: randomUUID(),
+      subject,
+    }));
+    const urgentOperations = new Set(otherUrgentRows.map(row => row.operation_id));
+    await db.insert(uts_web_authority_versions).values(
+      [heavy, ...otherUrgents, ...backlog].map(subject => ({
+        stream: 'user',
+        subject,
+        source_version: subject === heavy ? 128 : 1,
+      }))
+    );
+    await db.insert(uts_web_authority_outbox).values([
+      ...Array.from({ length: 128 }, (_, index) => ({
+        operation_id: index === 0 ? heavyOperation : randomUUID(),
+        stream: 'user',
+        subject: heavy,
+        source_version: index + 1,
+        kind: 'revoke',
+        body: { actor, reason: 'account_deleted' },
+        due_at: sql`now() - interval '2 minutes'`,
+      })),
+      ...otherUrgentRows.map(({ operation_id, subject }) => ({
+        operation_id,
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'revoke',
+        body: { actor, reason: 'account_deleted' },
+        due_at: sql`now() - interval '1 minute'`,
+      })),
+      ...backlog.map(subject => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: { actor, primary_email: 'backlog@example.invalid' },
+        due_at: sql`now() - interval '90 seconds'`,
+      })),
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({
+      claimed: WEB_AUTHORITY_BATCH_SIZE,
+      done: WEB_AUTHORITY_BATCH_SIZE,
+    });
+    expect(sent).toContain(heavyOperation);
+    const urgentSent = sent.filter(operationId => urgentOperations.has(operationId));
+    expect(urgentSent).toHaveLength(WEB_AUTHORITY_BATCH_SIZE - 1);
+  });
+
   it('preselects cron candidates through the bounded due-index subject scan', async () => {
     const queries: { text: string; values: unknown[] }[] = [];
     const original = Client.prototype.query as unknown as (
@@ -951,7 +1016,14 @@ describe('Web lifecycle authority outbox', () => {
     expect(dueScan).toBeDefined();
     expect(dueScans).toHaveLength(1);
     expect(dueScan?.text).toContain('(q.stream, q.subject) = (s.stream, s.subject)');
+    expect(dueScan?.text).toContain('NOT EXISTS (');
     expect(dueScan?.text).not.toContain('USING (stream, subject, operation_id)');
+    const urgentScan = queries.find(query =>
+      /WITH urgent_subjects AS MATERIALIZED/i.test(query.text)
+    );
+    expect(urgentScan).toBeDefined();
+    expect(urgentScan?.text).toContain('GROUP BY w.stream, w.subject');
+    expect(urgentScan?.text).toContain('ORDER BY min(w.due_at), min(w.operation_id::text)');
     expect(lockedQueries.every(query => !/WHERE true/i.test(query.text))).toBe(true);
   });
 });

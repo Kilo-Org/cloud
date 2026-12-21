@@ -1,4 +1,8 @@
-import { KILO_PASS_TITLE } from '@kilocode/app-shared/commerce';
+import {
+  isKiloPassSubscriptionEndedStatus,
+  KILO_PASS_ENDED_SUBSCRIPTION_STATUSES,
+  KILO_PASS_TITLE,
+} from '@kilocode/app-shared/commerce';
 
 import { i18n } from '@/i18n';
 import { formatDate, formatPrefixedMoney } from '@/lib/format';
@@ -32,11 +36,10 @@ export type KiloPassSubscription = {
 };
 
 /**
- * Provider statuses a pass can no longer bill from. The server reports the
- * provider's value unchanged, so the set is written here instead of trusting
- * a fixed count.
+ * Provider statuses a pass can no longer bill from, derived from the shared
+ * canonical ended-status list.
  */
-export const ENDED_STATUSES = new Set(['canceled', 'incomplete_expired', 'unpaid']);
+export const ENDED_STATUSES: ReadonlySet<string> = new Set(KILO_PASS_ENDED_SUBSCRIPTION_STATUSES);
 
 /** The plan's tier name, keyed by the tier the server stores. */
 const TIER_LABEL_KEYS = {
@@ -240,7 +243,7 @@ export function getKiloPassDetailState(params: KiloPassQueryFields): KiloPassDet
   // Cached data beats a background refetch failure: a pass already on screen
   // must not turn into an error row every time a foreground refetch fails.
   if (subscription) {
-    if (ENDED_STATUSES.has(subscription.status)) {
+    if (isKiloPassSubscriptionEndedStatus(subscription.status)) {
       // A lapsed pass still names the plan it was and the day it stopped: the
       // reader is looking for where their pass stands, not a bare "ended".
       const endedAt = formatIsoDate(subscription.endedAt);

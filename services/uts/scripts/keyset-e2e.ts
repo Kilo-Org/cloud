@@ -57,8 +57,11 @@ import {
   SignerKeysAnswerSchema,
   UTS_ENDPOINTS,
   UTS_FEED_COUNT,
+  UTS_JWKS_MAX_AGE_SECONDS,
   UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_STALE_IF_ERROR_SECONDS,
   UTS_SIGNER_COUNT,
+  UTS_SIGNER_KEYS_HOLD_MS,
 } from '@kilocode/uts-contracts';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type pg from 'pg';
@@ -70,6 +73,7 @@ import {
   waitForHttp as waitForHttpPoll,
 } from './e2e-worker';
 import { type E2eStore, openE2eStore } from './e2e-store';
+import { KEY_SET_SHARD_COUNT } from '../src/dos/stubs';
 
 const PORT = z.coerce
   .number()
@@ -83,8 +87,6 @@ const JWKS = `${FEED}/.well-known/jwks.json`;
 const METADATA = `${MINT}/.well-known/oauth-authorization-server`;
 const { issuer, jwksUri } = UTS_ENDPOINTS.development;
 const KEYS = UTS_SIGNER_COUNT * 2 + UTS_FEED_COUNT * 2;
-/** The mint Worker's key-set shards (`KEY_SET_SHARD_COUNT` in src/dos/stubs.ts). */
-const KEY_SET_SHARDS = 8;
 
 const UTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const FEED_DIR = resolve(UTS_DIR, '../uts-feed');
@@ -358,7 +360,7 @@ function oldestAge(headers: Headers): number | null {
  * A standard HTTP cache serves a response fresh for max-age minus Age, and stale on error for
  * stale-if-error more; both must end when the oldest keys' 24-hour hold ends, to the second.
  */
-function cacheWindow(headers: Headers, expectedMaxAge?: number): boolean {
+function cacheWindow(headers: Headers): boolean {
   const control = headers.get('cache-control') ?? '';
   const maxAge = Number(/max-age=(\d+)/.exec(control)?.[1] ?? Number.NaN);
   const staleIfError = Number(/stale-if-error=(\d+)/.exec(control)?.[1] ?? Number.NaN);
@@ -367,17 +369,13 @@ function cacheWindow(headers: Headers, expectedMaxAge?: number): boolean {
   if (currentAge === null || oldest === null) return false;
   if (!Number.isFinite(maxAge) || !Number.isFinite(staleIfError)) return false;
   const window = maxAge - currentAge + staleIfError;
-  const holdLeft = 86_400 - oldest;
+  const holdLeft = UTS_SIGNER_KEYS_HOLD_MS / 1000 - oldest;
   console.log(
     `  cache-control max-age=${maxAge} stale-if-error=${staleIfError} age=${currentAge} oldest=${oldest}: windows end ${window} s after arrival, hold left ${holdLeft} s`
   );
-  return (
-    maxAge <= 300 &&
-    staleIfError <= 86_400 &&
-    window <= holdLeft &&
-    window >= holdLeft - 1 &&
-    (expectedMaxAge === undefined || maxAge === expectedMaxAge)
-  );
+  if (maxAge !== UTS_JWKS_MAX_AGE_SECONDS) return false;
+  if (staleIfError > UTS_JWKS_STALE_IF_ERROR_SECONDS) return false;
+  return window <= holdLeft && window >= holdLeft - 1;
 }
 
 async function jwks(): Promise<{ status: number; headers: Headers; body: Jwks }> {
@@ -547,7 +545,7 @@ async function main(): Promise<void> {
       'JWKS answers 200 with JSON'
     );
     check(
-      cacheWindow(first.headers, 300),
+      cacheWindow(first.headers),
       'JWKS carries max-age=300 and cache windows that end with the 24-hour hold'
     );
     check(firstAge !== null && firstAge < 17, 'a fresh key set carries Age under 17 seconds');
@@ -642,7 +640,7 @@ async function main(): Promise<void> {
     await waitForHttp(`${READER}/`, 'the key-set reader');
     const firstTokenKids = kids(first.body).filter(kid => kid.startsWith('uts-token-'));
     const seeded: number[] = [];
-    for (let shard = 0; shard < KEY_SET_SHARDS; shard += 1) {
+    for (let shard = 0; shard < KEY_SET_SHARD_COUNT; shard += 1) {
       // The object name that `keySetShardObjectName` gives the shard (src/dos/stubs.ts).
       const name = `development:keyset:${shard}`;
       const response = await fetch(`${READER}/?name=${encodeURIComponent(name)}`);
@@ -665,8 +663,8 @@ async function main(): Promise<void> {
     reader = undefined;
     await waitForClosed(READER);
     check(
-      seeded.length === KEY_SET_SHARDS,
-      `each of the ${KEY_SET_SHARDS} key-set shards answers the first set's ${UTS_SIGNER_COUNT * 2} token keys`
+      seeded.length === KEY_SET_SHARD_COUNT,
+      `each of the ${KEY_SET_SHARD_COUNT} key-set shards answers the first set's ${UTS_SIGNER_COUNT * 2} token keys`
     );
     check(
       !readLog('key-set-reader').includes('uts.signer.bootstrapped'),
@@ -804,7 +802,7 @@ async function main(): Promise<void> {
       heldOldest !== null && heldAge !== null && heldOldest === heldAge,
       'with every signer read failing, the oldest age equals Age'
     );
-    check(cacheWindow(held.headers, 300), "the cache windows end with the oldest keys' hold");
+    check(cacheWindow(held.headers), "the cache windows end with the oldest keys' hold");
 
     console.log("== signer 07's object fails to load while signer 03's keys change");
     const storage03 = signerStorage(3);
@@ -857,7 +855,7 @@ async function main(): Promise<void> {
       partialOldest !== null && partialOldest >= 17,
       "the oldest age carries signer 07's held keys: at least 17 seconds"
     );
-    check(cacheWindow(partial.headers, 300), "the cache windows end with the oldest keys' hold");
+    check(cacheWindow(partial.headers), "the cache windows end with the oldest keys' hold");
     check(
       readLog('mint-3').includes('"event":"uts.signer_keys.signer_failed","signer":7'),
       "the mint Worker logged signer 07's failed call"
@@ -893,7 +891,7 @@ async function main(): Promise<void> {
       JSON.stringify(tokenKids(later.body, 7)) === JSON.stringify(tokenKids(first.body, 7)),
       "signer 07's held kids still serve"
     );
-    check(cacheWindow(later.headers, 300), "the cache windows end with the oldest keys' hold");
+    check(cacheWindow(later.headers), "the cache windows end with the oldest keys' hold");
 
     console.log(
       '== cold start of both Workers while signer 07 still fails: new feed isolate, new key-set shards'
@@ -902,8 +900,8 @@ async function main(): Promise<void> {
     const coldStored = storagesWith('UtsKeySetDO', 'uts-token-07-');
     log("key-set shard storages that hold signer 07's keys", coldStored.length);
     check(
-      coldStored.length === KEY_SET_SHARDS,
-      `all ${KEY_SET_SHARDS} key-set shards store signer 07's keys, so the cold mint Worker draws one that does`
+      coldStored.length === KEY_SET_SHARD_COUNT,
+      `all ${KEY_SET_SHARD_COUNT} key-set shards store signer 07's keys, so the cold mint Worker draws one that does`
     );
     startMint('mint-4', store.urls);
     startFeed('feed-3');
@@ -931,7 +929,7 @@ async function main(): Promise<void> {
       !readLog('mint-4').includes('uts.signer.bootstrapped'),
       'the cold restart created no keys'
     );
-    check(cacheWindow(cold.headers, 300), "the cache windows end with the oldest keys' hold");
+    check(cacheWindow(cold.headers), "the cache windows end with the oldest keys' hold");
     check(
       !readLog('feed-3').includes('"event":"uts_feed.signer_keys.signers_failed"'),
       'the feed Worker got no failed signer in the cold answer'
@@ -946,7 +944,7 @@ async function main(): Promise<void> {
       for (const suffix of ['', '-wal', '-shm']) rmSync(`${base}${suffix}`, { force: true });
     }
     log('key-set shard storages deleted', shardStorages.length);
-    check(shardStorages.length === KEY_SET_SHARDS, 'every key-set shard storage was deleted');
+    check(shardStorages.length === KEY_SET_SHARD_COUNT, 'every key-set shard storage was deleted');
     startMint('mint-5', store.urls);
     await waitForHttp(`${MINT}/`, 'the mint Worker');
     // The feed isolate reads again on a request once its newest keys are 10 seconds old: ask until

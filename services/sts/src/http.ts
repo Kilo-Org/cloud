@@ -149,7 +149,7 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
     return cached.instance;
   }
   const instance = new IdentityVerifier({
-    policiesForIssuer: issuer => policies.byIssuer(issuer),
+    policyIndex: policies,
     environment: config.environment,
     audience: config.issuer,
     fetch: (input, init) => fetch(input, init),

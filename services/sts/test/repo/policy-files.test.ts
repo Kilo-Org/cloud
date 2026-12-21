@@ -35,6 +35,7 @@ import {
   shippedPolicyDocuments,
   shippedPolicySources,
 } from './repo';
+import { createProvider, providerFetch, signToken } from '../worker/support';
 
 function publicSecretNamesInPolicy(policy: {
   secrets: readonly string[];
@@ -780,6 +781,54 @@ describe('lazy policy index', () => {
       status: 'denied',
       reason: 'identity_rejected',
     });
+  });
+
+  it('parses only the matching policy for a verified GitHub token', async () => {
+    const documents = compiledPolicies as Record<string, unknown>;
+    const targetFile = 'ci-kilocode-release.yaml';
+    const poisonedFile = 'ci-kilocode-release-macos.yaml';
+    const sibling = documents[poisonedFile];
+    if (documents[targetFile] === undefined || sibling === undefined) {
+      throw new Error('missing GitHub release policy fixture');
+    }
+    const lazy = loadPolicyDocuments(
+      {
+        ...documents,
+        [poisonedFile]: { ...(sibling as Record<string, unknown>), secrets: 42 },
+      },
+      { lazy: true }
+    );
+    const githubIssuer = 'https://token.actions.githubusercontent.com';
+    const provider = await createProvider(githubIssuer, 'https://sts.example');
+    const local = providerFetch([provider]);
+    const verifier = new IdentityVerifier({
+      environment: 'production',
+      audience: 'https://sts.example',
+      fetch: local.fetch,
+      policyIndex: lazy,
+    });
+    const token = await signToken(provider, {
+      sub: 'repo:Kilo-Org/kilocode:environment:release-keys',
+      repository_id: '946087422',
+      repository_owner_id: '201822503',
+      repository: 'Kilo-Org/kilocode',
+      environment: 'release-keys',
+      ref: 'refs/heads/main',
+      event_name: 'workflow_dispatch',
+      job_workflow_ref: 'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main',
+      workflow_ref: 'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main',
+      run_id: '9001',
+    });
+    const parseSpy = vi.spyOn(PolicySchema, 'safeParse');
+    try {
+      await expect(verifier.verify(token)).resolves.toMatchObject({
+        status: 'verified',
+        workload: 'ci-kilocode-release',
+      });
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 
   it('enforces cross-file invariants eagerly at construction even in lazy mode', () => {

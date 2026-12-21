@@ -33,6 +33,7 @@ import type { OperationLedgerRow } from '@kilocode/db/schema';
 import { PR_OPERATION_SETTLED_EVENT } from '@kilocode/app-shared/analytics';
 import { prIntentFingerprint, type PrLedgerIntent } from '@kilocode/app-shared/pr-review';
 import {
+  GITLAB_REVIEW_CAPABILITIES,
   providerPrRefKey,
   providerPrTerm,
   ProviderReviewError,
@@ -54,7 +55,6 @@ import {
 import { assertTermsAccepted } from './github-pr-review-router';
 import * as gitlabRead from '@/lib/provider-review/gitlab-read';
 import {
-  GITLAB_MR_REVIEW_CAPABILITIES,
   addComment as gitlabAddComment,
   disableAutoMerge as gitlabDisableAutoMerge,
   enableAutoMerge as gitlabEnableAutoMerge,
@@ -1057,9 +1057,10 @@ export const providerReviewRouter = createTRPCRouter({
     }),
 
   /**
-   * The provider-correct capability list. GitLab answers with the MR list
-   * (no `request_changes` event — the provider has none), Bitbucket with the
-   * shared s1 constant (auto-merge and reactions carry their reason strings).
+   * The provider-correct capability list. GitLab answers with the shared
+   * constant (no `request_changes` event — the provider has none), Bitbucket
+   * with the shared s1 constant (auto-merge and reactions carry their reason
+   * strings).
    */
   getCapabilities: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
@@ -1067,7 +1068,7 @@ export const providerReviewRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       if (input.platform === 'gitlab') {
         await gitlabOwner(ctx, input);
-        return GITLAB_MR_REVIEW_CAPABILITIES;
+        return GITLAB_REVIEW_CAPABILITIES;
       }
       await bitbucketOwner(ctx, input);
       return BITBUCKET_PR_REVIEW_CAPABILITIES;

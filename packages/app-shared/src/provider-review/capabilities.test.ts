@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  GITLAB_REVIEW_CAPABILITIES,
   PROVIDER_REVIEW_CAPABILITIES,
   providerPrTerm,
   type ProviderReviewCapability,
@@ -51,6 +52,11 @@ describe('PROVIDER_REVIEW_CAPABILITIES', () => {
         expect(['approve', 'request_changes', 'comment']).toContain(event);
       }
     }
+  });
+
+  it('does not advertise request_changes for GitLab', () => {
+    expect(GITLAB_REVIEW_CAPABILITIES.reviewEvents).toEqual(['approve', 'comment']);
+    expect(PROVIDER_REVIEW_CAPABILITIES.gitlab).toBe(GITLAB_REVIEW_CAPABILITIES);
   });
 });
 

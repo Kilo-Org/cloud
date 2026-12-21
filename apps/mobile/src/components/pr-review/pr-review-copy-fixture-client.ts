@@ -150,19 +150,6 @@ const providerMergeState: ProviderPrMergeState = {
 };
 
 /**
- * GitLab's capability list as the ROUTER answers it, which is not the shared
- * constant: the server's MR list drops `request_changes` because the provider
- * has no such review event (`GITLAB_MR_REVIEW_CAPABILITIES`,
- * apps/web/src/lib/provider-review/gitlab-write.ts). The submit screen feeds
- * this list straight into its chips, so a fixture on the shared constant would
- * paint a control the real route never shows.
- */
-const gitlabCapabilities: ProviderReviewCapabilities = {
-  ...GITLAB_REVIEW_CAPABILITIES,
-  reviewEvents: ['approve', 'comment'],
-};
-
-/**
  * The GitHub overview a surface reads. The navigator prints fetch-to-completion
  * progress as `loaded of counts.changedFiles` while paging the fake file list,
  * so its answer advertises the page count; the overview surfaces keep the
@@ -256,7 +243,7 @@ export function createFixtureClient(surface: string | undefined) {
             return fixtureResponse(providerMergeState);
           }
           if (url.includes('/providerReview.getCapabilities')) {
-            return fixtureResponse(gitlabCapabilities);
+            return fixtureResponse(GITLAB_REVIEW_CAPABILITIES);
           }
           if (url.includes('/providerReview.listFiles')) {
             return fixtureResponse(fixtureFilesPage(url, surface));

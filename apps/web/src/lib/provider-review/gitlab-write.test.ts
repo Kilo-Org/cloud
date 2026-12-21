@@ -1,10 +1,10 @@
 import { describe, expect, it, beforeEach } from '@jest/globals';
 import type { PlatformIntegration } from '@kilocode/db/schema';
+import { GITLAB_REVIEW_CAPABILITIES } from '@kilocode/app-shared/provider-review';
 import type { Owner } from '@/lib/integrations/core/types';
 import { GitLabReviewError } from './gitlab-authorization';
 import {
   GITLAB_AUTO_MERGE_NO_PIPELINE_REASON,
-  GITLAB_MR_REVIEW_CAPABILITIES,
   GITLAB_REQUEST_CHANGES_UNSUPPORTED_REASON,
   GITLAB_STALE_HEAD_REASON,
   addComment,
@@ -355,9 +355,9 @@ describe('submitReview', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('the capability list excludes request_changes', () => {
-    expect(GITLAB_MR_REVIEW_CAPABILITIES.reviewEvents).toEqual(['approve', 'comment']);
-    expect(GITLAB_MR_REVIEW_CAPABILITIES.reviewEvents).not.toContain('request_changes');
+  it('uses the shared capability list, which excludes request_changes', () => {
+    expect(GITLAB_REVIEW_CAPABILITIES.reviewEvents).toEqual(['approve', 'comment']);
+    expect(GITLAB_REVIEW_CAPABILITIES.reviewEvents).not.toContain('request_changes');
   });
 });
 

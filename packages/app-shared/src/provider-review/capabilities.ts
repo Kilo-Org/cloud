@@ -62,7 +62,7 @@ export const GITHUB_REVIEW_CAPABILITIES: ProviderReviewCapabilities = {
 
 export const GITLAB_REVIEW_CAPABILITIES: ProviderReviewCapabilities = {
   canComment: SUPPORTED,
-  reviewEvents: ['approve', 'request_changes', 'comment'],
+  reviewEvents: ['approve', 'comment'],
   canResolveThreads: SUPPORTED,
   canMerge: SUPPORTED,
   autoMerge: SUPPORTED,

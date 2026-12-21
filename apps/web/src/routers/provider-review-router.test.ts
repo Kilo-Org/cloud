@@ -9,7 +9,7 @@ import { describe, expect, it, beforeAll, beforeEach } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
 import { createCallerFactory, type TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type { User, OperationLedgerRow } from '@kilocode/db/schema';
-import { providerPrRefKey } from '@kilocode/app-shared/provider-review';
+import { GITLAB_REVIEW_CAPABILITIES, providerPrRefKey } from '@kilocode/app-shared/provider-review';
 import { GitLabReviewError } from '@/lib/provider-review/gitlab-authorization';
 import { BitbucketReviewError } from '@/lib/provider-review/bitbucket-authorization';
 import { GITLAB_STALE_HEAD_REASON } from '@/lib/provider-review/gitlab-write';
@@ -17,7 +17,6 @@ import {
   BITBUCKET_AUTO_MERGE_UNSUPPORTED_REASON,
   BITBUCKET_PR_REVIEW_CAPABILITIES,
 } from '@/lib/provider-review/bitbucket-write';
-import { GITLAB_MR_REVIEW_CAPABILITIES } from '@/lib/provider-review/gitlab-write';
 import { createSignedToken } from '@/lib/signed-token';
 import { providerLedgerResourceKey, providerReviewRouter } from './provider-review-router';
 
@@ -1245,11 +1244,11 @@ describe('providerReviewRouter merge head fence', () => {
 // ----- capabilities and auto-merge --------------------------------------------------
 
 describe('providerReviewRouter capabilities', () => {
-  it('answers GitLab with the MR capability list (no request-changes event)', async () => {
+  it('answers GitLab with the shared capability list (no request-changes event)', async () => {
     await expect(caller.getCapabilities({ platform: 'gitlab' })).resolves.toEqual(
-      GITLAB_MR_REVIEW_CAPABILITIES
+      GITLAB_REVIEW_CAPABILITIES
     );
-    expect(GITLAB_MR_REVIEW_CAPABILITIES.reviewEvents).not.toContain('request_changes');
+    expect(GITLAB_REVIEW_CAPABILITIES.reviewEvents).not.toContain('request_changes');
   });
 
   it('answers Bitbucket with the shared capability list carrying the auto-merge reason', async () => {

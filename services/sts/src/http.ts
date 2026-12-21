@@ -872,14 +872,15 @@ export async function handleRequest(
   const favicon = serveStsFavicon(request.method, pathname);
   if (favicon !== null) return favicon;
 
-  if (request.method === 'GET' && pathname === MANAGER_JWKS_PATH) {
-    return await keySet(env, config);
+  const isMetadataMethod = request.method === 'GET' || request.method === 'HEAD';
+  if (isMetadataMethod && pathname === MANAGER_JWKS_PATH) {
+    return headlessResponse(request, await keySet(env, config));
   }
-  if (request.method === 'GET' && pathname === JWKS_PATH) {
-    return await tokenKeySet(env, config);
+  if (isMetadataMethod && pathname === JWKS_PATH) {
+    return headlessResponse(request, await tokenKeySet(env, config));
   }
-  if (request.method === 'GET' && pathname === JWKS_SNAPSHOT_PATH) {
-    return await jwksSnapshot(env, config);
+  if (isMetadataMethod && pathname === JWKS_SNAPSHOT_PATH) {
+    return headlessResponse(request, await jwksSnapshot(env, config));
   }
   if (request.method === 'POST' && pathname === STS_TOKEN_HTTP_PATH) {
     return await tokenRequest(request, env, ctx, config, authority);
@@ -994,5 +995,31 @@ export async function handleRequest(
   if (request.method === 'POST' && pathname === MANAGER_WEBHOOK_PATH) {
     return await managerWebhook(request, env, config);
   }
+  if (pathname === MANAGER_JWKS_PATH || pathname === JWKS_PATH || pathname === JWKS_SNAPSHOT_PATH) {
+    return new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } });
+  }
+  if (
+    pathname === STS_TOKEN_HTTP_PATH ||
+    pathname === STS_BUNDLE_HTTP_PATH ||
+    pathname === STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH ||
+    pathname === STS_CLOUDFLARE_DEPLOY_TOKEN_REVOKE_HTTP_PATH ||
+    pathname === STS_GITHUB_APP_TOKEN_HTTP_PATH ||
+    pathname === STS_DB_MIGRATION_LEASE_HTTP_PATH ||
+    pathname === STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH ||
+    pathname === MANAGER_WEBHOOK_PATH ||
+    isSecretCrudPath(pathname)
+  ) {
+    return new Response(null, { status: 405, headers: { allow: 'POST' } });
+  }
   return new Response('not found', { status: 404 });
+}
+
+/** HEAD mirrors a GET response's status and headers without a body. */
+function headlessResponse(request: Request, response: Response): Response {
+  if (request.method !== 'HEAD') return response;
+  return new Response(null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
 }

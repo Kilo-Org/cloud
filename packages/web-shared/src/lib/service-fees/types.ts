@@ -1,23 +1,16 @@
 import type Stripe from 'stripe';
 
+import { StripeServiceFeeFlow, StripeServiceFeeOutcome } from '@kilocode/db/schema';
 import type {
   SERVICE_FEE_METADATA_TYPE,
   SERVICE_FEE_RATE_BASIS_POINTS,
   SERVICE_FEE_VERSION,
 } from '@kilocode/web-shared/lib/service-fees/constants';
 
-export const SERVICE_FEE_FLOWS = [
-  'personal_top_up',
-  'organization_top_up',
-  'personal_auto_top_up_setup',
-  'organization_auto_top_up_setup',
-  'personal_auto_top_up',
-  'organization_auto_top_up',
-  'personal_kilo_pass',
-  'organization_kilo_pass',
-] as const;
+export const SERVICE_FEE_FLOWS: readonly StripeServiceFeeFlow[] =
+  Object.values(StripeServiceFeeFlow);
 
-export type ServiceFeeFlow = (typeof SERVICE_FEE_FLOWS)[number];
+export type ServiceFeeFlow = StripeServiceFeeFlow;
 
 export const SERVICE_FEE_OWNER_KINDS = ['personal', 'organization'] as const;
 
@@ -57,17 +50,10 @@ export const ORGANIZATION_SERVICE_FEE_FLOWS: readonly OrganizationServiceFeeFlow
       SERVICE_FEE_FLOW_OWNER_KIND[flow] === 'organization'
   );
 
-export const SERVICE_FEE_OUTCOMES = [
-  'pending',
-  'charged',
-  'exempt',
-  'pre_activation',
-  'zero_rounded',
-  'unsupported_currency',
-  'missed',
-] as const;
+export const SERVICE_FEE_OUTCOMES: readonly StripeServiceFeeOutcome[] =
+  Object.values(StripeServiceFeeOutcome);
 
-export type ServiceFeeOutcome = (typeof SERVICE_FEE_OUTCOMES)[number];
+export type ServiceFeeOutcome = StripeServiceFeeOutcome;
 
 export type ServiceFeePersonalOwner = {
   kind: 'personal';

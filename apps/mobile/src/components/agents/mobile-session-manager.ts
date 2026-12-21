@@ -30,6 +30,7 @@ import {
 } from '@/lib/cloud-agent-stream-ticket';
 import { SPAWNED_NOT_FOUND_MAX_ATTEMPTS } from '@/lib/spawned-not-found-retry';
 import { trpcClient } from '@/lib/trpc';
+import { CREATION_IN_PROGRESS_MESSAGE } from '@/lib/operation-markers';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 import { createNativeUserWebConnectionLifecycleHooks } from '@/lib/user-web-connection-lifecycle';
@@ -101,7 +102,7 @@ const CLOUD_PREPARE_TRANSIENT_CODES = new Set([
 ]);
 
 /** Stable message the ledger returns on a same-key in-flight duplicate (plan P1-A-08b). */
-const CLOUD_PREPARE_IN_PROGRESS_MESSAGE = 'creation_in_progress';
+const CLOUD_PREPARE_IN_PROGRESS_MESSAGE = CREATION_IN_PROGRESS_MESSAGE;
 
 /**
  * True when a `prepareSession` failure may be retried with the SAME

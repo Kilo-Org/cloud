@@ -467,6 +467,16 @@ export type DeleteSessionForCloudAgentParams = z.input<typeof deleteSessionForCl
 export const WORKSPACE_REQUIRES_ROOT_SESSION = 'workspace_requires_root_session';
 /** Stable conflict returned while a workspace is being destructively deleted. */
 export const WORKSPACE_DELETING = 'workspace_deleting';
+/** Stable conflict returned when a session creation with the same key is still in flight. */
+export const CREATION_IN_PROGRESS_MESSAGE = 'creation_in_progress';
+/** Stable conflict returned when an operation key is reused for different intent. */
+export const OPERATION_KEY_REUSE_MISMATCH_MESSAGE = 'operation_key_reuse_mismatch';
+/** Stable rejection returned when a worktree chat source cannot be cloned. */
+export const WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE = 'worktree_source_not_eligible';
+/** Stable rejection returned when creating a worktree chat fails. */
+export const WORKTREE_CHAT_CREATION_FAILED_MESSAGE = 'worktree_chat_creation_failed';
+/** Stable rejection returned when registering a worktree chat session fails. */
+export const WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE = 'worktree_chat_registration_failed';
 /** Stable conflict returned when a workspace cannot serve another root session. */
 export const WORKSPACE_UNAVAILABLE = 'workspace_unavailable';
 /** Stable conflict returned when a workspace's derived identity is inconsistent. */

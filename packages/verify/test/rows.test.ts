@@ -550,7 +550,7 @@ describe('row 7: sub, jti and client_id present', () => {
     },
     {
       name: 'unknown claims are tolerated',
-      token: h => sign(h.uts, utsClaims({ cnf: { jkt: 'x' }, custom: 1 })),
+      token: h => sign(h.uts, utsClaims({ future_claim: { nested: 'x' }, custom: 1 })),
       route: uts,
       expected: OK,
     },

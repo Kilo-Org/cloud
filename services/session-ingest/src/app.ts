@@ -2,10 +2,7 @@ import {
   closeDeviceSessionsBatch,
   deviceCloseBatchBody,
 } from '@kilocode/worker-utils/device-session-close';
-import {
-  SESSION_INGEST_PRODUCTION_ORIGIN,
-  STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE,
-} from '@kilocode/sts-contracts';
+import { STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE } from '@kilocode/sts-contracts';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { Hono, type Context } from 'hono';
@@ -49,6 +46,7 @@ import { clearLiveRosterOrganizationClaims } from './services/live-roster';
 import { getSessionExport } from './services/session-export';
 import {
   INTERNAL_CALLER_HEADER,
+  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
@@ -60,7 +58,6 @@ import {
 } from './session-access-invalidate-auth';
 import { cloudAgentBindingCaller } from './cloud-agent-caller-auth';
 import {
-  SERVICE_AUTHORIZATION_HEADER,
   cloudAgentRpcReceiver,
   cloudAgentRpcRoute,
   serviceAuthorizationToken,
@@ -70,6 +67,12 @@ import {
   webRouteCredentialMetadata,
   webRouteCredentialMetadataPath,
 } from './web-route-auth';
+import {
+  SESSION_INGEST_LEGACY_HEADER,
+  SESSION_INGEST_LOCAL_ORIGIN,
+  SESSION_INGEST_RECEIVER,
+  SESSION_INGEST_RESOURCE_ORIGINS,
+} from './internal-service-config';
 
 const invalidateSessionAccessSchema = z.object({
   kiloUserId: z.string().min(1),
@@ -84,7 +87,7 @@ async function hasValidInternalSecret(
   },
   ctx?: SecretsExecutionContext
 ): Promise<boolean> {
-  const provided = c.req.header('X-Internal-Secret');
+  const provided = c.req.header(SESSION_INGEST_LEGACY_HEADER);
   const expected = await readSessionIngestSecret(c.env, 'INTERNAL_API_SECRET', ctx);
   if (!provided || !expected || !timingSafeEqual(provided, expected)) return false;
   observeInternalAuth(
@@ -137,7 +140,7 @@ function requireCloudAgentServiceToken(label: string) {
     const caller = cloudAgentBindingCaller.safeParse(serviceBindingProps(c));
     const ctx = requestContext(c);
     const admission = await cloudAgentRpcReceiver.admit(
-      serviceAuthorizationToken(c.req.header(SERVICE_AUTHORIZATION_HEADER)),
+      serviceAuthorizationToken(c.req.header(INTERNAL_SERVICE_AUTHORIZATION_HEADER)),
       c.env,
       { ...cloudAgentRpcRoute, label },
       {
@@ -406,16 +409,17 @@ const deviceSessionCloseRoute = {
   label: 'device_session_close',
   scope: STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE.scope,
   workloads: ['web'],
-  legacyHeader: 'X-Internal-Secret',
+  legacyHeader: SESSION_INGEST_LEGACY_HEADER,
 };
 const deviceSessionCloseReceiver = createInternalServiceReceiver({
-  receiver: 'session-ingest',
+  receiver: SESSION_INGEST_RECEIVER,
   audience: STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE.audience,
   resourcePath: '/internal',
   routes: [deviceSessionCloseRoute],
-  resourceOrigins: { production: SESSION_INGEST_PRODUCTION_ORIGIN },
-  localOrigin: 'http://localhost:8821',
+  resourceOrigins: SESSION_INGEST_RESOURCE_ORIGINS,
+  localOrigin: SESSION_INGEST_LOCAL_ORIGIN,
 });
+
 const deviceSessionCloseSchema = z.union([
   deviceCloseBatchBody,
   z.object({

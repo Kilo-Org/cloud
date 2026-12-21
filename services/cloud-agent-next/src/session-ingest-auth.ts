@@ -1,4 +1,5 @@
 import { STS_SESSION_INGEST_RPC_CLOUD_AGENT } from '@kilocode/sts-contracts';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   workerServiceTokensFor,
   type MintBinding,
@@ -12,9 +13,6 @@ export type SessionIngestAuthEnv = StsBrokerEnv & { STS?: Partial<MintBinding> }
 function canMint(binding: Partial<MintBinding> | undefined): binding is MintBinding {
   return typeof binding?.mintTokens === 'function';
 }
-
-/** The header the session-ingest internal HTTP routes read the STS service token from. */
-export const SESSION_INGEST_SERVICE_AUTHORIZATION_HEADER = 'X-Kilo-Service-Authorization';
 
 /**
  * The `session-ingest:rpc.cloud-agent` STS token for the trailing `auth` argument of a
@@ -83,7 +81,5 @@ export async function sessionIngestAuthHeaders(
   ctx?: ServiceTokensExecutionContext
 ): Promise<Record<string, string>> {
   const token = await sessionIngestAuth(env, ctx);
-  return token === undefined
-    ? {}
-    : { [SESSION_INGEST_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${token}` };
+  return token === undefined ? {} : { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${token}` };
 }

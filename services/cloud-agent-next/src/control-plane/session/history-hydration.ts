@@ -6,8 +6,8 @@ import {
   kiloSdkSessionSnapshotOutcomeSchema,
   persistedKiloSdkMessageHistorySchema,
 } from '@kilocode/session-ingest-contracts';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import type { SessionIngestBinding } from '../../session-ingest-binding.js';
-import { SESSION_INGEST_SERVICE_AUTHORIZATION_HEADER } from '../../session-ingest-auth.js';
 import { MAX_INGEST_EVENT_BYTES, slimPersistedKilocodeEvent } from '../../shared/ingest-frame.js';
 import type { StoredEvent } from '../../websocket/types.js';
 import type { SessionEventQueries } from './event-queries.js';
@@ -320,7 +320,7 @@ export async function hydrateSessionHistory(input: {
             ...input.ingestCredential,
             ...(exportToken === undefined
               ? {}
-              : { [SESSION_INGEST_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${exportToken}` }),
+              : { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${exportToken}` }),
             'X-Kilo-User-Id': input.userId,
           },
           signal: AbortSignal.timeout(CHILD_EXPORT_MS),

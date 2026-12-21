@@ -1,5 +1,4 @@
 import {
-  SESSION_INGEST_PRODUCTION_ORIGIN,
   STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
@@ -16,36 +15,42 @@ import {
   isActiveSessionsRead,
   observeActiveSessionsAuthRefusal,
 } from './active-sessions-auth-observation';
+import {
+  SESSION_INGEST_LEGACY_HEADER,
+  SESSION_INGEST_LOCAL_ORIGIN,
+  SESSION_INGEST_RECEIVER,
+  SESSION_INGEST_RESOURCE_ORIGINS,
+} from './internal-service-config';
 
 const routes = {
   active: {
     label: 'active_sessions',
     scope: STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.scope,
     workloads: ['web'],
-    legacyHeader: 'X-Internal-Secret',
+    legacyHeader: SESSION_INGEST_LEGACY_HEADER,
   },
   rename: {
     label: 'rename_notify',
     scope: STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope,
     workloads: ['web'],
-    legacyHeader: 'X-Internal-Secret',
+    legacyHeader: SESSION_INGEST_LEGACY_HEADER,
   },
   workspaceUpdates: {
     label: 'workspace_updates_notify',
     scope: STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY.scope,
     workloads: ['web'],
-    legacyHeader: 'X-Internal-Secret',
+    legacyHeader: SESSION_INGEST_LEGACY_HEADER,
   },
 } satisfies Record<string, InternalRouteContract>;
 
 const serviceReceiver = createInternalServiceReceiver({
-  receiver: 'session-ingest',
+  receiver: SESSION_INGEST_RECEIVER,
   audience: STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.audience,
   routes: Object.values(routes),
   authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   resourcePath: '/api',
-  resourceOrigins: { production: SESSION_INGEST_PRODUCTION_ORIGIN },
-  localOrigin: 'http://localhost:8821',
+  resourceOrigins: SESSION_INGEST_RESOURCE_ORIGINS,
+  localOrigin: SESSION_INGEST_LOCAL_ORIGIN,
 });
 
 function requiresSts(env: Env): boolean {

@@ -7,9 +7,8 @@ import {
   type RpcTokenRoute,
   type TestSigner,
 } from '@kilocode/sts-contracts/testing';
+import { CLOUD_AGENT_WORKLOAD } from './cloud-agent-caller-auth';
 import { SessionIngestRPC } from './session-ingest-rpc';
-
-const CALLER = 'cloud-agent-next';
 
 /** Tenant methods take `organizationId` before `params`; the rest take `params` then `auth`. */
 const AUTH_INDEX: Readonly<Record<string, number>> = {
@@ -53,7 +52,7 @@ export function cloudAgentRpc(
   return withRpcServiceTokens(new SessionIngestRPC(ctx, env), {
     signer: rpcTestSigner,
     issuer: STS_ISSUERS.production,
-    workload: CALLER,
+    workload: CLOUD_AGENT_WORKLOAD,
     route,
   });
 }

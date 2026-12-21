@@ -1,13 +1,16 @@
-import {
-  SESSION_INGEST_PRODUCTION_ORIGIN,
-  STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
-} from '@kilocode/sts-contracts';
+import { STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE } from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import type { MiddlewareHandler } from 'hono';
+import {
+  SESSION_INGEST_LEGACY_HEADER,
+  SESSION_INGEST_LOCAL_ORIGIN,
+  SESSION_INGEST_RECEIVER,
+  SESSION_INGEST_RESOURCE_ORIGINS,
+} from './internal-service-config';
 
 /**
  * The credential of `POST /internal/session-access/invalidate` (design 6.5, D59): web's
@@ -35,7 +38,7 @@ const ROUTE = {
   label: 'cloud_agent_internal',
   scope: SESSION_ACCESS_INVALIDATE_SCOPE,
   workloads: [INVALIDATE_SENDER],
-  legacyHeader: 'X-Internal-Secret',
+  legacyHeader: SESSION_INGEST_LEGACY_HEADER,
 } satisfies InternalRouteContract;
 
 /**
@@ -45,11 +48,11 @@ const ROUTE = {
  */
 function createReceiver() {
   return createInternalServiceReceiver({
-    receiver: 'session-ingest',
+    receiver: SESSION_INGEST_RECEIVER,
     audience: SESSION_INGEST_STS_AUDIENCE,
     routes: [ROUTE],
-    resourceOrigins: { production: SESSION_INGEST_PRODUCTION_ORIGIN },
-    localOrigin: 'http://localhost:8821',
+    resourceOrigins: SESSION_INGEST_RESOURCE_ORIGINS,
+    localOrigin: SESSION_INGEST_LOCAL_ORIGIN,
   });
 }
 

@@ -19,10 +19,7 @@ import {
   UserDeletionStepKey,
   UserDeletionStepStatus,
 } from '@kilocode/db/schema-types';
-import {
-  SESSION_INGEST_PRODUCTION_ORIGIN,
-  STS_SESSION_INGEST_ACCOUNT_ERASURE,
-} from '@kilocode/sts-contracts';
+import { STS_SESSION_INGEST_ACCOUNT_ERASURE } from '@kilocode/sts-contracts';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import {
@@ -135,6 +132,12 @@ import {
   runtimeSessionAllowed,
   runtimeTenantCondition,
 } from '../runtime-ingest';
+import {
+  SESSION_INGEST_LEGACY_HEADER,
+  SESSION_INGEST_LOCAL_ORIGIN,
+  SESSION_INGEST_RECEIVER,
+  SESSION_INGEST_RESOURCE_ORIGINS,
+} from '../internal-service-config';
 import { WorkspaceUpdateIdsSchema } from '../types/user-connection-protocol';
 
 export type ApiContext = {
@@ -147,15 +150,15 @@ const accountErasureRoute = {
   label: 'account_erasure_leaf',
   scope: STS_SESSION_INGEST_ACCOUNT_ERASURE.scope,
   workloads: ['web'],
-  legacyHeader: 'X-Internal-Secret',
+  legacyHeader: SESSION_INGEST_LEGACY_HEADER,
 };
 const accountErasureReceiver = createInternalServiceReceiver({
-  receiver: 'session-ingest',
+  receiver: SESSION_INGEST_RECEIVER,
   audience: STS_SESSION_INGEST_ACCOUNT_ERASURE.audience,
   routes: [accountErasureRoute],
   resourcePath: '/internal/account-erasure',
-  resourceOrigins: { production: SESSION_INGEST_PRODUCTION_ORIGIN },
-  localOrigin: 'http://localhost:8821',
+  resourceOrigins: SESSION_INGEST_RESOURCE_ORIGINS,
+  localOrigin: SESSION_INGEST_LOCAL_ORIGIN,
 });
 const erasureTarget = z.strictObject({
   requestId: z.uuid(),

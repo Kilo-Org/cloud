@@ -1,11 +1,8 @@
 import type { MintBinding } from '@kilocode/service-token-client';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionIngestBinding } from './session-ingest-binding.js';
-import {
-  SESSION_INGEST_SERVICE_AUTHORIZATION_HEADER,
-  sessionIngest,
-  sessionIngestAuthHeaders,
-} from './session-ingest-auth.js';
+import { sessionIngest, sessionIngestAuthHeaders } from './session-ingest-auth.js';
 
 const BROKER_KEY = 'synthetic-cloud-agent-next-test-broker-key';
 const stsEnv = (STS: MintBinding) => ({
@@ -119,7 +116,7 @@ describe('sessionIngestAuthHeaders', () => {
   it('carries the minted token as a bearer service authorization header', async () => {
     const sts = mintingSts('sts-export-token');
     await expect(sessionIngestAuthHeaders(stsEnv(sts.binding))).resolves.toEqual({
-      [SESSION_INGEST_SERVICE_AUTHORIZATION_HEADER]: 'Bearer sts-export-token',
+      [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: 'Bearer sts-export-token',
     });
   });
 

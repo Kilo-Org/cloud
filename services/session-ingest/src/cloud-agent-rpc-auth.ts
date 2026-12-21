@@ -1,5 +1,7 @@
 import { STS_SESSION_INGEST_RPC_CLOUD_AGENT } from '@kilocode/sts-contracts';
 import { createInternalRpcReceiver } from '@kilocode/worker-utils/internal-service-receiver';
+import { CLOUD_AGENT_WORKLOAD } from './cloud-agent-caller-auth';
+import { SESSION_INGEST_RECEIVER } from './internal-service-config';
 
 /**
  * The one receiver of cloud-agent-next's `session-ingest:rpc.cloud-agent` token, shared by the
@@ -7,17 +9,14 @@ import { createInternalRpcReceiver } from '@kilocode/worker-utils/internal-servi
  * binding. Module scope keeps one STS verifier per isolate.
  */
 export const cloudAgentRpcReceiver = createInternalRpcReceiver({
-  receiver: 'session-ingest',
+  receiver: SESSION_INGEST_RECEIVER,
   audience: STS_SESSION_INGEST_RPC_CLOUD_AGENT.audience,
 });
 
 export const cloudAgentRpcRoute = {
   scope: STS_SESSION_INGEST_RPC_CLOUD_AGENT.scope,
-  workloads: ['cloud-agent-next'],
+  workloads: [CLOUD_AGENT_WORKLOAD],
 };
-
-/** The header an internal HTTP route reads the STS service token from. */
-export const SERVICE_AUTHORIZATION_HEADER = 'X-Kilo-Service-Authorization';
 
 /**
  * The token of a `Bearer <token>` service-authorization header; `undefined` when the header is

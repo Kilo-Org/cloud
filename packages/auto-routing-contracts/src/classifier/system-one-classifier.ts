@@ -276,6 +276,7 @@ async function postSystemOne(
   try {
     return await fetch(OPENROUTER_SYSTEM_ONE_URL, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         ...client.attributionHeaders,
         Authorization: `Bearer ${client.apiKey}`,

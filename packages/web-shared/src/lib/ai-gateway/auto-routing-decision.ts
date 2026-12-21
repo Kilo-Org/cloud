@@ -124,8 +124,8 @@ function buildDecidePayload(params: EfficientDecisionParams): DecidePayload | nu
 
 type DecideCredential = {
   authorization: string;
-  /** An STS token is for the Worker's origin only: a redirect fails rather than carry it on. */
-  redirect?: 'error';
+  /** An STS token is for the Worker's origin only: redirects are never followed. */
+  redirect?: 'error' | 'manual';
 };
 
 /** Credential failure reasons already reported: decide runs on every auto-routed LLM request. */
@@ -183,7 +183,7 @@ async function postDecision(
       }),
       body: JSON.stringify(payload),
       signal,
-      ...(credential.redirect ? { redirect: credential.redirect } : {}),
+      redirect: credential.redirect === 'manual' ? 'manual' : 'error',
     });
     status = response.status;
     if (!response.ok) {

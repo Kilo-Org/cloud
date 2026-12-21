@@ -42,9 +42,19 @@ const config: Config = {
     '^(\\.{1,2}/.+)\\.js$': '$1',
     '^@/(.*)$': '<rootDir>/src/$1',
     '^server-only$': '<rootDir>/src/tests/setup/__mocks__/server-only.js',
+    '^node:test$': '<rootDir>/src/tests/setup/__mocks__/node-test.ts',
   },
-  roots: ['<rootDir>', '<rootDir>/../../packages/web-shared', '<rootDir>/../ai-gateway'],
-  testMatch: ['**/src/**/*.test.ts', '<rootDir>/../../packages/db/src/**/*.test.ts'],
+  roots: [
+    '<rootDir>',
+    '<rootDir>/../../packages/web-shared',
+    '<rootDir>/../ai-gateway',
+    '<rootDir>/../../tools/oxlint/credentialed-fetch/test',
+  ],
+  testMatch: [
+    '**/src/**/*.test.ts',
+    '<rootDir>/../../packages/db/src/**/*.test.ts',
+    '<rootDir>/../../tools/oxlint/credentialed-fetch/test/*.test.ts',
+  ],
   testPathIgnorePatterns: [
     '<rootDir>/../../.kilocode/',
     '<rootDir>/../../services/cloud-agent-next/',

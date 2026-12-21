@@ -4,7 +4,6 @@ import * as universalLinks from './index';
 import {
   SESSION_RESUME_ANCHOR_PARAM,
   anchorPosition,
-  readSessionResume,
   resolveIncomingResume,
   sessionResumeUrl,
 } from './resume-link';
@@ -43,124 +42,6 @@ describe('sessionResumeUrl', () => {
     expect(sessionResumeUrl({ sessionId: SESSION_ID, anchorMessageId: ANCHOR_ID })).toContain(
       `?${SESSION_RESUME_ANCHOR_PARAM}=`
     );
-  });
-});
-
-describe('readSessionResume', () => {
-  it('round-trips sessionResumeUrl without an anchor', () => {
-    for (const target of [{ sessionId: SESSION_ID }, { sessionId: 'ses/1' }]) {
-      expect(readSessionResume(sessionResumeUrl(target))).toEqual({
-        sessionId: target.sessionId,
-        anchorMessageId: null,
-      });
-    }
-  });
-
-  it('round-trips sessionResumeUrl with an anchor', () => {
-    const url = sessionResumeUrl({ sessionId: 'ses/1', anchorMessageId: 'msg 2' });
-    expect(readSessionResume(url)).toEqual({
-      sessionId: 'ses/1',
-      anchorMessageId: 'msg 2',
-    });
-  });
-
-  it('reads the https form', () => {
-    expect(readSessionResume(`${WEB}/cloud/sessions/ses_1?at=msg_42`)).toEqual({
-      sessionId: 'ses_1',
-      anchorMessageId: 'msg_42',
-    });
-  });
-
-  it('reads the kiloapp:/// form', () => {
-    expect(readSessionResume('kiloapp:///cloud/sessions/ses_1?at=msg_42')).toEqual({
-      sessionId: 'ses_1',
-      anchorMessageId: 'msg_42',
-    });
-  });
-
-  it('decodes the id and the anchor once', () => {
-    expect(readSessionResume(`${WEB}/cloud/sessions/a%2Fb?at=m%202`)).toEqual({
-      sessionId: 'a/b',
-      anchorMessageId: 'm 2',
-    });
-    // A double encode would decode to the still-encoded text.
-    expect(readSessionResume(`${WEB}/cloud/sessions/a%252Fb`)).toEqual({
-      sessionId: 'a%2Fb',
-      anchorMessageId: null,
-    });
-  });
-
-  it('returns null for an unknown host or scheme', () => {
-    expect(readSessionResume('https://evil.example.com/cloud/sessions/ses_1?at=msg_42')).toBeNull();
-    expect(readSessionResume('https://kilo.ai/cloud/sessions/ses_1?at=msg_42')).toBeNull();
-    expect(readSessionResume('ftp://app.kilo.ai/cloud/sessions/ses_1?at=msg_42')).toBeNull();
-  });
-
-  it('returns null for an unknown path', () => {
-    expect(readSessionResume(`${WEB}/cloud/sessions?at=msg_42`)).toBeNull();
-    expect(readSessionResume(`${WEB}/cloud/sessions/ses_1/extra?at=msg_42`)).toBeNull();
-    expect(readSessionResume(`${WEB}/profile?at=msg_42`)).toBeNull();
-    expect(readSessionResume(`${WEB}/`)).toBeNull();
-    expect(readSessionResume('kiloapp:///profile?at=msg_42')).toBeNull();
-  });
-
-  it('returns a null anchor for a missing or empty at', () => {
-    expect(readSessionResume(`${WEB}/cloud/sessions/ses_1`)).toEqual({
-      sessionId: 'ses_1',
-      anchorMessageId: null,
-    });
-    expect(readSessionResume(`${WEB}/cloud/sessions/ses_1?at=`)).toEqual({
-      sessionId: 'ses_1',
-      anchorMessageId: null,
-    });
-    expect(readSessionResume(`${WEB}/cloud/sessions/ses_1?at`)).toEqual({
-      sessionId: 'ses_1',
-      anchorMessageId: null,
-    });
-  });
-
-  it('ignores other query parameters and a fragment', () => {
-    expect(readSessionResume(`${WEB}/cloud/sessions/ses_1?foo=1&at=msg_42&bar=2`)).toEqual({
-      sessionId: 'ses_1',
-      anchorMessageId: 'msg_42',
-    });
-    expect(readSessionResume(`${WEB}/cloud/sessions/ses_1?at=msg_42#section`)).toEqual({
-      sessionId: 'ses_1',
-      anchorMessageId: 'msg_42',
-    });
-  });
-
-  it('does not read a query that sits inside a fragment', () => {
-    // The fragment starts before the `?`, so everything after it is fragment
-    // text: the session still opens, but no anchor is adopted from it.
-    expect(readSessionResume(`${WEB}/cloud/sessions/ses_1#section?at=msg_42`)).toEqual({
-      sessionId: 'ses_1',
-      anchorMessageId: null,
-    });
-    expect(readSessionResume('kiloapp:///cloud/sessions/ses_1#section?at=msg_42')).toEqual({
-      sessionId: 'ses_1',
-      anchorMessageId: null,
-    });
-  });
-
-  it('never throws on garbage', () => {
-    const garbage = [
-      'not a url',
-      '',
-      'kiloapp://',
-      `${WEB}/cloud/sessions/%E0%A4%A`,
-      `${WEB}/cloud/sessions/ses_1?at=%E0%A4%A`,
-    ] as const;
-
-    for (const raw of garbage) {
-      expect(() => readSessionResume(raw)).not.toThrow();
-      const result = readSessionResume(raw);
-      if (raw.startsWith(`${WEB}/cloud/sessions/ses_1`)) {
-        expect(result).toEqual({ sessionId: 'ses_1', anchorMessageId: null });
-      } else {
-        expect(result).toBeNull();
-      }
-    }
   });
 });
 
@@ -219,7 +100,6 @@ describe('universal-links entry point', () => {
   it('names the resume-link interface from index.ts', () => {
     expect(universalLinks.SESSION_RESUME_ANCHOR_PARAM).toBe('at');
     expect(universalLinks.sessionResumeUrl).toBe(sessionResumeUrl);
-    expect(universalLinks.readSessionResume).toBe(readSessionResume);
     expect(universalLinks.resolveIncomingResume).toBe(resolveIncomingResume);
     expect(universalLinks.anchorPosition).toBe(anchorPosition);
   });

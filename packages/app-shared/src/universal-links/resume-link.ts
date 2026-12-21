@@ -29,11 +29,6 @@ export type SessionResumeTarget = {
   readonly anchorMessageId?: string | null;
 };
 
-export type SessionResumeRef = {
-  readonly sessionId: string;
-  readonly anchorMessageId: string | null;
-};
-
 export type IncomingResume = {
   readonly href: string;
   readonly anchorMessageId: string | null;
@@ -50,33 +45,6 @@ export function sessionResumeUrl({ sessionId, anchorMessageId }: SessionResumeTa
   }
 
   return `${base}?${SESSION_RESUME_ANCHOR_PARAM}=${encodeURIComponent(anchorMessageId)}`;
-}
-
-/**
- * Read a session resume link (https or kiloapp). Null for any other path,
- * host or scheme. The session id and the anchor are each decoded once.
- */
-export function readSessionResume(raw: string): SessionResumeRef | null {
-  const parsed = parseKiloWebUrl(raw);
-  if (parsed === null || !parsed.webPath.startsWith(SESSION_PATH_PREFIX)) {
-    return null;
-  }
-
-  const webPath = parsed.webPath;
-
-  const encodedId = webPath.slice(SESSION_PATH_PREFIX.length);
-  // Exactly one segment: `/cloud/sessions` (the list) and `/cloud/sessions/a/b`
-  // are not session links.
-  if (encodedId.length === 0 || encodedId.includes('/')) {
-    return null;
-  }
-
-  const sessionId = decodeComponent(encodedId);
-  if (sessionId === null || sessionId.length === 0) {
-    return null;
-  }
-
-  return { sessionId, anchorMessageId: readAnchorParam(parsed.query) };
 }
 
 /**

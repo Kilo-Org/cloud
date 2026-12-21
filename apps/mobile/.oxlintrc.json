@@ -556,6 +556,21 @@
       "rules": {
         "max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }]
       }
+    },
+    {
+      // The kilo-ssh Expo module files mirror the native module and view names
+      // they load (`ReactNativeSsh`, `ReactNativeSshTerminal`), following the
+      // Expo module layout the native side and the generated bindings use.
+      "files": [
+        "modules/kilo-ssh/src/ReactNativeSsh.types.ts",
+        "modules/kilo-ssh/src/ReactNativeSshModule.ts",
+        "modules/kilo-ssh/src/terminal/ReactNativeSshTerminalModule.ts",
+        "modules/kilo-ssh/src/terminal/TerminalView.tsx",
+        "modules/kilo-ssh/src/terminal/feedSource.ts"
+      ],
+      "rules": {
+        "unicorn/filename-case": "off"
+      }
     }
   ]
 }

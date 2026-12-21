@@ -24,6 +24,7 @@ import {
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
 import { useFeatureFlagEnabled } from 'posthog-js/react';
+import { type PersonalReviewPlatform } from '@kilocode/app-shared/code-review';
 import { CODE_REVIEW_MD_CONVERSION_FLAG } from '@kilocode/app-shared/feature-flags';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -31,7 +32,7 @@ import { PageContainer } from '@/components/layouts/PageContainer';
 import { GitLabLogo } from '@/components/auth/GitLabLogo';
 import { GitHubLogo } from '@/components/auth/GitHubLogo';
 
-type Platform = 'github' | 'gitlab';
+type Platform = PersonalReviewPlatform;
 
 const NON_RETRYABLE_ERROR_CODES = new Set([
   'BAD_REQUEST',

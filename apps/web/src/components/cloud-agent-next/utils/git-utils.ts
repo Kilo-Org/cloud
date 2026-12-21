@@ -1,3 +1,5 @@
+import type { CodeReviewPlatform } from '@kilocode/app-shared/code-review';
+
 /**
  * Git URL Utilities
  *
@@ -58,7 +60,7 @@ export function extractRepoFromGitUrl(gitUrl: string | null | undefined): string
   return undefined;
 }
 
-export type GitPlatform = 'github' | 'gitlab' | 'bitbucket';
+export type GitPlatform = CodeReviewPlatform;
 
 export function buildRepoBrowseUrl(gitUrl: string | null | undefined): string | undefined {
   if (!gitUrl) return undefined;

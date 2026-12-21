@@ -1,3 +1,4 @@
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import { type Href } from 'expo-router';
 import {
   CirclePlus,
@@ -43,8 +44,6 @@ const PLATFORM_ICONS = {
   gitlab: GitMerge,
   bitbucket: GitPullRequest,
 } satisfies Record<ReviewerPlatform, typeof GitBranch>;
-
-const ALL_PLATFORMS = ['github', 'gitlab', 'bitbucket'] as const;
 
 function connectionSubtitle(status: {
   isLoading: boolean;
@@ -158,7 +157,7 @@ export function PlatformListScreen({ scope }: Readonly<{ scope: string }>) {
     'not-connected': i18n.t('common.notConnected'),
   } as const satisfies Record<BitbucketRowStatus, string>;
 
-  const platforms = ALL_PLATFORMS.filter(
+  const platforms = CODE_REVIEW_PLATFORMS.filter(
     platform => PLATFORM_CAPABILITIES[platform].scopes === 'all' || !isPersonal
   );
 

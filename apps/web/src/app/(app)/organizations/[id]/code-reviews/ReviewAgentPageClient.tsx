@@ -26,6 +26,7 @@ import {
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
 import { useFeatureFlagEnabled } from 'posthog-js/react';
+import { type CodeReviewPlatform } from '@kilocode/app-shared/code-review';
 import {
   CODE_REVIEW_COUNCIL_FLAG,
   CODE_REVIEW_MD_CONVERSION_FLAG,
@@ -36,7 +37,7 @@ import { GitLabLogo } from '@/components/auth/GitLabLogo';
 import { GitHubLogo } from '@/components/auth/GitHubLogo';
 import { BitbucketLogo } from '@/components/auth/BitbucketLogo';
 
-type Platform = 'github' | 'gitlab' | 'bitbucket';
+type Platform = CodeReviewPlatform;
 type BitbucketView = 'config' | 'jobs';
 type ReviewAgentTab = 'config' | 'jobs' | 'memory' | 'analytics';
 

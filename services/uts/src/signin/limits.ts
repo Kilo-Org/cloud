@@ -180,19 +180,6 @@ export function releaseTokenExchangeRefusal(reservation: TokenExchangeRefusalRes
 }
 
 /**
- * The seconds until this writer's token-exchange refusal window ends, without counting this
- * request; null while the writer may still exchange. A refusal window of 120 refused exchanges
- * a minute per writer refuses the next exchange before any grant statement runs.
- */
-export function tokenExchangeRetryAfter(address: string | null, now = Date.now()): number | null {
-  const key = tokenExchangeWindowKey(address);
-  const current = windows.get(key);
-  if (current === undefined || now - current.startedAt >= 60_000) return null;
-  if (current.count < ALLOWANCES.token_exchange) return null;
-  return Math.min(60, Math.max(1, Math.ceil((current.startedAt + 60_000 - now) / 1000)));
-}
-
-/**
  * Null when the writer of `address` may write now (and counts the write); otherwise the seconds
  * until its window ends, logged as an auth action that stored nothing. Requests without a
  * connecting address share one window.

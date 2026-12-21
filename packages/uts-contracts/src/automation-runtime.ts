@@ -1,5 +1,6 @@
 import { STS_WEB_CLOUD_AGENT_AUTOMATION_AUTHORIZE } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
+import { UTS_EXCHANGE_POLICY, type WorkGrantExchangeRule } from './scopes';
 import {
   BotRuntimeSessionIdSchema,
   UtsReviewAttemptTargetSchema,
@@ -101,18 +102,28 @@ const workflowClaims = z.object({
   iat: z.number().int().positive(),
 });
 
+export type AutomationRuntimeWorkGrant = { actor: string; rule: WorkGrantExchangeRule };
+
+/** The work-grant actor and exchange rule for an automation runtime scope. */
+export function automationRuntimeWorkGrant(scope: string): AutomationRuntimeWorkGrant | null {
+  for (const [actor, rules] of Object.entries(UTS_EXCHANGE_POLICY)) {
+    const rule = rules?.find(
+      (entry): entry is WorkGrantExchangeRule =>
+        entry.source !== 'access_token' && entry.targetScope === scope
+    );
+    if (rule !== undefined) return { actor, rule };
+  }
+  return null;
+}
+
 // Only call with claims from the Cloud Agent audience/signature and revocation verifier.
 export function readAutomationRuntimeSource(claims: unknown, requestId: string | undefined) {
   const parsed = workflowClaims.safeParse(claims);
   if (!parsed.success) return null;
   const token = parsed.data;
-  const actor =
-    token.scope === 'cloud-agent-next:security-analysis.control'
-      ? 'security-auto-analysis'
-      : token.scope === 'cloud-agent-next:review-session.start' ||
-          token.scope === 'cloud-agent-next:review-session.resume'
-        ? 'kilo-code-review-worker'
-        : 'cloudflare-webhook-agent-ingest';
+  const grant = automationRuntimeWorkGrant(token.scope);
+  if (grant === null) return null;
+  const actor = grant.actor;
   if (
     token.act.sub !== actor ||
     token.req !== actor ||

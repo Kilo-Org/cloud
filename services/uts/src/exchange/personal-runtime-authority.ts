@@ -1,4 +1,4 @@
-import { KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
+import { isRenewableRuntimeDelegation } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
@@ -79,13 +79,10 @@ export async function grantAuthority(
   return (
     grant && {
       ...grant,
-      // Renewable runtime exchanges are limited to the delegated-scope pair mapped by
-      // uts.delegated_scopes (kilo-api:cloud-agent.sessions.write -> kilo-gateway:inference)
-      // and pinned on runtime_delegations.scope; rechecked on lease renewal and rotation.
-      scopeHeld:
-        grant.scopeHeld &&
-        input.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
-        input.subjectScope === 'kilo-api:cloud-agent.sessions.write',
+      // Renewable runtime exchanges are limited to the scope pair delegated by the scope
+      // registry and granted by the renewable exchange policy, and pinned on
+      // runtime_delegations.scope; rechecked on lease renewal and rotation.
+      scopeHeld: grant.scopeHeld && isRenewableRuntimeDelegation(input.subjectScope, input.scope),
     }
   );
 }

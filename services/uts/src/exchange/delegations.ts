@@ -1,7 +1,7 @@
 import {
-  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_MAX_SECONDS,
+  isRenewableRuntimeDelegation,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
@@ -121,8 +121,7 @@ export function runtimeDelegations(
         return store.transaction(async tx => {
           if (
             input.actor !== UTS_RUNTIME_DELEGATION_ACTOR ||
-            input.scope !== KILO_GATEWAY_INFERENCE_SCOPE ||
-            input.subjectScope !== 'kilo-api:cloud-agent.sessions.write'
+            !isRenewableRuntimeDelegation(input.subjectScope, input.scope)
           )
             return { outcome: 'invalid_scope' };
           // Subject lock before the pepper and grant rows: the same hierarchy membership

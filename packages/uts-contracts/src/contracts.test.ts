@@ -59,7 +59,11 @@ import {
   UtsNativeChallengeResponseSchema,
   UtsNativeEmailStartRequestSchema,
 } from './native-signin';
-import { BFF_ATTRIBUTION_RESOURCE_SCOPES, bffAttributionResourceScopes } from './scopes';
+import {
+  BFF_ATTRIBUTION_RESOURCE_SCOPES,
+  bffAttributionResourceScopes,
+  isRenewableRuntimeDelegation,
+} from './scopes';
 import {
   GATEWAY_CI_BOTS,
   gatewayCiBotAccountId,
@@ -2333,6 +2337,30 @@ describe('the workos-relink authority sync', () => {
         ...prepare,
         effects: [{ kind: 'workos-relink', body: { ...request, extra: 1 } }],
       }).success
+    ).toBe(false);
+  });
+});
+
+describe('renewable runtime delegation scope pair', () => {
+  it('derives the accepted pair from the scope registry and renewable exchange rule', () => {
+    expect(
+      isRenewableRuntimeDelegation('kilo-api:cloud-agent.sessions.write', 'kilo-gateway:inference')
+    ).toBe(true);
+  });
+
+  it('refuses non-renewable, non-delegated, swapped, and unknown pairs', () => {
+    expect(
+      isRenewableRuntimeDelegation('kilo-api:cloud-agent.sessions.write', 'kilo-api:profile.read')
+    ).toBe(false);
+    expect(isRenewableRuntimeDelegation('kilo-api:profile.read', 'kilo-gateway:inference')).toBe(
+      false
+    );
+    expect(
+      isRenewableRuntimeDelegation('kilo-gateway:inference', 'kilo-api:cloud-agent.sessions.write')
+    ).toBe(false);
+    expect(isRenewableRuntimeDelegation('unknown:scope', 'kilo-gateway:inference')).toBe(false);
+    expect(
+      isRenewableRuntimeDelegation('kilo-api:cloud-agent.sessions.write', 'unknown:scope')
     ).toBe(false);
   });
 });

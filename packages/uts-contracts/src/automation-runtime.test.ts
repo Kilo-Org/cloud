@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  automationRuntimeWorkGrant,
   automationWorkspaceId,
   readAutomationRuntimeSource,
   sameAutomationRun,
@@ -42,6 +43,22 @@ function verified(claims: unknown, requestId?: string) {
   if (!parsed) throw new Error('test launch was refused');
   return parsed.source;
 }
+
+describe('automation runtime work-grant policy', () => {
+  it('derives every automation scope actor from the shared exchange policy', () => {
+    for (const [scope, expectedActor] of [
+      ['cloud-agent-next:security-analysis.control', 'security-auto-analysis'],
+      ['cloud-agent-next:review-session.start', 'kilo-code-review-worker'],
+      ['cloud-agent-next:review-session.resume', 'kilo-code-review-worker'],
+      ['cloud-agent-next:webhook.personal.execute', 'cloudflare-webhook-agent-ingest'],
+      ['cloud-agent-next:webhook.creator.execute', 'cloudflare-webhook-agent-ingest'],
+      ['cloud-agent-next:webhook.org-bot.execute', 'cloudflare-webhook-agent-ingest'],
+    ] as const) {
+      expect(automationRuntimeWorkGrant(scope)?.actor).toBe(expectedActor);
+    }
+    expect(automationRuntimeWorkGrant('cloud-agent-next:unknown')).toBeNull();
+  });
+});
 
 describe('automation execution source', () => {
   it('uses the same workspace for reminted and resume credentials of the exact Review attempt', async () => {

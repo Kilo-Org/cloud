@@ -1505,6 +1505,24 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
 export function utsExchangeRules(actor: string): readonly ExchangeRule[] {
   return (Object.hasOwn(UTS_EXCHANGE_POLICY, actor) && UTS_EXCHANGE_POLICY[actor]) || [];
 }
+/**
+ * Whether a renewable runtime delegation may exchange a token for `subjectScope` into `scope`:
+ * the scope registry delegates `subjectScope` to `scope`, and an access-token exchange rule for
+ * the subject scope's audience grants `scope` for renewal.
+ */
+export function isRenewableRuntimeDelegation(subjectScope: string, scope: string): boolean {
+  const entry = utsScopeEntry(subjectScope);
+  if (entry === null || !entry.delegatesTo.includes(scope)) return false;
+  return Object.values(UTS_EXCHANGE_POLICY).some(rules =>
+    rules?.some(
+      rule =>
+        rule.source === 'access_token' &&
+        rule.renewable &&
+        rule.targetScope === scope &&
+        rule.subjectAudience === entry.audience
+    )
+  );
+}
 
 /**
  * The exact organization scopes the web BFF mints from its signed-in browser session for managed

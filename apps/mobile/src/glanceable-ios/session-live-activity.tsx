@@ -38,7 +38,10 @@ import {
   type LiveActivityFactory,
 } from 'expo-widgets';
 
-import { type SessionLiveActivityContentState } from '@kilocode/notifications/schemas';
+import {
+  SESSION_LIVE_ACTIVITY_NAME,
+  type SessionLiveActivityContentState,
+} from '@kilocode/notifications/schemas';
 
 import { withGlanceableCopy } from './layout-copy';
 import { withWidgetLogo } from './widget-logo';
@@ -1129,12 +1132,10 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
 };
 
 /**
- * The session card's registered name: the native activity type and the key the
- * layout is stored under. One factory serves every followed session; each
- * card's content state carries its session id.
+ * The session card's registered name comes from `@kilocode/notifications`: one
+ * factory serves every followed session; each card's content state carries its
+ * session id.
  */
-const SESSION_LIVE_ACTIVITY_NAME = 'SessionLiveActivity';
-
 const registerLayout = () =>
   createLiveActivity<ContentState>(
     SESSION_LIVE_ACTIVITY_NAME,

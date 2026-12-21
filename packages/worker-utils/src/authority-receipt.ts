@@ -1,3 +1,9 @@
+import {
+  GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
+  GITHUB_INSTALLATION_TOKEN_REJECTED,
+  GITHUB_IP_ALLOW_LIST,
+  githubRepositoryAuthorizationFailureReasonSchema,
+} from './github-authorization';
 import { sha256Hex } from './sha256';
 
 /**
@@ -65,13 +71,8 @@ const PERMISSION_SCOPES: ReadonlySet<string> = new Set(['repository', 'session_c
  * a provider message or a repository name must never reach the line.
  */
 const REASONS: ReadonlySet<string> = new Set([
-  'database_not_configured',
-  'invalid_repo_format',
-  'no_installation_found',
-  'repository_not_installed',
-  'integration_mismatch',
-  'invalid_org_id',
-  'installation_login_repair_incomplete',
+  ...githubRepositoryAuthorizationFailureReasonSchema.options,
+  GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
   'capability_configuration_error',
   'repository_permissions_unavailable',
   'user_authorization_unavailable',
@@ -81,8 +82,8 @@ const REASONS: ReadonlySet<string> = new Set([
   'operation_not_allowed',
   'source_unavailable',
   'invalid_task_scope',
-  'github_installation_token_rejected',
-  'github_ip_allow_list',
+  GITHUB_INSTALLATION_TOKEN_REJECTED,
+  GITHUB_IP_ALLOW_LIST,
   'invalid_capability',
   'expired_capability',
   'invalid_upstream_url',

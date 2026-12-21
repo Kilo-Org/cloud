@@ -18,6 +18,7 @@ import {
   withDeadline,
 } from '@kilocode/event-service';
 import {
+  classifyDurableObjectFailure,
   extractBearerToken,
   isDurableObjectRetryDeadline,
   isTransientDurableObjectFailure,
@@ -92,44 +93,26 @@ type TicketMintResult =
   | { outcome: 'refused'; response: Response; stage: TicketMintStage }
   | { outcome: TicketMintFailure; stage: TicketMintStage; reason?: TicketMintReason };
 
-const DO_OVERLOADED_PREFIX = 'Durable Object is overloaded.';
-const DO_ACCOUNT_OVERLOAD_PREFIX = 'Your account is generating too much load on Durable Objects.';
-const DO_INTERNAL_ERROR_PREFIX = 'internal error; reference = ';
-const DO_CONNECTION_LOST_MESSAGE = 'Network connection lost.';
-const DO_RESET_PREFIXES = [
-  'Durable Object reset because its code was updated',
-  'Internal error while starting up Durable Object storage caused object to be reset',
-  'Internal error in Durable Object storage',
-  'Durable Object storage operation exceeded timeout which caused object to be reset',
-  'Durable Object exceeded its CPU time limit and was reset.',
-  "Durable Object's isolate exceeded its memory limit",
-  'A call to blockConcurrencyWhile() in a Durable Object waited for too long.',
-];
-
 /** A fixed label for a transient DO failure, never the raw platform text. */
 function durableObjectFailureReason(error: unknown): DurableObjectFailureReason {
   if (isDurableObjectRetryDeadline(error)) return 'deadline_exceeded';
-  const message =
-    typeof error === 'object' &&
-    error !== null &&
-    'message' in error &&
-    typeof error.message === 'string'
-      ? error.message
-      : '';
-  if (message.startsWith(DO_INTERNAL_ERROR_PREFIX)) return 'do_internal_error';
-  if (
-    (typeof error === 'object' &&
-      error !== null &&
-      'overloaded' in error &&
-      error.overloaded === true) ||
-    message.startsWith(DO_OVERLOADED_PREFIX) ||
-    message.startsWith(DO_ACCOUNT_OVERLOAD_PREFIX)
-  ) {
-    return 'do_overloaded';
+  switch (classifyDurableObjectFailure(error)) {
+    case 'queued_requests':
+    case 'queued_bytes':
+    case 'queue_timeout':
+    case 'object_rate':
+    case 'account_rate':
+    case 'overloaded':
+      return 'do_overloaded';
+    case 'internal_error':
+      return 'do_internal_error';
+    case 'connection_lost':
+      return 'do_connection_lost';
+    case 'reset':
+      return 'do_reset';
+    default:
+      return 'do_retryable';
   }
-  if (message === DO_CONNECTION_LOST_MESSAGE) return 'do_connection_lost';
-  if (DO_RESET_PREFIXES.some(prefix => message.startsWith(prefix))) return 'do_reset';
-  return 'do_retryable';
 }
 
 /**

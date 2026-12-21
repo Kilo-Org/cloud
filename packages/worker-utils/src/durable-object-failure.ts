@@ -17,25 +17,9 @@
 
 const NETWORK_CONNECTION_LOST_MESSAGE = 'Network connection lost.';
 
-const TRANSIENT_PLATFORM_MESSAGES: readonly string[] = [
-  'Your account is generating too much load on Durable Objects. Please back off and try again later.',
-  "Durable Object's isolate exceeded its memory limit and was reset.",
-  'Internal error while starting up Durable Object storage caused object to be reset',
-  'Internal error in Durable Object storage caused object to be reset',
-  'Internal error in Durable Object storage read caused object to be reset',
-  'Internal error in Durable Object storage write caused object to be reset',
-  'Internal error in Durable Object storage deleteAll() caused object to be reset',
-  'Durable Object storage operation exceeded timeout which caused object to be reset',
-  'Durable Object exceeded its CPU time limit and was reset.',
-  'A call to blockConcurrencyWhile() in a Durable Object waited for too long. The call was canceled and the Durable Object was reset.',
-  'internal error; reference = ',
-  'Durable Object reset because its code was updated.',
-  'Durable Object reset because its code was updated',
-  "The Durable Object's code has been updated",
-  NETWORK_CONNECTION_LOST_MESSAGE,
-];
-
 const OVERLOADED_PREFIX = 'Durable Object is overloaded.';
+const ACCOUNT_OVERLOAD_MESSAGE =
+  'Your account is generating too much load on Durable Objects. Please back off and try again later.';
 
 const BROKEN_PLATFORM_MESSAGE = /^(?:(?:The )?Durable Object (?:is )?)?broken(?:[.:]|$)/;
 
@@ -43,25 +27,127 @@ const TRANSIENT_R2_ERROR_CODE = 10001;
 const R2_ERROR_CODE_SUFFIX = /\((\d{3,6})\)$/;
 
 /**
+ * Stable failure classes for Durable Object platform failures. Overload
+ * subcategories are kept distinct for diagnostics; every other transient class
+ * answers the same "come back later" contract.
+ */
+export type DurableObjectFailureKind =
+  | 'queued_requests'
+  | 'queued_bytes'
+  | 'queue_timeout'
+  | 'object_rate'
+  | 'account_rate'
+  | 'overloaded'
+  | 'internal_error'
+  | 'connection_lost'
+  | 'reset'
+  | 'retryable';
+
+type PlatformFailureRule = {
+  readonly kind: DurableObjectFailureKind;
+  readonly match: string | RegExp;
+  readonly exact?: boolean;
+};
+
+/**
+ * The single platform-message table. Every service classifies Durable Object
+ * failures from this list so a new platform wording or reset family is added
+ * once instead of drifting between services.
+ */
+const PLATFORM_FAILURE_RULES: readonly PlatformFailureRule[] = [
+  {
+    kind: 'queued_requests',
+    match: 'Durable Object is overloaded. Too many requests queued.',
+    exact: true,
+  },
+  {
+    kind: 'queued_bytes',
+    match: 'Durable Object is overloaded. Too much data queued.',
+    exact: true,
+  },
+  {
+    kind: 'queue_timeout',
+    match: 'Durable Object is overloaded. Requests queued for too long.',
+    exact: true,
+  },
+  {
+    kind: 'object_rate',
+    match:
+      'Durable Object is overloaded. Too many requests for the same object within a 10 second window.',
+    exact: true,
+  },
+  { kind: 'account_rate', match: ACCOUNT_OVERLOAD_MESSAGE, exact: true },
+  { kind: 'overloaded', match: OVERLOADED_PREFIX },
+  { kind: 'overloaded', match: ACCOUNT_OVERLOAD_MESSAGE },
+  { kind: 'internal_error', match: 'internal error; reference = ' },
+  { kind: 'connection_lost', match: NETWORK_CONNECTION_LOST_MESSAGE, exact: true },
+  { kind: 'retryable', match: NETWORK_CONNECTION_LOST_MESSAGE },
+  { kind: 'reset', match: 'Durable Object reset because its code was updated' },
+  { kind: 'reset', match: "The Durable Object's code has been updated" },
+  { kind: 'reset', match: "Durable Object's isolate exceeded its memory limit" },
+  {
+    kind: 'reset',
+    match: 'Internal error while starting up Durable Object storage caused object to be reset',
+  },
+  { kind: 'reset', match: 'Internal error in Durable Object storage' },
+  {
+    kind: 'reset',
+    match: 'Durable Object storage operation exceeded timeout which caused object to be reset',
+  },
+  { kind: 'reset', match: 'Durable Object exceeded its CPU time limit and was reset.' },
+  {
+    kind: 'reset',
+    match: 'A call to blockConcurrencyWhile() in a Durable Object waited for too long.',
+  },
+  { kind: 'retryable', match: BROKEN_PLATFORM_MESSAGE },
+];
+
+function matchesPlatformRule(message: string, rule: PlatformFailureRule): boolean {
+  if (typeof rule.match !== 'string') return rule.match.test(message);
+  return rule.exact ? message === rule.match : message.startsWith(rule.match);
+}
+
+/**
+ * Classify a Durable Object platform failure, or `undefined` when `error` is
+ * not a transient platform failure (for example an application error or a
+ * non-error value). Never returns or mutates the original platform text.
+ */
+export function classifyDurableObjectFailure(error: unknown): DurableObjectFailureKind | undefined {
+  if (error === null || typeof error !== 'object') return undefined;
+  if ('message' in error && typeof error.message === 'string') {
+    const message = error.message;
+    const rule = PLATFORM_FAILURE_RULES.find(candidate => matchesPlatformRule(message, candidate));
+    if (rule) return rule.kind;
+  }
+  // Cloudflare marks an infrastructure overload with `overloaded` rather than
+  // `retryable` (an overload must not be retried immediately), and it may drop
+  // either flag when the exception crosses an RPC boundary.
+  if ('overloaded' in error && error.overloaded === true) return 'overloaded';
+  if ('retryable' in error && error.retryable === true) return 'retryable';
+  return undefined;
+}
+
+const OVERLOAD_FAILURE_KINDS: ReadonlySet<DurableObjectFailureKind> = new Set([
+  'queued_requests',
+  'queued_bytes',
+  'queue_timeout',
+  'object_rate',
+  'account_rate',
+  'overloaded',
+]);
+
+/** True when `error` is a Durable Object infrastructure or queue overload. */
+export function isOverloadedDurableObjectFailure(error: unknown): boolean {
+  const kind = classifyDurableObjectFailure(error);
+  return kind !== undefined && OVERLOAD_FAILURE_KINDS.has(kind);
+}
+
+/**
  * True when `error` is a Durable Object / platform failure that a retry can
  * clear, false for everything else (including an operation that rejected).
  */
 export function isTransientDurableObjectFailure(error: unknown): boolean {
-  if (error === null || typeof error !== 'object') return false;
-  if ('retryable' in error && error.retryable === true) return true;
-  // Cloudflare marks an infrastructure overload with `overloaded` rather than
-  // `retryable` (an overload must not be retried immediately), and it may drop
-  // either flag when the exception crosses an RPC boundary. The caller's answer
-  // is still "come back later", so it belongs here; the immediate retry loop
-  // requires `retryable` and excludes `overloaded`.
-  if ('overloaded' in error && error.overloaded === true) return true;
-  if (!('message' in error) || typeof error.message !== 'string') return false;
-  const message = error.message;
-  return (
-    message.startsWith(OVERLOADED_PREFIX) ||
-    BROKEN_PLATFORM_MESSAGE.test(message) ||
-    TRANSIENT_PLATFORM_MESSAGES.some(candidate => message.startsWith(candidate))
-  );
+  return classifyDurableObjectFailure(error) !== undefined;
 }
 
 /**

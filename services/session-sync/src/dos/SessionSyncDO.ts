@@ -11,7 +11,7 @@ import {
   hostedProducerSchema,
   type HostedProducer,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
-import { sha256Hex } from '@kilocode/worker-utils';
+import { isOverloadedDurableObjectFailure, sha256Hex } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { getTableName, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
@@ -23,7 +23,7 @@ import type { Env } from '../env';
 import { DataRateLimit } from '../data-rate-limit';
 import { session as sessionTable } from '../db/sqlite-schema';
 import { toHex } from '../hex';
-import { isOverloaded, overloaded } from '../overload';
+import { overloaded } from '../overload';
 import {
   LIMITS,
   batchJsonWithinBudget,
@@ -309,7 +309,7 @@ export class SessionSyncDO extends DurableObject<Env> {
     try {
       return await phase(this.env, 'tenantAdmission', 'tenant_rpc', fn);
     } catch (error) {
-      if (isOverloaded(error)) return overloaded();
+      if (isOverloadedDurableObjectFailure(error)) return overloaded();
       console.error('session-sync tenant admission failed', {
         error: error instanceof Error ? error.name : typeof error,
       });

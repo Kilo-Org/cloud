@@ -985,11 +985,17 @@ describe('event-service WebSocket connection tickets', () => {
       id.name === undefined
         ? ({
             mint: async () => {
-              throw new Error('Durable Object is overloaded. Too much data queued.');
+              throw Object.assign(
+                new Error('Durable Object is overloaded. Too much data queued.'),
+                {
+                  overloaded: true,
+                }
+              );
             },
           } as unknown as DurableObjectStub<ConnectionTicketDO>)
         : realGet(id, options)
     );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const token = await chatToken('user-ticket-transient-mint');
     let res: Response;
     try {
@@ -997,12 +1003,32 @@ describe('event-service WebSocket connection tickets', () => {
         method: 'POST',
         headers: { authorization: `Bearer ${token}` },
       });
+      expect(res.status).toBe(503);
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      const reasons = log.mock.calls
+        .map(call => call[0])
+        .filter((line): line is string => typeof line === 'string')
+        .flatMap(line => {
+          try {
+            return [JSON.parse(line) as Record<string, unknown>];
+          } catch {
+            return [];
+          }
+        })
+        .filter(line => line.route === '/connect-ticket');
+      expect(reasons).toEqual([
+        expect.objectContaining({
+          status: 503,
+          outcome: 'mint_unavailable',
+          stage: 'do_mint',
+          reason: 'do_overloaded',
+        }),
+      ]);
+      expect(JSON.stringify(log.mock.calls)).not.toContain('Durable Object');
     } finally {
       get.mockRestore();
+      log.mockRestore();
     }
-
-    expect(res.status).toBe(503);
-    await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
   });
 
   it('distinguishes a legacy auth dependency failure from a rejected mint without changing the response', async () => {

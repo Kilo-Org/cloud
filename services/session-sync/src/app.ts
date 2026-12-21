@@ -12,18 +12,17 @@ import {
 } from './auth';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
+import {
+  isOverloadedDurableObjectFailure,
+  isTransientDurableObjectFailure,
+} from '@kilocode/worker-utils';
 import { authorizeCloudAgentUpload } from './cloud-agent-upload';
 import { uploadBlob } from './blob-upload';
 import { getSessionSyncDOStub, type SessionSyncDO } from './dos/SessionSyncDO';
 import type { Env } from './env';
 import { internal } from './internal';
 import { internalReceiver } from './internal-receiver';
-import {
-  failureCause,
-  isOverloaded,
-  isRetryableDurableObjectFailure,
-  overloaded,
-} from './overload';
+import { failureCause, overloaded } from './overload';
 import {
   ERROR_STATUS,
   LIMITS,
@@ -81,7 +80,7 @@ function invalid(error: z.ZodError): SyncError {
 
 /** Fixed log label: an overload cause, or the transient reset/transport class. */
 function durableObjectFailureOutcome(error: unknown): string {
-  return isOverloaded(error) ? failureCause(error) : 'transient_failure';
+  return isOverloadedDurableObjectFailure(error) ? failureCause(error) : 'transient_failure';
 }
 
 /** Calls the session object of the authenticated tenant once; the runtime owns retrying. */
@@ -98,7 +97,7 @@ async function call<T>(
       stub = getSessionSyncDOStub(c.env, { tenant, sessionID });
     } catch (error) {
       diagnostic(c.env, { operation: name, stage: 'rpc_lookup', tenant: tenant.type, error });
-      if (isRetryableDurableObjectFailure(error)) {
+      if (isTransientDurableObjectFailure(error)) {
         console.warn({
           event: 'session_sync_do_unavailable',
           operation: name,
@@ -113,7 +112,7 @@ async function call<T>(
     try {
       result = await phase(c.env, name, 'rpc', () => operation(stub), tenant.type);
     } catch (error) {
-      if (isRetryableDurableObjectFailure(error)) {
+      if (isTransientDurableObjectFailure(error)) {
         console.warn({
           event: 'session_sync_do_unavailable',
           operation: name,
@@ -485,7 +484,7 @@ app.use('/v1/sessions/*', sessionRead);
 app.notFound(() => failure({ code: 'not_found', message: 'Route not found' }));
 
 app.onError((error, c) => {
-  if (isRetryableDurableObjectFailure(error)) {
+  if (isTransientDurableObjectFailure(error)) {
     console.warn({
       event: 'session_sync_do_unavailable',
       path: requestRoute(c.req.raw),

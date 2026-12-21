@@ -248,11 +248,11 @@ describe('createRepositoryPreparation real-git single-branch refspec restoration
       });
 
       expect(cloned.singleBranch).toBe(true);
-      // Two-step bitmap clone + blobless unshallow yields full commit history with promisor set.
+      // Two-step bitmap clone + bounded blobless deepen fetches recent commits with promisor set.
       expect(await run(target, ['rev-parse', '--is-shallow-repository'])).toBe('false');
       expect(await run(target, ['rev-list', '--count', 'HEAD'])).toBe('3');
       expect(await run(target, ['config', '--get', 'remote.origin.promisor'])).toBe('true');
-      // Unrelated branch and tag were NOT downloaded during clone or single-branch unshallow.
+      // Unrelated branch and tag were NOT downloaded during clone or single-branch deepen.
       expect(
         (
           await git(['show-ref', '--verify', '--quiet', 'refs/remotes/origin/kwf/unrelated'], {

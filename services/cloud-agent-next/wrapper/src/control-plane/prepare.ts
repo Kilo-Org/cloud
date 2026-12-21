@@ -851,6 +851,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       createdOnPlatform: spec.createdOnPlatform,
       branch: spec.branch,
       branchMode: spec.branchMode,
+      ...(spec.baseSha === undefined ? {} : { baseSha: spec.baseSha }),
       directory,
       cloneCwd,
       env,

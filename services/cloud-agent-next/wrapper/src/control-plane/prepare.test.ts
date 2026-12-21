@@ -2403,9 +2403,7 @@ describe('createPreparationManager', () => {
       result(0, 'warning: filtering not recognized by server, ignoring'),
     ])('reports a full clone when promisor is not true', async promisor => {
       const harness = createHarness();
-      harness.setGit(args =>
-        args[0] === 'config' && args[1] === '--get' ? promisor : result(0)
-      );
+      harness.setGit(args => (args[0] === 'config' && args[1] === '--get' ? promisor : result(0)));
       await harness.manager.prepare(
         routeSpec({
           createdOnPlatform: 'code-review',

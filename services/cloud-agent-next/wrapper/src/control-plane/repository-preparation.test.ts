@@ -244,11 +244,13 @@ describe('createRepositoryPreparation real-git single-branch refspec restoration
       expect(cloned.singleBranch).toBe(true);
       // Unrelated branch and tag were NOT downloaded during clone.
       expect(
-        (await git(['show-ref', '--verify', '--quiet', 'refs/remotes/origin/kwf/unrelated'], {
-          cwd: target,
-          env,
-          inheritEnv: false,
-        })).exitCode
+        (
+          await git(['show-ref', '--verify', '--quiet', 'refs/remotes/origin/kwf/unrelated'], {
+            cwd: target,
+            env,
+            inheritEnv: false,
+          })
+        ).exitCode
       ).toBe(1);
       expect(await run(target, ['tag'])).toBe('');
 
@@ -258,11 +260,13 @@ describe('createRepositoryPreparation real-git single-branch refspec restoration
       );
       await run(target, ['fetch', '--no-tags', 'origin', 'kwf/unrelated']);
       expect(
-        (await git(['show-ref', '--verify', '--quiet', 'refs/remotes/origin/kwf/unrelated'], {
-          cwd: target,
-          env,
-          inheritEnv: false,
-        })).exitCode
+        (
+          await git(['show-ref', '--verify', '--quiet', 'refs/remotes/origin/kwf/unrelated'], {
+            cwd: target,
+            env,
+            inheritEnv: false,
+          })
+        ).exitCode
       ).toBe(0);
       await run(target, ['fetch', 'origin', '--tags']);
       expect(await run(target, ['tag'])).toBe('v1.0.0');

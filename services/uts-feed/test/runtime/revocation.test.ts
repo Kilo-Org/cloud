@@ -2297,6 +2297,54 @@ describe('FeedReader entrypoint', () => {
     await waitOnExecutionContext(ctx);
   });
 
+  it('admits a valid STS token longer than the previous 8,192-character ceiling on every method', async () => {
+    resetFeedVerifier();
+    await serveStsKeySet();
+    const { ctx, reader } = authedReader('notifications', 'reader-sts-long');
+    const token = await stsToken({
+      workload: 'notifications',
+      scope: UTS_FEED_READ_SCOPE,
+      padding: 8_000,
+    });
+    expect(token.length).toBeGreaterThan(8_192);
+    expect(token.length).toBeLessThanOrEqual(MAX_AUTHORIZATION_LENGTH - 'Bearer '.length);
+    expect(await reader.head(undefined, token)).toMatchObject({ status: 'ok' });
+    expect(await reader.list(listHash, token)).toMatchObject({ status: 'ok' });
+    expect(FeedReaderJwksSchema.parse(await reader.jwks(undefined, token))).toMatchObject({
+      status: 'ok',
+    });
+    expect(FeedReaderBootstrapSchema.parse(await reader.bootstrap(undefined, token))).toMatchObject(
+      { status: 'ok' }
+    );
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('refuses an auth token one character above the STS length ceiling before any read', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { ctx, reader, signerKeys, objects } = authedReader(
+      'notifications',
+      'reader-sts-over-ceiling'
+    );
+    const auth = 'x'.repeat(MAX_AUTHORIZATION_LENGTH - 'Bearer '.length + 1);
+    expect(await reader.head(undefined, auth)).toEqual({ status: 'refused' });
+    expect(await reader.list(listHash, auth)).toEqual({ status: 'refused' });
+    expect(await reader.bootstrap(undefined, auth)).toEqual({ status: 'refused' });
+    expect(await reader.jwks(undefined, auth)).toEqual({ status: 'refused' });
+    for (const method of ['head', 'list', 'bootstrap', 'jwks']) {
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'uts_feed.reader.auth_refused',
+          method,
+          caller: 'notifications',
+          reason: 'malformed_auth',
+        })
+      );
+    }
+    expect(signerKeys).not.toHaveBeenCalled();
+    expect(objects.calls).toEqual([]);
+    await waitOnExecutionContext(ctx);
+  });
+
   it('refuses malformed auth (non-string and oversized) on every method and logs auth_refused', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const { ctx, reader, signerKeys, objects } = authedReader(

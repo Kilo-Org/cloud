@@ -1451,7 +1451,7 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
       );
     }
   }
-  if (hasDuplicates(entry.repositories)) {
+  if (hasDuplicates(entry.repositories.map(repository => repository.toLowerCase()))) {
     problems.push(`dynamic ${GITHUB_APP_TOKEN_GRANT}: repositories contains a duplicate`);
   }
   // One org-wide installation serves every repository, so a listed repository must belong to it:

@@ -12,11 +12,7 @@ import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
-import {
-  cachedDirectByokModelList,
-  invalidateDirectByokModelLists,
-  preloadDirectByokModelLists,
-} from './model-list';
+import { cachedDirectByokModelList, preloadDirectByokModelLists } from './model-list';
 import { FAILURE_BACKOFF_MS as failureBackoffMs } from '@kilocode/web-shared/lib/cached-fetch';
 import type { DirectByokModel } from './types';
 
@@ -217,28 +213,6 @@ describe('cachedDirectByokModelList', () => {
     expectProviderReads('chutes-byok', 'chutes-byok');
   });
 
-  test('derives a stale failure fallback from its own generation snapshot', async () => {
-    mockLimit.mockResolvedValueOnce([{ models: [model('old')] }]);
-    await expect(getModels()).resolves.toStrictEqual([model('old')]);
-
-    now += ttl;
-    let rejectStale: (error: unknown) => void = () => {};
-    const staleRead = new Promise<{ models: unknown }[]>((_, reject) => {
-      rejectStale = reject;
-    });
-    mockLimit.mockImplementationOnce(() => staleRead);
-    const stale = getModels();
-
-    invalidateDirectByokModelLists();
-    mockLimit.mockResolvedValueOnce([{ models: [model('new')] }]);
-    await expect(getModels()).resolves.toStrictEqual([model('new')]);
-
-    rejectStale(new Error('stale read failed'));
-    await expect(stale).resolves.toStrictEqual([model('old')]);
-    await expect(getModels()).resolves.toStrictEqual([model('new')]);
-    expectProviderReads('chutes-byok', 'chutes-byok', 'chutes-byok');
-  });
-
   test('isolates provider predicates, cached models, expiry and stale fallback', async () => {
     const getSynthetic = cachedDirectByokModelList('synthetic');
     mockLimit.mockResolvedValueOnce([{ models: [model('shared', { name: 'Chutes model' })] }]);
@@ -392,26 +366,6 @@ describe('preloadDirectByokModelLists', () => {
     expect(mockReplicaSelect).toHaveBeenCalledTimes(2);
     await expect(providers[0].models()).resolves.toStrictEqual([model('chutes-model')]);
     await expect(providers[1].models()).resolves.toStrictEqual([model('synthetic-model')]);
-  });
-
-  test('invalidates cached lists explicitly', async () => {
-    const providers = getters('chutes-byok', 'synthetic');
-    batchRows = [
-      { provider_id: 'chutes-byok', models: [model('old')] },
-      { provider_id: 'synthetic', models: [model('old')] },
-    ];
-    await preloadDirectByokModelLists(providers);
-
-    invalidateDirectByokModelLists();
-    batchRows = [
-      { provider_id: 'chutes-byok', models: [model('new')] },
-      { provider_id: 'synthetic', models: [model('new')] },
-    ];
-    await preloadDirectByokModelLists(providers);
-
-    expect(mockReplicaSelect).toHaveBeenCalledTimes(2);
-    await expect(providers[0].models()).resolves.toStrictEqual([model('new')]);
-    await expect(providers[1].models()).resolves.toStrictEqual([model('new')]);
   });
 
   test('backs off a cold provider whose batch row has null JSONB', async () => {

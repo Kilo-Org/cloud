@@ -1764,6 +1764,77 @@ describe('upsertDirectoryUser', () => {
     expect(outbox).toEqual([]);
   });
 
+  test('fails closed on WorkOS-only bind when UTS account copy is active and no single WorkOS connection verifies the domain', async () => {
+    const organizationId = await seedOrganization();
+    const domain = `sso-no-conn-${suffix}.test`;
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
+
+    const ssoEmail = `member-${suffix}@${domain}`;
+    const ssoProfileId = `prof_${suffix}`;
+    const priorSso = await createOrUpdateUser(
+      {
+        google_user_email: ssoEmail,
+        google_user_name: 'SSO Member',
+        google_user_image_url: '',
+        hosted_domain: domain,
+        provider: 'workos',
+        provider_account_id: ssoProfileId,
+      },
+      undefined,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { skipSignupAdmission: true }
+    );
+    if (!priorSso.success) throw new Error(`setup failed: ${priorSso.error}`);
+    createdUserIds.push(priorSso.user.id);
+    await db
+      .update(user_auth_provider)
+      .set({
+        uts_import_proof: {
+          provider: 'workos',
+          providerAccountId: ssoProfileId,
+          subject: ssoProfileId,
+          issuer: WORKOS_PROOF_ISSUER,
+          clientId: 'client_test',
+          verifiedEmail: null,
+          observedAt: new Date().toISOString(),
+          sourceEnvironment: 'development',
+          workosConnectionId: `conn_old_${suffix}`,
+          workosOrganizationId: workOSOrganizationId,
+        },
+      })
+      .where(eq(user_auth_provider.kilo_user_id, priorSso.user.id));
+
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: 'on',
+      UTS_WEB_AUTHORITY: 'on',
+      UTS_ACCOUNT_IMPORT: 'on',
+    });
+
+    await expect(
+      upsertDirectoryUser(externalId, {
+        directoryId,
+        email: ssoEmail,
+        firstName: 'SSO',
+        lastName: 'Member',
+      })
+    ).rejects.toThrow(DirectorySyncConflictError);
+
+    const [row] = await db
+      .select({ external_id: kilocode_users.external_id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, priorSso.user.id));
+    expect(row.external_id).toBeNull();
+  });
+
   test('passes the live WorkOS connection id on workos-relink during non-SSO takeover', async () => {
     const organizationId = await seedOrganization();
     const domain = `takeover-${suffix}.test`;

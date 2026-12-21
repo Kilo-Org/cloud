@@ -1113,6 +1113,12 @@ export async function upsertDirectoryUser(
     existing && copyEnabled
       ? await resolveDirectoryWorkosConnectionId(proof.ownerId, proof.emailDomain)
       : undefined;
+  if (existing && copyEnabled && connectionId === undefined) {
+    throw new DirectorySyncConflictError(
+      'domain_not_captured',
+      `Directory ${input.directoryId} has no single active WorkOS SSO connection verified for ${proof.emailDomain}`
+    );
+  }
 
   if (existing && proof.externalOrgId !== null) {
     const precomputedHmac = await precomputeDeletionEmailHmac(existing.google_user_email);
@@ -1205,16 +1211,6 @@ export async function upsertDirectoryUser(
     if (fastBind.kind === 'bound') {
       return { id: existing.id, created: false };
     }
-  }
-
-  // On takeover of a pre-existing non-SSO (or foreign-WorkOS) account while UTS account copy is
-  // active, fail closed if no single active WorkOS SSO connection verifies the domain instead of
-  // emitting a `workos-relink` with `workos_connection_id: null` (which quarantines in UTS).
-  if (existing && copyEnabled && connectionId === undefined) {
-    throw new DirectorySyncConflictError(
-      'domain_not_captured',
-      `Directory ${input.directoryId} has no single active WorkOS SSO connection verified for ${proof.emailDomain}`
-    );
   }
 
   // The address is the one the gate resolved, in the spelling the row stores.

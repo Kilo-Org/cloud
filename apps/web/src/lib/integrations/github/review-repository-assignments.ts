@@ -6,10 +6,48 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql, type AnyColumn, type SQL } from 'drizzle-orm';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
+import { canOrganizationCreateSharedGitHubConnection } from '@/lib/integrations/github/multiple-installations';
 import type { PlatformIntegration } from '@kilocode/db/schema';
+
+export const GITHUB_SHARED_INSTALLATION_APPROVAL_METADATA_KEY =
+  'github_shared_installation_approval';
+
+type SqlExpression = AnyColumn | SQL;
+
+/**
+ * Whether an association was independently approved for a shared installation.
+ * An explicit admission record or the current allowlist is sufficient: adding
+ * an organization to the allowlist grants independent approval even for rows
+ * originally admitted through family sharing.
+ */
+export function hasIndependentGitHubSharingApproval(
+  metadata: unknown,
+  organizationId: string
+): boolean {
+  if (canOrganizationCreateSharedGitHubConnection(organizationId)) return true;
+  const record =
+    typeof metadata === 'object' && metadata !== null && !Array.isArray(metadata)
+      ? (metadata as Record<string, unknown>)
+      : null;
+  return record?.[GITHUB_SHARED_INSTALLATION_APPROVAL_METADATA_KEY] === true;
+}
+
+export function independentGitHubSharingApprovalSql(
+  metadata: SqlExpression,
+  organizationId: SqlExpression,
+  legacyApprovedOrganizationIds: readonly string[]
+): SQL {
+  const approved = sql`(COALESCE(${metadata}, '{}'::jsonb) ->> ${GITHUB_SHARED_INSTALLATION_APPROVAL_METADATA_KEY}) = 'true'`;
+  if (legacyApprovedOrganizationIds.length === 0) return approved;
+  const legacyIds = sql.join(
+    legacyApprovedOrganizationIds.map(organizationIdValue => sql`${organizationIdValue}`),
+    sql`, `
+  );
+  return sql`(${approved} OR ${organizationId} IN (${legacyIds}))`;
+}
 
 type AssignmentDb = typeof db | DrizzleTransaction;
 
@@ -164,7 +202,7 @@ export async function findGitHubReviewRepositoryAssignment(
  * predicate mirrors `getGitHubReviewOrganizationFamily`: a live holder belongs
  * to its own family, and to its live root's family when its parent is live.
  */
-function organizationInReviewFamilySql(holderOrganizationId: SQL, organizationId: SQL): SQL {
+export function organizationInReviewFamilySql(holderOrganizationId: SQL, organizationId: SQL): SQL {
   return sql`EXISTS (
     SELECT 1
     FROM organizations holder
@@ -192,19 +230,34 @@ function organizationInReviewFamilySql(holderOrganizationId: SQL, organizationId
   )`;
 }
 
-function reviewAssignmentWorkflowFamilySql(): SQL {
+/**
+ * Whether the organization belongs to a live workflow family holding this
+ * canonical installation. Used by runtime authorization as well as review
+ * assignment admission so family grants expire with the family.
+ */
+export function githubInstallationWorkflowFamilySql(
+  githubInstallationId: SqlExpression,
+  organizationId: SqlExpression
+): SQL {
   return sql`EXISTS (
     SELECT 1
     FROM platform_integrations workflow
-    WHERE workflow.github_installation_id = ${github_review_repository_assignments.github_installation_id}
+    WHERE workflow.github_installation_id = ${githubInstallationId}
       AND workflow.platform = ${PLATFORM.GITHUB}
       AND workflow.github_connection_role = 'workflow'
       AND workflow.owned_by_organization_id IS NOT NULL
       AND ${organizationInReviewFamilySql(
         sql`workflow.owned_by_organization_id`,
-        sql`${github_review_repository_assignments.organization_id}`
+        sql`${organizationId}`
       )}
   )`;
+}
+
+function reviewAssignmentWorkflowFamilySql(): SQL {
+  return githubInstallationWorkflowFamilySql(
+    github_review_repository_assignments.github_installation_id,
+    github_review_repository_assignments.organization_id
+  );
 }
 
 /**

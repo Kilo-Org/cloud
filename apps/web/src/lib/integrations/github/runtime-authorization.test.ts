@@ -14,18 +14,24 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { select: jest.fn() }
 
 const mockHasGitHubReviewRepositoryAssignmentForOrganization = jest.fn();
 
-jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
-  hasGitHubReviewRepositoryAssignmentForOrganization: (
-    githubInstallationId: string,
-    organizationId: string,
-    repositoryId?: number
-  ) =>
-    mockHasGitHubReviewRepositoryAssignmentForOrganization(
-      githubInstallationId,
-      organizationId,
-      repositoryId
-    ),
-}));
+jest.mock('@/lib/integrations/github/review-repository-assignments', () => {
+  const actual = jest.requireActual<
+    typeof import('@/lib/integrations/github/review-repository-assignments')
+  >('@/lib/integrations/github/review-repository-assignments');
+  return {
+    ...actual,
+    hasGitHubReviewRepositoryAssignmentForOrganization: (
+      githubInstallationId: string,
+      organizationId: string,
+      repositoryId?: number
+    ) =>
+      mockHasGitHubReviewRepositoryAssignmentForOrganization(
+        githubInstallationId,
+        organizationId,
+        repositoryId
+      ),
+  };
+});
 
 const association = {
   integration: {

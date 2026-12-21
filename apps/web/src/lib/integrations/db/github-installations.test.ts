@@ -64,7 +64,10 @@ import {
   backfillGitHubInstallations,
   type GitHubInstallationBackfillResult,
 } from './github-installations-backfill';
-import { assertGitHubInstallationRuntimeAuthorized } from '../github/runtime-authorization';
+import {
+  assertGitHubInstallationRuntimeAuthorized,
+  filterAuthorizedGitHubInstallationIntegrationIds,
+} from '../github/runtime-authorization';
 import { setAgentEnabledForOwner, upsertAgentConfig } from '@/lib/agent-config/db/agent-configs';
 import { getPlatformIntegration } from '../../bot/platform-helpers';
 import {
@@ -1201,6 +1204,75 @@ describe('GitHub installation persistence', () => {
     expect(approvedLink?.disconnectedAt).toBeNull();
   });
 
+  test('keeps an allowlisted family-admitted link after the organization leaves the family', async () => {
+    const parent = await createTestOrganization('Allowlisted leaver parent', ownerId, 0);
+    const holder = await createTestOrganization('Allowlisted leaver holder', otherOwnerId, 0);
+    const child = await createTestOrganization('Allowlisted leaver child', otherOwnerId, 0);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(inArray(organizations.id, [holder.id, child.id]));
+    const holderConnect = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: holder.id },
+      data('883004')
+    );
+    const childConnect = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: child.id },
+      { ...data('883004'), kiloUserId: otherOwnerId }
+    );
+    if (!holderConnect.ok || !childConnect.ok) {
+      throw new Error('Expected family connections to succeed');
+    }
+    const [admitted] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, childConnect.integrationId));
+    expect(admitted?.metadata).toMatchObject({
+      github_shared_installation_approval: false,
+    });
+
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: null })
+      .where(eq(organizations.id, child.id));
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = child.id;
+
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized(
+        '883004',
+        'standard',
+        childConnect.integrationId,
+        'agent'
+      )
+    ).resolves.toBeUndefined();
+    const authorized = await filterAuthorizedGitHubInstallationIntegrationIds(
+      '883004',
+      'standard',
+      [holderConnect.integrationId, childConnect.integrationId]
+    );
+    expect(authorized.sort()).toEqual(
+      [holderConnect.integrationId, childConnect.integrationId].sort()
+    );
+
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: child.id,
+      previousRootOrganizationId: parent.id,
+    });
+
+    const [childLink] = await db
+      .select({
+        status: platform_integrations.integration_status,
+        disconnectedAt: platform_integrations.github_disconnected_at,
+      })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, childConnect.integrationId));
+    expect(childLink).toMatchObject({
+      status: 'active',
+      disconnectedAt: null,
+    });
+  });
+
   test('resolves leaving-family review links in a single query', async () => {
     const parent = await createTestOrganization('Single query parent', ownerId, 0);
     const holder = await createTestOrganization('Single query holder', otherOwnerId, 0);
@@ -1283,6 +1355,262 @@ describe('GitHub installation persistence', () => {
       .from(platform_integrations)
       .where(eq(platform_integrations.owned_by_organization_id, leavingChild.id));
     expect(leavingLink?.disconnectedAt).not.toBeNull();
+  });
+
+  test('releases family links when the workflow holder moves to another root', async () => {
+    const root = await createTestOrganization('Holder move root', ownerId, 0);
+    const holder = await createTestOrganization('Holder move holder', otherOwnerId, 0);
+    const sibling = await createTestOrganization('Holder move sibling', otherOwnerId, 0);
+    const approved = await createTestOrganization('Holder move approved', ownerId, 0);
+    const otherHolder = await createTestOrganization('Holder move other holder', otherOwnerId, 0);
+    const unrelatedRecipient = await createTestOrganization(
+      'Holder move unrelated recipient',
+      ownerId,
+      0
+    );
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: root.id })
+      .where(
+        inArray(organizations.id, [
+          holder.id,
+          sibling.id,
+          approved.id,
+          otherHolder.id,
+          unrelatedRecipient.id,
+        ])
+      );
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = [holder.id, approved.id].join(',');
+    const holderConnect = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: holder.id },
+      data('883001')
+    );
+    const rootConnect = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: root.id },
+      { ...data('883001'), kiloUserId: ownerId }
+    );
+    const approvedConnect = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: approved.id },
+      { ...data('883001'), kiloUserId: ownerId }
+    );
+    const siblingConnect = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: sibling.id },
+      { ...data('883001'), kiloUserId: otherOwnerId }
+    );
+    const otherHolderConnect = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: otherHolder.id },
+      { ...data('883002'), kiloUserId: otherOwnerId }
+    );
+    const unrelatedRecipientConnect = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: unrelatedRecipient.id },
+      { ...data('883002'), kiloUserId: ownerId }
+    );
+    if (
+      !holderConnect.ok ||
+      !rootConnect.ok ||
+      !approvedConnect.ok ||
+      !siblingConnect.ok ||
+      !otherHolderConnect.ok ||
+      !unrelatedRecipientConnect.ok
+    ) {
+      throw new Error('Expected family connections to succeed');
+    }
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = holder.id;
+
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: null })
+      .where(eq(organizations.id, holder.id));
+
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized(
+        '883001',
+        'standard',
+        siblingConnect.integrationId,
+        'agent'
+      )
+    ).rejects.toThrow('GitHub installation is unavailable for runtime use');
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized(
+        '883001',
+        'standard',
+        approvedConnect.integrationId,
+        'agent'
+      )
+    ).resolves.toBeUndefined();
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized(
+        '883002',
+        'standard',
+        unrelatedRecipientConnect.integrationId,
+        'agent'
+      )
+    ).resolves.toBeUndefined();
+    const beforeCleanupAuthorized = await filterAuthorizedGitHubInstallationIntegrationIds(
+      '883001',
+      'standard',
+      [
+        holderConnect.integrationId,
+        rootConnect.integrationId,
+        approvedConnect.integrationId,
+        siblingConnect.integrationId,
+      ]
+    );
+    expect(beforeCleanupAuthorized.sort()).toEqual(
+      [holderConnect.integrationId, approvedConnect.integrationId].sort()
+    );
+
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: holder.id,
+      previousRootOrganizationId: root.id,
+    });
+
+    const links = await db
+      .select({
+        id: platform_integrations.id,
+        status: platform_integrations.integration_status,
+        suspendedBy: platform_integrations.suspended_by,
+        disconnectedAt: platform_integrations.github_disconnected_at,
+        metadata: platform_integrations.metadata,
+      })
+      .from(platform_integrations);
+    const byId = new Map(links.map(link => [link.id, link]));
+    for (const disconnectedId of [rootConnect.integrationId, siblingConnect.integrationId]) {
+      expect(byId.get(disconnectedId)).toMatchObject({
+        status: 'suspended',
+        suspendedBy: 'local_disconnect',
+        disconnectedAt: expect.any(String),
+      });
+    }
+    for (const activeId of [
+      holderConnect.integrationId,
+      approvedConnect.integrationId,
+      unrelatedRecipientConnect.integrationId,
+      otherHolderConnect.integrationId,
+    ]) {
+      expect(byId.get(activeId)).toMatchObject({
+        status: 'active',
+        disconnectedAt: null,
+      });
+    }
+    expect(byId.get(approvedConnect.integrationId)?.metadata).toMatchObject({
+      github_shared_installation_approval: true,
+    });
+    expect(byId.get(siblingConnect.integrationId)?.metadata).toMatchObject({
+      github_shared_installation_approval: false,
+    });
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized(
+        '883001',
+        'standard',
+        siblingConnect.integrationId,
+        'agent'
+      )
+    ).rejects.toThrow('GitHub installation is unavailable for runtime use');
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized(
+        '883002',
+        'standard',
+        unrelatedRecipientConnect.integrationId,
+        'agent'
+      )
+    ).resolves.toBeUndefined();
+    await expect(
+      filterAuthorizedGitHubInstallationIntegrationIds('883001', 'standard', [
+        holderConnect.integrationId,
+        rootConnect.integrationId,
+        approvedConnect.integrationId,
+        siblingConnect.integrationId,
+      ])
+    ).resolves.toEqual([holderConnect.integrationId, approvedConnect.integrationId]);
+  });
+
+  test('releases family links when the workflow holder is deleted before cleanup', async () => {
+    const root = await createTestOrganization('Holder delete root', ownerId, 0);
+    const holder = await createTestOrganization('Holder delete holder', otherOwnerId, 0);
+    const sibling = await createTestOrganization('Holder delete sibling', otherOwnerId, 0);
+    const approved = await createTestOrganization('Holder delete approved', ownerId, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: root.id })
+      .where(inArray(organizations.id, [holder.id, sibling.id, approved.id]));
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = [holder.id, approved.id].join(',');
+    const holderConnect = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: holder.id },
+      data('883003')
+    );
+    const rootConnect = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: root.id },
+      { ...data('883003'), kiloUserId: ownerId }
+    );
+    const approvedConnect = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: approved.id },
+      { ...data('883003'), kiloUserId: ownerId }
+    );
+    const siblingConnect = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: sibling.id },
+      { ...data('883003'), kiloUserId: otherOwnerId }
+    );
+    if (!holderConnect.ok || !rootConnect.ok || !approvedConnect.ok || !siblingConnect.ok) {
+      throw new Error('Expected family connections to succeed');
+    }
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = holder.id;
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, holder.id));
+
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized(
+        '883003',
+        'standard',
+        siblingConnect.integrationId,
+        'agent'
+      )
+    ).rejects.toThrow('GitHub installation is unavailable for runtime use');
+    await expect(
+      filterAuthorizedGitHubInstallationIntegrationIds('883003', 'standard', [
+        approvedConnect.integrationId,
+        siblingConnect.integrationId,
+        rootConnect.integrationId,
+      ])
+    ).resolves.toEqual([approvedConnect.integrationId]);
+
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: holder.id,
+      previousRootOrganizationId: root.id,
+    });
+
+    const rows = await db
+      .select({
+        id: platform_integrations.id,
+        status: platform_integrations.integration_status,
+        suspendedBy: platform_integrations.suspended_by,
+        disconnectedAt: platform_integrations.github_disconnected_at,
+      })
+      .from(platform_integrations);
+    const byId = new Map(rows.map(row => [row.id, row]));
+    for (const disconnectedId of [rootConnect.integrationId, siblingConnect.integrationId]) {
+      expect(byId.get(disconnectedId)).toMatchObject({
+        status: 'suspended',
+        suspendedBy: 'local_disconnect',
+        disconnectedAt: expect.any(String),
+      });
+    }
+    for (const activeId of [holderConnect.integrationId, approvedConnect.integrationId]) {
+      expect(byId.get(activeId)).toMatchObject({
+        status: 'active',
+        disconnectedAt: null,
+      });
+    }
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized(
+        '883003',
+        'standard',
+        approvedConnect.integrationId,
+        'agent'
+      )
+    ).resolves.toBeUndefined();
   });
 
   test('admits a secondary without changing an incumbent automation workflow', async () => {

@@ -42,6 +42,7 @@ import {
 } from '@kilocode/db/unattended-work-grants';
 import {
   deleteGitHubReviewRepositoryAssignmentsForInstallation,
+  GITHUB_SHARED_INSTALLATION_APPROVAL_METADATA_KEY,
   isOrganizationInGitHubReviewFamily,
 } from '@/lib/integrations/github/review-repository-assignments';
 
@@ -131,6 +132,10 @@ export function logGitHubWorkflowRoleTransfers(transfers: GitHubWorkflowRoleTran
 
 function isCanonicalInstallationId(value: string): boolean {
   return /^[1-9][0-9]*$/.test(value);
+}
+
+function mergeIntegrationMetadataSql(patch: Record<string, unknown>) {
+  return sql`COALESCE(${platform_integrations.metadata}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb`;
 }
 
 function mergeRepositoryCache(
@@ -484,6 +489,13 @@ export async function connectVerifiedGitHubInstallation(
           .update(platform_integrations)
           .set({
             github_connection_role: demotedRole,
+            ...(demotedRole === 'agent_only'
+              ? {
+                  metadata: mergeIntegrationMetadataSql({
+                    [GITHUB_SHARED_INSTALLATION_APPROVAL_METADATA_KEY]: true,
+                  }),
+                }
+              : {}),
             updated_at: association.integration.updated_at,
           })
           .where(eq(platform_integrations.id, association.integration.id));
@@ -506,6 +518,7 @@ export async function connectVerifiedGitHubInstallation(
 
     const requiresSharingAdmission =
       role === 'agent_only' && (!existing || existing.github_disconnected_at !== null);
+    let sharingAdmissionMetadata: Record<string, boolean> | undefined;
     if (requiresSharingAdmission) {
       // A sibling or child organization of the workflow holder shares the
       // installation without the environment allowlist: the family is the
@@ -519,6 +532,9 @@ export async function connectVerifiedGitHubInstallation(
       if (owner.type !== 'org' || (!approved && !familyAllowed)) {
         return { ok: false, reason: 'shared_installation_disabled' };
       }
+      sharingAdmissionMetadata = {
+        [GITHUB_SHARED_INSTALLATION_APPROVAL_METADATA_KEY]: approved,
+      };
       if (
         otherOwnerHolders.some(
           association =>
@@ -554,7 +570,13 @@ export async function connectVerifiedGitHubInstallation(
     if (existing) {
       await tx
         .update(platform_integrations)
-        .set({ ...values, github_disconnected_at: null })
+        .set({
+          ...values,
+          github_disconnected_at: null,
+          ...(sharingAdmissionMetadata
+            ? { metadata: mergeIntegrationMetadataSql(sharingAdmissionMetadata) }
+            : {}),
+        })
         .where(eq(platform_integrations.id, existing.id));
       return { ok: true, integrationId: existing.id, roleTransfers };
     }
@@ -588,6 +610,9 @@ export async function connectVerifiedGitHubInstallation(
             platform_installation_id: data.platformInstallationId,
             github_app_type: data.githubAppType,
             github_disconnected_at: null,
+            ...(sharingAdmissionMetadata
+              ? { metadata: mergeIntegrationMetadataSql(sharingAdmissionMetadata) }
+              : {}),
           })
           .where(eq(platform_integrations.id, pending.id))
           .returning({ id: platform_integrations.id })
@@ -595,6 +620,7 @@ export async function connectVerifiedGitHubInstallation(
           .insert(platform_integrations)
           .values({
             ...values,
+            ...(sharingAdmissionMetadata ? { metadata: sharingAdmissionMetadata } : {}),
             owned_by_user_id: owner.type === 'user' ? owner.id : null,
             owned_by_organization_id: owner.type === 'org' ? owner.id : null,
             platform: PLATFORM.GITHUB,

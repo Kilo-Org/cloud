@@ -11,9 +11,15 @@ import {
   platform_integrations,
 } from '@kilocode/db/schema';
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
-import { hasGitHubReviewRepositoryAssignmentForOrganization } from '@/lib/integrations/github/review-repository-assignments';
+import {
+  githubInstallationWorkflowFamilySql,
+  hasGitHubReviewRepositoryAssignmentForOrganization,
+  independentGitHubSharingApprovalSql,
+} from '@/lib/integrations/github/review-repository-assignments';
+import { parseSharedGitHubInstallationOrganizationIds } from '@/lib/integrations/github/multiple-installations';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { and, eq, inArray, isNull, notExists, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, notExists, or, sql } from 'drizzle-orm';
 
 export type GitHubRuntimeAuthorizationRejectionReason =
   | 'missing_association'
@@ -226,6 +232,13 @@ function queryRuntimeAssociations(params: {
   integrationIds?: readonly string[];
 }) {
   const { installationId, appType, allowAgentOnly, exactAssociationId, integrationIds } = params;
+  const legacyApprovedOrganizationIds = allowAgentOnly
+    ? [
+        ...parseSharedGitHubInstallationOrganizationIds(
+          getEnvVariable('GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS')
+        ),
+      ]
+    : [];
   return db
     .select(runtimeAssociationSelection)
     .from(platform_integrations)
@@ -244,9 +257,28 @@ function queryRuntimeAssociations(params: {
         // it returns without a role was resolved by that definition, which is
         // what the rejection check is told below.
         allowAgentOnly
-          ? or(
-              eq(platform_integrations.github_connection_role, 'workflow'),
-              eq(platform_integrations.github_connection_role, 'agent_only')
+          ? and(
+              or(
+                eq(platform_integrations.github_connection_role, 'workflow'),
+                eq(platform_integrations.github_connection_role, 'agent_only')
+              ),
+              // An organization's shared agent access needs an active family
+              // holding the same canonical installation, unless that access
+              // was independently approved. Personal and workflow rows keep
+              // their existing rules.
+              or(
+                isNull(platform_integrations.owned_by_organization_id),
+                sql`${platform_integrations.github_connection_role} <> 'agent_only'`,
+                independentGitHubSharingApprovalSql(
+                  platform_integrations.metadata,
+                  platform_integrations.owned_by_organization_id,
+                  legacyApprovedOrganizationIds
+                ),
+                githubInstallationWorkflowFamilySql(
+                  platform_integrations.github_installation_id,
+                  platform_integrations.owned_by_organization_id
+                )
+              )
             )
           : or(
               eq(platform_integrations.github_connection_role, 'workflow'),

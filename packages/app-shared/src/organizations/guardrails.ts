@@ -1,3 +1,13 @@
+export type KiloEncryptOrganizationSettings = { kilo_encrypt?: boolean | null } | null | undefined;
+
+/**
+ * Whether Kilo admins granted the organization the AI Guardrails feature (`settings.kilo_encrypt`).
+ * Off unless explicitly enabled.
+ */
+export function isKiloEncryptEnabled(settings: KiloEncryptOrganizationSettings): boolean {
+  return settings?.kilo_encrypt === true;
+}
+
 /**
  * The Enkrypt input detectors admins can configure, in the order the guardrail page shows them.
  * Policy violation detection was configurable too; its support was removed, but may be re-added in

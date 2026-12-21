@@ -1,7 +1,7 @@
 import { OrganizationDashboard } from '@/components/organizations/OrganizationDashboard';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
 import { TOPUP_AMOUNT_QUERY_STRING_KEY } from '@kilocode/web-shared/lib/organizations/constants';
-import { isKiloEncryptEnabled } from '@/lib/organizations/kilo-encrypt';
+import { isKiloEncryptEnabled } from '@kilocode/app-shared/organizations';
 import { isLocalSessionSyncPolicyAvailable } from '@/lib/organizations/local-session-sync-policy';
 
 export default async function OrganizationByIdPage({

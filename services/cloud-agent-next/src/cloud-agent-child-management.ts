@@ -1,7 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { CLOUD_AGENT_SELF_TARGET_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
-import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
+import { WORKTREE_ID_PREFIX, type CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import {
   CLOUD_AGENT_STACK_TARGET_DENIED,
   cloudAgentAuthorityProcedureKind,
@@ -253,7 +253,7 @@ export async function assertCloudAgentManagementRequest(input: {
     const stack = z
       .object({
         cloudAgentSessionId: z.string(),
-        stackOnWorktreeId: z.string().regex(/^worktree_/),
+        stackOnWorktreeId: z.string().regex(new RegExp(`^${WORKTREE_ID_PREFIX}`)),
       })
       .safeParse(input.rawInput);
     if (stack.success) {

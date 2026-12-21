@@ -14,7 +14,7 @@ export const sessionIdSchema = z
   .startsWith(KILO_SESSION_ID_PREFIX)
   .length(KILO_SESSION_ID_LENGTH);
 
-function escapeRegExp(value: string): string {
+export function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
@@ -67,7 +67,7 @@ export function generateKiloSessionId(): string {
 
 export const WORKTREE_ID_PREFIX = 'worktree_';
 export const WORKSPACE_SESSION_ID_PREFIX = 'workspace_';
-
+export const worktreeIdSchema = z.templateLiteral([WORKTREE_ID_PREFIX, z.uuid()]);
 export const workspaceAnchorSessionIdSchema = z.templateLiteral([
   WORKSPACE_SESSION_ID_PREFIX,
   z.uuid(),

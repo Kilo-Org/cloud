@@ -1,12 +1,13 @@
 import { z } from 'zod';
+import { worktreeIdSchema, workspaceAnchorSessionIdSchema } from './kilo-session-id.js';
 
 export const previewTargetSchema = z.union([
   z.object({
-    worktreeId: z.templateLiteral(['worktree_', z.uuid()]),
+    worktreeId: worktreeIdSchema,
     cloudAgentSessionId: z.never().optional(),
   }),
   z.object({
-    cloudAgentSessionId: z.templateLiteral(['workspace_', z.uuid()]),
+    cloudAgentSessionId: workspaceAnchorSessionIdSchema,
     worktreeId: z.never().optional(),
   }),
 ]);

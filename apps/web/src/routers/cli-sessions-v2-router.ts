@@ -89,6 +89,8 @@ import {
 import {
   cloudAgentWorktreeIdSchema,
   WORKSPACE_REQUIRES_ROOT_SESSION,
+  WORKSPACE_SESSION_ID_PREFIX,
+  workspaceAnchorSessionId,
   isDefaultSessionTitle,
   sessionShareOptionsSchema,
   projectPrivateWorktreePaths,
@@ -599,10 +601,6 @@ const WorktreeInputSchema = z.object({
   worktreeId: cloudAgentWorktreeIdSchema,
   organizationId: z.uuid().nullable(),
 });
-
-function workspaceAnchorSessionId(worktreeId: string): string {
-  return `workspace_${worktreeId.slice('worktree_'.length)}`;
-}
 
 const WorktreeDetailsInputSchema = z.object({
   worktreeIds: z
@@ -1424,6 +1422,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     await assertWorktreeScope(ctx, input.organizationId);
 
     const anchorSessionId = workspaceAnchorSessionId(input.worktreeId);
+    if (!anchorSessionId) return null;
     const organizationCondition =
       input.organizationId === null
         ? isNull(cli_sessions_v2.organization_id)
@@ -1487,7 +1486,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     if (
       !parentCloudAgentSessionId ||
       parentCloudAgentSessionId === anchorSessionId ||
-      !parentCloudAgentSessionId.startsWith('workspace_')
+      !parentCloudAgentSessionId.startsWith(WORKSPACE_SESSION_ID_PREFIX)
     ) {
       return null;
     }

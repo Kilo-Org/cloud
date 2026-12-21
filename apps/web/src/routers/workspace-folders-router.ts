@@ -8,6 +8,8 @@ import {
 import {
   cloudAgentWorktreeIdSchema,
   cloudAgentWorktreeLocationSchema,
+  WORKSPACE_SESSION_ID_PREFIX as WORKSPACE_PREFIX,
+  WORKTREE_ID_PREFIX as WORKTREE_PREFIX,
   worktreeSessionManifestEntrySchema,
   type CloudAgentWorktreeLocation,
   type WorktreeSessionManifestEntry,
@@ -620,7 +622,7 @@ export const workspaceFoldersRouter = createTRPCRouter({
       if (groupedWorktreeId === null && input.folderId === null) return { success: true };
 
       const worktreeId =
-        groupedWorktreeId ?? `worktree_${input.sessionId.slice('workspace_'.length)}`;
+        groupedWorktreeId ?? `${WORKTREE_PREFIX}${input.sessionId.slice(WORKSPACE_PREFIX.length)}`;
       let sessionManifest: WorktreeSessionManifestEntry[] | undefined;
       if (groupedWorktreeId) {
         await lockMovableWorktree(ctx.sidebarDb, ctx.sidebarScope, groupedWorktreeId);

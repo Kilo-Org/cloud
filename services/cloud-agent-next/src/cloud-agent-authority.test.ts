@@ -7,7 +7,18 @@ import {
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  cloudAgentSessionIdSchema,
+  cloudAgentWorktreeIdSchema,
+  WORKSPACE_SESSION_ID_PREFIX,
+  WORKTREE_ID_PREFIX,
+} from '@kilocode/session-ingest-contracts';
+import {
+  WORKSPACE_SESSION_ID_PREFIX as SHARED_WORKSPACE_SESSION_ID_PREFIX,
+  WORKTREE_ID_PREFIX as SHARED_WORKTREE_ID_PREFIX,
+  worktreeIdSchema,
+  workspaceAnchorSessionIdSchema,
+} from './shared/kilo-session-id.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
 import {
   CLOUD_AGENT_MCP_URL as SHARED_CLOUD_AGENT_MCP_URL,
@@ -116,6 +127,15 @@ afterEach(() => {
 describe('workspace identity', () => {
   it('reuses the canonical cloud agent session id schema', () => {
     expect(workspaceSessionIdSchema).toBe(cloudAgentSessionIdSchema);
+  });
+
+  it('keeps workspace and worktree id shapes aligned with the canonical prefixes', () => {
+    expect(SHARED_WORKSPACE_SESSION_ID_PREFIX).toBe(WORKSPACE_SESSION_ID_PREFIX);
+    expect(SHARED_WORKTREE_ID_PREFIX).toBe(WORKTREE_ID_PREFIX);
+    expect(workspaceSessionIdSchema.parse(parentSessionId)).toBe(parentSessionId);
+    expect(cloudAgentWorktreeIdSchema.parse(worktreeId)).toBe(worktreeId);
+    expect(workspaceAnchorSessionIdSchema.parse(parentSessionId)).toBe(parentSessionId);
+    expect(worktreeIdSchema.parse(worktreeId)).toBe(worktreeId);
   });
 
   it('names one workspace for every chat in a worktree without electing a chat', () => {

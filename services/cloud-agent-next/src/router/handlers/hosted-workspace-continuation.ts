@@ -42,6 +42,7 @@ import {
   sessionIdSchema as kiloSessionIdSchema,
   type CloudAgentWorktreeId,
 } from '@kilocode/session-ingest-contracts';
+import { WORKSPACE_SESSION_ID_PREFIX } from '../../shared/kilo-session-id.js';
 import { sha256Hex, normalizeGitUrl } from '@kilocode/worker-utils';
 
 import { getPgDb } from '../../db/pg.js';
@@ -140,7 +141,7 @@ const ContinuationSourceOutput = z
   .object({
     sourceKiloSessionId: z.string(),
     kiloSessionId: z.string(),
-    cloudAgentSessionId: z.string().startsWith('workspace_'),
+    cloudAgentSessionId: z.string().startsWith(WORKSPACE_SESSION_ID_PREFIX),
     agent: ContinuationAgentOutput,
     modeFallback: z.boolean(),
   })

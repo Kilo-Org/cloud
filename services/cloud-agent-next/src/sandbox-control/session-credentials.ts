@@ -44,6 +44,7 @@ import {
   runtimeCredentialProxyFacadeBaseUrl,
 } from '../runtime-credential-proxy.js';
 import { CONTROL_RUNTIME_RESERVED_ENV_VARS } from '../shared/runtime-environment.js';
+import { WORKSPACE_SESSION_ID_PREFIX } from '../shared/kilo-session-id.js';
 import {
   BITBUCKET_REVIEW_TARGET_ENV,
   BITBUCKET_TOKEN_ENV,
@@ -119,7 +120,7 @@ const scopeIdSchema = z
 const organizationIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 const memberSchema = z
   .object({
-    sessionId: sessionIdSchema.refine(id => id.startsWith('workspace_')),
+    sessionId: sessionIdSchema.refine(id => id.startsWith(WORKSPACE_SESSION_ID_PREFIX)),
     kiloSessionId: containedKiloSessionIdSchema,
   })
   .strict();

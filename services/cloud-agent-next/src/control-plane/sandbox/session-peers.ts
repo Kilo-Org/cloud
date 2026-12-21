@@ -14,6 +14,7 @@ import {
   type SessionSyncLeaseBindResult,
 } from '../../session-sync-hosted-lease.js';
 import type { CloudWakeupCommand, CloudWakeupReply } from '../../shared/cloud-wakeup.js';
+import { WORKSPACE_SESSION_ID_PREFIX } from '../../shared/kilo-session-id.js';
 import {
   CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
   codeReviewPublicationResultSchema,
@@ -169,7 +170,7 @@ const SESSION_SYNC_LEASE_BIND_MS = 3_000;
  */
 const SESSION_SYNC_INCARNATION_KEY = 'session_sync_incarnation';
 /** The only session ids this DO accepts for a cross-DO lease bind. */
-const SESSION_SYNC_SESSION_ID = /^workspace_[a-f0-9-]{36}$/;
+const SESSION_SYNC_SESSION_ID = new RegExp(`^${WORKSPACE_SESSION_ID_PREFIX}[a-f0-9-]{36}$`);
 type SessionSyncIncarnation = {
   allocationID: string;
   wrapperInstanceID: string;

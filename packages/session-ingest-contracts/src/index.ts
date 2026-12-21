@@ -12,6 +12,7 @@ export {
   lowercaseCloudAgentWorktreeIdSchema,
   lowercaseUuidSchema,
   referencedKiloSessionIdSchema,
+  storedWorkspaceSessionIdSchema,
 } from './cloud-agent-ids';
 export * from './cloud-agent-live-state';
 export * from './git-branch';

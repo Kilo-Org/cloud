@@ -4,20 +4,20 @@ import {
   KILO_SESSION_ID_PREFIX,
   WORKSPACE_SESSION_ID_PREFIX,
   WORKTREE_ID_PREFIX,
+  escapeRegExp,
+  workspaceAnchorSessionIdSchema,
+  worktreeIdSchema,
 } from './kilo-session-id';
-
-export { KILO_SESSION_ID_PREFIX, WORKSPACE_SESSION_ID_PREFIX, WORKTREE_ID_PREFIX };
 
 export const CONTROL_PLANE_SESSION_PREFIX = WORKSPACE_SESSION_ID_PREFIX;
 export const RETIRED_CLOUD_AGENT_SESSION_PREFIXES = ['sess_', 'agent_'] as const;
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 export const KILO_SESSION_ID_PREFIX_PATTERN = escapeRegExp(KILO_SESSION_ID_PREFIX);
 export const WORKSPACE_SESSION_ID_PREFIX_PATTERN = escapeRegExp(WORKSPACE_SESSION_ID_PREFIX);
 export const WORKTREE_ID_PREFIX_PATTERN = escapeRegExp(WORKTREE_ID_PREFIX);
+export const storedWorkspaceSessionIdSchema = z
+  .string()
+  .regex(new RegExp(`^${WORKSPACE_SESSION_ID_PREFIX_PATTERN}[\\w-]+$`));
 
 /** The two directory kinds a Cloud Agent workspace root can end with. */
 export const CLOUD_AGENT_WORKSPACE_KIND_PATTERN = String.raw`(?:sessions|worktrees)`;
@@ -38,23 +38,14 @@ export const LOWERCASE_UUID_PATTERN =
 /** A canonical, lowercase workspace session id without regex anchors. */
 export const CLOUD_AGENT_SESSION_ID_PATTERN = `${WORKSPACE_SESSION_ID_PREFIX_PATTERN}${LOWERCASE_UUID_PATTERN}`;
 
-/**
- * The shape this system mints a Cloud Agent session id in. This is the issuing
- * contract, not the rule a reader of a stored id may apply: a row keeps the id
- * it was created with, including ids minted before this shape, so
- * `cloudAgentSessionScopeAssertionSchema` reads one loosely on purpose.
- */
-export const cloudAgentSessionIdSchema = z.templateLiteral([WORKSPACE_SESSION_ID_PREFIX, z.uuid()]);
+/** The id shape this system mints; stored rows keep their original id, read loosely. */
+export const cloudAgentSessionIdSchema = workspaceAnchorSessionIdSchema;
 export type CloudAgentSessionId = z.infer<typeof cloudAgentSessionIdSchema>;
 
-export const cloudAgentWorktreeIdSchema = z.templateLiteral([WORKTREE_ID_PREFIX, z.uuid()]);
+export const cloudAgentWorktreeIdSchema = worktreeIdSchema;
 export type CloudAgentWorktreeId = z.infer<typeof cloudAgentWorktreeIdSchema>;
 
-/**
- * Ids compared as text (JSONB fields, token `sid`s) must be one spelling: a
- * `uuid` column matches either case, so an uppercase id could find a row its
- * revoke then misses.
- */
+/** Text-compared ids must be one spelling: uppercase could find a row its revoke misses. */
 function lowercase(value: string): boolean {
   return value === value.toLowerCase();
 }

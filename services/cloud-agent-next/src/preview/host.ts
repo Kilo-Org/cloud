@@ -1,5 +1,6 @@
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '../shared/preview-port.js';
 import type { PreviewTarget } from '../shared/preview-target.js';
+import { WORKSPACE_SESSION_ID_PREFIX, WORKTREE_ID_PREFIX } from '../shared/kilo-session-id.js';
 
 export { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN };
 
@@ -8,8 +9,8 @@ const LABEL_PATTERN = /^([pw])([1-9][0-9]{3,4})-([0-9a-f]{32})$/;
 const UUID_HEX_PATTERN = '([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})';
 
 const TARGET_PATTERNS = {
-  p: new RegExp(`^workspace_${UUID_HEX_PATTERN}$`, 'i'),
-  w: new RegExp(`^worktree_${UUID_HEX_PATTERN}$`, 'i'),
+  p: new RegExp(`^${WORKSPACE_SESSION_ID_PREFIX}${UUID_HEX_PATTERN}$`, 'i'),
+  w: new RegExp(`^${WORKTREE_ID_PREFIX}${UUID_HEX_PATTERN}$`, 'i'),
 } as const;
 
 export type PreviewHostTarget = PreviewTarget;
@@ -43,8 +44,8 @@ function targetFromHex(prefix: 'p' | 'w', hex: string): PreviewHostTarget {
     20
   )}-${hex.slice(20)}`;
   return prefix === 'p'
-    ? { cloudAgentSessionId: `workspace_${uuid}` }
-    : { worktreeId: `worktree_${uuid}` };
+    ? { cloudAgentSessionId: `${WORKSPACE_SESSION_ID_PREFIX}${uuid}` }
+    : { worktreeId: `${WORKTREE_ID_PREFIX}${uuid}` };
 }
 
 type PreviewTargetIds = {

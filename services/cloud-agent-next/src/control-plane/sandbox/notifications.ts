@@ -5,6 +5,7 @@ import type {
   ControlPlaneWorkspaceStoppedPayload,
 } from '../../shared/control-plane-protocol.js';
 import type { WorktreeChangesReady } from '../worktree-changes-ready.js';
+import { WORKSPACE_SESSION_ID_PREFIX } from '../../shared/kilo-session-id.js';
 
 export const SANDBOX_NOTIFICATION_LIMITS = {
   count: 1_000,
@@ -113,7 +114,7 @@ type SessionQueue = {
 };
 type ReadyList = { head: SessionQueue | null; tail: SessionQueue | null };
 
-const SAFE_SESSION = /^workspace_[a-f0-9-]{36}$/;
+const SAFE_SESSION = new RegExp(`^${WORKSPACE_SESSION_ID_PREFIX}[a-f0-9-]{36}$`);
 
 const JSON_KEY_SESSION_ID = jsonStringBytes('sessionId');
 const JSON_KEY_KIND = jsonStringBytes('kind');

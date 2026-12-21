@@ -906,6 +906,38 @@ describe('getProvider skips the partner', () => {
     expect((await result.routes[0]()).provider.type).toBe('partner');
   });
 
+  test('for denied data collection when a free-id partner sets may_train_on_prompts: false', async () => {
+    const freeModel = `${MODEL}-free`;
+    await insertCustomLlmForTest(
+      freeModel,
+      partnerCustomLlmDefinition(PARTNER_PROVIDER, {
+        internal_id: 'partner-kimi',
+        base_url: PARTNER_URL,
+        pricing,
+        may_train_on_prompts: false,
+      }),
+      testCustomLlmCredentialsEnvelope(apiKeyCredentials)
+    );
+    try {
+      const { result, decision } = await routeAndRecord({
+        requestedModel: freeModel,
+        request: {
+          kind: 'chat_completions',
+          body: {
+            model: freeModel,
+            messages: [],
+            provider: { data_collection: 'deny' },
+          },
+        },
+      });
+
+      expect(result.routes).toHaveLength(1);
+      expect(decision.steps).toContainEqual(skippedPartnerStep('provider-settings'));
+    } finally {
+      await deleteCustomLlmForTest(freeModel);
+    }
+  });
+
   test('for zero data retention even when the partner does not train on prompts', async () => {
     await insertPartner({ may_train_on_prompts: false });
 

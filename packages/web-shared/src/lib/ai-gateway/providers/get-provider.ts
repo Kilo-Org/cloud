@@ -104,7 +104,10 @@ import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-
 import { userHasCustomLlmAccess } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
 import { isCustomLlmDeniedInCountry } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import { readCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
-import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import {
+  customLlmMayTrainOnPrompts,
+  isFreeModel,
+} from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {
   resolveEmbeddingOrDecisionRoute,
   resolveTranscriptionRoute,
@@ -514,7 +517,8 @@ function withoutPaidServerFeatures(provider: Provider): Provider {
 function providerSettingsAllowPartner(
   partner: PartnerCustomLlm,
   provider: OpenRouterProviderConfig | undefined,
-  allowedProviders: ReadonlySet<string> | undefined
+  allowedProviders: ReadonlySet<string> | undefined,
+  isFree: boolean
 ): boolean {
   // The slug schema keeps partner slugs lowercase; callers may send provider ids in any case.
   const slug = partner.definition.partner.inference_provider;
@@ -531,7 +535,10 @@ function providerSettingsAllowPartner(
   if (provider.max_price) return false;
   // Kilo does not vouch for zero data retention on any custom LLM, partners included.
   if (provider.zdr === true) return false;
-  if (provider.data_collection === 'deny' && partner.definition.may_train_on_prompts !== false) {
+  if (
+    provider.data_collection === 'deny' &&
+    customLlmMayTrainOnPrompts(partner.definition, isFree)
+  ) {
     return false;
   }
   return true;
@@ -610,7 +617,14 @@ async function resolvePartnerRoute(
     await input.getRoutingProviderConfig(),
     input.kiloIgnoredProviders ?? []
   );
-  if (!providerSettingsAllowPartner(partner, providerConfig, await input.getAllowedProviders())) {
+  if (
+    !providerSettingsAllowPartner(
+      partner,
+      providerConfig,
+      await input.getAllowedProviders(),
+      isFree
+    )
+  ) {
     return 'provider-settings';
   }
   // The partner would answer 400, and the failover would cost a wasted round trip.

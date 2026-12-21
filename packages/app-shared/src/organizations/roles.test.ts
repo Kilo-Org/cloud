@@ -7,9 +7,12 @@ import {
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
   ORGANIZATION_PARENT_ACCESS_ROLES,
+  ORGANIZATION_PARENT_SESSION_ACCESS_ROLES,
   ORGANIZATION_ROLE_PRIORITY,
   ORGANIZATION_ROLES,
+  ORGANIZATION_SESSION_ACCESS_ROLES,
   ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES,
+  canAccessOrganizationSession,
 } from './roles';
 
 describe('ORGANIZATION_ROLES', () => {
@@ -46,6 +49,38 @@ describe('ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES', () => {
     expect(ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES).toEqual(['owner', 'billing_manager']);
     expect(ORGANIZATION_BILLING_ROLES).toContain('admin');
     expect(ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES).not.toContain('admin');
+  });
+});
+
+describe('ORGANIZATION_SESSION_ACCESS_ROLES', () => {
+  it('is owner, admin and member, excluding billing_manager', () => {
+    expect(ORGANIZATION_SESSION_ACCESS_ROLES).toEqual(['owner', 'admin', 'member']);
+    expect(ORGANIZATION_SESSION_ACCESS_ROLES).not.toContain('billing_manager');
+  });
+
+  it('covers every canonical non-billing role so no role can drift out silently', () => {
+    expect(ORGANIZATION_SESSION_ACCESS_ROLES).toEqual(
+      ORGANIZATION_ROLES.filter(role => role !== 'billing_manager')
+    );
+  });
+});
+
+describe('ORGANIZATION_PARENT_SESSION_ACCESS_ROLES', () => {
+  it('inherits session access only for owner and admin', () => {
+    expect(ORGANIZATION_PARENT_SESSION_ACCESS_ROLES).toEqual(['owner', 'admin']);
+  });
+});
+
+describe('canAccessOrganizationSession', () => {
+  it('is true for owner, admin and member', () => {
+    expect(canAccessOrganizationSession('owner')).toBe(true);
+    expect(canAccessOrganizationSession('admin')).toBe(true);
+    expect(canAccessOrganizationSession('member')).toBe(true);
+  });
+
+  it('is false for billing_manager and undefined', () => {
+    expect(canAccessOrganizationSession('billing_manager')).toBe(false);
+    expect(canAccessOrganizationSession(undefined)).toBe(false);
   });
 });
 

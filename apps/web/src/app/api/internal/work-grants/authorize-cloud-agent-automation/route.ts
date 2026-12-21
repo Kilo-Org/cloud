@@ -1,3 +1,4 @@
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import { getWorkerTrigger } from '@/lib/webhook-agent/webhook-agent-client';
@@ -31,7 +32,7 @@ const grants = [
   { scope: UTS_WORK_GRANT_LINK_SCOPE, workload: 'uts', caller: 'uts' },
 ] as const;
 
-const CREATOR_ORGANIZATION_ROLES = ['owner', 'admin', 'member'] as const;
+const CREATOR_ORGANIZATION_ROLES = ORGANIZATION_SESSION_ACCESS_ROLES;
 
 function outcome(status: 204 | 402 | 403 | 503) {
   return new Response(null, { status, headers: { 'cache-control': 'no-store' } });

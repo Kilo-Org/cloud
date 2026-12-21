@@ -1428,7 +1428,13 @@ export type ContributorChampionTier =
 
 // --- Organization types ---
 
-export { ORGANIZATION_ROLES, type OrganizationRole } from '@kilocode/app-shared/organizations';
+export {
+  canAccessOrganizationSession,
+  ORGANIZATION_PARENT_SESSION_ACCESS_ROLES,
+  ORGANIZATION_ROLES,
+  ORGANIZATION_SESSION_ACCESS_ROLES,
+  type OrganizationRole,
+} from '@kilocode/app-shared/organizations';
 
 export const OrganizationPlanSchema = z.enum(['teams', 'enterprise']);
 

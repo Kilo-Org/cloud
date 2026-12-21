@@ -4,6 +4,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
+import { canAccessOrganizationSession } from '@kilocode/app-shared/organizations';
 import {
   github_app_installations,
   organization_memberships,
@@ -367,7 +368,7 @@ export const access = route(true, async (request, config) => {
   const results = members.map(({ id, name, role }) => {
     const policy = policies.get(id);
     const ssoMet = !!policy && admitsSsoPolicy(policy, live.sso);
-    const eligible = ['owner', 'admin', 'member'].includes(role);
+    const eligible = canAccessOrganizationSession(role);
     const matches = connections.filter(connection => connection.org === id);
     const integrationId = eligible && ssoMet && matches.length === 1 ? matches[0]?.id : null;
     return { id, name: name.trim().slice(0, 120), eligible, ssoMet, integrationId };

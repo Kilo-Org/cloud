@@ -1,4 +1,5 @@
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/db/schema-types';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   github_app_installations as installations,
@@ -92,7 +93,7 @@ async function currentInstallation(connection: string, scope: z.infer<typeof sco
     .where(
       and(
         eq(memberships.kilo_user_id, scope.kiloUserId),
-        inArray(memberships.role, ['owner', 'admin', 'member']),
+        inArray(memberships.role, ORGANIZATION_SESSION_ACCESS_ROLES),
         availableAccountCondition(),
         isNull(organizations.deleted_at),
         eq(integrations.owned_by_organization_id, scope.organizationId),

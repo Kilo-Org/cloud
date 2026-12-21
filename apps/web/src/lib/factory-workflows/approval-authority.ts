@@ -3,6 +3,7 @@ import 'server-only';
 import { createHmac } from 'node:crypto';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import {
   github_app_installations,
   kilocode_users,
@@ -136,7 +137,7 @@ export async function currentRepository(
       and(
         eq(organizations.id, binding.organizationId),
         eq(kilocode_users.id, binding.userId),
-        inArray(organization_memberships.role, ['owner', 'admin', 'member']),
+        inArray(organization_memberships.role, ORGANIZATION_SESSION_ACCESS_ROLES),
         isNull(organizations.deleted_at)
       )
     );

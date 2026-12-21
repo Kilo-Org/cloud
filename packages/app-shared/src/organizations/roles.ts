@@ -51,6 +51,32 @@ export const ORGANIZATION_PARENT_ACCESS_ROLES = [
 ] as const satisfies readonly OrganizationRole[];
 
 /**
+ * Direct membership roles that may start an organization Cloud Agent session
+ * or use organization-scoped code access. Billing managers are excluded: the
+ * role carries no code access.
+ */
+export const ORGANIZATION_SESSION_ACCESS_ROLES = [
+  'owner',
+  'admin',
+  'member',
+] as const satisfies readonly OrganizationRole[];
+
+/**
+ * Roles inherited from a parent organization for session access. `member` and
+ * `billing_manager` are excluded so parent billing scope cannot widen child
+ * code access.
+ */
+export const ORGANIZATION_PARENT_SESSION_ACCESS_ROLES = [
+  'owner',
+  'admin',
+] as const satisfies readonly OrganizationRole[];
+
+/** Whether a role grants direct organization-scoped session/code access. */
+export function canAccessOrganizationSession(role: OrganizationRole | undefined): boolean {
+  return ORGANIZATION_SESSION_ACCESS_ROLES.some(allowed => allowed === role);
+}
+
+/**
  * Membership roles that receive an organization-scope spend alert: the
  * organization's owners and its billing managers. This is deliberately
  * narrower than {@link ORGANIZATION_BILLING_ROLES}: an `admin` may edit

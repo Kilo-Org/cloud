@@ -17,6 +17,7 @@ import {
   type WorkflowGrantRequest,
 } from '@kilocode/uts-contracts';
 import { matchesUtsEnvironment } from '@kilocode/web-shared/lib/sts-deployment';
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/db/schema-types';
 import {
   github_app_installations,
   kilocode_users,
@@ -77,7 +78,7 @@ function currentInstallation(input: Installation) {
                   eq(organizations.id, input.organizationId),
                   isNull(organizations.deleted_at),
                   eq(organization_memberships.kilo_user_id, input.subject),
-                  inArray(organization_memberships.role, ['owner', 'admin', 'member'])
+                  inArray(organization_memberships.role, ORGANIZATION_SESSION_ACCESS_ROLES)
                 )
               )
           )

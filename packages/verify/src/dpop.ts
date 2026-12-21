@@ -250,7 +250,9 @@ export async function verifyResourceDpopProof(input: {
   accessToken: string;
   expectedJkt: string;
   nowSeconds?: number;
-}): Promise<{ ok: true; jkt: string; jti: string; iat: number } | { ok: false; reason: DpopFailureReason }> {
+}): Promise<
+  { ok: true; jkt: string; jti: string; iat: number } | { ok: false; reason: DpopFailureReason }
+> {
   const checked = await verifyDpopProof(input);
   if (!checked.ok) return checked;
   if (!constantTimeEqual(checked.jkt, input.expectedJkt)) {

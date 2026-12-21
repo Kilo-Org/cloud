@@ -1462,13 +1462,15 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     if (uts === null) throw new Error('unreachable: assertRoute checked the UTS issuer');
     if (hasBotKeyPrefix(token)) {
-      if (scheme === 'dpop') return Promise.resolve(failures.invalidDpopToken('dpop_unbound_token'));
+      if (scheme === 'dpop')
+        return Promise.resolve(failures.invalidDpopToken('dpop_unbound_token'));
       if (route.requireDpop === true)
         return Promise.resolve(failures.invalidDpopToken('dpop_required'));
       return verifyBotKey(token, route, uts, ctx, scope);
     }
     if (hasPatPrefix(token)) {
-      if (scheme === 'dpop') return Promise.resolve(failures.invalidDpopToken('dpop_unbound_token'));
+      if (scheme === 'dpop')
+        return Promise.resolve(failures.invalidDpopToken('dpop_unbound_token'));
       if (route.requireDpop === true)
         return Promise.resolve(failures.invalidDpopToken('dpop_required'));
       return verifyPat(token, route, uts, ctx, scope);
@@ -1502,7 +1504,15 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
           : null);
       const scope = newCallScope();
       try {
-        return await dispatch(parsedAuth.token, parsedAuth.scheme, dpop, route, ctx, scope, held?.jws);
+        return await dispatch(
+          parsedAuth.token,
+          parsedAuth.scheme,
+          dpop,
+          route,
+          ctx,
+          scope,
+          held?.jws
+        );
       } finally {
         handOff(scope, ctx.waitUntil);
       }

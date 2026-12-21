@@ -1,14 +1,5 @@
-import {
-  ACCESS_TOKEN_TYPE,
-  STS_ISSUERS,
-  serviceSubject,
-} from '@kilocode/sts-contracts';
-import {
-  SignJWT,
-  calculateJwkThumbprint,
-  exportJWK,
-  generateKeyPair,
-} from 'jose';
+import { ACCESS_TOKEN_TYPE, STS_ISSUERS, serviceSubject } from '@kilocode/sts-contracts';
+import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   clearStsCache,
@@ -145,9 +136,10 @@ describe('RFC 9449 DPoP sender-constrained access tokens', () => {
     // Rejects private key material embedded in the DPoP header jwk.
     const privJwk = await exportJWK(dpopPriv);
     const leaked = await signProof({ jwk: privJwk, ath });
-    expect(
-      await verifyDpopProof({ proof: leaked, method: 'POST', url: TARGET_URL })
-    ).toEqual({ ok: false, reason: 'dpop_invalid' });
+    expect(await verifyDpopProof({ proof: leaked, method: 'POST', url: TARGET_URL })).toEqual({
+      ok: false,
+      reason: 'dpop_invalid',
+    });
   });
 
   it('enforces cnf.jkt + ath in createVerifier (including live proof check on cache hits)', async () => {

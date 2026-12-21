@@ -435,9 +435,7 @@ export function readConfig(env: Env): UtsConfig {
     staffAccountIds: new Set(vars.UTS_STAFF_ACCOUNT_IDS ?? []),
     ...(vars.UTS_EMIT_SSO_ORG_CLAIM === 'on' ? { emitSsoOrgClaim: true as const } : {}),
     ...(vars.UTS_DPOP_NONCE_MODE === 'strict' ? { dpopNonceStrict: true as const } : {}),
-    ...(vars.UTS_BIND_DPOP_ACCESS_TOKENS === 'on'
-      ? { bindDpopAccessTokens: true as const }
-      : {}),
+    ...(vars.UTS_BIND_DPOP_ACCESS_TOKENS === 'on' ? { bindDpopAccessTokens: true as const } : {}),
     ...(vars.UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY === 'on'
       ? { stepUpRequireHardwarePasskey: true as const }
       : {}),

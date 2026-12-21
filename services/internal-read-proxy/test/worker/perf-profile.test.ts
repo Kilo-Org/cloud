@@ -225,26 +225,42 @@ function workerOf(input: RequestInfo | URL): string {
   return decodeURIComponent(url.pathname.split('/workers/workers/')[1]?.split('/')[0] ?? '');
 }
 
+function emptyPprofProfile(kind: 'cpu' | 'heap'): Uint8Array {
+  const stringTable = [
+    '',
+    kind === 'cpu' ? 'cpu' : 'alloc_space',
+    kind === 'cpu' ? 'nanoseconds' : 'bytes',
+  ];
+  const sampleType = concatBytes(fieldVarint(1, 1), fieldVarint(2, 2));
+  return concatBytes(
+    fieldBytes(1, sampleType),
+    ...stringTable.map(str => fieldBytes(6, ENCODER.encode(str)))
+  );
+}
+
 function sentrySpansPayload(project: string): unknown {
   if (project === 'kilocode-web') {
     return {
       data: [
         {
           trace: 'trace-1',
-          span_id: 'span-a',
-          parent_span_id: 'parent-0',
-          description: `db.query ${SENTRY_TOKEN} a@b.co`,
+          id: 'span-a',
+          parent_span: 'parent-0',
+          'transaction.span_id': 'parent-0',
+          'span.description': `db.query ${SENTRY_TOKEN} a@b.co`,
+          'span.op': 'db.sql',
           'span.duration': 20,
-          'project.name': 'kilocode-web',
+          project: 'kilocode-web',
           'code.filepath': 'apps/example/src/a@b.co/route.ts',
           'code.lineno': 42,
         },
         {
           trace: 'trace-1',
-          span_id: 'span-b',
-          description: 'db.query',
+          id: 'span-b',
+          'transaction.span_id': 'parent-0',
+          'span.description': 'db.query',
           'span.duration': 30,
-          'project.name': 'kilocode-web',
+          project: 'kilocode-web',
         },
       ],
     };
@@ -253,20 +269,21 @@ function sentrySpansPayload(project: string): unknown {
     data: [
       {
         trace: 'trace-1',
-        span_id: 'span-c',
-        parent_span_id: 'span-a',
-        description: 'llm.call',
+        id: 'span-c',
+        parent_span: 'span-a',
+        'transaction.span_id': 'parent-0',
+        'span.description': 'llm.call',
         'span.duration': 100,
-        'project.name': 'kilo-cloud-agent',
+        project: 'kilo-cloud-agent',
         'code.filepath': 'services/cloud-agent/src/handler.ts',
         'code.lineno': 7,
       },
       {
         trace: 'trace-2',
-        span_id: 'span-evil',
-        description: 'must be dropped',
+        id: 'span-evil',
+        'span.description': 'must be dropped',
         'span.duration': 999,
-        'project.name': 'unprojected-project',
+        project: 'unprojected-project',
       },
     ],
   };
@@ -387,8 +404,11 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       expect(rawProject).toMatch(/^\d+$/);
       expect(['5', '6']).toContain(rawProject);
       const fields = url.searchParams.getAll('field');
-      expect(fields).toContain('span_id');
+      expect(fields).toContain('id');
+      expect(fields).toContain('span.description');
+      expect(fields).toContain('span.op');
       expect(fields).toContain('span.duration');
+      expect(fields).toContain('project');
       expect(fields).not.toContain('duration');
       const project = rawProject === '5' ? 'kilocode-web' : 'kilo-cloud-agent';
       return Response.json(sentrySpansPayload(project));
@@ -408,8 +428,8 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     for (const url of spanUrls) {
       expect(url.pathname).toBe('/api/0/organizations/anaconda-nq/events/');
       expect(url.searchParams.get('dataset')).toBe('spans');
-      expect(url.searchParams.get('per_page')).toBe('200');
-      expect(url.searchParams.getAll('field')).toContain('span_id');
+      expect(url.searchParams.get('per_page')).toBe('100');
+      expect(url.searchParams.getAll('field')).toContain('id');
     }
     expect(parsed.traces).toHaveLength(1);
     const trace = parsed.traces[0];
@@ -420,10 +440,14 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       'db.query [secret] [email]',
     ]);
     const first = trace?.spans.find(span => span.spanId === 'span-a');
+    const second = trace?.spans.find(span => span.spanId === 'span-b');
+    const grandchild = trace?.spans.find(span => span.spanId === 'span-c');
     expect(first?.name).toBe('db.query [secret] [email]');
     expect(first?.file).toBe('apps/example/src/[email]/route.ts');
     expect(first?.line).toBe(42);
     expect(first?.parentSpanId).toBe('parent-0');
+    expect(second?.parentSpanId).toBeUndefined();
+    expect(grandchild?.parentSpanId).toBe('span-a');
     expect(result.text).not.toContain(SENTRY_TOKEN);
     expect(result.text).not.toContain('a@b.co');
     expect(result.text).not.toContain('must be dropped');
@@ -653,5 +677,102 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     releaseFetch.resolve();
     const firstResult = await first;
     expect(firstResult.status).toBe(200);
+  });
+
+  it('skips valid zero-sample pprof captures on quiet Workers and keeps populated flamegraphs', async () => {
+    const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
+      const body = JSON.parse(String(init?.body)) as { profile_type: 'cpu' | 'heap' };
+      const worker = workerOf(input);
+      if (worker === 'cloud-agent-next') {
+        const raw = pprofProfile(
+          body.profile_type,
+          SYNTHETIC_SYMBOL,
+          'services/cloud-agent-next/src/index.ts'
+        );
+        return new Response(new Uint8Array(raw), {
+          status: 200,
+          headers: { 'content-type': 'application/protobuf' },
+        });
+      }
+      return new Response(new Uint8Array(emptyPprofProfile(body.profile_type)), {
+        status: 200,
+        headers: { 'content-type': 'application/protobuf' },
+      });
+    });
+    const proxy = await setup(fetchUpstream, stsVerifier());
+    const result = await proxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
+    expect(result.status).toBe(200);
+    const parsed = InternalReadProxyPprofResultSchema.parse(result.body);
+    expect(parsed.status).toBe('ok');
+    if (parsed.status !== 'ok') throw new Error('expected ok');
+    expect(parsed.profiles).toHaveLength(2);
+    expect(parsed.profiles.map(p => `${p.service}:${p.kind}`)).toEqual([
+      'cloud-agent-next:cpu',
+      'cloud-agent-next:heap',
+    ]);
+
+    const allEmptyFetch = vi.fn<typeof fetch>(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { profile_type: 'cpu' | 'heap' };
+      return new Response(new Uint8Array(emptyPprofProfile(body.profile_type)), {
+        status: 200,
+        headers: { 'content-type': 'application/protobuf' },
+      });
+    });
+    const emptyProxy = await setup(allEmptyFetch, stsVerifier());
+    const emptyResult = await emptyProxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
+    expect(emptyResult.status).toBe(503);
+    expect(emptyResult.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+
+    const missingBodyFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const body = JSON.parse(String(init?.body)) as { profile_type: 'cpu' | 'heap' };
+      const worker = workerOf(input);
+      if (worker === 'cloud-agent-next') {
+        const raw = pprofProfile(
+          body.profile_type,
+          SYNTHETIC_SYMBOL,
+          'services/cloud-agent-next/src/index.ts'
+        );
+        return new Response(new Uint8Array(raw), {
+          status: 200,
+          headers: { 'content-type': 'application/protobuf' },
+        });
+      }
+      return new Response(new Uint8Array(0), {
+        status: 200,
+        headers: { 'content-type': 'application/protobuf' },
+      });
+    });
+    const missingBodyProxy = await setup(missingBodyFetch, stsVerifier());
+    const missingBodyResult = await missingBodyProxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
+    expect(missingBodyResult.status).toBe(503);
+    expect(missingBodyResult.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+
+    const truncatedSampleTypeOnly = fieldBytes(
+      1,
+      concatBytes(fieldVarint(1, 1), fieldVarint(2, 2))
+    );
+    const truncatedFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const body = JSON.parse(String(init?.body)) as { profile_type: 'cpu' | 'heap' };
+      const worker = workerOf(input);
+      if (worker === 'cloud-agent-next') {
+        const raw = pprofProfile(
+          body.profile_type,
+          SYNTHETIC_SYMBOL,
+          'services/cloud-agent-next/src/index.ts'
+        );
+        return new Response(new Uint8Array(raw), {
+          status: 200,
+          headers: { 'content-type': 'application/protobuf' },
+        });
+      }
+      return new Response(new Uint8Array(truncatedSampleTypeOnly), {
+        status: 200,
+        headers: { 'content-type': 'application/protobuf' },
+      });
+    });
+    const truncatedProxy = await setup(truncatedFetch, stsVerifier());
+    const truncatedResult = await truncatedProxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
+    expect(truncatedResult.status).toBe(503);
+    expect(truncatedResult.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
   });
 });

@@ -77,13 +77,14 @@ const PROFILE_CAPTURE_TIMEOUT_MS = 15_000;
 const SENTRY_TIMEOUT_MS = 15_000;
 const MAX_CONCURRENT_CAPTURES = 4;
 const SENTRY_SPAN_FIELDS = [
-  'span_id',
-  'parent_span_id',
+  'id',
+  'parent_span',
   'trace',
-  'description',
-  'op',
+  'span.description',
+  'span.op',
+  'span.name',
   'span.duration',
-  'project.name',
+  'project',
   'transaction',
   'timestamp',
   'code.filepath',
@@ -174,7 +175,7 @@ async function capturePprofProfile(args: {
         if (signal.aborted) {
           return { error: { status: 'timeout' }, ok: false, skippable: false };
         }
-        const profile = await decodePprofProfile(
+        const decoded = await decodePprofProfile(
           read.bytes,
           args.job.kind,
           args.job.service,
@@ -183,10 +184,13 @@ async function capturePprofProfile(args: {
         if (signal.aborted) {
           return { error: { status: 'timeout' }, ok: false, skippable: false };
         }
-        if (profile === null) {
+        if (decoded.kind === 'empty') {
+          return { error: UPSTREAM_UNAVAILABLE, ok: false, skippable: true };
+        }
+        if (decoded.kind === 'malformed') {
           return { error: UPSTREAM_UNAVAILABLE, ok: false, skippable: false };
         }
-        return { ok: true, profile };
+        return { ok: true, profile: decoded.profile };
       } catch {
         return {
           error: signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
@@ -305,7 +309,7 @@ function sentrySpansUrl(args: { end: Date; projectId: string; start: Date }): UR
   url.searchParams.set('project', args.projectId);
   url.searchParams.set('start', args.start.toISOString());
   url.searchParams.set('end', args.end.toISOString());
-  url.searchParams.set('per_page', '200');
+  url.searchParams.set('per_page', '100');
   url.searchParams.set('sort', '-timestamp');
   for (const field of SENTRY_SPAN_FIELDS) url.searchParams.append('field', field);
   return url;

@@ -1770,6 +1770,81 @@ describe('createPreparationManager', () => {
   });
 
   describe('Code Review clones', () => {
+    it('deepens just the target when the review fork predates the shallow boundary', async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'review-history-'));
+      const env = {
+        PATH: process.env.PATH ?? '',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_SYSTEM: '/dev/null',
+      };
+      const git = (cwd: string, ...args: string[]) =>
+        execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
+      try {
+        git(root, 'init', '-q', '-b', 'main');
+        git(root, 'config', 'uploadpack.allowFilter', 'true');
+        // Build a long history in one process. Each provider head forks at a
+        // different distance from the tip, with no corresponding source branch.
+        const commit = (ref: string, mark: number, parent?: number, changes = '') =>
+          `commit ${ref}\nmark :${mark}\ncommitter Test <test@example.com> ${1700000000 + mark} +0000\ndata 1\nx\n${parent ? `from :${parent}\n` : ''}${changes}\n`;
+        const distances = [10, 250, 1200];
+        const tip = 1500;
+        // A file that exists only in the extended window must stay blobless.
+        const history = Array.from({ length: tip }, (_, i) =>
+          commit(
+            'refs/heads/stack/parent',
+            i + 1,
+            undefined,
+            i === 1100 ? 'M 100644 inline old.txt\ndata 3\nold\n' : i === 1101 ? 'D old.txt\n' : ''
+          )
+        ).join('');
+        const forks = distances
+          .map((distance, i) => commit(`refs/pull/${distance}/head`, tip + i + 1, tip - distance))
+          .join('');
+        execFileSync('git', ['fast-import', '--quiet'], {
+          cwd: root,
+          env,
+          input: history + forks + commit('refs/heads/main', tip + 4),
+        });
+        const historicalBlob = git(root, 'rev-parse', 'stack/parent~399:old.txt');
+        for (const distance of distances) {
+          const branch = `refs/pull/${distance}/head`;
+          const directory = path.join(root, `workspace-${distance}`);
+          const harness = createHarness(timers({ cloneMs: 10_000 }));
+          harness.setGit((args, options) =>
+            processUtils.git(args, { ...options, env, inheritEnv: false })
+          );
+          await harness.manager.prepare(
+            routeSpec({
+              directory,
+              branch,
+              createdOnPlatform: 'code-review',
+              reviewBaseBranch: 'stack/parent',
+              git: { url: `file://${root}`, platform: 'github' },
+            })
+          );
+          expect(lastFrame(harness.frames)).toMatchObject({ type: 'session.ready' });
+          expect(git(directory, 'rev-parse', 'HEAD')).toBe(git(root, 'rev-parse', branch));
+          expect(git(directory, 'merge-base', 'origin/stack/parent', 'HEAD')).toBe(
+            git(root, 'rev-parse', `${branch}^`)
+          );
+          expect(git(directory, 'branch', '-r')).not.toContain('origin/main');
+          expect(
+            execFileSync('git', ['--no-lazy-fetch', 'cat-file', '--batch-check'], {
+              cwd: directory,
+              env,
+              encoding: 'utf8',
+              input: `${historicalBlob}\n`,
+            }).trim()
+          ).toBe(`${historicalBlob} missing`);
+          const count = Number(git(directory, 'rev-list', '--count', 'origin/stack/parent'));
+          if (distance === 10) expect(count).toBe(201);
+          if (distance === 250) expect(count).toBeLessThan(tip);
+        }
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }, 30_000);
+
     it.each(['github', 'gitlab'] as const)(
       'keeps full merge history for a %s fork targeting a stacked branch, without unrelated refs',
       async platform => {

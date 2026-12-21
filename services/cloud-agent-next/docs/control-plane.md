@@ -1367,9 +1367,11 @@ process (checkout present, Kilo session open) returns `session.ready` at once. A
 for a failed route starts fresh, including a new Kilo restart budget.
 
 Fresh, single-repository GitHub and GitLab code reviews with a matching provider review ref and
-valid target branch clone the target tip without tags, restore its full history with a blobless
-unshallow, then fetch the provider ref. A missing target can use a remaining clone attempt for
-the default branch.
+valid target branch clone the target tip without tags, deepen by 200 commits, then fetch the
+provider ref. If the merge-base is missing and the repository is shallow, deepen only the target
+by another 800 commits and check again. Only a second miss in a still-shallow repository calls
+for the rest of the target's history. These fetches preserve both comparison tips and share the
+existing preparation deadline. A missing target can use a remaining clone attempt for the default branch.
 The narrow review clone sets its local `origin/HEAD` comparison alias to the verified target
 branch so Changes snapshots and `session.diff` can resolve their base without an extra fetch.
 If a GitHub pull ref disappears, a narrow clone can recover the advertised branch heads

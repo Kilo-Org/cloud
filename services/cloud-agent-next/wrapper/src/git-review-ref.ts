@@ -325,6 +325,56 @@ export function isSyntheticReviewRef(branchName: string): boolean {
   return GITHUB_PULL_REF_PATTERN.test(branchName) || GITLAB_MR_REF_PATTERN.test(branchName);
 }
 
+/** Older forks can predate the clone's shallow boundary. Keep the common path
+ * local; only walk the full target history if a second bounded window misses. */
+async function recoverReviewMergeBase(
+  options: GitReviewRefOptions,
+  baseBranch: string,
+  checkoutTarget: string
+): Promise<void> {
+  const redact = options.redact ?? redactSecrets;
+  const local = probeOptions(options, REVIEW_COMMIT_ID_MAX_OUTPUT_BYTES);
+  for (const depth of ['--deepen=800', '--unshallow']) {
+    const common = await options.runGit(
+      ['--no-lazy-fetch', 'merge-base', `refs/remotes/origin/${baseBranch}`, checkoutTarget],
+      local
+    );
+    if (common.exitCode === 0) return;
+    // Only exit 1 means no common ancestor. A command failure is not evidence
+    // that more history is needed.
+    if (common.terminationReason || common.exitCode !== 1) {
+      throw gitOperationError(common, 'checkout', redact, options.route);
+    }
+    const shallow = await options.runGit(['rev-parse', '--is-shallow-repository'], local);
+    if (shallow.exitCode !== 0) throw gitOperationError(shallow, 'checkout', redact, options.route);
+    if (shallow.stdout.trim() !== 'true') return;
+
+    // Inherit origin's negotiated filter and preserve both comparison tips:
+    // FETCH_HEAD is the provider head; the tracking ref is the cloned base.
+    const fetched = await options.runGit(
+      [
+        'fetch',
+        '--no-tags',
+        '--no-write-fetch-head',
+        '--refmap=',
+        depth,
+        'origin',
+        `refs/heads/${baseBranch}`,
+      ],
+      longGitOptions(
+        options.workspacePath,
+        options.signal,
+        options.onProgress,
+        'Fetching review base history...'
+      )
+    );
+    if (fetched.exitCode !== 0) {
+      if (!fetched.terminationReason && isMissingRemoteRef(fetched)) return;
+      throw gitOperationError(fetched, 'checkout', redact, options.route);
+    }
+  }
+}
+
 export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): Promise<void> {
   const redact = options.redact ?? redactSecrets;
   const fetchStartedAt = monotonicMs();
@@ -346,6 +396,7 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
     };
   });
   const { reviewBaseBranch } = options;
+  let verifiedBase: string | undefined;
   let narrow = options.singleBranchClone === true;
   const expandClone = async () => {
     const expanded = await options.runGit(
@@ -383,6 +434,7 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
         probeOptions(options, REVIEW_COMMIT_ID_MAX_OUTPUT_BYTES)
       );
       if (linked.exitCode !== 0) throw gitOperationError(linked, 'checkout', redact, options.route);
+      verifiedBase = reviewBaseBranch;
     }
   }
   const fetchResult = await options.runGit(
@@ -435,6 +487,8 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
     checkoutTarget = fallbackCommit;
     expectedHeadFallback = 'used';
   }
+
+  if (verifiedBase) await recoverReviewMergeBase(options, verifiedBase, checkoutTarget);
 
   // Start the probe beside the checkout and never await it. The checkout begins
   // immediately and its result and timeout classification do not depend on it.

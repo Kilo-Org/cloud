@@ -233,6 +233,30 @@ describe('git review refs', () => {
     ]);
   });
 
+  it.each([1, 128])(
+    'does not deepen complete or broken history (merge-base exit %i)',
+    async exitCode => {
+      const fetches: string[][] = [];
+      const checkout = checkoutSyntheticReviewRef({
+        workspacePath: '/workspace',
+        branchName: 'refs/pull/42/head',
+        singleBranchClone: true,
+        reviewBaseBranch: 'release',
+        runGit: async args => {
+          if (args[0] === 'fetch') fetches.push(args);
+          if (args.includes('merge-base')) return result(exitCode);
+          if (args.includes('--is-shallow-repository')) return result(0, 'false\n');
+          return result();
+        },
+      });
+      const failure = await checkout.catch((error: unknown) => error);
+      if (exitCode === 1) expect(failure).toBeUndefined();
+      else expect(failure).toMatchObject({ message: 'Repository checkout failed' });
+      expect(fetches).toHaveLength(1);
+      expect(fetches[0]).toContain('refs/pull/42/head');
+    }
+  );
+
   it.each([
     ['an invalid SHA', 'abc123'],
     ['an uppercase SHA', 'A'.repeat(40)],

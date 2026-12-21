@@ -256,11 +256,7 @@ function validateMcpParamPathHeader(options: {
   return null;
 }
 
-function expectedMcpName(
-  method: string,
-  params: unknown,
-  isModern: boolean
-): string | undefined {
+function expectedMcpName(method: string, params: unknown, isModern: boolean): string | undefined {
   if (!isPlainObject(params)) return undefined;
   if (method === 'tools/call' || method === 'prompts/get') {
     return typeof params['name'] === 'string' ? params['name'] : undefined;

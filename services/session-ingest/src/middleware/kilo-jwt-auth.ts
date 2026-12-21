@@ -484,10 +484,14 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         });
       }
       if (admission.kind === 'organization_refused') {
-        if (cliWebsocketUpgrade) return rejectCliWebsocket('invalid-token');
-        return c.json({ success: false, error: 'Forbidden' }, 403, {
-          'cache-control': 'no-store',
-        });
+        // The ingest handler resolves session access inside the token's tenant itself and
+        // answers 404 for a revoked membership, preserving that route's not-found contract.
+        if (route !== 'ingest') {
+          if (cliWebsocketUpgrade) return rejectCliWebsocket('invalid-token');
+          return c.json({ success: false, error: 'Forbidden' }, 403, {
+            'cache-control': 'no-store',
+          });
+        }
       }
       if (admission.kind === 'sso_required') {
         return c.json({ success: false, error: 'sso_required' }, 403, {

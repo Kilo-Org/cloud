@@ -210,6 +210,7 @@ function makeApp() {
     selectUtsUserRoute('connect')
   );
   app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
+  app.on('POST', '/api/session/:sessionId/ingest', selectUtsUserRoute('ingest'));
   app.on('GET', '/api/sessions/active', selectUtsActiveSessionsRoute());
   app.on('GET', '/api/user/cli', selectUtsCliRoute());
   app.use('/api/*', kiloJwtAuthMiddleware);
@@ -228,6 +229,13 @@ function makeApp() {
     return c.json({ user_id: c.get('user_id'), instances: [] });
   });
   app.get('/api/sessions/active', c => c.json({ user_id: c.get('user_id') }));
+  app.post('/api/session/:sessionId/ingest', c => {
+    dbState.downstreamCalls++;
+    return c.json({
+      user_id: c.get('user_id'),
+      organizationId: c.get('utsUploadOrganizationId') ?? null,
+    });
+  });
   app.get('/api/session/:sessionId/diff', c => {
     dbState.downstreamCalls++;
     return c.json({ user_id: c.get('user_id'), userBearer: c.get('userBearer') ?? null });
@@ -692,6 +700,36 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(await res.json()).toEqual({ success: false, error: 'Forbidden' });
   });
 
+  it('leaves an ingest membership refusal to the session access check', async () => {
+    const fixture = await (connectFixture ??= createUtsFixture('production'));
+    const env: TestEnv = {
+      ...makeEnv(null),
+      NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
+      WORKER_ENV: 'production',
+      UTS_FEED: fixture.feed,
+    };
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const claims = {
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: 'session-ingest:sessions.write',
+      client_id: 'kilo-cli',
+      org: organizationId,
+      amr: ['sso'],
+    };
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    readInteractiveOrganizationAccess.mockResolvedValue('not_member');
+
+    const res = await request(await fixture.mint(claims), {
+      env,
+      method: 'POST',
+      path: '/api/session/ses_12345678901234567890123456/ingest',
+    }).response;
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ user_id: 'usr_123', organizationId });
+  });
+
   it('refuses a token at its exact expiry boundary', async () => {
     const fixture = await (connectFixture ??= createUtsFixture('production'));
     const env: TestEnv = {
@@ -701,11 +739,13 @@ describe('kiloJwtAuthMiddleware', () => {
       UTS_FEED: fixture.feed,
     };
     const now = Math.floor(Date.now() / 1000);
+    const organizationId = '11111111-1111-4111-8111-111111111111';
     const claims = {
       aud: SESSION_INGEST_AUDIENCE,
       sub: 'usr_123',
       scope: SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
       client_id: 'kilo-web',
+      org: organizationId,
       iat: now - 10,
       exp: now,
     };
@@ -718,6 +758,7 @@ describe('kiloJwtAuthMiddleware', () => {
 
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ success: false, error: 'Invalid or expired token' });
+    expect(dbState.queries).toBe(0);
     expect(readInteractiveOrganizationAccess).not.toHaveBeenCalled();
   });
 

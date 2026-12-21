@@ -24,7 +24,11 @@ import {
 } from '../../db/schema';
 import type { Env, UtsConfig } from '../../env';
 import { identityStoreBinding } from '../../grants/binding';
-import { revokeFirstPartyGrants, revokeThirdPartyFamilies } from '../../grants/end';
+import {
+  flushThirdPartyFamilyFeedEntries,
+  revokeFirstPartyGrants,
+  revokeThirdPartyFamilies,
+} from '../../grants/end';
 import { FeedEntriesSchema, grantFeedExpiry } from '../../revocation/entries';
 import { feedPublisher } from '../../revocation/publish';
 import { feedEntriesOfTransaction, verifiedFeedEntries } from '../../revocation/store';
@@ -138,13 +142,15 @@ export async function applyBackchannelLogout(
         await lockSubject(tx, subject);
       }
 
-      // Revoke bound OIDC families BEFORE updating browser_sessions so family row locks precede
-      // `browser_session_end_feed`'s global `uts.revocation_feed_meta` lock and audit counts stay exact.
+      // Revoke bound OIDC families BEFORE updating browser_sessions with deferred feed writes so
+      // `uts.revocation_feed_meta` is never held while acquiring family or browser-session locks
+      // across one or more accounts, and audit counts stay exact.
       const pendingBrowsers = await tx
         .select({ id: browserSessions.id, accountId: browserSessions.accountId })
         .from(browserSessions)
         .where(browserPredicate);
       const revokedFamiliesByAccount = new Map<string, number>();
+      const deferredFamilyFeedIds: string[] = [];
       if (pendingBrowsers.length > 0) {
         const browsersByAccount = new Map<string, string[]>();
         for (const row of pendingBrowsers) {
@@ -159,7 +165,8 @@ export async function applyBackchannelLogout(
             tx,
             accountId,
             sessionIds,
-            'session_ended'
+            'session_ended',
+            deferredFamilyFeedIds
           );
           revokedFamiliesByAccount.set(accountId, revokedFamilyIds.length);
         }
@@ -170,6 +177,7 @@ export async function applyBackchannelLogout(
         .set({ status: 'revoked', revokedAt: now, revokeReason: 'session_ended' })
         .where(browserPredicate)
         .returning({ id: browserSessions.id, accountId: browserSessions.accountId });
+      await flushThirdPartyFamilyFeedEntries(tx, deferredFamilyFeedIds);
       browserSessionCount = revokedBrowsers.length;
       const grantMatches = sql`EXISTS (
         SELECT 1 FROM ${deviceSessions}

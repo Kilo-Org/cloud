@@ -31,6 +31,23 @@ export async function recordThirdPartyFamilyRevocations(
     ON CONFLICT (kind, subject_id) DO NOTHING`);
 }
 
+/**
+ * Inserts previously deferred `third_party_family` feed-eligible ids collected via `feedOut` into
+ * `uts.revocations` after all table row locks (including `browser_sessions`) have been acquired.
+ */
+export async function flushThirdPartyFamilyFeedEntries(
+  tx: UtsDb,
+  ids: readonly string[]
+): Promise<void> {
+  if (ids.length === 0) return;
+  await tx.execute(sql`
+    INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+    SELECT 'third_party_family'::uts.revocation_kind, id, ${grantFeedExpiry}
+    FROM unnest(${sql.param(ids)}::text[]) AS ids(id)
+    ON CONFLICT (kind, subject_id) DO NOTHING
+  `);
+}
+
 type RevokeReason = NonNullable<typeof refreshGrants.$inferSelect.revokeReason>;
 
 export type FirstPartyGrantRevocation = {

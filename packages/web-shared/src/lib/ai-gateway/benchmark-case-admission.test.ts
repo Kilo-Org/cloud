@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 import {
-  BENCHMARK_ADMISSION_HEADER,
   BENCHMARK_ASSIGNMENT_HEADER,
   BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE,
   BENCHMARK_PLATFORM_PROJECT_ID,
@@ -38,6 +37,13 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
   stsServiceTokenWithin: mockReadToken,
   stsTokenFailure: () => ({ errorName: 'ServiceTokenError' }),
+}));
+// Drift sentinel: the refusal helper must read this from the shared contract instead of
+// repeating the wire literal, so a contract rename cannot silently split the components.
+const ADMISSION_HEADER_CONTRACT_DRIFT = 'x-kilo-benchmark-admission-constant-drift';
+jest.mock('@kilocode/auto-routing-contracts', () => ({
+  ...jest.requireActual<object>('@kilocode/auto-routing-contracts'),
+  BENCHMARK_ADMISSION_HEADER: ADMISSION_HEADER_CONTRACT_DRIFT,
 }));
 jest.mock('@vercel/functions', () => ({ waitUntil: mockWaitUntil }));
 
@@ -428,11 +434,21 @@ describe('signedModelViolation', () => {
 });
 
 describe('refusal header', () => {
-  it('marks every refusal as such and never as admitted', () => {
+  it('marks every refusal with the shared admission header and never as admitted', () => {
     for (const reason of ['payment_refused', 'payer_changed', 'admission_unavailable'] as const) {
       const response = benchmarkRefusalResponse(reason, true);
-      expect(response.headers.get(BENCHMARK_ADMISSION_HEADER)).toBe('refused');
+      expect(response.headers.get(ADMISSION_HEADER_CONTRACT_DRIFT)).toBe('refused');
       expect(response.headers.get(BENCHMARK_USAGE_ID_HEADER)).toBeNull();
     }
+  });
+
+  it('pins the canonical benchmark wire header names', () => {
+    const contracts = jest.requireActual<Record<string, string>>(
+      '@kilocode/auto-routing-contracts'
+    );
+    expect(contracts.BENCHMARK_ADMISSION_HEADER).toBe('x-kilo-benchmark-admission');
+    expect(contracts.BENCHMARK_USAGE_ID_HEADER).toBe('x-kilo-benchmark-usage-id');
+    expect(contracts.BENCHMARK_MODEL_REQUEST_ID_HEADER).toBe('x-kilo-benchmark-model-request-id');
+    expect(contracts.BENCHMARK_CASE_STOP_HEADER).toBe('x-kilo-benchmark-stop');
   });
 });

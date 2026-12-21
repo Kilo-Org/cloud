@@ -7,6 +7,7 @@ import {
   BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_INFERENCE_APIS,
+  BENCHMARK_MODEL_REQUEST_ID_HEADER,
   DEFAULT_BENCHMARK_ORG_ID,
 } from '@kilocode/auto-routing-contracts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -2493,10 +2494,13 @@ it('refuses a malformed or combined split credential without starting a CLI', as
   expect(mocks.spawn).not.toHaveBeenCalled();
 });
 
-it('strips a CLI-supplied model request id and mints one per outbound call', async () => {
+it('strips CLI-supplied benchmark admission headers and mints one model request id per call', async () => {
   const ids: string[] = [];
   const fetch = vi.fn(async (_url: URL, init: RequestInit) => {
-    ids.push((init.headers as Record<string, string>)['x-kilo-benchmark-model-request-id']);
+    const headers = init.headers as Record<string, string>;
+    expect(headers).not.toHaveProperty(BENCHMARK_ADMISSION_HEADER);
+    expect(headers).not.toHaveProperty(BENCHMARK_CASE_STOP_HEADER);
+    ids.push(headers[BENCHMARK_MODEL_REQUEST_ID_HEADER]);
     return new Response('{}', { status: 200 });
   });
   vi.stubGlobal('fetch', fetch);
@@ -2505,7 +2509,9 @@ it('strips a CLI-supplied model request id and mints one per outbound call', asy
   await flushServer();
 
   await beginProxyRequest('POST', '/api/gateway/v1/responses', '{}', {
-    'x-kilo-benchmark-model-request-id': '11111111-1111-4111-8111-111111111111',
+    [BENCHMARK_MODEL_REQUEST_ID_HEADER]: '11111111-1111-4111-8111-111111111111',
+    [BENCHMARK_ADMISSION_HEADER]: 'refused',
+    [BENCHMARK_CASE_STOP_HEADER]: 'paused',
   }).done;
   await flushServer();
 

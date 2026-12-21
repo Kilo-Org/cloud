@@ -160,10 +160,10 @@ const PROXY_DROPPED_HEADERS = new Set([
   'expect',
   'x-kilo-benchmark-case',
   // Set by this proxy only: a CLI value must never choose the billing identity.
-  'x-kilo-benchmark-model-request-id',
+  MODEL_REQUEST_ID_HEADER,
   // Never accepted inbound: a stop is a Worker-origin refusal marker only.
-  'x-kilo-benchmark-stop',
-  'x-kilo-benchmark-admission',
+  CASE_STOP_HEADER,
+  ADMISSION_HEADER,
 ]);
 // Untrusted CLI headers in these families can carry tenant routing, forwarding or internal
 // credentials; no legitimate CLI protocol header uses them.

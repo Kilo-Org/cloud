@@ -9,6 +9,7 @@ import {
   UTS_SANDBOX_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_SANDBOX_WORKLOAD,
   UTS_SCOPE_PATTERN,
+  parseSandboxSessionKey,
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
@@ -163,7 +164,7 @@ function sandboxGrantStore(
         input.scopes.some(
           (scope, i) => !UTS_SCOPE_PATTERN.test(scope) || (i > 0 && input.scopes[i - 1] >= scope)
         ) ||
-        !/^.+:(0|[1-9][0-9]*)$/s.test(input.sessionId) ||
+        parseSandboxSessionKey(input.sessionId) === null ||
         [input.sessionId, input.authorizationId, input.allocationId].some(id => {
           const length = [...id].length;
           return length < 1 || length > 256;

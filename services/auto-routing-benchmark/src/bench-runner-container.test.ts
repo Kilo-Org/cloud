@@ -1,4 +1,5 @@
 import { Container } from '@cloudflare/containers';
+import { BENCHMARK_CASE_TTL_MS } from '@kilocode/auto-routing-contracts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BenchRunnerContainer } from './bench-runner-container';
 import {
@@ -19,6 +20,23 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it('injects the canonical case TTL on creation and after a state reset', async () => {
+  const storage = fakeStorage();
+  const container = createContainer({ storage });
+  const ttl = String(BENCHMARK_CASE_TTL_MS);
+  expect(container.envVars.KILO_BENCHMARK_CASE_TTL_MS).toBe(ttl);
+
+  await storage.put(
+    'container-isolation-scope',
+    containerScopeKey({ runId: 'run-1', model: 'vendor/model', variant: 'high' })
+  );
+  const destroyed = await container.fetch(
+    new Request('http://container/admin/destroy', { method: 'POST' })
+  );
+  expect(destroyed.status).toBe(200);
+  expect(container.envVars.KILO_BENCHMARK_CASE_TTL_MS).toBe(ttl);
 });
 
 it('relays the caller cancellation of a case through a signal of its own', async () => {

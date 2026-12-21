@@ -23,6 +23,9 @@ import {
 } from '@kilocode/uts-contracts';
 import { CLIENT_ATTESTATION_ALGORITHMS } from '../attest/client-attestation';
 import type { UtsConfig } from '../env';
+import { SignableIdTokenClaimsSchema } from '../keys/claims';
+import { UTS_SIGNING_ALGS } from '../keys/ed25519';
+import { SUPPORTED_ALGS } from '../oidc-exchange/verify-jwt';
 import type { OAuthService } from '../oauth/routes';
 
 /** Which conditionally served members the metadata lists. */
@@ -108,20 +111,7 @@ export function authorizationServerMetadata(
       ...(attestReady ? [UTS_ATTEST_JWT_CLIENT_AUTH] : []),
     ],
     ...(oauth.deps.workloadOidc
-      ? {
-          token_endpoint_auth_signing_alg_values_supported: [
-            'EdDSA',
-            'ES256',
-            'ES384',
-            'ES512',
-            'RS256',
-            'RS384',
-            'RS512',
-            'PS256',
-            'PS384',
-            'PS512',
-          ],
-        }
+      ? { token_endpoint_auth_signing_alg_values_supported: [...SUPPORTED_ALGS] }
       : webClientReady
         ? { token_endpoint_auth_signing_alg_values_supported: WebAssertionAlgorithmSchema.options }
         : {}),
@@ -159,8 +149,8 @@ export function authorizationServerMetadata(
 /**
  * OIDC Discovery 1.0 metadata at `/.well-known/openid-configuration`: the RFC 8414 document plus
  * the OpenID Provider members. ID tokens are signed with the same signer keys as access tokens
- * (`ML-DSA-87` and `EdDSA`), subjects are the public account id, and the claims are those the
- * `openid` and `email` scopes release. UTS takes no request objects and no `claims` parameter;
+ * (`ML-DSA-87` and `EdDSA`), subjects are the public account id, and the claims are those of the
+ * strict ID-token claim schema. UTS takes no request objects and no `claims` parameter;
  * `request_uri_parameter_supported` defaults to true when omitted, so all three are published as
  * false. A `request_uri` from the pushed authorization request endpoint is accepted regardless
  * (RFC 9126 section 4). `prompt_values_supported` lists every `prompt` value `/authorize` honors,
@@ -178,21 +168,8 @@ export function openIdProviderMetadata(
     ...authorizationServerMetadata(config, oauth, served),
     userinfo_endpoint: `${config.endpoints.issuer}${UTS_USERINFO_PATH}`,
     subject_types_supported: ['public'],
-    id_token_signing_alg_values_supported: ['ML-DSA-87', 'EdDSA'],
-    claims_supported: [
-      'sub',
-      'iss',
-      'aud',
-      'exp',
-      'iat',
-      'auth_time',
-      'amr',
-      'acr',
-      'nonce',
-      'at_hash',
-      'email',
-      'email_verified',
-    ],
+    id_token_signing_alg_values_supported: [...UTS_SIGNING_ALGS],
+    claims_supported: Object.keys(SignableIdTokenClaimsSchema.shape),
     request_parameter_supported: false,
     request_uri_parameter_supported: false,
     claims_parameter_supported: false,

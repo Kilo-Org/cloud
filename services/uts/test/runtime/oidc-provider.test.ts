@@ -290,7 +290,7 @@ describe('OIDC Discovery: /.well-known/openid-configuration', () => {
       jwks_uri: config.endpoints.jwksUri,
       response_types_supported: ['code'],
       subject_types_supported: ['public'],
-      id_token_signing_alg_values_supported: ['ML-DSA-87', 'EdDSA'],
+      id_token_signing_alg_values_supported: ['EdDSA', 'ML-DSA-87'],
       request_parameter_supported: false,
       request_uri_parameter_supported: false,
       claims_parameter_supported: false,

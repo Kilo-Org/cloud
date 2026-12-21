@@ -2,6 +2,11 @@ import { TRPCError } from '@trpc/server';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2, type OperationLedgerRow } from '@kilocode/db/schema';
+import {
+  WORKTREE_CHAT_CREATION_FAILED_MESSAGE,
+  WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE,
+  WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE,
+} from '@kilocode/session-ingest-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   SELECTABLE_SANDBOX_ALLOCATIONS,
@@ -26,6 +31,14 @@ import {
   type SiblingCreateRun,
   type WorktreeSource,
 } from './session-worktree.js';
+
+describe('worktree chat refusal contract', () => {
+  it('pins the stable wire marker values', () => {
+    expect(WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE).toBe('worktree_source_not_eligible');
+    expect(WORKTREE_CHAT_CREATION_FAILED_MESSAGE).toBe('worktree_chat_creation_failed');
+    expect(WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE).toBe('worktree_chat_registration_failed');
+  });
+});
 
 const {
   admitOperationMock,

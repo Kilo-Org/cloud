@@ -8,7 +8,12 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { identifyClient } from '../../oauth/clients';
-import { failureResponse, oauthError, temporarilyUnavailable } from '../../oauth/errors';
+import {
+  RETRY_AFTER_SECONDS,
+  failureResponse,
+  oauthError,
+  temporarilyUnavailable,
+} from '../../oauth/errors';
 import {
   audiencesOfResources,
   parseScopes,
@@ -222,7 +227,9 @@ export async function handleDeviceAuthorization(
       };
       return jsonResponse(body, 200, { Pragma: 'no-cache' });
     }
-    return oauthError('temporarily_unavailable', 503, undefined, { 'Retry-After': '2' });
+    return oauthError('temporarily_unavailable', 503, undefined, {
+      'Retry-After': String(RETRY_AFTER_SECONDS),
+    });
   } catch (error) {
     return failureResponse(error, 'device_authorization');
   }

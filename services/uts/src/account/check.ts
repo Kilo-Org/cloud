@@ -13,6 +13,7 @@ import {
 import { z } from 'zod';
 import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
 import { readBoundedJson } from '../request-body';
+import { RETRY_AFTER_SECONDS } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import {
   NO_VERIFIER_RETRY_SECONDS,
@@ -57,9 +58,6 @@ const ExistsRowSchema = z.object({ exists: z.boolean() });
 /** One primary-key probe of the reader view; the id is a bound parameter, never interpolated. */
 const ACCOUNT_EXISTS_STATEMENT =
   'SELECT EXISTS (SELECT 1 FROM uts_read.accounts AS account WHERE account.id = $1) AS exists';
-
-/** Seconds a caller waits after a retryable replica failure. */
-const RETRY_AFTER_SECONDS = 2;
 
 /** Each call opens one replica connection for its statement and closes it in the background. */
 export function replicaAccountCheck(

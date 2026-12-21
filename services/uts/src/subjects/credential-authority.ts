@@ -6,7 +6,11 @@ import { IdentityStoreError, type UtsDb } from '../db/client';
 import { accounts, passkeyCredentials, pendingMailboxMoves, signInMethods } from '../db/schema';
 import type { FeedMode } from '../grants/end';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
-import { ssoAuthorityForConnection, ssoAuthorityForDomain } from '../sso-authority/ports';
+import {
+  requiresSsoAuthority,
+  ssoAuthorityForConnection,
+  ssoAuthorityForDomain,
+} from '../sso-authority/ports';
 import { lockSsoDomain } from './authority-locks';
 import { rejectAuthorityEffect } from './held-effects';
 import { blockInFeed, revokeEverything } from './revoke-store';
@@ -247,10 +251,9 @@ export async function requiredSsoOrganization(
   if (sso === null) return { kind: 'unavailable' };
   const authority = await ssoAuthorityForDomain(sso, mailboxDomain(email));
   if (authority.kind === 'unavailable') return { kind: 'unavailable' };
+  if (!requiresSsoAuthority(authority)) return { kind: 'not_required' };
   if (authority.kind === 'misconfigured')
     return { kind: 'required', orgId: null, workosOrganizationId: null };
-  if (authority.kind !== 'ok' || authority.enforcement !== 'required')
-    return { kind: 'not_required' };
   return {
     kind: 'required',
     orgId: authority.appOrganizationId,

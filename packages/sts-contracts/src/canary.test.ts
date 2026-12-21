@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   STS_CANARY_DETAIL_MAX,
+  STS_CANARY_WEB_METADATA_DESTINATION,
+  STS_CANARY_WEB_METADATA_PATH,
+  STS_CANARY_WEB_ROUTE_PATH,
   STS_DENIED_PROBE_APL_EXCLUSION,
   StsCanaryCheckSchema,
   StsCanaryReportSchema,
@@ -59,6 +62,20 @@ describe('STS canary report', () => {
         negatives: { ...PASSING.negatives, stsDenied: 'skipped' },
       }).success
     ).toBe(false);
+  });
+});
+
+describe('STS canary web paths', () => {
+  it('derives the metadata path and rewrite destination from the canonical route path', () => {
+    expect(STS_CANARY_WEB_ROUTE_PATH).toBe('/api/internal/sts-canary');
+    expect(STS_CANARY_WEB_METADATA_PATH).toBe(
+      '/.well-known/oauth-protected-resource/api/internal/sts-canary'
+    );
+    expect(STS_CANARY_WEB_METADATA_PATH).toBe(
+      `/.well-known/oauth-protected-resource${STS_CANARY_WEB_ROUTE_PATH}`
+    );
+    expect(STS_CANARY_WEB_METADATA_DESTINATION).toBe('/api/internal/sts-canary/metadata');
+    expect(STS_CANARY_WEB_METADATA_DESTINATION).toBe(`${STS_CANARY_WEB_ROUTE_PATH}/metadata`);
   });
 });
 

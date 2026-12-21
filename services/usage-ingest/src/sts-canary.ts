@@ -9,6 +9,7 @@ import {
   STS_CANARY_VERIFY_CALLS_MAX,
   STS_CANARY_VERIFY_PATH,
   STS_CANARY_RUN_HEADER,
+  STS_CANARY_WEB_ROUTE_PATH,
   StsCanaryReportSchema,
   StsCanaryRunIdSchema,
   USAGE_INGEST_CANARY_TOKEN,
@@ -81,9 +82,6 @@ const CANONICAL_WEB_ORIGINS: Readonly<Record<string, string>> = {
   production: 'https://app.kilo.ai',
 };
 
-/** The Web app's canary route, the one `WEB_STS_CANARY_URL` names in each environment. */
-const WEB_CANARY_PATH = '/api/internal/sts-canary';
-
 /**
  * `WEB_STS_CANARY_URL` when it is exactly the Web canary route of this environment, or an explicit
  * loopback route for local development; null for any other destination. The environment is the one
@@ -94,11 +92,11 @@ function pinnedWebCanaryUrl(env: StsCanaryEnv): string | null {
   const canonical = environment === undefined ? undefined : CANONICAL_WEB_ORIGINS[environment];
   const origin = pinnedOrigin(
     env.WEB_STS_CANARY_URL,
-    WEB_CANARY_PATH,
+    STS_CANARY_WEB_ROUTE_PATH,
     canonical,
     env.STS_ENVIRONMENT
   );
-  return origin === null ? null : `${origin}${WEB_CANARY_PATH}`;
+  return origin === null ? null : `${origin}${STS_CANARY_WEB_ROUTE_PATH}`;
 }
 
 /**

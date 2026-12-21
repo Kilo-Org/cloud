@@ -4146,18 +4146,14 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
       const deps = {
         ...deviceDeps(signIn.deps),
         thirdParty: {
-          clients: thirdPartyClients({
-            store: store.access,
-            fetcher: metadataFetcher(deviceClient),
-            now: () => 1_700_000_000_000,
-          }),
+          clients: thirdPartyClients(
+            resolverDeps(store.access, async () => Response.json(deviceClient))
+          ),
           store: store.access,
         },
       };
-      const response = await handleDeviceVerification(
-        new Request(`${ORIGIN}/device?user_code=BCDF-GHJK`, {
-          headers: { Cookie: SESSION_COOKIE },
-        }),
+      const response = await handleDevicePage(
+        pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
         deps
       );
       expect(response.status).toBe(200);

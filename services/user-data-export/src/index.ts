@@ -17,8 +17,8 @@ import {
   STS_USER_DATA_EXPORT_DOWNLOAD,
 } from '@kilocode/sts-contracts';
 import {
-  USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
   USER_DATA_EXPORT_AUDIENCE,
+  withinExportAssertionBounds,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   EXPORT_DISPATCH_TARGET_HEADER,
@@ -34,9 +34,9 @@ import {
   type UtsUserGate,
 } from '@kilocode/worker-uts-auth';
 import {
+  USER_DATA_EXPORT_UTS_ROUTES,
   userDataExportGate,
   userDataExportUtsRouteName,
-  withinExportAssertionBounds,
   type UserDataExportUtsRouteName,
 } from './uts-route';
 
@@ -149,8 +149,7 @@ async function legacyUserId(token: string, nextAuthSecret: string): Promise<stri
   if (
     payload.iat === undefined ||
     payload.exp === undefined ||
-    payload.iat > now + 30 ||
-    payload.exp - payload.iat > USER_DATA_EXPORT_ASSERTION_TTL_SECONDS
+    !withinExportAssertionBounds({ iat: payload.iat, exp: payload.exp }, now)
   ) {
     return null;
   }
@@ -332,7 +331,7 @@ export default {
     }
     const kiloUserId = authentication.userId;
     try {
-      if (request.method === 'POST' && url.pathname === '/internal/exports/dispatch') {
+      if (request.method === 'POST' && url.pathname === USER_DATA_EXPORT_UTS_ROUTES.dispatch.path) {
         const parsed = AdmitExportSchema.safeParse(await readJson(request));
         if (!parsed.success) {
           logExportEvent('warn', 'export_http_invalid_request', {
@@ -393,7 +392,7 @@ export default {
         });
         return Response.json({ accepted: true }, { status: 202 });
       }
-      if (request.method === 'POST' && url.pathname === '/internal/exports/download') {
+      if (request.method === 'POST' && url.pathname === USER_DATA_EXPORT_UTS_ROUTES.download.path) {
         const parsed = DownloadRequestSchema.safeParse(await readJson(request));
         if (!parsed.success) {
           logExportEvent('warn', 'export_http_invalid_request', {

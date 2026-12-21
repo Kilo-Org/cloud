@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { z } from 'zod';
-import { resourceOriginOf } from '@kilocode/uts-contracts';
+import { resourceOriginOf, USER_DATA_EXPORT_UTS_ROUTES } from '@kilocode/uts-contracts';
 import { USER_DATA_EXPORT_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -22,6 +22,7 @@ import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signi
 import {
   USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
   USER_DATA_EXPORT_AUDIENCE,
+  withinExportAssertionBounds,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   STS_USER_DATA_EXPORT_DISPATCH,
@@ -37,8 +38,8 @@ const LOCAL_EXPORT_WORKER_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const DEPLOYED_EXPORT_WORKER_HOST = 'user-data-export.kilosessions.ai';
 const REQUEST_TIMEOUT_MS = 10_000;
 const EXPORT_REQUEST_SCOPES = {
-  '/internal/exports/dispatch': STS_USER_DATA_EXPORT_DISPATCH,
-  '/internal/exports/download': STS_USER_DATA_EXPORT_DOWNLOAD,
+  [USER_DATA_EXPORT_UTS_ROUTES.dispatch.path]: STS_USER_DATA_EXPORT_DISPATCH,
+  [USER_DATA_EXPORT_UTS_ROUTES.download.path]: STS_USER_DATA_EXPORT_DOWNLOAD,
 };
 
 type DispatchWorkerResponse =
@@ -111,12 +112,7 @@ async function mintBrowserExportAssertion(
   });
   if (mint.kind !== 'issued') return null;
   const { iat, exp, jti } = mint.claims;
-  if (
-    iat > Math.floor(Date.now() / 1000) + 30 ||
-    exp - iat > USER_DATA_EXPORT_ASSERTION_TTL_SECONDS
-  ) {
-    return null;
-  }
+  if (!withinExportAssertionBounds({ iat, exp })) return null;
   return { token: mint.token, jti };
 }
 
@@ -164,7 +160,7 @@ async function postExportWorker(
   if (credential === null) return null;
 
   const url = new URL(path, baseUrl);
-  const dispatch = path === '/internal/exports/dispatch';
+  const dispatch = path === USER_DATA_EXPORT_UTS_ROUTES.dispatch.path;
   // A scoped UTS browser session takes the UTS arm. The browser session alone selects it; once
   // selected, a refusal never falls back to the legacy service assertion.
   const useUts = browserSession !== undefined && browserSession.scopedUtsBrowserSession === true;
@@ -217,7 +213,7 @@ export async function dispatchUserDataExport(input: {
   browserSession?: ExportBrowserSession;
 }): Promise<DispatchWorkerResponse> {
   const response = await postExportWorker(
-    '/internal/exports/dispatch',
+    USER_DATA_EXPORT_UTS_ROUTES.dispatch.path,
     input.kiloUserId,
     { version: 1, operation: 'generate', exportId: input.exportId, generation: input.generation },
     undefined,
@@ -238,7 +234,7 @@ export async function requestUserDataExportDownload(input: {
   browserSession?: ExportBrowserSession;
 }): Promise<DownloadWorkerResponse> {
   const response = await postExportWorker(
-    '/internal/exports/download',
+    USER_DATA_EXPORT_UTS_ROUTES.download.path,
     input.kiloUserId,
     { version: 1, exportId: input.exportId },
     undefined,

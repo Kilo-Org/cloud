@@ -4,6 +4,7 @@ import {
   ExaUsageWriteResponseSchema,
   UsageRecordResponseSchema,
   USAGE_CLASS_LIMIT_HEADER,
+  UsageWriterAdmissionRejectionSchema,
   toUsageRecordWireBody,
   type EnkryptUsageBatchWriteResponse,
   type EnkryptUsageWrite,
@@ -12,15 +13,11 @@ import {
   type ExaUsageWriteResponse,
   type UsageRecordRequest,
   type UsageRecordResponse,
+  type UsageWriterAdmissionRejectionReason,
 } from '@kilocode/usage-contracts';
 import { readBoundedStream } from './bounded-stream-reader';
-import { z } from 'zod';
 
-const AdmissionRejectionSchema = z.strictObject({
-  error: z.literal('Usage writer overloaded'),
-  reason: z.enum(['queue_limit', 'pool_waiting', 'pool_busy']),
-});
-type AdmissionReason = z.infer<typeof AdmissionRejectionSchema>['reason'];
+type AdmissionReason = UsageWriterAdmissionRejectionReason;
 
 /** Exactly one credential: the legacy shared secret or an STS service token, never both. */
 export type UsageWriterConfig = {
@@ -152,7 +149,7 @@ async function sendUsageWrite<Result, Status extends WriterStatus>(
             const value: unknown = JSON.parse(
               new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(body.bytes)
             );
-            const parsed = AdmissionRejectionSchema.safeParse(value);
+            const parsed = UsageWriterAdmissionRejectionSchema.safeParse(value);
             if (parsed.success) admissionReason = parsed.data.reason;
           }
         }

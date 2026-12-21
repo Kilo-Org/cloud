@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { pool, taggedWriterPool } from '@kilocode/web-shared/lib/drizzle';
+import type { UsageWriterAdmissionRejectionReason } from '@kilocode/usage-contracts';
 
 type WriterPool = {
   options: { max: number };
@@ -10,7 +11,7 @@ type WriterPool = {
 };
 
 type QueueSource = 'queue';
-type RejectionReason = 'queue_limit' | 'pool_waiting' | 'pool_busy';
+type RejectionReason = UsageWriterAdmissionRejectionReason;
 type Admission =
   | { admitted: false; reason: RejectionReason; classOnly?: true }
   | { admitted: true; release: () => void };

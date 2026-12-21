@@ -427,8 +427,6 @@ describe('processSSOUserLogin', () => {
       domain: 'example.com',
       sourceOrganizationId: 'org-local',
       workosOrganizationId: 'other-workos-org',
-      orgName: 'Example Org',
-      organizationAuthorityVersion: 1,
     });
     await expect(
       verifyWorkOsSignInAuthority({
@@ -445,8 +443,6 @@ describe('processSSOUserLogin', () => {
       domain: 'example.com',
       sourceOrganizationId: 'org-local',
       workosOrganizationId: 'workos-org',
-      orgName: 'Example Org',
-      organizationAuthorityVersion: 1,
     });
     await expect(
       verifyWorkOsSignInAuthority({

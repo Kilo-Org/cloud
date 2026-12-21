@@ -1,20 +1,7 @@
+import { isSecureProxyOrigin } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import { SECURE_PROXY_EXPECTED_ORIGIN } from '@kilocode/web-shared/lib/config.server';
 import { stsEnvironmentOfRuntime } from '@kilocode/web-shared/lib/sts-deployment';
 import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-tokens';
-
-/**
- * Whether `proxyUrl` is on `SECURE_PROXY_EXPECTED_ORIGIN`, which must be exactly an `https:` origin
- * (no path, query, fragment or credentials): the same value as the proxy's own
- * `KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN`. An unset or invalid expected origin matches nothing.
- */
-function isExpectedProxyOrigin(proxyUrl: string): boolean {
-  const expected = SECURE_PROXY_EXPECTED_ORIGIN;
-  if (!expected || !URL.canParse(expected) || !URL.canParse(proxyUrl)) return false;
-  const url = new URL(expected);
-  return (
-    url.protocol === 'https:' && url.origin === expected && new URL(proxyUrl).origin === expected
-  );
-}
 
 export type SecureProxySenderFailure =
   /** Outside the `ai-gateway` build, which alone can hold the forward scope. */
@@ -78,7 +65,11 @@ function unavailable(
 export async function secureProxyCredential(
   options: SecureProxyCredentialOptions
 ): Promise<SecureProxyCredential> {
-  if (!isExpectedProxyOrigin(options.proxyUrl)) return unavailable('proxy_origin_mismatch');
+  // `SECURE_PROXY_EXPECTED_ORIGIN` is the same value as the proxy's own
+  // `KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN`; an unset or invalid expected origin matches nothing.
+  if (!isSecureProxyOrigin(options.proxyUrl, SECURE_PROXY_EXPECTED_ORIGIN)) {
+    return unavailable('proxy_origin_mismatch');
+  }
   // Literal `process.env` access, so Next inlines the value `apps/ai-gateway/next.config.mjs`
   // sets at build time (`web-internal-sts.ts` does the same).
   if (process.env.KILO_STS_WORKLOAD !== 'ai-gateway') return unavailable('not_ai_gateway');

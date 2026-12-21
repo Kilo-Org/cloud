@@ -17,10 +17,12 @@ import {
   Megaphone,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useTRPC } from '@/lib/trpc/utils';
 import type { RedemptionResult } from '@/app/api/profile/redeem-promocode/route';
 
 export function RedeemPromoCode() {
   const queryClient = useQueryClient();
+  const trpc = useTRPC();
   const [code, setCode] = useState('');
   const [result, setResult] = useState<RedemptionResult | null>(null);
   const [validationError, setValidationError] = useState('');
@@ -54,7 +56,7 @@ export function RedeemPromoCode() {
     onSuccess: data => {
       setResult(data);
       setCode('');
-      void queryClient.invalidateQueries({ queryKey: ['profile-balance'] });
+      void queryClient.invalidateQueries({ queryKey: trpc.user.getCreditBlocks.queryKey({}) });
     },
   });
 

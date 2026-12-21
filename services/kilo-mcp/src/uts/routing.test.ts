@@ -221,16 +221,31 @@ describe('UTS MCP route authority', () => {
       webBaseUrl,
       fetchImpl,
     };
-    await expect(fetchCatalogCall({ ...options, auth })).rejects.toThrow('cannot call');
+    await expect(fetchCatalogCall({ ...options, auth })).rejects.toThrow(
+      'scoped to your personal account; omit organization selectors'
+    );
     await expect(
       fetchCatalogCall({ ...options, auth: { ...auth, organizationId: otherOrganizationId } })
-    ).rejects.toThrow('cannot call');
+    ).rejects.toThrow(
+      `scoped to organization "${otherOrganizationId}"; pass organizationId set to "${otherOrganizationId}"`
+    );
     await expect(
       fetchCatalogCall({ ...options, auth: { ...auth, organizationId }, input: {} })
-    ).rejects.toThrow('cannot call');
+    ).rejects.toThrow(
+      `scoped to organization "${organizationId}"; pass organizationId set to "${organizationId}"`
+    );
     await expect(
       fetchCatalogCall({ ...options, auth: { ...auth, organizationId }, row: row('user.getMe') })
-    ).rejects.toThrow('cannot call');
+    ).rejects.toThrow('personal-account endpoint, but this connection is scoped to an organization');
+    await expect(
+      fetchCatalogCall({
+        row: row('activeSessions.list'),
+        auth: caller(exchange, false),
+        input: undefined,
+        webBaseUrl,
+        fetchImpl,
+      })
+    ).rejects.toThrow('only holds catalog.read scope');
     expect(exchange).not.toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
 

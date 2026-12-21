@@ -5,6 +5,7 @@ import { pool } from '@kilocode/web-shared/lib/drizzle';
 import { isSecretUnavailableError } from '@kilocode/web-shared/lib/server-secret';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
 import { CLASSIFICATION_SOURCE_CODES, ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
+import { isAutoRoutingInternalUsageModel } from '@kilocode/auto-routing-contracts';
 import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
 import type { CoreUsage, UsageMetaData, UsageRecordWriteOutcome } from './processUsage.types';
 import { routingLookupFields } from './routing-usage-lookups';
@@ -57,7 +58,7 @@ function routingFieldCoverage(model: CoreUsage['model'], metadata: RoutingCovera
         : null;
   if (
     tier === null ||
-    model === 'auto-routing/classifier' ||
+    isAutoRoutingInternalUsageModel(model) ||
     routing_outcome === ROUTING_OUTCOME_CODES.unavailable
   )
     return {};

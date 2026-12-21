@@ -558,7 +558,7 @@ export async function exchangeCode(
       const [account] = await tx
         .select({
           address: accounts.primaryEmail,
-          verified: sql<boolean>`EXISTS (SELECT 1 FROM ${signInMethods} WHERE ${signInMethods.accountId} = ${accounts.id} AND ${signInMethods.verifiedEmail} = ${accounts.primaryEmail})`,
+          verified: sql<boolean>`EXISTS (SELECT 1 FROM ${signInMethods} WHERE ${signInMethods.accountId} = ${code.accountId} AND ${signInMethods.verifiedEmail} = ${accounts.primaryEmail})`,
         })
         .from(accounts)
         .where(eq(accounts.id, code.accountId));

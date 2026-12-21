@@ -6,7 +6,9 @@ import {
   KILO_EXTENSION_ORG_AGENT_SCOPES,
   KILO_MCP_CATALOG_READ_SCOPE,
   TokenResponseSchema,
+  UTS_ACCOUNT_AUDIENCE,
   UTS_ENDPOINTS,
+  UTS_OPENID_EMAIL_SCOPE,
   type UtsOrgsListResponse,
   type UtsSsoResolveResponse,
   utsScopeEntry,
@@ -723,6 +725,62 @@ describe('code exchange', () => {
       expect(created.rows).toEqual([]);
     }
   );
+
+  it('exchanges an OIDC-only code with the issuer audience resource and refreshes it', async () => {
+    const accountId = await insertAccount(owner);
+    const { clientId, consentId } = await thirdPartyConsent(
+      accountId,
+      `{${UTS_OPENID_EMAIL_SCOPE}}`
+    );
+    const code = token();
+    const challenge = sha256(token()).toString('base64url');
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(code),
+        client: { kind: 'third_party', clientId, consentId },
+        accountId,
+        browserSessionId: null,
+        redirectUri: 'https://client.example.com/callback',
+        audiences: [UTS_ACCOUNT_AUDIENCE],
+        scopes: [UTS_OPENID_EMAIL_SCOPE],
+        orgId: null,
+        codeChallenge: challenge,
+        authTime: new Date(),
+        amr: ['oauth'],
+      })
+    ).toEqual({ outcome: 'issued', orgRole: null });
+    const refreshToken = token();
+    const exchanged = await grants.exchangeCode({
+      environment,
+      codeHash: sha256(code),
+      clientId,
+      redirectUri: 'https://client.example.com/callback',
+      codeChallenge: challenge,
+      binding: { kind: 'third_party' },
+      grantId: randomUUID(),
+      refreshTokenHash: sha256(refreshToken),
+      scopes: [UTS_OPENID_EMAIL_SCOPE],
+      resources: [UTS_ACCOUNT_AUDIENCE],
+    });
+    expect(exchanged).toMatchObject({
+      outcome: 'issued',
+      scopes: [UTS_OPENID_EMAIL_SCOPE],
+      oidc: { email: { address: expect.any(String), verified: false } },
+    });
+
+    const next = token();
+    expect(
+      await grants.refreshThirdParty({
+        environment,
+        tokenHash: sha256(refreshToken),
+        clientId,
+        newTokenHash: sha256(next),
+        scopes: null,
+        resources: [UTS_ACCOUNT_AUDIENCE],
+      })
+    ).toMatchObject({ outcome: 'issued', scopes: [UTS_OPENID_EMAIL_SCOPE] });
+  });
 
   it('selects the requested scopes and refuses a scope or resource outside the code', async () => {
     const accountId = await insertAccount(owner);

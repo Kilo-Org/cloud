@@ -68,7 +68,7 @@ export function identityStoreUserinfo(connectionString: string, context: WaitUnt
         const [row] = await db
           .select({
             email: accounts.primaryEmail,
-            verified: sql<boolean>`EXISTS (SELECT 1 FROM ${signInMethods} WHERE ${signInMethods.accountId} = ${accounts.id} AND ${signInMethods.verifiedEmail} = ${accounts.primaryEmail})`,
+            verified: sql<boolean>`EXISTS (SELECT 1 FROM ${signInMethods} WHERE ${signInMethods.accountId} = ${query.accountId} AND ${signInMethods.verifiedEmail} = ${accounts.primaryEmail})`,
           })
           .from(accounts)
           .innerJoin(family, eq(family.accountId, accounts.id))

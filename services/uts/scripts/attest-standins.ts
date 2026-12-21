@@ -45,7 +45,7 @@ export async function attestationChallenge(code: string): Promise<string> {
   return Buffer.from(await sha256(attestationChallengeInput(code))).toString('hex');
 }
 
-/** `SHA-256(UTF-8(challenge))`, what `attestKey`, `generateAssertion` and the request hash sign. */
+/** `SHA-256(UTF-8(challenge))`, App Attest's client data hash signed by `attestKey` and `generateAssertion`. */
 export async function clientDataHashOf(code: string): Promise<Uint8Array> {
   return await sha256(await attestationChallenge(code));
 }

@@ -237,7 +237,8 @@ describe('summarizeWorkspacePullRequest', () => {
     expect(summarizeWorkspacePullRequest(row({ pr_state: 'draft' }))?.state).toBe('draft');
     expect(summarizeWorkspacePullRequest(row({ pr_state: 'merged' }))?.state).toBe('merged');
     expect(summarizeWorkspacePullRequest(row({ pr_state: 'closed' }))?.state).toBe('closed');
-    expect(summarizeWorkspacePullRequest(row({ pr_state: 'reopened' }))?.state).toBe('unknown');
+    expect(summarizeWorkspacePullRequest(row({ pr_state: 'reopened' }))?.state).toBe('closed');
+    expect(summarizeWorkspacePullRequest(row({ pr_state: null }))?.state).toBe('unknown');
   });
 
   it('normalizes production-shaped PostgreSQL timestamps', () => {

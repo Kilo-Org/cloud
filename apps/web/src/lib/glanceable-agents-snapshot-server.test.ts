@@ -1,4 +1,5 @@
 import type { ActiveSession } from '@/lib/active-sessions-list';
+import { normalizePullRequestState } from '@kilocode/app-shared/cloud-agent';
 import { listActiveSessions } from '@/lib/active-sessions-list';
 import { readCloudAgentWidgetApprovalKey } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -450,6 +451,10 @@ describe('buildGlanceableDeliveryForUser', () => {
     // A merged or closed pull request is not news on the card.
     expect(isSessionCardPrOpened({ verified: true, state: 'merged' })).toBe(false);
     expect(isSessionCardPrOpened({ verified: true, state: 'closed' })).toBe(false);
+    // A legacy unrecognized state normalized on the wire is closed, not pending.
+    expect(
+      isSessionCardPrOpened({ verified: true, state: normalizePullRequestState('reopened') })
+    ).toBe(false);
     // A stored link GitHub never verified is no evidence.
     expect(isSessionCardPrOpened({ verified: false, state: 'open' })).toBe(false);
   });

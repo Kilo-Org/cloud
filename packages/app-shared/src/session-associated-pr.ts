@@ -17,8 +17,9 @@ export function isGitHubRepositoryName(value: string): boolean {
 
 /**
  * Canonical pull request states stored by the cache and shown by the web UI.
- * `unknown` is the summary sentinel for a pending link or an unrecognized
- * legacy value.
+ * `unknown` is the sentinel for a pending link or a missing stored state;
+ * unrecognized legacy values normalize to `closed` so they never masquerade as
+ * a pending open link.
  */
 export const PULL_REQUEST_STATES = ['open', 'draft', 'merged', 'closed'] as const;
 export type PullRequestState = (typeof PULL_REQUEST_STATES)[number];
@@ -33,16 +34,19 @@ export const reviewDecisionSchema = z.enum(REVIEW_DECISIONS);
 export const WORKSPACE_REVIEW_DECISIONS = ['none', ...REVIEW_DECISIONS] as const;
 export const workspaceReviewDecisionSchema = z.enum(WORKSPACE_REVIEW_DECISIONS);
 
-const PULL_REQUEST_STATE_SET: ReadonlySet<string> = new Set(PULL_REQUEST_STATES);
+const PULL_REQUEST_SUMMARY_STATE_SET: ReadonlySet<string> = new Set(PULL_REQUEST_SUMMARY_STATES);
 const REVIEW_DECISION_SET: ReadonlySet<string> = new Set(REVIEW_DECISIONS);
 
-/** Normalize a stored PR state to one of the canonical states or `unknown`. */
+/**
+ * Normalize a stored PR state to one of the canonical states or `unknown`.
+ * Missing values stay `unknown`; unrecognized stored strings collapse to
+ * `closed`, matching how the badge and glanceable card treated legacy values.
+ */
 export function normalizePullRequestState(
   value: string | null | undefined
 ): PullRequestSummaryState {
-  return value !== null && value !== undefined && PULL_REQUEST_STATE_SET.has(value)
-    ? (value as PullRequestState)
-    : 'unknown';
+  if (value === null || value === undefined) return 'unknown';
+  return PULL_REQUEST_SUMMARY_STATE_SET.has(value) ? (value as PullRequestSummaryState) : 'closed';
 }
 
 /** Normalize a stored review decision, rejecting null and unrecognized values. */

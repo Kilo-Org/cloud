@@ -1,16 +1,17 @@
 import * as z from 'zod';
+import { KILO_AUTO_MODEL_NAMESPACE_PREFIX } from '@kilocode/app-shared/organizations/model-access';
+
+export { KILO_AUTO_MODEL_NAMESPACE_PREFIX };
 
 export const AUTO_ROUTERS = ['efficient', 'frontier'] as const;
 export const AutoRouterSchema = z.enum(AUTO_ROUTERS);
 export type AutoRouter = z.infer<typeof AutoRouterSchema>;
 export const DEFAULT_AUTO_ROUTER: AutoRouter = 'efficient';
 
-export const KILO_AUTO_MODEL_NAMESPACE_PREFIX = 'kilo-auto';
-
-type AutoRouterModelIdValue = `${typeof KILO_AUTO_MODEL_NAMESPACE_PREFIX}/${AutoRouter}`;
+type AutoRouterModelIdValue = `${typeof KILO_AUTO_MODEL_NAMESPACE_PREFIX}${AutoRouter}`;
 
 export function autoRouterModelId(router: AutoRouter): AutoRouterModelIdValue {
-  return `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}/${router}`;
+  return `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}${router}`;
 }
 
 /** Built-in auto-router model IDs, derived from {@link AUTO_ROUTERS} in order. */

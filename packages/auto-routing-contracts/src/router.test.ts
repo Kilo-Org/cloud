@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { KILO_AUTO_MODEL_NAMESPACE_PREFIX as CANONICAL_KILO_AUTO_MODEL_NAMESPACE_PREFIX } from '@kilocode/app-shared/organizations/model-access';
 import {
   AUTO_ROUTERS,
   AUTO_ROUTER_MODEL_IDS,
@@ -34,9 +35,10 @@ describe('auto router identities', () => {
   });
 
   it('derives built-in model IDs from the router list in order', () => {
-    expect(KILO_AUTO_MODEL_NAMESPACE_PREFIX).toBe('kilo-auto');
+    expect(KILO_AUTO_MODEL_NAMESPACE_PREFIX).toBe(CANONICAL_KILO_AUTO_MODEL_NAMESPACE_PREFIX);
+    expect(KILO_AUTO_MODEL_NAMESPACE_PREFIX).toBe('kilo-auto/');
     expect(AUTO_ROUTER_MODEL_IDS).toEqual(
-      AUTO_ROUTERS.map(router => `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}/${router}`)
+      AUTO_ROUTERS.map(router => `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}${router}`)
     );
     expect(AUTO_ROUTER_MODEL_IDS).toEqual(['kilo-auto/efficient', 'kilo-auto/frontier']);
     for (const router of AUTO_ROUTERS) {

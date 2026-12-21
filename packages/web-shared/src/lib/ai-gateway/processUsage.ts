@@ -783,8 +783,10 @@ async function sendFirstMicrodollarUsageEventIfNeeded(
 /**
  * Creates CTE fragments for upserting a metadata value into a lookup table.
  *
- * Returns CTEs: `{name}_value`, `{name}_existing`, `{name}_ins`, `{name}_cte`
- * The final `{name}_cte` contains the ID of the (possibly newly inserted) row.
+ * For `value === null`, emits only a typed empty `{name}_cte` relation with no
+ * DML target. For non-null values (including empty and whitespace strings),
+ * emits `{name}_value`, `{name}_existing`, `{name}_ins`, and `{name}_cte`,
+ * where `{name}_cte` contains the ID of the (possibly newly inserted) row.
  *
  * Uses `WHERE NOT EXISTS` to skip the INSERT when the value already exists,
  * avoiding WAL writes in the common case. The `ON CONFLICT DO UPDATE` handles

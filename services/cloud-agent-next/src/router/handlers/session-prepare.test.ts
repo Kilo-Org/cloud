@@ -994,6 +994,7 @@ describe('prepareSession operation-ledger admission gate', () => {
         githubPullRequestNumber: 12,
         githubExpectedHeadSha,
         upstreamBranch: 'refs/pull/12/head',
+        reviewBaseBranch: 'release/2.x',
         createdOnPlatform: 'code-review',
       })
     );
@@ -1005,6 +1006,7 @@ describe('prepareSession operation-ledger admission gate', () => {
       pullRequestNumber: 12,
       expectedHeadSha: githubExpectedHeadSha,
       branch: 'refs/pull/12/head',
+      reviewBaseBranch: 'release/2.x',
     });
   });
 
@@ -1017,7 +1019,8 @@ describe('prepareSession operation-ledger admission gate', () => {
         gitUrl: 'https://gitlab.example.com/acme/widgets.git',
         platform: 'gitlab',
         gitlabMergeRequestIid: 7,
-        upstreamBranch: 'main',
+        upstreamBranch: 'refs/merge-requests/7/head',
+        reviewBaseBranch: 'integration/next',
         createdOnPlatform: 'code-review',
       })
     );
@@ -1026,8 +1029,32 @@ describe('prepareSession operation-ledger admission gate', () => {
       type: 'gitlab',
       url: 'https://gitlab.example.com/acme/widgets.git',
       mergeRequestIid: 7,
-      branch: 'main',
+      branch: 'refs/merge-requests/7/head',
+      reviewBaseBranch: 'integration/next',
     });
+  });
+
+  it.each([
+    { reviewBaseBranch: 'release/next', createdOnPlatform: 'cloud-agent-web' },
+    { reviewBaseBranch: 'release/next', upstreamBranch: 'feature' },
+    { reviewBaseBranch: 'release/next', upstreamBranch: 'refs/merge-requests/12/head' },
+    { reviewBaseBranch: 'refs/heads/main' },
+    { reviewBaseBranch: '--upload-pack=other' },
+    { reviewBaseBranch: 'bad..ref' },
+    { reviewBaseBranch: 'a'.repeat(256) },
+  ])('omits an inapplicable or unusable review base: %o', overrides => {
+    const request = prepareInputToSessionCreateRequest(
+      PrepareSessionInput.parse({
+        prompt: 'Review',
+        mode: 'code',
+        model: 'claude-3',
+        githubRepo: 'acme/repo',
+        upstreamBranch: 'refs/pull/12/head',
+        createdOnPlatform: 'code-review',
+        ...overrides,
+      })
+    );
+    expect(request.repository).not.toHaveProperty('reviewBaseBranch');
   });
 
   it.each([

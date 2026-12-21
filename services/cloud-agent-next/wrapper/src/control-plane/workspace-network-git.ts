@@ -4,6 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ExecResult, ProcessOptions } from '../utils.js';
 import {
+  REVIEW_ALL_HEADS_REFSPEC,
+  REVIEW_HISTORY_DEEPEN,
+  REVIEW_HISTORY_STEPS,
+  verifiedLocalReviewCommit,
+} from '../git-review-ref.js';
+import { BITMAP_CLONE_HISTORY_DEEPEN } from './repository-preparation.js';
+import {
   closePinnedDescriptor,
   openPinnedDirectory,
   openPinnedDirectoryAt,
@@ -296,6 +303,8 @@ async function grantWorkloadReadAccess(scratch: string, bare: string, gid: numbe
 
 type IsolatedWorkspaceGit = {
   remoteUrl: string;
+  expectedHeadSha?: string;
+  reviewHistoryStep?: (typeof REVIEW_HISTORY_STEPS)[number];
   remoteConfig: string[];
   remoteEnv: Record<string, string>;
   options: ProcessOptions;
@@ -303,6 +312,37 @@ type IsolatedWorkspaceGit = {
   runRemote: Git;
   runLocal: Git;
 };
+
+// Workload Git has no remote credentials. Supply just the verified commit's
+// tree in a second bundle, leaving historical and unrelated blobs behind.
+async function bundleReviewTree(
+  input: IsolatedWorkspaceGit,
+  remoteOptions: ProcessOptions,
+  bare: string,
+  bundle: string
+): Promise<ExecResult | undefined> {
+  if (input.expectedHeadSha === undefined) return undefined;
+  const commit = await verifiedLocalReviewCommit(
+    {
+      workspacePath: bare,
+      signal: remoteOptions.signal,
+      runGit: (args, options) => input.runRemote(args, { ...remoteOptions, ...options }),
+    },
+    input.expectedHeadSha
+  );
+  if (!commit) return undefined;
+  const options = { ...remoteOptions, cwd: bare };
+  const treeRef = 'refs/kilo/review-tree';
+  const ref = await input.runRemote(
+    ['--no-lazy-fetch', 'update-ref', treeRef, `${commit}^{tree}`],
+    options
+  );
+  if (ref.exitCode !== 0) return ref;
+  return input.runRemote(
+    [...input.remoteConfig, 'bundle', 'create', '--progress', bundle, treeRef],
+    options
+  );
+}
 
 /**
  * Fetches into a fresh wrapper-owned repository and imports its refs as the
@@ -321,11 +361,33 @@ export async function fetchIsolatedWorkspace(
     cwd: scratch,
     env: { ...input.remoteEnv, GIT_CEILING_DIRECTORIES: path.dirname(scratch) },
   };
-  const branches = ref === undefined;
+  // An unstamped review retry may need the advertised refs of a normal clone.
+  // Only recognize the fixed refspec, never forward an arbitrary mapping.
+  const expandReview = ref === REVIEW_ALL_HEADS_REFSPEC;
+  const historyStep = input.reviewHistoryStep;
+  const branches = ref === undefined || expandReview;
+  // Git suppresses progress over pipes unless forced. Rebuilding the command
+  // must not leave an inactivity-bounded transfer silent until it completes.
+  const progress =
+    input.options.inactivityTimeoutMs !== undefined || historyStep || expandReview
+      ? ['--progress']
+      : [];
+  const localFetchFlags = [...progress, ref === undefined ? '--prune' : '--no-tags'];
   const branch = ref === undefined || ref.startsWith('refs/') ? ref : `refs/heads/${ref}`;
   const fetchRef = branches ? '+refs/heads/*:refs/heads/*' : `${branch}:refs/kilo/fetched`;
   try {
-    const seed = await readLocalSeed(input, scratch);
+    let blobless = false;
+    if (expandReview || historyStep) {
+      const filter = await input.runLocal(
+        ['config', '--get', 'remote.origin.partialclonefilter'],
+        input.options
+      );
+      if (filter.terminationReason || (filter.exitCode !== 0 && filter.exitCode !== 1))
+        return filter;
+      blobless = filter.exitCode === 0 && filter.stdout.trim() === 'blob:none';
+    }
+    // A promisor pack cannot serve as a complete local seed.
+    const seed = blobless || historyStep ? null : await readLocalSeed(input, scratch);
     await createBareRepository(bare);
     if (seed !== null) await seedBareRepository(bare, seed);
     const fetched = await input.runRemote(
@@ -333,7 +395,13 @@ export async function fetchIsolatedWorkspace(
         ...input.remoteConfig,
         'fetch',
         '--no-write-fetch-head',
-        ...(branches ? [] : ['--no-tags']),
+        ...progress,
+        // The scratch repository starts empty, so use an absolute window.
+        ...(historyStep === REVIEW_HISTORY_STEPS[0]
+          ? [`--depth=${1 + BITMAP_CLONE_HISTORY_DEEPEN + REVIEW_HISTORY_DEEPEN}`]
+          : []),
+        ...(blobless ? ['--filter=blob:none'] : []),
+        ...(ref === undefined ? [] : ['--no-tags']),
         '--',
         input.remoteUrl,
         fetchRef,
@@ -341,37 +409,80 @@ export async function fetchIsolatedWorkspace(
       { ...remoteOptions, cwd: bare }
     );
     if (fetched.exitCode !== 0) return fetched;
+    if (historyStep) {
+      // Bundle import cannot move an existing shallow boundary. Serve the
+      // scratch history locally, without changing FETCH_HEAD, the pinned
+      // target ref or the workload's persistent promisor configuration.
+      await grantWorkloadReadAccess(scratch, bare, input.workloadGid);
+      const remote = path.basename(scratch);
+      return await input.runLocal(
+        [
+          '-c',
+          'protocol.file.allow=always',
+          '-c',
+          `remote.${remote}.url=${bare}`,
+          ...(blobless
+            ? [
+                '-c',
+                `remote.${remote}.promisor=true`,
+                '-c',
+                `remote.${remote}.partialclonefilter=blob:none`,
+              ]
+            : []),
+          'fetch',
+          '--progress',
+          '--no-tags',
+          '--no-write-fetch-head',
+          '--refmap=',
+          historyStep,
+          '--upload-pack',
+          "git --no-lazy-fetch -c safe.directory='*' -c uploadpack.allowFilter=true upload-pack",
+          '--',
+          remote,
+          'refs/kilo/fetched',
+        ],
+        input.options
+      );
+    }
     const localRef = branches
-      ? '+refs/heads/*:refs/remotes/origin/*'
+      ? REVIEW_ALL_HEADS_REFSPEC
       : branch?.startsWith('refs/heads/')
         ? `+refs/kilo/fetched:refs/remotes/origin/${branch.slice('refs/heads/'.length)}`
         : 'refs/kilo/fetched';
     if (seed === null) {
       const packed = await input.runRemote(
         [
+          ...(blobless ? ['--no-lazy-fetch'] : []),
           'bundle',
           'create',
+          ...progress,
           bundle,
+          ...(blobless ? ['--filter=blob:none'] : []),
           ...(branches ? ['--branches', '--tags'] : ['refs/kilo/fetched']),
         ],
         { ...remoteOptions, cwd: bare }
       );
       if (packed.exitCode !== 0) return packed;
+      const treeBundle = path.join(scratch, 'tree.bundle');
+      const tree = blobless
+        ? await bundleReviewTree(input, remoteOptions, bare, treeBundle)
+        : undefined;
+      if (tree && tree.exitCode !== 0) return tree;
       await fs.chmod(bare, 0o700);
-      await fs.chown(bundle, -1, input.workloadGid);
-      await fs.chmod(bundle, SNAPSHOT_FILE_MODE);
+      for (const file of tree ? [bundle, treeBundle] : [bundle]) {
+        await fs.chown(file, -1, input.workloadGid);
+        await fs.chmod(file, SNAPSHOT_FILE_MODE);
+      }
       await fs.chown(scratch, -1, input.workloadGid);
       await fs.chmod(scratch, SNAPSHOT_DIRECTORY_MODE);
+      if (tree) {
+        // Import the objects directly: fetch can skip a tree it already knows
+        // from the partial clone, even if its blobs are still missing.
+        const imported = await input.runLocal(['bundle', 'unbundle', treeBundle], input.options);
+        if (imported.exitCode !== 0) return imported;
+      }
       return await input.runLocal(
-        [
-          '-c',
-          'protocol.file.allow=always',
-          'fetch',
-          ...(branches ? ['--prune'] : ['--no-tags']),
-          '--',
-          bundle,
-          localRef,
-        ],
+        ['-c', 'protocol.file.allow=always', 'fetch', ...localFetchFlags, '--', bundle, localRef],
         input.options
       );
     }
@@ -381,7 +492,7 @@ export async function fetchIsolatedWorkspace(
         '-c',
         'protocol.file.allow=always',
         'fetch',
-        ...(branches ? ['--prune'] : ['--no-tags']),
+        ...localFetchFlags,
         '--upload-pack',
         "git -c safe.directory='*' -c uploadpack.hideRefs=refs/kilo/have/ upload-pack",
         '--',

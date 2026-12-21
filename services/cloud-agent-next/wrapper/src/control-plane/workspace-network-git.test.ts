@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { git, type ExecResult, type ProcessOptions } from '../utils.js';
 import { fetchIsolatedWorkspace, setIsolatedWorkspaceHead } from './workspace-network-git.js';
+import { REVIEW_ALL_HEADS_REFSPEC, REVIEW_HISTORY_STEPS } from '../git-review-ref.js';
 import { handOverWorkspace, runWorkloadGit } from './workload-identity.js';
 
 type GitRunner = (args: string[], options: ProcessOptions) => Promise<ExecResult>;
@@ -61,6 +62,7 @@ async function createFetchFixture(
       ? [
           'clone',
           '--filter=blob:none',
+          ...(shallow ? ['--depth=1'] : []),
           '--no-checkout',
           '--no-local',
           '--quiet',
@@ -320,6 +322,139 @@ it('negotiates incremental isolated fetches without creating a bundle', async ()
   }
 });
 
+it('reports progress over a pipe for an isolated provider head fetch', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-review-progress-'));
+  try {
+    const fixture = await createFetchFixture(root, 2, false, true);
+    const { source, checkout, env } = fixture;
+    const head = await advanceFetchFixture(fixture);
+    await gitOutput(source, ['update-ref', 'refs/pull/42/head', head], env);
+    let remoteProgress = '';
+    const input = isolatedFetchInput(
+      fixture,
+      async (args, _options, result) => {
+        if (args.includes('fetch')) remoteProgress = result.stderr;
+      },
+      []
+    );
+    const result = await fetchIsolatedWorkspace(
+      {
+        ...input,
+        options: { ...input.options, inactivityTimeoutMs: 120_000, onOutput: () => {} },
+      },
+      'refs/pull/42/head'
+    );
+    expect(result.exitCode).toBe(0);
+    expect(await gitOutput(checkout, ['rev-parse', 'FETCH_HEAD'], env)).toBe(head);
+    expect(remoteProgress).toMatch(/(?:Counting|Receiving) objects:\s+\d+%/);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each(REVIEW_HISTORY_STEPS)(
+  'preserves both tips on an isolated review retry with %s',
+  async reviewHistoryStep => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-review-deepen-'));
+    try {
+      const fixture = await createFetchFixture(root, 4, true, true);
+      const { source, checkout, env, oldRevision } = fixture;
+      const local = (...args: string[]) => gitOutput(checkout, args, env);
+      const head = await advanceFetchFixture(fixture);
+      await gitOutput(source, ['update-ref', 'refs/pull/42/head', head], env);
+      await local('fetch', '--no-tags', 'origin', 'refs/pull/42/head');
+      expect(await local('rev-list', '--count', 'origin/main')).toBe('1');
+      const localCalls: string[][] = [];
+      const input = isolatedFetchInput(fixture, async () => {}, localCalls);
+      const result = await fetchIsolatedWorkspace(
+        { ...input, reviewHistoryStep },
+        'refs/heads/main'
+      );
+      expect(result.exitCode).toBe(0);
+      expect(await local('rev-list', '--count', 'origin/main')).toBe('4');
+      expect(await local('rev-parse', 'FETCH_HEAD')).toBe(head);
+      expect(await local('rev-parse', 'origin/main')).toBe(oldRevision);
+      expect(await local('remote')).toBe('origin');
+      expect(localCalls.flat().join(' ')).not.toContain(input.remoteUrl);
+      const historical = await gitOutput(source, ['rev-parse', 'HEAD:file-0.txt'], env);
+      expect(
+        (
+          await git(['--no-lazy-fetch', 'cat-file', '-e', historical], {
+            cwd: checkout,
+            env,
+            inheritEnv: false,
+          })
+        ).exitCode
+      ).not.toBe(0);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }
+);
+
+it('expands an isolated blobless review without downloading unrelated or historical blobs', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-review-expand-'));
+  try {
+    const fixture = await createFetchFixture(root, 2, false, true);
+    const { source, checkout, env } = fixture;
+    const seed = (...args: string[]) => gitOutput(source, args, env);
+    await seed('checkout', '-b', 'review');
+    const historical = await seed('rev-parse', 'HEAD:file-0.txt');
+    await seed('rm', 'file-0.txt');
+    const expectedHeadSha = await advanceFetchFixture(fixture);
+    await seed('checkout', '-b', 'unrelated', 'main');
+    await fs.writeFile(path.join(source, 'unrelated.txt'), 'unrelated content');
+    await seed('add', '.');
+    await seed(
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.com',
+      'commit',
+      '-m',
+      'unrelated'
+    );
+    const unrelated = await seed('rev-parse', 'HEAD:unrelated.txt');
+    const checkMissingBlobs = async (cwd: string) => {
+      for (const oid of [unrelated, historical]) {
+        const check = await git(['--no-lazy-fetch', 'cat-file', '-e', oid], {
+          cwd,
+          env,
+          inheritEnv: false,
+        });
+        expect(check.exitCode).not.toBe(0);
+      }
+    };
+    const localCalls: string[][] = [];
+    let checkedScratch = false;
+    const input = isolatedFetchInput(
+      fixture,
+      async (args, options, result) => {
+        if (!args.includes('fetch') || result.exitCode !== 0 || !options.cwd) return;
+        await checkMissingBlobs(options.cwd);
+        checkedScratch = true;
+      },
+      localCalls
+    );
+    const expanded = await fetchIsolatedWorkspace(
+      { ...input, expectedHeadSha },
+      REVIEW_ALL_HEADS_REFSPEC
+    );
+    expect(expanded.exitCode).toBe(0);
+    expect(checkedScratch).toBe(true);
+    await checkMissingBlobs(checkout);
+    // Workload Git cannot redeem the wrapper credential. The verified tree
+    // must be complete even if the origin is no longer accessible.
+    await fs.rename(source, path.join(root, 'offline'));
+    await gitOutput(checkout, ['--no-lazy-fetch', 'checkout', '--detach', expectedHeadSha], env);
+    expect(await fs.readFile(path.join(checkout, 'remote.txt'), 'utf8')).toBe('remote\n');
+    expect(await gitOutput(checkout, ['remote'], env)).toBe('origin');
+    expect(localCalls.flat().join(' ')).not.toContain(input.remoteUrl);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 it('handles targeted fetches, pruning, and annotated tags', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-refs-'));
   try {
@@ -397,6 +532,19 @@ it('handles targeted fetches, pruning, and annotated tags', async () => {
       newRevision
     );
     expect(localCalls.some(args => args.includes('fetch') && args.includes('--prune'))).toBe(true);
+    await gitOutput(fixture.source, ['branch', 'other-head'], fixture.env);
+    await gitOutput(fixture.source, ['tag', '--no-sign', 'other-tag'], fixture.env);
+    expect(await fetchIsolatedWorkspace(input, REVIEW_ALL_HEADS_REFSPEC)).toMatchObject({
+      exitCode: 0,
+    });
+    expect(
+      await gitOutput(
+        fixture.checkout,
+        ['rev-parse', 'refs/remotes/origin/other-head'],
+        fixture.env
+      )
+    ).toBe(newRevision);
+    expect(await gitOutput(fixture.checkout, ['tag', '--list', 'other-tag'], fixture.env)).toBe('');
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

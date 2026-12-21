@@ -98,6 +98,7 @@ function repositoryMetadataFromRegistrationInput(
         ...(repository.expectedHeadSha === undefined
           ? {}
           : { expectedHeadSha: repository.expectedHeadSha }),
+        ...(repository.reviewBaseBranch ? { reviewBaseBranch: repository.reviewBaseBranch } : {}),
         upstreamBranch: repository.branch,
         ...(repository.baseBranch === undefined ? {} : { baseBranch: repository.baseBranch }),
         ...(repository.baseSha === undefined ? {} : { baseSha: repository.baseSha }),
@@ -110,6 +111,7 @@ function repositoryMetadataFromRegistrationInput(
         ...(repository.mergeRequestIid === undefined
           ? {}
           : { mergeRequestIid: repository.mergeRequestIid }),
+        ...(repository.reviewBaseBranch ? { reviewBaseBranch: repository.reviewBaseBranch } : {}),
         upstreamBranch: repository.branch,
         ...(repository.baseBranch === undefined ? {} : { baseBranch: repository.baseBranch }),
         ...(repository.baseSha === undefined ? {} : { baseSha: repository.baseSha }),

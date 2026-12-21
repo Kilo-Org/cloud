@@ -29,6 +29,7 @@ import {
 } from '../sandbox-placement.js';
 import { isControlSession } from '../session-identity.js';
 import { bitbucketReviewTargetSchema } from '../shared/bitbucket-review-target.js';
+import { optionalReviewBaseBranchSchema } from '../shared/git-branch.js';
 import {
   isRetiredSandboxProvider,
   type RetiredSandboxProvider,
@@ -186,6 +187,7 @@ const MetadataRepositorySchema = z.preprocess(
           githubInstallationId: z.string().optional(),
           githubAppType: z.enum(['standard', 'lite']).optional(),
           pullRequestNumber: z.number().int().positive().optional(),
+          reviewBaseBranch: optionalReviewBaseBranchSchema,
           /** Exact pull-request head commit recorded for a synthetic review checkout. */
           expectedHeadSha: z
             .string()
@@ -202,6 +204,7 @@ const MetadataRepositorySchema = z.preprocess(
           gitlabTokenManaged: z.boolean().optional(),
           /** GitLab merge request IID a code review publishes its summary to. */
           mergeRequestIid: z.number().int().positive().optional(),
+          reviewBaseBranch: optionalReviewBaseBranchSchema,
           ...RepositoryCommonSchema,
         })
         .strip(),

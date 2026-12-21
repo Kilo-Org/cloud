@@ -1336,6 +1336,7 @@ async function materializePrepareFrame(
   // and every repreparation after reconnect or credential renewal.
   if (attachment?.reviewPublication !== true) delete wireSpec.reviewPublicationTarget;
   if (attachment?.reviewExpectedHead !== true) delete wireSpec.expectedHeadSha;
+  if (attachment?.reviewBaseBranch !== true) delete wireSpec.reviewBaseBranch;
   // Automatic-git fields are new in strict prepare/attach frames. Without the
   // capability, keep the wrapper's `working` mode (it predates the feature)
   // and drop the default/observed modes plus the admission branch used only by

@@ -6,6 +6,7 @@ import {
   checkoutSyntheticReviewRef,
   isSyntheticReviewRef,
   type ReviewCheckoutProbe,
+  type ReviewCheckoutSnapshot,
   type ReviewCheckoutTimings,
 } from './git-review-ref';
 import { git as realGit, type ExecResult, type ProcessOptions } from './utils';
@@ -75,7 +76,7 @@ function reviewGit(
 async function collectDiagnostics(
   runGit: (args: string[], processOptions?: ProcessOptions) => Promise<ExecResult>
 ): Promise<{ timings: ReviewCheckoutTimings; probe: ReviewCheckoutProbe }> {
-  let timings: ReviewCheckoutTimings | undefined;
+  let snapshot: ReviewCheckoutSnapshot | undefined;
   let probe: ReviewCheckoutProbe | undefined;
   const settled = Promise.withResolvers<ReviewCheckoutProbe>();
   await checkoutSyntheticReviewRef({
@@ -83,15 +84,15 @@ async function collectDiagnostics(
     workspacePath: '/workspace',
     branchName: 'refs/pull/7/head',
     onReviewCheckout: value => {
-      timings = value;
+      snapshot = value;
     },
     onReviewCheckoutProbe: value => {
       probe = value;
       settled.resolve(value);
     },
   });
-  if (timings === undefined) throw new Error('missing checkout timings');
-  return { timings, probe: probe ?? (await settled.promise) };
+  if (snapshot === undefined) throw new Error('missing checkout timings');
+  return { timings: snapshot().timings, probe: probe ?? (await settled.promise) };
 }
 
 describe('git review refs', () => {
@@ -167,7 +168,7 @@ describe('git review refs', () => {
     const calls: string[][] = [];
     const probeCalls: string[][] = [];
     const probeSettled = Promise.withResolvers<ReviewCheckoutProbe>();
-    let timings: ReviewCheckoutTimings | undefined;
+    let snapshot: ReviewCheckoutSnapshot | undefined;
     await checkoutSyntheticReviewRef({
       runGit: async args => {
         if (args[0] === '--no-lazy-fetch' && args[1] === 'ls-tree') {
@@ -187,7 +188,7 @@ describe('git review refs', () => {
       branchName: 'refs/pull/404/head',
       expectedHeadSha,
       onReviewCheckout: value => {
-        timings = value;
+        snapshot = value;
       },
       onReviewCheckoutProbe: value => probeSettled.resolve(value),
     });
@@ -206,7 +207,7 @@ describe('git review refs', () => {
       expect(args).toContain(expectedHeadSha);
       expect(args).not.toContain('FETCH_HEAD');
     }
-    expect(timings).toMatchObject({
+    expect(snapshot?.().timings).toMatchObject({
       reviewRefFetchMs: expect.any(Number),
       checkoutMs: expect.any(Number),
       expectedHeadFallback: 'used',
@@ -231,6 +232,30 @@ describe('git review refs', () => {
       ['checkout', '--progress', '-B', 'refs/pull/404/head', 'FETCH_HEAD'],
     ]);
   });
+
+  it.each([1, 128])(
+    'does not deepen complete or broken history (merge-base exit %i)',
+    async exitCode => {
+      const fetches: string[][] = [];
+      const checkout = checkoutSyntheticReviewRef({
+        workspacePath: '/workspace',
+        branchName: 'refs/pull/42/head',
+        singleBranchClone: true,
+        reviewBaseBranch: 'release',
+        runGit: async args => {
+          if (args[0] === 'fetch') fetches.push(args);
+          if (args.includes('merge-base')) return result(exitCode);
+          if (args.includes('--is-shallow-repository')) return result(0, 'false\n');
+          return result();
+        },
+      });
+      const failure = await checkout.catch((error: unknown) => error);
+      if (exitCode === 1) expect(failure).toBeUndefined();
+      else expect(failure).toMatchObject({ message: 'Repository checkout failed' });
+      expect(fetches).toHaveLength(1);
+      expect(fetches[0]).toContain('refs/pull/42/head');
+    }
+  );
 
   it.each([
     ['an invalid SHA', 'abc123'],
@@ -282,7 +307,7 @@ describe('git review refs', () => {
       const expectedHeadSha = 'a'.repeat(40);
       const calls: string[][] = [];
       let failure: unknown;
-      let timings: ReviewCheckoutTimings | undefined;
+      let snapshot: ReviewCheckoutSnapshot | undefined;
       try {
         await checkoutSyntheticReviewRef({
           runGit: async args => {
@@ -296,7 +321,7 @@ describe('git review refs', () => {
           branchName: 'refs/pull/404/head',
           expectedHeadSha,
           onReviewCheckout: value => {
-            timings = value;
+            snapshot = value;
           },
         });
       } catch (error) {
@@ -312,7 +337,7 @@ describe('git review refs', () => {
         ['fetch', '--progress', 'origin', 'refs/pull/404/head'],
         ['--no-lazy-fetch', 'rev-parse', '--verify', '--quiet', `${expectedHeadSha}^{commit}`],
       ]);
-      expect(timings).toEqual({
+      expect(snapshot?.().timings).toEqual({
         reviewRefFetchMs: expect.any(Number),
         checkoutMs: 0,
         expectedHeadFallback: 'verification_failed',
@@ -469,7 +494,7 @@ describe('git review refs', () => {
   });
 
   it('reports timings and the settled probe when the checkout hits its timeout', async () => {
-    let timings: ReviewCheckoutTimings | undefined;
+    let snapshot: ReviewCheckoutSnapshot | undefined;
     let probe: ReviewCheckoutProbe | undefined;
     const settled = Promise.withResolvers<ReviewCheckoutProbe>();
     let failure: unknown;
@@ -481,7 +506,7 @@ describe('git review refs', () => {
         workspacePath: '/workspace',
         branchName: 'refs/pull/7/head',
         onReviewCheckout: value => {
-          timings = value;
+          snapshot = value;
         },
         onReviewCheckoutProbe: value => {
           probe = value;
@@ -493,7 +518,7 @@ describe('git review refs', () => {
     }
 
     expect(failure).toMatchObject({ subtype: 'git_checkout_timeout' });
-    expect(timings).toMatchObject({
+    expect(snapshot?.().timings).toMatchObject({
       reviewRefFetchMs: expect.any(Number),
       checkoutMs: expect.any(Number),
     });
@@ -504,7 +529,7 @@ describe('git review refs', () => {
   });
 
   it('does not wait for a slow probe before returning the checkout result', async () => {
-    let timings: ReviewCheckoutTimings | undefined;
+    let snapshot: ReviewCheckoutSnapshot | undefined;
     const settled = Promise.withResolvers<ReviewCheckoutProbe>();
     const startedAt = performance.now();
     await checkoutSyntheticReviewRef({
@@ -512,19 +537,19 @@ describe('git review refs', () => {
       workspacePath: '/workspace',
       branchName: 'refs/pull/7/head',
       onReviewCheckout: value => {
-        timings = value;
+        snapshot = value;
       },
       onReviewCheckoutProbe: value => settled.resolve(value),
     });
     const elapsedMs = performance.now() - startedAt;
 
     expect(elapsedMs).toBeLessThan(100);
-    expect(timings).toBeDefined();
+    expect(snapshot?.().timings).toBeDefined();
     expect((await settled.promise).rootLfsRule).toBe('declared');
   });
 
   it('keeps a slow probe from changing the checkout timeout classification', async () => {
-    let timings: ReviewCheckoutTimings | undefined;
+    let snapshot: ReviewCheckoutSnapshot | undefined;
     const settled = Promise.withResolvers<ReviewCheckoutProbe>();
     let failure: unknown;
     const startedAt = performance.now();
@@ -537,7 +562,7 @@ describe('git review refs', () => {
         workspacePath: '/workspace',
         branchName: 'refs/pull/7/head',
         onReviewCheckout: value => {
-          timings = value;
+          snapshot = value;
         },
         onReviewCheckoutProbe: value => settled.resolve(value),
       });
@@ -548,7 +573,7 @@ describe('git review refs', () => {
 
     expect(elapsedMs).toBeLessThan(100);
     expect(failure).toMatchObject({ subtype: 'git_checkout_timeout' });
-    expect(timings).toBeDefined();
+    expect(snapshot?.().timings).toBeDefined();
     expect((await settled.promise).rootLfsRule).toBe('declared');
   });
 
@@ -577,7 +602,7 @@ describe('git review refs', () => {
     const expectedHeadSha = 'a'.repeat(40);
     const gitCalls: string[][] = [];
     let branchHeadsFetched = false;
-    let timings: ReviewCheckoutTimings | undefined;
+    let snapshot: ReviewCheckoutSnapshot | undefined;
     await checkoutSyntheticReviewRef({
       runGit: async args => {
         gitCalls.push(args);
@@ -608,12 +633,13 @@ describe('git review refs', () => {
       expectedHeadSha,
       singleBranchClone: true,
       onReviewCheckout: value => {
-        timings = value;
+        snapshot = value;
       },
     });
     expect(branchHeadsFetched).toBe(true);
     expect(gitCalls).toContainEqual([
       'fetch',
+      '--progress',
       '--no-tags',
       '--filter=blob:none',
       'origin',
@@ -626,6 +652,6 @@ describe('git review refs', () => {
       'refs/pull/42/head',
       expectedHeadSha,
     ]);
-    expect(timings?.expectedHeadFallback).toBe('used');
+    expect(snapshot?.().timings.expectedHeadFallback).toBe('used');
   });
 });

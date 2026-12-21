@@ -242,6 +242,31 @@ describe('runDeciderCaseViaCli', () => {
     await expect(readJsonBody(request)).resolves.toMatchObject({ variant: 'high' });
   });
 
+  it('falls back to legacy reasoningEffort when the request variant is explicitly null', async () => {
+    const fetch = vi.fn(async (_request: Request) =>
+      Response.json({
+        exitCode: 0,
+        durationMs: 10,
+        stdoutLines: [],
+        stderrTail: '',
+      })
+    );
+    const { env } = createEnv(fetch);
+
+    await runDeciderCaseViaCli(env, {
+      instanceName: 'run:model:0',
+      model: 'vendor/model',
+      benchCase,
+      kiloToken: 'kilo-user-token',
+      kiloApiUrl: 'https://example.test',
+      variant: null,
+      reasoningEffort: 'high',
+    });
+
+    const request = fetch.mock.calls[0]?.[0];
+    await expect(readJsonBody(request)).resolves.toMatchObject({ variant: 'high' });
+  });
+
   it('surfaces structured CLI rate-limit events without changing the measured result', async () => {
     const fetch = vi.fn(async () =>
       Response.json({

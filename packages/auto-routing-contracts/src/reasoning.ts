@@ -25,6 +25,22 @@ type VariantExclusiveFields = {
   readonly reasoningEffort?: unknown;
 };
 
+type VariantIdentityFields = {
+  readonly variant?: string | null;
+  readonly reasoningEffort?: string | null;
+};
+
+/**
+ * Canonical variant identity rule shared by every routing reader, writer, and
+ * storage boundary: a non-null `variant` wins; a nullish `variant` falls back
+ * to a non-null legacy `reasoningEffort`; otherwise the identity is null.
+ */
+export function resolveVariantIdentity(fields: VariantIdentityFields): string | null {
+  if (fields.variant != null) return fields.variant;
+  if (fields.reasoningEffort != null) return fields.reasoningEffort;
+  return null;
+}
+
 /**
  * Reader precedence for model variant identity: prefer `variant`; when absent,
  * a valid legacy `reasoningEffort` string may be interpreted as the legacy

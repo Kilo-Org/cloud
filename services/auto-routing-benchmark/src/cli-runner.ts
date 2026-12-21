@@ -6,6 +6,7 @@ import {
   BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_INFERENCE_APIS,
   isBenchmarkCaseStopReason,
+  resolveVariantIdentity,
   type BenchmarkCaseStopReason,
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
@@ -348,7 +349,7 @@ export type CaseInferenceProxy = {
  */
 export function containerRunBody(request: ContainerRunRequest) {
   const { model, benchCase, kiloToken, kiloApiUrl } = request;
-  const variant = request.variant ?? null;
+  const variant = resolveVariantIdentity(request);
   return {
     model,
     prompt: deciderCliPrompt(benchCase),
@@ -387,7 +388,7 @@ export async function runDeciderCaseViaCli(
   }
 ): Promise<CliRunResult> {
   const { instanceName, model } = params;
-  const variant = params.variant !== undefined ? params.variant : (params.reasoningEffort ?? null);
+  const variant = resolveVariantIdentity(params);
   const stub = env.BENCH_RUNNER.get(env.BENCH_RUNNER.idFromName(instanceName));
 
   const startedAt = Date.now();

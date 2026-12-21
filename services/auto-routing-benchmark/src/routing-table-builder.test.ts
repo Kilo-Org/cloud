@@ -661,6 +661,25 @@ describe('buildRoutingTable', () => {
     expect(b?.variant).toBe('medium');
   });
 
+  it('resolves an explicit null variant with legacy reasoningEffort to the snapshot effort', () => {
+    const routeKey = 'implementation/code_generation' as const;
+    const table = buildRoutingTable({
+      version: 'test-run-null-variant-legacy-effort',
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      minAccuracy: 0.5,
+      switchCostFactor: 3,
+      bestAccuracySwitchThreshold: 0.05,
+      deciderModels: [{ id: 'model/a', variant: null, reasoningEffort: 'high' }],
+      summaries: TAXONOMY_ROUTE_KEYS.map(rk => ({
+        ...summary('model/a', rk, 0.9, 0.002),
+        variant: 'high',
+      })),
+    });
+    const cand = table.routes[routeKey]?.[0];
+    expect(cand?.variant).toBe('high');
+    expect(cand).not.toHaveProperty('reasoningEffort');
+  });
+
   it('rejects a mismatched effort even when the snapshot has only one model row', () => {
     expect(() =>
       buildRoutingTable({

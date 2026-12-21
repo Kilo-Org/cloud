@@ -2,6 +2,7 @@ import {
   estimateRequestCostUsd,
   benchmarkPairKey,
   rankCandidates,
+  resolveVariantIdentity,
   type CandidatePricing,
   type ComplexityLabels,
   type ProductionTokenProfile,
@@ -58,7 +59,7 @@ export function buildScoreboard({
   }) =>
     benchmarkPairKey({
       model: candidate.model,
-      variant: candidate.variant ?? candidate.reasoningEffort ?? null,
+      variant: resolveVariantIdentity(candidate),
     });
   const storedPricing = new Map(
     Object.values(table.routes).flatMap(candidates =>
@@ -183,8 +184,7 @@ export function buildScoreboard({
         const mapped = bucket
           ? effortByComplexity[result.routeKey]?.[pick.model]?.[bucket]
           : undefined;
-        const variant =
-          mapped !== undefined ? mapped : (pick.variant ?? pick.reasoningEffort ?? null);
+        const variant = mapped !== undefined ? mapped : resolveVariantIdentity(pick);
         if (pair.variant !== variant) continue;
         (selectedResults[result.routeKey] ??= []).push(result);
       }
@@ -199,7 +199,7 @@ export function buildScoreboard({
               ? [
                   {
                     model: pick.model,
-                    variant: pick.variant ?? pick.reasoningEffort ?? null,
+                    variant: resolveVariantIdentity(pick),
                     results,
                   },
                 ]

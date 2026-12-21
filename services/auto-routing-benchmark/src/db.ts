@@ -13,7 +13,11 @@ import type {
   ProductionTokenProfile,
   RoutingTable,
 } from '@kilocode/auto-routing-contracts';
-import { benchmarkPairKey, RoutingTableSchema } from '@kilocode/auto-routing-contracts';
+import {
+  benchmarkPairKey,
+  resolveVariantIdentity,
+  RoutingTableSchema,
+} from '@kilocode/auto-routing-contracts';
 import type { BenchmarkPair } from '@kilocode/auto-routing-contracts';
 import { POLICY_SETTINGS } from '@kilocode/auto-routing-contracts';
 import type { BatchItem } from 'drizzle-orm/batch';
@@ -4649,8 +4653,8 @@ export function routingTableToRows(
   for (const [routeKey, candidates] of Object.entries(table.routes)) {
     candidates.forEach((c, rank) => {
       // Canonical variant is the sole identity persisted; legacy in-memory
-      // `reasoningEffort` is only a fallback when a candidate has no `variant`.
-      const variantKey = c.variant !== undefined ? c.variant : (c.reasoningEffort ?? null);
+      // `reasoningEffort` is the fallback when `variant` is nullish.
+      const variantKey = resolveVariantIdentity(c);
       candidateRows.push({
         run_id: table.version,
         route_key: routeKey,

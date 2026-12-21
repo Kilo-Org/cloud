@@ -9,7 +9,69 @@ import {
   WORKTREE_ID_PREFIX,
 } from '@kilocode/session-ingest-contracts';
 
-import { cloudAgentFileLabel } from './cloud-agent';
+import {
+  CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME,
+  CLOUD_AGENT_ATTACHMENT_FALLBACK_EXTENSION,
+  CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME,
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
+  CLOUD_AGENT_ATTACHMENT_MOBILE_MAX_SIZE_BYTES,
+  CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX,
+  cloudAgentFileLabel,
+  getPromptMimeForExtension,
+  normalizeAttachmentExtension,
+} from './cloud-agent';
+
+describe('attachment contract', () => {
+  it('keeps the canonical executable deny list', () => {
+    expect(CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS).toEqual([
+      'exe',
+      'dll',
+      'msi',
+      'com',
+      'scr',
+      'apk',
+      'ipa',
+      'dmg',
+      'pkg',
+    ]);
+  });
+
+  it('keeps server and mobile attachment limits distinct and explicit', () => {
+    expect(CLOUD_AGENT_ATTACHMENT_MAX_COUNT).toBe(5);
+    expect(CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES).toBe(20 * 1024 * 1024);
+    expect(CLOUD_AGENT_ATTACHMENT_MOBILE_MAX_SIZE_BYTES).toBe(20_000_000);
+  });
+
+  it('validates extension shape and UUID filenames', () => {
+    expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX.test('pdf')).toBe(true);
+    expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX.test('PDF')).toBe(false);
+    expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX.test('a'.repeat(17))).toBe(false);
+    expect(
+      CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX.test('123e4567-e89b-12d3-a456-426614174001.pdf')
+    ).toBe(true);
+    expect(CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX.test('notes.pdf')).toBe(false);
+  });
+
+  it('resolves MIME from the canonical table and falls back to octet-stream', () => {
+    expect(CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME.png).toBe('image/png');
+    expect(getPromptMimeForExtension('PDF')).toBe('application/pdf');
+    expect(getPromptMimeForExtension('heic')).toBe(CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME);
+    expect(getPromptMimeForExtension(undefined)).toBe(CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME);
+    expect(CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME).toBe('application/octet-stream');
+  });
+
+  it('normalizes extensions and falls back to bin', () => {
+    expect(normalizeAttachmentExtension('pdf')).toBe('pdf');
+    expect(normalizeAttachmentExtension('PDF')).toBe(CLOUD_AGENT_ATTACHMENT_FALLBACK_EXTENSION);
+    expect(normalizeAttachmentExtension('a'.repeat(17))).toBe(
+      CLOUD_AGENT_ATTACHMENT_FALLBACK_EXTENSION
+    );
+    expect(normalizeAttachmentExtension(undefined)).toBe('bin');
+  });
+});
 
 describe('cloudAgentFileLabel', () => {
   it('strips a personal session workspace root', () => {

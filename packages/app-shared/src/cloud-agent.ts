@@ -68,6 +68,119 @@ export function cloudAgentFileLabel(path: string): string {
 }
 
 /**
+ * Canonical Cloud Agent attachment contract shared by the mobile client, the
+ * web app, and the worker layers. Every surface derives its attachment rules
+ * from these definitions so client and server validation cannot drift.
+ */
+export const CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS = [
+  'exe',
+  'dll',
+  'msi',
+  'com',
+  'scr',
+  'apk',
+  'ipa',
+  'dmg',
+  'pkg',
+] as const;
+
+export type CloudAgentAttachmentDeniedExtension =
+  (typeof CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS)[number];
+
+/** Maximum number of files attached to a single Cloud Agent message. */
+export const CLOUD_AGENT_ATTACHMENT_MAX_COUNT = 5;
+
+/** Server-side per-file attachment size limit (20 MiB). */
+export const CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES = 20 * 1024 * 1024;
+
+/**
+ * Decimal 20 MB refusal boundary used by the mobile client. Mobile shows
+ * "20 MB" copy, so it keeps the stricter decimal limit while deriving it
+ * from this contract instead of duplicating the literal.
+ */
+export const CLOUD_AGENT_ATTACHMENT_MOBILE_MAX_SIZE_BYTES = 20_000_000;
+
+/** Lowercased alpha-numeric extension shape, at most 16 characters. */
+export const CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX = /^[a-z0-9]{1,16}$/;
+
+/** Server-stored filename shape: UUID prefix plus a 1-16 character extension. */
+export const CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX =
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.[a-z0-9]{1,16}$/;
+
+/**
+ * Canonical extension → MIME table for stored attachments. Mobile layers its
+ * platform-specific image entries (heic/heif) and the `bin` fallback on top
+ * of this table; server resolution intentionally leaves those unmapped so
+ * they resolve to `application/octet-stream`.
+ */
+export const CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME = {
+  // images
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  // pdf
+  pdf: 'application/pdf',
+  // text-y formats — surfaced as `text/plain` for the prompt; the worker's
+  // prompt-shape rule still routes these through the file part path.
+  txt: 'text/plain',
+  md: 'text/plain',
+  csv: 'text/plain',
+  log: 'text/plain',
+  json: 'text/plain',
+  xml: 'text/plain',
+  yaml: 'text/plain',
+  yml: 'text/plain',
+  toml: 'text/plain',
+  ini: 'text/plain',
+  html: 'text/plain',
+  css: 'text/plain',
+  js: 'text/plain',
+  jsx: 'text/plain',
+  ts: 'text/plain',
+  tsx: 'text/plain',
+  py: 'text/plain',
+  rb: 'text/plain',
+  go: 'text/plain',
+  rs: 'text/plain',
+  java: 'text/plain',
+  c: 'text/plain',
+  h: 'text/plain',
+  cpp: 'text/plain',
+  hpp: 'text/plain',
+  sh: 'text/plain',
+  sql: 'text/plain',
+} as const satisfies Record<string, string>;
+
+export const CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME = 'application/octet-stream';
+export const CLOUD_AGENT_ATTACHMENT_FALLBACK_EXTENSION = 'bin';
+
+/**
+ * Resolve the canonical MIME for a stored extension. Unknown, missing, or
+ * invalid extensions resolve to the octet-stream fallback.
+ */
+export function getPromptMimeForExtension(extension: string | undefined | null): string {
+  if (!extension) return CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME;
+  const normalized = extension.toLowerCase();
+  const table: Readonly<Record<string, string | undefined>> =
+    CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME;
+  return table[normalized] ?? CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME;
+}
+
+/**
+ * Normalize a caller-supplied extension: empty or non-conforming values
+ * resolve to `bin`. The R2 key, stored filename, and download-presign helper
+ * all use the normalized value so wire metadata and the R2 basename agree.
+ */
+export function normalizeAttachmentExtension(extension: string | undefined | null): string {
+  if (extension && CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX.test(extension)) {
+    return extension.toLowerCase();
+  }
+  return CLOUD_AGENT_ATTACHMENT_FALLBACK_EXTENSION;
+}
+
+/**
  * Maximum prompt length (in characters) accepted by the cloud agent. Shared
  * by worktree review serialization, the client SDK, and the worker request
  * schemas so every surface enforces the same cap.

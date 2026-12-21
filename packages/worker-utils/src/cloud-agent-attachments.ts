@@ -1,23 +1,18 @@
 import { z } from 'zod';
+import {
+  CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS,
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX,
+} from '@kilocode/app-shared/cloud-agent';
 
-export const CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS = [
-  'exe',
-  'dll',
-  'msi',
-  'com',
-  'scr',
-  'apk',
-  'ipa',
-  'dmg',
-  'pkg',
-] as const;
+export { CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS };
 
 const deniedExtensions = new Set<string>(CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS);
 
 export const attachmentFilenameSchema = z
   .string()
   .regex(
-    /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.[a-z0-9]{1,16}$/,
+    CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX,
     'Attachment filename must be a UUID with a 1-16 character lowercase alphanumeric extension'
   )
   .superRefine((filename, ctx) => {
@@ -29,5 +24,5 @@ export const attachmentFilenameSchema = z
 
 export const AttachmentsSchema = z.object({
   path: z.uuid(),
-  files: z.array(attachmentFilenameSchema).min(1).max(5),
+  files: z.array(attachmentFilenameSchema).min(1).max(CLOUD_AGENT_ATTACHMENT_MAX_COUNT),
 });

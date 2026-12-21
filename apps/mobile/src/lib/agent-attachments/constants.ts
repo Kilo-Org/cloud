@@ -1,6 +1,15 @@
-export const AGENT_ATTACHMENT_MAX_FILES = 5;
+import {
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME,
+  CLOUD_AGENT_ATTACHMENT_FALLBACK_EXTENSION,
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  CLOUD_AGENT_ATTACHMENT_MOBILE_MAX_SIZE_BYTES,
+  CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS as SHARED_ATTACHMENT_DENIED_EXTENSIONS,
+} from '@kilocode/app-shared/cloud-agent';
+
+export const AGENT_ATTACHMENT_MAX_FILES = CLOUD_AGENT_ATTACHMENT_MAX_COUNT;
 /** The decimal 20 MB the refusal copy states; stricter than the server's 20 MiB check. */
-export const AGENT_ATTACHMENT_MAX_BYTES = 20_000_000;
+export const AGENT_ATTACHMENT_MAX_BYTES = CLOUD_AGENT_ATTACHMENT_MOBILE_MAX_SIZE_BYTES;
 
 /**
  * Longest image edge, in pixels, that the vision model reads. Anything decoded
@@ -14,28 +23,19 @@ export const AGENT_ATTACHMENT_SAFE_FILENAME_MAX_LENGTH = 255;
 
 /**
  * Extensions that are NEVER allowed regardless of the picker's reported MIME
- * type. The cloud-agent storage layer rejects these as executables, so we
- * mirror the deny list client-side to give a precise error at the chip
- * instead of a round-trip rejection.
+ * type. Derived from the canonical cloud-agent deny list so client and server
+ * validation stay in lock-step.
  */
-export const AGENT_ATTACHMENT_DENIED_EXTENSIONS = new Set([
-  'exe',
-  'dll',
-  'msi',
-  'com',
-  'scr',
-  'apk',
-  'ipa',
-  'dmg',
-  'pkg',
-]);
+export const AGENT_ATTACHMENT_DENIED_EXTENSIONS = new Set<string>(
+  SHARED_ATTACHMENT_DENIED_EXTENSIONS
+);
 
 /**
  * Normalized extensions must match this regex. Anything that does not is
  * coerced to `bin` and treated as opaque binary. Keeping the bound tight
  * protects the server's storage key and the wire contract.
  */
-export const AGENT_ATTACHMENT_EXTENSION_REGEX = /^[a-z0-9]{1,16}$/;
+export { CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX as AGENT_ATTACHMENT_EXTENSION_REGEX };
 
 /**
  * Fallback extension when the candidate's filename has no parseable
@@ -43,52 +43,17 @@ export const AGENT_ATTACHMENT_EXTENSION_REGEX = /^[a-z0-9]{1,16}$/;
  * derive MIME from the extension, so the fallback MUST be present in
  * `AGENT_ATTACHMENT_MIME_BY_EXTENSION`.
  */
-export const AGENT_ATTACHMENT_FALLBACK_EXTENSION = 'bin';
+export const AGENT_ATTACHMENT_FALLBACK_EXTENSION = CLOUD_AGENT_ATTACHMENT_FALLBACK_EXTENSION;
 
 /**
- * Canonical extension → MIME table. MUST stay in lock-step with the server's
- * allowed content type set; the parity test in `validate.test.ts` asserts
- * every entry resolves to a defined MIME.
+ * Canonical extension → MIME table derived from the shared contract, plus the
+ * mobile-only entries (heic/heif image handling and the `bin` fallback).
  */
 export const AGENT_ATTACHMENT_MIME_BY_EXTENSION = {
-  // Images
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  webp: 'image/webp',
-  gif: 'image/gif',
+  ...CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME,
+  // Images supported by the mobile picker/native decoding stack
   heic: 'image/heic',
   heif: 'image/heif',
-  // Documents
-  pdf: 'application/pdf',
-  // Text-ish source — server treats all of these as text/plain
-  txt: 'text/plain',
-  md: 'text/plain',
-  csv: 'text/plain',
-  log: 'text/plain',
-  json: 'text/plain',
-  xml: 'text/plain',
-  yaml: 'text/plain',
-  yml: 'text/plain',
-  toml: 'text/plain',
-  ini: 'text/plain',
-  html: 'text/plain',
-  css: 'text/plain',
-  js: 'text/plain',
-  jsx: 'text/plain',
-  ts: 'text/plain',
-  tsx: 'text/plain',
-  py: 'text/plain',
-  rb: 'text/plain',
-  go: 'text/plain',
-  rs: 'text/plain',
-  java: 'text/plain',
-  c: 'text/plain',
-  h: 'text/plain',
-  cpp: 'text/plain',
-  hpp: 'text/plain',
-  sh: 'text/plain',
-  sql: 'text/plain',
   // Opaque binary fallback
   bin: 'application/octet-stream',
 } as const satisfies Record<string, string>;

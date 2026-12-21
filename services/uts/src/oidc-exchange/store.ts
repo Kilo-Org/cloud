@@ -18,6 +18,7 @@ import {
   accounts,
   dpopProofs,
   oidcTrustPolicies,
+  REVOKING_TOMBSTONE_OPERATIONS,
   revocations,
   subjectTombstones,
 } from '../db/tables';
@@ -27,6 +28,11 @@ import { authorityFenceSql, orgAuthorityUnavailable } from '../subjects/selected
 import { grantFeedExpiry } from '../revocation/entries';
 import { isValidOidcSubjectPattern } from './match';
 import { isAllowedOidcHttpsUrl } from './ssrf-jwks';
+
+const revokingTombstoneOperationsSql = sql.join(
+  REVOKING_TOMBSTONE_OPERATIONS.map(operation => sql.raw(`'${operation}'`)),
+  sql`, `
+);
 
 export interface StoredOidcTrustPolicy {
   id: string;
@@ -669,7 +675,7 @@ export async function touchOidcPolicyAndConsumeReplay(
             where t.subject = ${input.botUserId}
               and (
                 t.reason = 'account_deleted'
-                or t.operation in ('revoke', 'credential_reset_sync', 'workos_relink_sync')
+                or t.operation in (${revokingTombstoneOperationsSql})
               )
           )
           or exists (

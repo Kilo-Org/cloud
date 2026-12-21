@@ -191,6 +191,11 @@ export const subjectOperation = uts.enum('subject_operation', [
   'credential_reset_sync',
   'workos_relink_sync',
 ]);
+export const REVOKING_TOMBSTONE_OPERATIONS = [
+  'revoke',
+  'credential_reset_sync',
+  'workos_relink_sync',
+] as const satisfies readonly (typeof subjectOperation.enumValues)[number][];
 export const ticketPurpose = uts.enum('ticket_purpose', [
   'sign_in',
   'stream',

@@ -1,4 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import {
   Agent as HttpAgent,
   createServer,
@@ -8,11 +10,20 @@ import {
   type Server,
   type ServerResponse,
 } from 'node:http';
-import { request as httpsRequest } from 'node:https';
-import { createServer as createNetServer, type AddressInfo, type Socket } from 'node:net';
-import { PassThrough } from 'node:stream';
-import { describe, expect, it } from 'vitest';
 import {
+  createServer as createHttpsServer,
+  request as httpsRequest,
+  type RequestOptions,
+  type Server as TlsServer,
+} from 'node:https';
+import { createServer as createNetServer, type AddressInfo, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough, type Duplex } from 'node:stream';
+import type { TLSSocket, TlsOptions } from 'node:tls';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  UPSTREAM_TLS_POLICY,
   UpstreamError,
   createUpstream,
   type HttpsRequestFactory,
@@ -32,6 +43,83 @@ async function listen(handler: RequestListener): Promise<{ server: Server; port:
 async function close(server: Server): Promise<void> {
   server.closeAllConnections();
   await new Promise<void>(resolve => server.close(() => resolve()));
+}
+
+let certDir = '';
+let tlsCert = '';
+let tlsKey = '';
+
+beforeAll(() => {
+  certDir = mkdtempSync(join(tmpdir(), 'github-egress-tls-'));
+  const keyPath = join(certDir, 'key.pem');
+  const certPath = join(certDir, 'cert.pem');
+  execFileSync(
+    'openssl',
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-keyout',
+      keyPath,
+      '-out',
+      certPath,
+      '-days',
+      '1',
+      '-subj',
+      '/CN=api.github.com',
+      '-addext',
+      'subjectAltName=DNS:api.github.com',
+    ],
+    { stdio: 'ignore' }
+  );
+  tlsKey = readFileSync(keyPath, 'utf8');
+  tlsCert = readFileSync(certPath, 'utf8');
+});
+
+afterAll(() => {
+  if (certDir !== '') rmSync(certDir, { recursive: true, force: true });
+});
+
+async function listenTls(
+  handler: RequestListener,
+  options: TlsOptions
+): Promise<{ server: TlsServer; port: number; sockets: Set<Duplex> }> {
+  const sockets = new Set<Duplex>();
+  const server = createHttpsServer({ key: tlsKey, cert: tlsCert, ...options }, handler);
+  server.on('connection', socket => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address() as AddressInfo;
+  return { server, port: address.port, sockets };
+}
+
+async function closeTls(server: TlsServer, sockets: Set<Duplex>): Promise<void> {
+  for (const socket of sockets) socket.destroy();
+  server.closeAllConnections();
+  await new Promise<void>(resolve => server.close(() => resolve()));
+}
+
+/**
+ * Connects the transport's pinned-address TLS request to a local HTTPS fixture. `extraCiphers`
+ * lets a test make a TLS 1.2 suite available without relaxing the transport's policy, so a version
+ * floor is observable rather than masked by the TLS 1.3 cipher restriction.
+ */
+function localTlsFactory(port: number, extraCiphers?: string): HttpsRequestFactory {
+  return options =>
+    httpsRequest({
+      ...options,
+      ciphers:
+        extraCiphers === undefined ? options.ciphers : `${options.ciphers ?? ''}:${extraCiphers}`,
+      hostname: '127.0.0.1',
+      port,
+      ca: tlsCert,
+      agent: false,
+    });
 }
 
 /** Connects the transport's pinned-address request to a local plain-HTTP fixture. */
@@ -256,6 +344,145 @@ describe('createUpstream', () => {
     const started = Date.now();
     await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({ code: 'timeout' });
     expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it('negotiates TLS 1.3 with TLS_AES_256_GCM_SHA384', async () => {
+    const negotiated = Promise.withResolvers<{ protocol: string | null; cipher: string }>();
+    const { server, port, sockets } = await listenTls((request, response) => {
+      negotiated.resolve({
+        protocol: (request.socket as TLSSocket).getProtocol(),
+        cipher: (request.socket as TLSSocket).getCipher().name,
+      });
+      response.writeHead(200, { 'content-type': 'text/plain' });
+      response.end('secure');
+    }, {});
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: localTlsFactory(port),
+      });
+      const response = await forward(upstreamRequest(), NO_HOOKS);
+      expect(response.status).toBe(200);
+      await expect(response.text()).resolves.toBe('secure');
+      expect(await negotiated.promise).toEqual({
+        protocol: 'TLSv1.3',
+        cipher: 'TLS_AES_256_GCM_SHA384',
+      });
+    } finally {
+      await closeTls(server, sockets);
+    }
+  });
+
+  it('passes the pinned TLS policy to the request factory', async () => {
+    const seen = Promise.withResolvers<RequestOptions>();
+    const { server, port, sockets } = await listenTls(
+      (_request, response) => {
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('secure');
+      },
+      { minVersion: 'TLSv1.3', ciphers: 'TLS_AES_256_GCM_SHA384' }
+    );
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: options => {
+          seen.resolve(options);
+          return localTlsFactory(port)(options);
+        },
+      });
+      const response = await forward(upstreamRequest(), NO_HOOKS);
+      expect(response.status).toBe(200);
+      await expect(response.text()).resolves.toBe('secure');
+      expect(await seen.promise).toMatchObject(UPSTREAM_TLS_POLICY);
+    } finally {
+      await closeTls(server, sockets);
+    }
+  });
+
+  it('rejects a TLS 1.2-only server as a TLS failure', async () => {
+    const { server, port, sockets } = await listenTls(
+      (_request, response) => {
+        response.writeHead(200);
+        response.end('legacy');
+      },
+      {
+        minVersion: 'TLSv1.2',
+        maxVersion: 'TLSv1.2',
+        ciphers: 'ECDHE-RSA-AES256-GCM-SHA384',
+      }
+    );
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        // Give the client a TLS 1.2 suite so only the TLS 1.3 version floor rejects this server.
+        request: localTlsFactory(port, 'ECDHE-RSA-AES256-GCM-SHA384'),
+      });
+      await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({
+        code: 'tls_failed',
+      });
+    } finally {
+      await closeTls(server, sockets);
+    }
+  });
+
+  it('rejects a server offering only TLS_AES_128_GCM_SHA256 as a TLS failure', async () => {
+    const { server, port, sockets } = await listenTls(
+      (_request, response) => {
+        response.writeHead(200);
+        response.end('wrong-cipher');
+      },
+      {
+        minVersion: 'TLSv1.3',
+        maxVersion: 'TLSv1.3',
+        ciphers: 'TLS_AES_128_GCM_SHA256',
+      }
+    );
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: localTlsFactory(port),
+      });
+      await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({
+        code: 'tls_failed',
+      });
+    } finally {
+      await closeTls(server, sockets);
+    }
+  });
+
+  it('falls back to X25519 or prime256v1 for TLS 1.3 key exchange', async () => {
+    const negotiated = Promise.withResolvers<{ protocol: string | null; cipher: string }>();
+    const { server, port, sockets } = await listenTls(
+      (request, response) => {
+        negotiated.resolve({
+          protocol: (request.socket as TLSSocket).getProtocol(),
+          cipher: (request.socket as TLSSocket).getCipher().name,
+        });
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('fallback');
+      },
+      {
+        minVersion: 'TLSv1.3',
+        maxVersion: 'TLSv1.3',
+        ciphers: 'TLS_AES_256_GCM_SHA384',
+        ecdhCurve: 'X25519:prime256v1',
+      }
+    );
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: localTlsFactory(port),
+      });
+      const response = await forward(upstreamRequest(), NO_HOOKS);
+      expect(response.status).toBe(200);
+      await expect(response.text()).resolves.toBe('fallback');
+      expect(await negotiated.promise).toEqual({
+        protocol: 'TLSv1.3',
+        cipher: 'TLS_AES_256_GCM_SHA384',
+      });
+    } finally {
+      await closeTls(server, sockets);
+    }
   });
 
   it('times out TLS setup that never completes', async () => {

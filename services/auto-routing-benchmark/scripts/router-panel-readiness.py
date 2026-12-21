@@ -76,6 +76,8 @@ def main():
             try:
                 results = pending.pop(done).get()
             except Exception as error:
+                for task_id in families[done]["instance_ids"]:
+                    records[task_id] = {"ready": False}
                 print(json.dumps({"family": families[done]["repo"], "index": done, "error": f"{type(error).__name__}: {error}"}), flush=True)
                 continue
             for task_id, ready in results:

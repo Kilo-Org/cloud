@@ -1,5 +1,6 @@
 """Offline tests for host-side container audit in modern_panel."""
 
+import importlib.util
 import io
 import json
 from pathlib import Path
@@ -516,6 +517,62 @@ class CensusReadinessLifecycle(unittest.TestCase):
         success = {"removed": ["swerebench/fixture@sha256:" + "a" * 64], "errors": [], "digest_retained": "sha256:" + "a" * 64}
         self.assertEqual(census_panel.record_image_removal(self.out, self.task, remover=lambda out, task: success), success)
         self.assertEqual(study.load(path), success)
+
+
+class RouterPanelReadiness(unittest.TestCase):
+    def test_failed_family_records_rejections_and_does_not_block_early_stop(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        out = Path(temporary.name) / "out"
+        families = [
+            {"repo": f"owner/repo-{index}", "instance_ids": [f"fixture__task-{index}"]}
+            for index in range(3)
+        ]
+        manifest = {"families": families}
+        cfg = {"target_tasks": 1, "min_tasks_per_repository": 1, "max_tasks_per_repository": 1, "families": 1}
+        launched = []
+
+        class FakeResult:
+            def __init__(self, value=None, error=None):
+                self.value, self.error = value, error
+
+            def ready(self):
+                return True
+
+            def get(self):
+                if self.error:
+                    raise self.error
+                return self.value
+
+            def wait(self, timeout=None):
+                pass
+
+        class FakePool:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                pass
+
+            def apply_async(self, function, arguments):
+                family = arguments[0][3]
+                launched.append(family)
+                if family == ["fixture__task-0"]:
+                    return FakeResult(error=RuntimeError("readiness failed"))
+                return FakeResult(value=[(family[0], True)])
+
+        spec = importlib.util.spec_from_file_location("router_panel_readiness", HERE.parent / "scripts" / "router-panel-readiness.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        driver = SimpleNamespace(census=SimpleNamespace(select_ready=census_panel.select_ready))
+        panel = SimpleNamespace(load_driver=lambda driver_dir: driver, frozen_spec=lambda out: Path(out) / "spec.json",
+                                load_config=lambda driver, out, spec_path: cfg, check_candidates=lambda driver, out, spec_path: manifest)
+        with mock.patch.object(module, "load_router_panel", lambda: panel), mock.patch.object(module.multiprocessing, "get_context", lambda method: SimpleNamespace(Pool=lambda workers, maxtasksperchild: FakePool())), mock.patch.object(sys, "argv", ["router-panel-readiness.py", "--driver-dir", str(HERE), "--out", str(out), "--github-cache", "cache", "--workers", "1"]), mock.patch("sys.stdout", new=io.StringIO()) as stdout:
+            module.main()
+        self.assertEqual(sum(1 for family in launched if family == ["fixture__task-0"]), 1)
+        self.assertIn(["fixture__task-1"], launched)
+        self.assertNotIn(["fixture__task-2"], launched)
+        self.assertIn('"launched": 2', stdout.getvalue())
 
 
 class EndpointPriceEvidence(unittest.TestCase):

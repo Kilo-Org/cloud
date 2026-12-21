@@ -231,6 +231,10 @@ export { chunkArray } from './chunk-array.js';
 export { webUrlHost } from './web-url-host.js';
 
 export {
+  CALLBACK_TOKEN_HEADER,
+  CODE_REVIEW_ATTEMPT_PROOF_HEADER,
+  CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
+  CODE_REVIEW_STATUS_CALLBACK_SCOPE,
   deriveCallbackToken,
   deriveCallbackTokenV2,
   verifyCallbackToken,

@@ -479,6 +479,20 @@ describe('emitApiMetricsForResponse', () => {
       expected: { statusCode: 200, streamOutcome: 'aborted' },
     },
     {
+      // The real stream-parser shape for a client abort: parsers hardcode
+      // `cancelled: null` and surface the abort via `wasAborted`.
+      name: 'wasAborted parser stats are aborted, not an upstream error',
+      stats: {
+        status_code: 200,
+        hasError: true,
+        finish_reason: null,
+        responseContent: 'partial',
+        cancelled: null,
+        wasAborted: true,
+      },
+      expected: { statusCode: 200, streamOutcome: 'aborted' },
+    },
+    {
       name: 'no content and no finish reason is empty',
       stats: {
         status_code: 200,

@@ -23,7 +23,7 @@ export type StreamUsageStats = Pick<MicrodollarUsageStats, 'inference_provider'>
   Partial<
     Pick<
       MicrodollarUsageStats,
-      'status_code' | 'hasError' | 'finish_reason' | 'responseContent' | 'cancelled'
+      'status_code' | 'hasError' | 'finish_reason' | 'responseContent' | 'cancelled' | 'wasAborted'
     >
   >;
 
@@ -42,7 +42,8 @@ export function deriveStreamOutcome(
       ? stats.status_code
       : undefined;
   const statusCode = inStreamStatus ?? httpStatusCode;
-  if (stats.cancelled === true) return { statusCode, streamOutcome: 'aborted' };
+  if (stats.wasAborted === true || stats.cancelled === true)
+    return { statusCode, streamOutcome: 'aborted' };
   if (inStreamStatus !== undefined) return { statusCode, streamOutcome: 'upstream_error' };
   if (isErrorFinishReason(stats.finish_reason))
     return { statusCode, streamOutcome: 'error_finish' };

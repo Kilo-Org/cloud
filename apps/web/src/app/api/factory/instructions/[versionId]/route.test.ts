@@ -64,7 +64,7 @@ describe('Factory instruction download', () => {
       expect(response.headers.has('location')).toBe(false);
       expect(response.headers.has('etag')).toBe(false);
       expect(mockGetFactoryAccess).toHaveBeenCalledWith(user.id);
-      expect(mockDownloadFactoryInstruction).toHaveBeenCalledWith(versionId);
+      expect(mockDownloadFactoryInstruction).toHaveBeenCalledWith(user.id, versionId);
       expect(mockGetFactoryAccess.mock.invocationCallOrder[0]).toBeLessThan(
         mockDownloadFactoryInstruction.mock.invocationCallOrder[0]
       );
@@ -138,3 +138,5 @@ describe('Factory instruction download', () => {
     expect(mockDownloadFactoryInstruction).not.toHaveBeenCalled();
   });
 });
+
+export {};

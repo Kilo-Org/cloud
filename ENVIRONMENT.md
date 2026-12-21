@@ -390,7 +390,7 @@ The connection-role migration preserves a sole eligible connection, prefers an u
 - `FACTORY_DATABASE_URL` - Optional pooled TLS connection to the dedicated `factory` PostgreSQL database as `factory_app`. Production Web STS only, no shared DB fallback. See the [Factory operator runbook](docs/factory-operations.md). `[SECRET]`
 - `FACTORY_MIGRATION_DATABASE_URL` - Direct owner connection to the dedicated `factory` database for migrations only. Operator shell only, never deployed. `[SECRET]`
 - `FACTORY_BLOB_STORE_ID` - The dedicated Private Vercel Blob store ID for Factory on `kilocode-app` Production only. Blob requests use Vercel-managed OIDC, not a static read-write token.
-- `FACTORY_ENABLED` - Off by default. `true` allows browser access only for active platform admins with **Factory access** set in `/admin/admins` > **Manage**. Vercel requires both Production labels. This does not enable dispatch.
+- `FACTORY_ENABLED` - Off by default. `true` allows browser and owner-scoped personal API access to Factory only for active platform admins with **Factory access** set in `/admin/admins` > **Manage**. Vercel requires both Production labels. This does not enable dispatch.
 - `DATA_EXPORT_DATABASE_CA` - Optional CA certificate content (PEM) for the data export database, for when it does not share the primary's CA. Falls back to `DATABASE_CA`; remote connections require TLS either way. [SERVER]
 
 ### Redis & Queue

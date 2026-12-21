@@ -34,7 +34,7 @@ export async function GET(
   if (!version.success) return new Response(null, { status: 404, headers: noStore });
 
   try {
-    const stream = await downloadFactoryInstruction(version.data);
+    const stream = await downloadFactoryInstruction(auth.user.id, version.data);
     if (!stream) return new Response(null, { status: 404, headers: noStore });
     return new Response(stream, {
       headers: {

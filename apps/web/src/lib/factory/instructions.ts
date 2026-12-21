@@ -1,27 +1,29 @@
-import { and, eq, inArray, lt } from 'drizzle-orm';
+import { and, eq, inArray, lt, notExists } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
+import type { FactoryBlobStore } from './blob-store';
 import type { FactoryDatabase, FactoryTransaction } from './database';
 import { attemptInstructions, instructionVersions } from './schema';
-
-export type FactoryBlobStore = {
-  put(key: string, instructions: string): Promise<void>;
-  get(key: string): Promise<ReadableStream<Uint8Array> | null>;
-  delete(key: string): Promise<void>;
-};
 
 export async function storeFactoryInstructions(
   db: FactoryDatabase,
   store: FactoryBlobStore,
+  ownerId: string,
   instructions: string
 ): Promise<string> {
   const id = randomUUID();
   const objectKey = `instructions/${id}`;
-  await db.insert(instructionVersions).values({ id, objectKey });
+  await db.insert(instructionVersions).values({ id, ownerId, objectKey });
   await store.put(objectKey, instructions);
   const [published] = await db
     .update(instructionVersions)
     .set({ state: 'ready' })
-    .where(and(eq(instructionVersions.id, id), eq(instructionVersions.state, 'pending')))
+    .where(
+      and(
+        eq(instructionVersions.id, id),
+        eq(instructionVersions.ownerId, ownerId),
+        eq(instructionVersions.state, 'pending')
+      )
+    )
     .returning({ id: instructionVersions.id });
   if (!published) throw new Error('The Factory instruction write expired before publication');
   return published.id;
@@ -30,25 +32,39 @@ export async function storeFactoryInstructions(
 export async function readFactoryInstructions(
   db: FactoryDatabase,
   store: FactoryBlobStore,
+  ownerId: string,
   versionId: string
 ) {
   const [version] = await db
     .select({ key: instructionVersions.objectKey })
     .from(instructionVersions)
-    .where(and(eq(instructionVersions.id, versionId), eq(instructionVersions.state, 'ready')))
+    .where(
+      and(
+        eq(instructionVersions.id, versionId),
+        eq(instructionVersions.ownerId, ownerId),
+        eq(instructionVersions.state, 'ready')
+      )
+    )
     .limit(1);
   return version ? store.get(version.key) : null;
 }
 
 export async function pinFactoryInstructions(
   tx: FactoryTransaction,
+  ownerId: string,
   attemptId: string,
   versionId: string
 ) {
   const [version] = await tx
     .select({ id: instructionVersions.id })
     .from(instructionVersions)
-    .where(and(eq(instructionVersions.id, versionId), eq(instructionVersions.state, 'ready')))
+    .where(
+      and(
+        eq(instructionVersions.id, versionId),
+        eq(instructionVersions.ownerId, ownerId),
+        eq(instructionVersions.state, 'ready')
+      )
+    )
     .limit(1);
   if (!version) throw new Error('Factory instruction version is not ready');
 
@@ -75,7 +91,13 @@ export async function cleanAbandonedFactoryInstructions(
     .where(
       and(
         lt(instructionVersions.createdAt, cutoff),
-        inArray(instructionVersions.state, ['pending', 'abandoned'])
+        inArray(instructionVersions.state, ['pending', 'abandoned']),
+        notExists(
+          db
+            .select({ versionId: attemptInstructions.versionId })
+            .from(attemptInstructions)
+            .where(eq(attemptInstructions.versionId, instructionVersions.id))
+        )
       )
     )
     .orderBy(instructionVersions.createdAt, instructionVersions.id)

@@ -11,10 +11,9 @@ import {
   type UtsFeedBinding,
   type UtsUserRoute,
 } from '@kilocode/worker-uts-auth';
-import { GITLAB_CREDENTIALS_READ_SCOPE } from '@kilocode/worker-utils/gitlab-credential';
 import { getWorkerDb } from '@kilocode/db/client';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
-import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
+import { GITLAB_CREDENTIALS_READ_SCOPE, isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import {
   GIT_TOKEN_REQUEST_MAX_BYTES,
   readGitAssertionVerifyingKeys,

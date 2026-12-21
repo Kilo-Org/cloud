@@ -507,7 +507,7 @@ async function verifiedKid(token: string): Promise<string> {
 }
 
 async function refused(token: string): Promise<string> {
-  return await jwtVerify(token, remoteKeys(), { algorithms: ['EdDSA'] }).then(
+  return await jwtVerify(token, remoteKeys(), {       algorithms: ['ML-DSA-87', 'EdDSA'], }).then(
     () => 'accepted',
     error => errorCode(error)
   );

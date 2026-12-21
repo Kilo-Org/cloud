@@ -1,5 +1,4 @@
 import * as z from 'zod';
-import { associatedPrBackwardCompatSchema } from '@kilocode/app-shared/cloud-agent';
 import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import {
@@ -8,7 +7,13 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
+  associatedPrBackwardCompatSchema,
   clientKiloSessionIdSchema,
+  cloudAgentExecutionStatusSchema,
+  cloudAgentGetMessageResultOutputSchema,
+  cloudAgentGetSessionOutputSchema,
+  cloudAgentMessageResultAssistantSchema,
+  cloudAgentMessageResultPreparationSchema,
   cloudAgentWorktreeIdSchema,
   sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
@@ -40,11 +45,6 @@ import {
 import { AgentModeSchema, AgentVariantSchema, Limits } from '../schema.js';
 import { validateModeForRuntimeAgents } from '../shared/agent-modes.js';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
-import { SessionMessageCompletionSourceSchema } from '../session/session-message-state.js';
-import {
-  SAFE_FAILURE_MESSAGE_MAX_LENGTH,
-  SafeFailureProjectionSchema,
-} from '../session/safe-failure-projection.js';
 import { SandboxStatusSessionIdSchema } from '../shared/sandbox-status.js';
 import {
   canonicalOrganizationId,
@@ -1301,190 +1301,20 @@ export type GetSessionHealthResponse = z.infer<typeof GetSessionHealthOutput>;
  * Compatibility activity object for getSession response.
  * Preserves its execution-shaped surface while projecting current message-native work.
  */
-export const ExecutionStatusSchema = z
-  .object({
-    id: z.string().describe('Compatibility identity for current message-native work'),
-    status: z
-      .enum(['pending', 'running', 'completed', 'failed', 'interrupted'])
-      .describe('Current message-native activity status'),
-    startedAt: z.number().describe('Compatibility activity timestamp'),
-    lastHeartbeat: z
-      .number()
-      .nullable()
-      .describe('Last heartbeat timestamp from runner (null if never received)'),
-    processId: z.string().nullable().describe('Sandbox process ID (null if not yet started)'),
-    error: z.string().nullable().describe('Error message if execution failed (null if no error)'),
-    health: z
-      .enum(['healthy', 'stale', 'unknown'])
-      .describe('Health status: healthy (<1min heartbeat), unknown (1-10min), stale (>10min)'),
-  })
-  .nullable()
-  .describe('Current message-native activity projection (null if none)');
+export const ExecutionStatusSchema = cloudAgentExecutionStatusSchema;
 
 /**
  * Output schema for getSession endpoint.
  * Returns sanitized session metadata with lifecycle timestamps for idempotency.
  * Explicitly excludes secrets (tokens, env var values, setup commands, MCP configs).
  */
-export const GetSessionOutput = z.object({
-  sessionId: z.string().describe('Cloud-agent session ID'),
+export const GetSessionOutput = cloudAgentGetSessionOutputSchema.extend({
   kiloSessionId: z.string().optional().describe('Kilo CLI session ID'),
-  title: z.string().nullable().optional(),
   associatedPr: associatedPrBackwardCompatSchema
     .extend({ lastSyncedAt: z.string().datetime() })
     .nullable()
     .optional(),
-  totalCostMicrodollars: z.number().finite().nonnegative().nullable().optional(),
-  createdOnPlatform: z.string().nullable().optional(),
-  profileId: z.string().nullable().optional(),
   updateCursor: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
-  userId: z.string().describe('Owner user ID'),
-  orgId: z.string().optional().describe('Organization ID if applicable'),
-  environmentId: z.string().uuid().optional().describe('Environment used to create the workspace'),
-  sandboxId: z
-    .string()
-    .optional()
-    .describe('Sandbox ID (hashed format like usr-abc123...) for correlating with Cloudflare logs'),
-
-  // Worktree ownership (present only for worktree sessions)
-  worktreeId: z
-    .string()
-    .nullable()
-    .optional()
-    .describe('Worktree ID when this session belongs to a shared worktree'),
-  parentSessionId: z
-    .string()
-    .nullable()
-    .optional()
-    .describe('Parent Kilo session ID for a grouped worktree session (null when no group)'),
-  cloudAgentSessionScopeId: z
-    .string()
-    .nullable()
-    .optional()
-    .describe('Cloud-agent session scope ID for a grouped worktree session (null when no group)'),
-  parentCloudAgentSessionId: z
-    .string()
-    .optional()
-    .describe('Canonical parent Cloud Agent session ID when this session was spawned by a parent'),
-
-  // Repository info (no tokens)
-  githubRepo: z.string().optional().describe('GitHub repository in org/repo format'),
-  gitUrl: z.string().optional().describe('Generic git URL'),
-  platform: z.enum(['github', 'gitlab', 'bitbucket']).optional().describe('Git platform type'),
-  githubIntegrationId: z
-    .string()
-    .optional()
-    .describe('GitHub integration ID selected for this repository (no credentials)'),
-  bitbucketWorkspaceUuid: z
-    .string()
-    .optional()
-    .describe('Bitbucket workspace UUID selected for this repository'),
-  bitbucketRepositoryUuid: z
-    .string()
-    .optional()
-    .describe('Bitbucket repository UUID selected for this repository'),
-
-  prompt: z.string().optional().describe('Task prompt'),
-  mode: z.string().optional().describe('Execution mode (built-in or custom slug)'),
-  model: z.string().optional().describe('AI model'),
-  variant: z.string().optional().describe('Thinking effort variant'),
-  autoCommit: z.boolean().optional().describe('Auto-commit setting'),
-  upstreamBranch: z.string().optional().describe('Upstream branch name'),
-  branchName: z.string().optional().describe('Assigned workspace branch name'),
-
-  runtimeAgents: z
-    .array(
-      z.object({
-        slug: z.string(),
-        name: z.string(),
-        mode: z.enum(['primary', 'subagent', 'all']).optional(),
-        hidden: z.boolean().optional(),
-        disable: z.boolean().optional(),
-        /** Optional model override so the chat UI can lock its model picker. */
-        model: z.string().optional(),
-        /** Optional thinking-effort variant override so the chat UI can lock its variant picker. */
-        variant: z.string().optional(),
-      })
-    )
-    .optional()
-    .describe(
-      'Custom agents installed on this session, including picker visibility and model overrides'
-    ),
-
-  execution: ExecutionStatusSchema,
-
-  // Facts a setup authority reads back from the session it started: the
-  // admitted environment revision, the latest preparation outcome and the
-  // egress policy. They are optional because older sessions recorded none.
-  environment: z
-    .object({
-      environmentId: z.string(),
-      configurationRevision: z.number().int(),
-    })
-    .optional()
-    .describe('The admitted repository environment and the revision it resolved'),
-  latestPreparation: z
-    .object({
-      status: z.enum(['running', 'completed', 'failed']),
-      startedAt: z.number(),
-      completedAt: z.number().optional(),
-      setupDurationMs: z.number().int().nonnegative().optional(),
-      safeError: z.string().optional(),
-    })
-    .optional()
-    .describe('The most recent workspace preparation attempt'),
-  egress: z
-    .object({
-      mode: z.enum(['unrestricted', 'allowlist']),
-      allowlist: z.array(z.string()).optional(),
-      audit: z.boolean(),
-    })
-    .optional()
-    .describe('The admitted egress policy and whether auditing is on'),
-
-  // Lifecycle timestamps (critical for idempotency)
-  preparedAt: z.number().optional().describe('Timestamp when session was prepared'),
-  initiatedAt: z.number().optional().describe('Timestamp when session was initiated'),
-
-  // Route readiness for terminal ownership: control-plane sessions report
-  // whether their route view is `ready`; legacy sessions report whether they
-  // have been prepared. Consumers must not infer readiness from `preparedAt` or
-  // `initiatedAt`, which persist across route loss.
-  routeReady: z
-    .boolean()
-    .optional()
-    .describe('Whether the session currently has a ready route that can own a terminal'),
-
-  // Session Sync refused the hosted row because the tenant's storage budget is exhausted, so the
-  // chat's history cannot be saved. The reading surface shows the user this reason.
-  hostedStorageLimit: z
-    .boolean()
-    .optional()
-    .describe('Whether Session Sync refused hosted storage for this session'),
-
-  // Callback configuration is intentionally NOT exposed here. The stored
-  // `callbackTarget` may carry service-to-service auth headers (e.g. an
-  // X-Internal-Secret used by downstream Worker callback ingresses), and
-  // `getSession` is reachable by the session's owning user via the web tRPC
-  // surface. Returning headers — even for "debug" — would leak that secret
-  // to any user who can run a flow that creates a session on their behalf.
-  // Use service-internal logs/storage if you need to inspect the target.
-
-  initialMessageId: MessageIdSchema.optional(),
-
-  timestamp: z.number().describe('Last update timestamp'),
-  version: z.number().describe('Metadata version for cache invalidation'),
-
-  // Latest persisted event ID from the Cloud Agent event log. Used as a
-  // durability watermark: numeric and present after at least one event has
-  // been persisted. Null when no events exist or the session has no events yet.
-  latestEventId: z
-    .number()
-    .int()
-    .positive()
-    .nullable()
-    .optional()
-    .describe('Latest persisted event ID, or null when no events exist'),
 });
 
 export type GetSessionResponse = z.infer<typeof GetSessionOutput>;
@@ -1507,34 +1337,10 @@ export const GetMessageResultInput = z
   })
   .strict();
 
-export const GetMessageResultOutput = z
-  .object({
-    cloudAgentSessionId: sessionIdSchema,
-    messageId: MessageIdSchema,
-    status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
-    createdAt: z.number(),
-    queuedAt: z.number().optional(),
-    acceptedAt: z.number().optional(),
-    terminalAt: z.number().optional(),
-    completionSource: SessionMessageCompletionSourceSchema.optional(),
-    failure: SafeFailureProjectionSchema.extend({ retryable: z.boolean() }).optional(),
-    gateResult: z.enum(['pass', 'fail']).optional(),
-    branch: z.string().optional(),
-    preparation: z
-      .object({
-        status: z.enum(['running', 'completed', 'failed']),
-        failedStepLabel: z.string().optional(),
-        reason: z.string().max(SAFE_FAILURE_MESSAGE_MAX_LENGTH).optional(),
-      })
-      .strict()
-      .optional(),
-    assistant: z
-      .object({
-        messageId: z.string(),
-        text: z.string().optional(),
-      })
-      .strict()
-      .optional(),
+export const GetMessageResultOutput = cloudAgentGetMessageResultOutputSchema
+  .extend({
+    preparation: cloudAgentMessageResultPreparationSchema.strict().optional(),
+    assistant: cloudAgentMessageResultAssistantSchema.strict().optional(),
   })
   .strict()
   .superRefine((result, ctx) => {

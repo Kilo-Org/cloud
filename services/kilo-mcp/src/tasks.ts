@@ -1,4 +1,10 @@
 import { z } from 'zod';
+import {
+  cloudAgentGetMessageResultOutputSchema,
+  cloudAgentGetSessionOutputSchema,
+  cloudAgentInterruptSessionOutputSchema,
+  cloudAgentListChildSessionsOutputSchema,
+} from '@kilocode/session-ingest-contracts';
 import { fetchCatalogCall } from './call';
 import {
   JsonRpcFailure,
@@ -55,69 +61,23 @@ const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const RESULT_WAIT_POLL_MS = 1_000;
 const RESULT_WAIT_MAX_MS = 25_000;
 
-/** Matches `listChildSessionsOutput` in `services/cloud-agent-next/src/router/handlers/list-child-sessions.ts`. */
-const ListChildSessionsOutputSchema = z.looseObject({
-  sessions: z.array(
-    z.looseObject({
-      cloudAgentSessionId: z.string().min(1),
-      initialMessageId: z.string().optional(),
-      worktreeId: z.string().optional(),
-    })
-  ),
-  nextCursor: z.string().optional(),
-});
+const ListChildSessionsOutputSchema = cloudAgentListChildSessionsOutputSchema;
 
 /**
- * Matches `baseGetSessionNextOutputSchema` in `apps/web/src/routers/cloud-agent-next-schemas.ts`.
- * Note: `getSession` builds `execution` only from active `currentMessage` (`pending` | `running`)
- * or `null` when idle; terminal outcomes live on `getMessageResult`.
+ * Projection of the canonical getSession contract: the MCP task bridge reads
+ * only identity/title and the active execution projection, and tolerates
+ * missing unrelated fields while still validating them from the shared shape.
  */
 const GetSessionOutputSchema = z.looseObject({
-  sessionId: z.string().min(1),
-  title: z.string().nullable().optional(),
-  initialMessageId: z.string().optional(),
-  execution: z
-    .looseObject({
-      id: z.string(),
-      status: z.enum(['pending', 'running', 'completed', 'failed', 'interrupted']),
-      startedAt: z.number(),
-      lastHeartbeat: z.number().nullable(),
-      error: z.string().nullable(),
-    })
-    .nullable()
-    .optional(),
+  sessionId: cloudAgentGetSessionOutputSchema.shape.sessionId,
+  title: cloudAgentGetSessionOutputSchema.shape.title,
+  initialMessageId: cloudAgentGetSessionOutputSchema.shape.initialMessageId,
+  execution: cloudAgentGetSessionOutputSchema.shape.execution.optional(),
 });
 
-/** Matches `GetMessageResultOutput` in `services/cloud-agent-next/src/router/schemas.ts`. */
-const GetMessageResultOutputSchema = z.looseObject({
-  cloudAgentSessionId: z.string().min(1),
-  messageId: z.string().min(1),
-  status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
-  createdAt: z.number().optional(),
-  queuedAt: z.number().optional(),
-  acceptedAt: z.number().optional(),
-  terminalAt: z.number().optional(),
-  assistant: z
-    .looseObject({
-      messageId: z.string().optional(),
-      text: z.string().optional(),
-    })
-    .optional(),
-  failure: z
-    .looseObject({
-      stage: z.string(),
-      code: z.string(),
-      retryable: z.boolean(),
-      attempts: z.number().optional(),
-    })
-    .optional(),
-});
+const GetMessageResultOutputSchema = cloudAgentGetMessageResultOutputSchema;
 
-/** Matches `interruptSession` output `{ success, message, processesFound }`. */
-const InterruptSessionOutputSchema = z.looseObject({
-  success: z.boolean().optional(),
-  message: z.string().optional(),
-});
+const InterruptSessionOutputSchema = cloudAgentInterruptSessionOutputSchema;
 
 const GetSessionMessagesPageOutputSchema = z.looseObject({
   messages: z.array(z.record(z.string(), z.unknown())).optional(),

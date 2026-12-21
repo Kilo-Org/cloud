@@ -101,6 +101,50 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     expect(mapExecutionStatus('interrupted')).toBe('cancelled');
   });
 
+  it('rejects getMessageResult payloads whose status is outside the canonical contract', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: realGetSessionPayload(CHILD_ID_1, MSG_ID_1, 'running', { title: 'Child' }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getMessageResult') {
+        return new Response(
+          JSON.stringify({
+            result: {
+              data: {
+                ...realMessageResultPayload(CHILD_ID_1, MSG_ID_1, 'completed'),
+                status: 'mystery_status',
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    await expect(
+      getMcpTask(
+        {
+          auth: CHILD_AUTH,
+          catalog: CATALOG,
+          webBaseUrl: 'https://app.kilo.ai',
+          fetchImpl,
+        },
+        CHILD_ID_1
+      )
+    ).rejects.toMatchObject({ code: -32000 });
+  });
+
   it('advertises io.modelcontextprotocol/tasks (without unimplemented requests.tools.call) only on Cloud Agent authority connections', async () => {
     const handler = createMcpHandler({ catalog: CATALOG, webBaseUrl: 'https://app.kilo.ai' });
 
@@ -217,7 +261,7 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
       if (url.pathname === '/api/trpc/cloudAgentNext.interruptSession') {
         return new Response(
           JSON.stringify({
-            result: { data: { success: true, message: 'Interrupted.', processesFound: 1 } },
+            result: { data: { success: true, message: 'Interrupted.', processesFound: true } },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );

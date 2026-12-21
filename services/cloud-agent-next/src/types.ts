@@ -37,6 +37,7 @@ import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-c
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import type { UtsTicketRedeemerBinding } from '@kilocode/worker-uts-auth/ticket';
 import type { GcpFederatedBinding } from '@kilocode/encryption';
+import type { cloudAgentInterruptSessionOutputSchema } from '@kilocode/session-ingest-contracts';
 import * as z from 'zod';
 import { Limits } from './schema.js';
 import { SESSION_ID_RE } from './shared/protocol.js';
@@ -183,12 +184,7 @@ export type SessionContext = {
   envVars?: Record<string, string>;
 };
 /** Result of interrupting a session's running processes */
-export type InterruptResult = {
-  success: boolean;
-  message: string;
-  /** Whether matching processes were found by pkill/sandbox API */
-  processesFound: boolean;
-};
+export type InterruptResult = z.infer<typeof cloudAgentInterruptSessionOutputSchema>;
 
 type GetTokenForRepoResult =
   | {

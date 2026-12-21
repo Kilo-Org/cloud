@@ -1,10 +1,11 @@
 import { TRPCError } from '@trpc/server';
-import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  cloudAgentListChildSessionsOutputSchema,
+  cloudAgentListChildSessionsSessionSchema,
+} from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import { listCloudAgentChildSessions } from '../../cloud-agent-child-management.js';
-import { sessionIdSchema } from '../../types.js';
 import { cloudAgentAuthorityProcedure } from '../auth.js';
-import { MessageIdSchema } from '../schemas.js';
 
 export const listChildSessionsInput = z
   .object({
@@ -14,18 +15,9 @@ export const listChildSessionsInput = z
   })
   .strict();
 
-export const listChildSessionsOutput = z
-  .object({
-    sessions: z.array(
-      z
-        .object({
-          cloudAgentSessionId: sessionIdSchema,
-          initialMessageId: MessageIdSchema.optional(),
-          worktreeId: cloudAgentWorktreeIdSchema.optional(),
-        })
-        .strict()
-    ),
-    nextCursor: z.uuid().optional(),
+export const listChildSessionsOutput = cloudAgentListChildSessionsOutputSchema
+  .extend({
+    sessions: z.array(cloudAgentListChildSessionsSessionSchema.strict()),
   })
   .strict();
 

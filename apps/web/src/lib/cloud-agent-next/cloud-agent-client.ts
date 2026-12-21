@@ -4,6 +4,7 @@ import {
   backgroundActivityInventorySchema,
   type AgentBoard,
   type BackgroundActivityInventory,
+  type cloudAgentInterruptSessionOutputSchema,
 } from '@kilocode/session-ingest-contracts';
 import {
   cloudToolPartDetailInputSchema,
@@ -530,11 +531,7 @@ export type UpdateSessionOutput = {
 };
 
 /** Result of interrupting a session */
-export type InterruptResult = {
-  success: boolean;
-  message: string;
-  processesFound: boolean;
-};
+export type InterruptResult = z.infer<typeof cloudAgentInterruptSessionOutputSchema>;
 
 /** Input for canceling one queued (not yet accepted) message. */
 export type CancelQueuedMessageInput = {

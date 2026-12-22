@@ -6,14 +6,21 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { limiterConfig } from './perf-common.mjs';
+import { approvedAccountID } from './perf-identity.mjs';
 
-for (const scenario of ['dedicated', 'shared-name', 'production-origin'])
+for (const scenario of [
+  'dedicated',
+  'shared-name',
+  'production-origin',
+  'mismatched-secrets',
+  'non-staging-secret-name',
+])
   test(`renders an isolated config: ${scenario}`, () => {
     const root = mkdtempSync(join(tmpdir(), 'sync-load-render-'));
     const file = join(root, 'manifest.json');
     const manifest = {
       runID: 'render-check',
-      accountID: 'e115e769bcdd4c3d66af59d3332cb394',
+      accountID: approvedAccountID,
       workerName: 'session-sync-render-check-loadtest',
       r2Bucket: 'session-sync-render-check-loadtest',
       configFile: join(root, 'rendered.json'),
@@ -29,6 +36,14 @@ for (const scenario of ['dedicated', 'shared-name', 'production-origin'])
     if (scenario === 'shared-name') manifest.workerName = 'session-sync-loadtest';
     if (scenario === 'production-origin')
       manifest.hyperdriveID = '2dd5d842a72e432c96b83f8757585ddc';
+    if (scenario === 'mismatched-secrets')
+      manifest.secrets = manifest.secrets.map((row, index) =>
+        index === 0 ? { ...row, binding: 'UNEXPECTED_SECRET' } : row
+      );
+    if (scenario === 'non-staging-secret-name')
+      manifest.secrets = manifest.secrets.map((row, index) =>
+        index === 0 ? { ...row, name: 'PROD_SESSION_SYNC_SECRET' } : row
+      );
     writeFileSync(file, JSON.stringify(manifest));
     try {
       const child = spawnSync(

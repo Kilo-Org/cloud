@@ -63,7 +63,7 @@ export const MONITORED_JOBS: readonly MonitoredJob[] = [
   { jobName: 'web.refresh_ai_gateway_metadata_cache', maxGapMinutes: SUB_HOURLY },
   { jobName: 'web.sync_direct_byok_providers', maxGapMinutes: SUB_HOURLY },
   { jobName: 'web.sync_enkrypt', maxGapMinutes: DAILY },
-  { jobName: 'web.sync_model_stats', maxGapMinutes: 1440 },
+  { jobName: 'web.sync_model_stats', maxGapMinutes: 720 },
   { jobName: 'web.sync_providers', maxGapMinutes: SUB_HOURLY },
   { jobName: 'web.uts_account_import', maxGapMinutes: SUB_HOURLY },
 ];

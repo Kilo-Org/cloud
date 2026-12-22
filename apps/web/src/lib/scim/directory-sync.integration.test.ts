@@ -2891,7 +2891,7 @@ describe('directory membership', () => {
           .where(eq(uts_web_authority_outbox.subject, userId))
           .orderBy(asc(uts_web_authority_outbox.source_version));
         expect(rows.map(({ kind, body }) => ({ kind, body }))).toEqual(
-          [childId, parentId, manualChildId].map(orgId => ({
+          [childId, ...[parentId, manualChildId].sort()].map(orgId => ({
             kind: 'membership-removed',
             body: {
               actor: 'system:organization-membership',
@@ -3115,7 +3115,7 @@ describe('revokeAllDirectoryMemberships', () => {
           .where(eq(uts_web_authority_outbox.subject, userId))
           .orderBy(asc(uts_web_authority_outbox.source_version));
         expect(rows.map(({ kind, body }) => ({ kind, body }))).toEqual(
-          [childId, parentId, manualChild.id].map(orgId => ({
+          [childId, ...[parentId, manualChild.id].sort()].map(orgId => ({
             kind: 'membership-removed',
             body: {
               actor: 'system:organization-membership',
@@ -3227,7 +3227,7 @@ describe('revokeAllDirectoryMemberships', () => {
         expect(intent?.request).toMatchObject({
           subject: userId,
           predecessor_version: 40,
-          effects: [childId, parentId, manualChild.id].map((orgId, index) => ({
+          effects: [childId, ...[parentId, manualChild.id].sort()].map((orgId, index) => ({
             kind: 'membership-removed',
             body: {
               actor: 'system:organization-membership',

@@ -46,9 +46,10 @@ import {
 import {
   addUserToOrganization,
   createOrganization,
-  lockOrganizationMembershipMutation,
+  lockOrganizationMembershipMutations,
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
+import { lockOrganizationGroupPolicies } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { and, eq, inArray, isNotNull, isNull, ne, or, type SQL } from 'drizzle-orm';
@@ -1879,7 +1880,14 @@ export async function removeDirectoryMembership(
   let rowCount: number;
   let revokedParentMembership = false;
   try {
-    ({ rowCount } = await removeUserFromOrganization(group.id, user.id));
+    ({ rowCount } = await removeUserFromOrganization(
+      group.id,
+      user.id,
+      undefined,
+      undefined,
+      false,
+      { cascadeDirectChildMemberships: false }
+    ));
     revokedParentMembership =
       group.parent === null
         ? false
@@ -1943,7 +1951,7 @@ async function revokeParentWhenLastGroupLeft(
     undefined,
     undefined,
     false,
-    { excludeChildOrganizationIds }
+    { excludeChildOrganizationIds, cascadeDirectChildMemberships: false }
   );
   return rowCount > 0;
 }
@@ -2039,13 +2047,17 @@ export async function revokeAllDirectoryMemberships(
       .from(kilocode_users)
       .where(eq(kilocode_users.id, user.id))
       .for('update');
-    if (bound?.externalId !== externalId) return { current: [], groups: [], parents: [] };
+    if (bound?.externalId !== externalId) {
+      return { current: [], groups: [], parents: [], lockedOrganizationIds: [] };
+    }
 
     const candidates = await readMemberships(tx);
     const ids = [
       ...new Set(candidates.flatMap(row => (row.parent ? [row.id, row.parent] : [row.id]))),
     ].sort();
-    if (ids.length === 0) return { current: [], groups: [], parents: [] };
+    if (ids.length === 0) {
+      return { current: [], groups: [], parents: [], lockedOrganizationIds: [] };
+    }
     await lockOrganizationHierarchyMutations(tx, ids);
     await tx
       .select({ id: organizations.id })
@@ -2053,7 +2065,8 @@ export async function revokeAllDirectoryMemberships(
       .where(inArray(organizations.id, ids))
       .orderBy(organizations.id)
       .for('update');
-    for (const id of ids) await lockOrganizationMembershipMutation(tx, id, user.id);
+    await lockOrganizationMembershipMutations(tx, ids, user.id);
+    await lockOrganizationGroupPolicies(tx, ids);
 
     const current = await readMemberships(tx);
     const locked = new Set(ids);
@@ -2089,6 +2102,7 @@ export async function revokeAllDirectoryMemberships(
       current,
       groups: [...groups].sort(),
       parents: parentMemberships.map(row => row.id).sort(),
+      lockedOrganizationIds: ids,
     };
   };
 
@@ -2100,7 +2114,15 @@ export async function revokeAllDirectoryMemberships(
   // of the loop; it runs once per organization after commit.
   const revoke = async (
     txn: DrizzleTransaction,
-    { groups, parents }: { groups: readonly string[]; parents: readonly string[] },
+    {
+      groups,
+      parents,
+      lockedOrganizationIds,
+    }: {
+      groups: readonly string[];
+      parents: readonly string[];
+      lockedOrganizationIds: readonly string[];
+    },
     held = false
   ) => {
     const revoked: string[] = [];
@@ -2110,6 +2132,7 @@ export async function revokeAllDirectoryMemberships(
       revokedOrganizationIds?: readonly string[];
     }> = [];
     const effects: UserAuthorityEvent[] = [];
+    const lockedOrganizationIdSet = new Set(lockedOrganizationIds);
 
     for (const organizationId of [...groups, ...parents]) {
       const removal = await removeUserFromOrganization(
@@ -2118,7 +2141,11 @@ export async function revokeAllDirectoryMemberships(
         undefined,
         txn,
         held,
-        { excludeChildOrganizationIds: groups }
+        {
+          excludeChildOrganizationIds: groups,
+          cascadeDirectChildMemberships: false,
+          lockedOrganizationIds: lockedOrganizationIdSet,
+        }
       );
       if (removal.rowCount > 0) {
         revoked.push(organizationId);
@@ -2137,7 +2164,13 @@ export async function revokeAllDirectoryMemberships(
   };
   // An enrolled account's removals commit under one prepared hold: one `membership-removed`
   // effect per membership the plan names, in the order `revoke` deletes them.
-  let heldPlan: { groups: readonly string[]; parents: readonly string[] } | undefined;
+  let heldPlan:
+    | {
+        groups: readonly string[];
+        parents: readonly string[];
+        lockedOrganizationIds: readonly string[];
+      }
+    | undefined;
   const revocation = (await requiresWebAuthorityHold(user.id))
     ? ((await runHeldWebAuthorityMutation({
         subject: user.id,
@@ -2166,7 +2199,6 @@ export async function revokeAllDirectoryMemberships(
           for (const id of ids) {
             const role = roleById.get(id);
             if (!role) throw new WebAuthorityHoldUnavailable();
-            removals.push(organizationMembershipRemoval(id, user.id));
             const inheritedRemovals = await inheritedOrganizationMembershipRemovals(
               tx,
               id,
@@ -2174,13 +2206,19 @@ export async function revokeAllDirectoryMemberships(
               role,
               { excludeOrganizationIds: plan.groups }
             );
-            for (const inherited of inheritedRemovals) {
+            const perOrganization = [
+              { organizationId: id, change: 'removed' as const },
+              ...inheritedRemovals,
+            ].sort((a, b) =>
+              a.organizationId < b.organizationId ? -1 : a.organizationId > b.organizationId ? 1 : 0
+            );
+            for (const removal of perOrganization) {
               removals.push(
                 organizationMembershipRemoval(
-                  inherited.organizationId,
+                  removal.organizationId,
                   user.id,
                   undefined,
-                  inherited.change
+                  removal.change
                 )
               );
             }

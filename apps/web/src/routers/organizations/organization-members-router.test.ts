@@ -2393,11 +2393,22 @@ describe('organizations members trpc router', () => {
       try {
         let waiters = 0;
         for (let i = 0; i < 2000 && waiters < 2; i += 1) {
+          // Hierarchy locks serialize attempts before the policy lock: count
+          // both sessions blocked directly by the holder and sessions queued
+          // behind a session that is blocked by the holder.
           const waiting = await db.execute<{ count: number }>(sql`
-            SELECT count(*)::int AS count FROM pg_stat_activity
-            WHERE datname = current_database()
-              AND wait_event_type = 'Lock'
-              AND ${holderPid} = ANY(pg_blocking_pids(pid))
+            WITH RECURSIVE blocked(pid) AS (
+              SELECT pid FROM pg_stat_activity
+              WHERE datname = current_database()
+                AND wait_event_type = 'Lock'
+                AND ${holderPid} = ANY(pg_blocking_pids(pid))
+              UNION
+              SELECT activity.pid FROM pg_stat_activity activity
+              JOIN blocked ON blocked.pid = ANY(pg_blocking_pids(activity.pid))
+              WHERE activity.datname = current_database()
+                AND activity.wait_event_type = 'Lock'
+            )
+            SELECT count(*)::int AS count FROM blocked
           `);
           waiters = waiting.rows[0]?.count ?? 0;
           if (waiters < 2) await new Promise<void>(resolve => setImmediate(resolve));
@@ -2696,6 +2707,19 @@ describe('organizations members trpc router', () => {
         expect(policyLock).toMatch(/ORDER BY ord/i);
         expect(policyLock).toMatch(/organization-group-policy:/);
         expect(policyLock).toMatch(/lower\(/i);
+
+        // Hierarchy locks precede the batched membership and policy locks:
+        // nested removals must validate the caller's locked scope rather than
+        // reacquiring hierarchy or child locks out of order.
+        const hierarchyLockIndexes = executeStatements.flatMap((statement, index) =>
+          /org-hierarchy:/.test(statement) ? [index] : []
+        );
+        const firstBatchedLockIndex = executeStatements.findIndex(statement =>
+          /WITH ordered_locks AS MATERIALIZED/i.test(statement)
+        );
+        expect(hierarchyLockIndexes.length).toBeGreaterThan(0);
+        expect(firstBatchedLockIndex).toBeGreaterThan(-1);
+        expect(Math.max(...hierarchyLockIndexes)).toBeLessThan(firstBatchedLockIndex);
 
         const rowLocks = selectStatements.filter(
           statement => /organization_memberships/i.test(statement) && /for update/i.test(statement)

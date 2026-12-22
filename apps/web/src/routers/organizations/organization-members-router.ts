@@ -2,6 +2,7 @@ import { AUTHORITY_HOLD_CHUNK_SIZE, KILO_API_UTS_SCOPES } from '@kilocode/uts-co
 
 import {
   cleanupRemovedMemberInstances,
+  liveDirectChildOrganizationIds,
   organizationMembershipRemoval,
   OrganizationMembershipRemovalLimitError,
   removeUserFromOrganization,
@@ -37,6 +38,7 @@ import {
   lockOrganizationGroupPolicies,
 } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { OrganizationSsoDomainMismatchError } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { lockOrganizationHierarchyMutations } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
   organization_memberships,
@@ -579,9 +581,19 @@ export const organizationsMembersRouter = createTRPCRouter({
           metadata: { memberKiloUserId: memberId },
         },
         async () => {
-          // Locks the member's child-organization memberships in id order; answers which exist.
+          // Locks hierarchy, then the member's child-organization memberships in
+          // ascending id order across every candidate child; answers which exist.
           const lockChildMemberships = async (tx: DrizzleTransaction) => {
-            await lockOrganizationMembershipMutations(tx, childIds, memberId);
+            // Hierarchy locks come before membership and policy locks so a
+            // nested removal and concurrent hierarchy writers share one lock
+            // order. Every live direct child is locked independently of the
+            // subject's current memberships so a concurrent insert is covered.
+            await lockOrganizationHierarchyMutations(tx, childIds);
+            const cascadedChildIds = await liveDirectChildOrganizationIds(tx, childIds);
+            const membershipOrganizationIds = [
+              ...new Set([...childIds, ...cascadedChildIds]),
+            ].sort();
+            await lockOrganizationMembershipMutations(tx, membershipOrganizationIds, memberId);
 
             const existingMemberships =
               childIds.length > 0
@@ -596,7 +608,12 @@ export const organizationsMembersRouter = createTRPCRouter({
                     )
                     .orderBy(organization_memberships.organization_id)
                 : [];
-            return new Set(existingMemberships.map(membership => membership.organizationId));
+            return {
+              existingMemberships: new Set(
+                existingMemberships.map(membership => membership.organizationId)
+              ),
+              membershipOrganizationIds,
+            };
           };
           // Locks every membership this write removes in one ordered query. Only plain
           // members are removed from here, so any elevated row rejects the whole write.
@@ -637,7 +654,8 @@ export const organizationsMembersRouter = createTRPCRouter({
               .limit(1);
             const parentOrganizationName = parentOrganization?.name ?? organizationId;
 
-            const existingMemberships = await lockChildMemberships(tx);
+            const { existingMemberships, membershipOrganizationIds } =
+              await lockChildMemberships(tx);
             const addedCandidates = childIds.filter(
               childId =>
                 selectedChildOrganizationIds.has(childId) && !existingMemberships.has(childId)
@@ -647,6 +665,10 @@ export const organizationsMembersRouter = createTRPCRouter({
                 !selectedChildOrganizationIds.has(childId) && existingMemberships.has(childId)
             );
             const removableMemberships = await lockRemovableMemberships(tx, removableCandidates);
+            const removableCascadedChildIds = await liveDirectChildOrganizationIds(
+              tx,
+              removableCandidates
+            );
 
             const added = new Set<string>();
             for (const childOrganizationId of addedCandidates) {
@@ -662,7 +684,11 @@ export const organizationsMembersRouter = createTRPCRouter({
 
             // Acquire every affected policy lock in sorted order before bumping revisions
             // or removing memberships, so overlapping replacements never invert lock order.
-            await lockOrganizationGroupPolicies(tx, [...addedCandidates, ...removableCandidates]);
+            await lockOrganizationGroupPolicies(tx, [
+              ...addedCandidates,
+              ...removableCandidates,
+              ...removableCascadedChildIds,
+            ]);
             for (const childOrganizationId of addedCandidates) {
               if (!added.has(childOrganizationId)) continue;
               await bumpOrganizationGroupPolicyRevision(tx, childOrganizationId, memberId);
@@ -675,6 +701,7 @@ export const organizationsMembersRouter = createTRPCRouter({
             }> = [];
             const effects: UserAuthorityEvent[] = [];
             const auditEntries: Parameters<typeof createAuditLogs>[0] = [];
+            const lockedOrganizationIds = new Set(membershipOrganizationIds);
 
             for (const childOrganizationId of childIds) {
               if (added.has(childOrganizationId)) {
@@ -701,7 +728,8 @@ export const organizationsMembersRouter = createTRPCRouter({
                 memberId,
                 user.id,
                 tx,
-                held
+                held,
+                { lockedOrganizationIds }
               );
               if (result.rowCount === 0) continue;
               effects.push(...result.effects);
@@ -747,7 +775,7 @@ export const organizationsMembersRouter = createTRPCRouter({
             ? await runHeldWebAuthorityMutation({
                 subject: memberId,
                 async plan(tx) {
-                  const existingMemberships = await lockChildMemberships(tx);
+                  const { existingMemberships } = await lockChildMemberships(tx);
                   const addedCandidates = childIds.filter(
                     childId =>
                       selectedChildOrganizationIds.has(childId) && !existingMemberships.has(childId)
@@ -760,9 +788,14 @@ export const organizationsMembersRouter = createTRPCRouter({
                     tx,
                     removableCandidates
                   );
+                  const removableCascadedChildIds = await liveDirectChildOrganizationIds(
+                    tx,
+                    removableCandidates
+                  );
                   await lockOrganizationGroupPolicies(tx, [
                     ...addedCandidates,
                     ...removableCandidates,
+                    ...removableCascadedChildIds,
                   ]);
                   const removing: string[] = [];
                   const effects: UserAuthorityEvent[] = [];

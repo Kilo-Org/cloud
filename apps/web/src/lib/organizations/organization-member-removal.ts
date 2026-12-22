@@ -18,7 +18,7 @@ import {
 } from '@kilocode/app-shared/organizations';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { sql } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, notInArray } from 'drizzle-orm';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
@@ -26,9 +26,10 @@ import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-in
 import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
 import {
   bumpOrganizationGroupPolicyRevision,
-  lockOrganizationGroupPolicy,
+  lockOrganizationGroupPolicies,
 } from '@kilocode/web-shared/lib/organizations/organization-groups';
-import { lockOrganizationMembershipMutation } from '@kilocode/web-shared/lib/organizations/organizations';
+import { lockOrganizationMembershipMutations } from '@kilocode/web-shared/lib/organizations/organizations';
+import { lockOrganizationHierarchyMutations } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import {
   enqueueMembershipRemoved,
   membershipRemovedEvent,
@@ -64,6 +65,170 @@ export type InheritedMembershipRemoval = {
   organizationId: Organization['id'];
   change: MembershipRemoval['change'];
 };
+
+type DirectChildMembership = {
+  organizationId: Organization['id'];
+  role: OrganizationRole;
+};
+
+export class OrganizationMembershipRemovalConflictError extends Error {
+  constructor() {
+    super('Organization hierarchy changed during membership removal; retry the operation');
+    this.name = 'OrganizationMembershipRemovalConflictError';
+  }
+}
+
+/**
+ * Live direct child organizations, independent of the subject's memberships.
+ * Soft-deleted children and explicitly excluded organizations are not
+ * candidates.
+ */
+export async function liveDirectChildOrganizationIds(
+  tx: DrizzleTransaction,
+  organizationIds: readonly Organization['id'][],
+  excludeOrganizationIds: readonly Organization['id'][] = []
+): Promise<Organization['id'][]> {
+  const parents = [...new Set(organizationIds)];
+  if (parents.length === 0) return [];
+  const excluded = [...new Set(excludeOrganizationIds)];
+  const conditions = [
+    inArray(organizations.parent_organization_id, parents),
+    isNull(organizations.deleted_at),
+  ];
+  if (excluded.length > 0) {
+    conditions.push(notInArray(organizations.id, excluded));
+  }
+  const rows = await tx
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(and(...conditions))
+    .orderBy(organizations.id);
+  return rows.map(row => row.id);
+}
+
+/**
+ * Live direct child organizations where the subject still holds a direct
+ * membership. Soft-deleted children and explicitly excluded organizations are
+ * not candidates.
+ */
+async function liveDirectChildMemberships(
+  tx: DrizzleTransaction,
+  organizationId: Organization['id'],
+  userId: User['id'],
+  excludeOrganizationIds: readonly Organization['id'][] = []
+): Promise<DirectChildMembership[]> {
+  const excluded = [...new Set(excludeOrganizationIds)];
+  const conditions = [
+    eq(organizations.parent_organization_id, organizationId),
+    isNull(organizations.deleted_at),
+    eq(organization_memberships.kilo_user_id, userId),
+  ];
+  if (excluded.length > 0) {
+    conditions.push(notInArray(organizations.id, excluded));
+  }
+  return tx
+    .select({
+      organizationId: organizations.id,
+      role: organization_memberships.role,
+    })
+    .from(organizations)
+    .innerJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.organization_id, organizations.id),
+        eq(organization_memberships.kilo_user_id, userId)
+      )
+    )
+    .where(and(...conditions))
+    .orderBy(organizations.id);
+}
+
+/**
+ * Locks the parent and every eligible live direct child organization in
+ * ascending id order before any write. Child organizations are locked
+ * independently of the subject's current memberships so a membership inserted
+ * concurrently is still covered by its advisory lock. The hierarchy lock keeps
+ * the child set from expanding while those locks are acquired; a direct
+ * database change that still expands it aborts before writing rather than
+ * taking locks out of order.
+ */
+async function lockMembershipRemovalOrganizations(
+  tx: DrizzleTransaction,
+  organizationId: Organization['id'],
+  userId: User['id'],
+  cascadeDirectChildMemberships: boolean,
+  excludeChildOrganizationIds: readonly Organization['id'][],
+  lockedOrganizationIds?: ReadonlySet<Organization['id']>
+): Promise<ReadonlySet<Organization['id']>> {
+  let childOrganizationIds: Organization['id'][] = [];
+  if (lockedOrganizationIds) {
+    if (!lockedOrganizationIds.has(organizationId)) {
+      throw new OrganizationMembershipRemovalConflictError();
+    }
+    if (cascadeDirectChildMemberships) {
+      childOrganizationIds = await liveDirectChildOrganizationIds(
+        tx,
+        [organizationId],
+        excludeChildOrganizationIds
+      );
+      if (childOrganizationIds.some(id => !lockedOrganizationIds.has(id))) {
+        throw new OrganizationMembershipRemovalConflictError();
+      }
+    }
+    return new Set([organizationId, ...childOrganizationIds]);
+  }
+  if (cascadeDirectChildMemberships) {
+    await lockOrganizationHierarchyMutations(tx, [organizationId]);
+    childOrganizationIds = await liveDirectChildOrganizationIds(
+      tx,
+      [organizationId],
+      excludeChildOrganizationIds
+    );
+  }
+  const organizationIds = [...new Set([organizationId, ...childOrganizationIds])].sort();
+  await lockOrganizationMembershipMutations(tx, organizationIds, userId);
+  await lockOrganizationGroupPolicies(tx, organizationIds);
+  if (cascadeDirectChildMemberships) {
+    const currentChildOrganizationIds = await liveDirectChildOrganizationIds(
+      tx,
+      [organizationId],
+      excludeChildOrganizationIds
+    );
+    if (currentChildOrganizationIds.some(id => !organizationIds.includes(id))) {
+      throw new OrganizationMembershipRemovalConflictError();
+    }
+  }
+  return new Set(organizationIds);
+}
+
+/**
+ * One removal per affected organization in deterministic organization id
+ * order. A removed child supersedes a demotion for the same organization, so no
+ * organization gets two events.
+ */
+function membershipRemovalEntries(
+  organizationId: Organization['id'],
+  userId: User['id'],
+  removedBy: User['id'] | undefined,
+  cascadedChildOrganizationIds: readonly Organization['id'][],
+  inheritedRemovals: readonly InheritedMembershipRemoval[]
+): MembershipRemoval[] {
+  const changes = new Map<Organization['id'], MembershipRemoval['change']>();
+  changes.set(organizationId, 'removed');
+  for (const childOrganizationId of cascadedChildOrganizationIds) {
+    changes.set(childOrganizationId, 'removed');
+  }
+  for (const inherited of inheritedRemovals) {
+    const existing = changes.get(inherited.organizationId);
+    if (existing === 'removed') continue;
+    if (existing === undefined || inherited.change === 'removed') {
+      changes.set(inherited.organizationId, inherited.change);
+    }
+  }
+  return [...changes.keys()]
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(id => organizationMembershipRemoval(id, userId, removedBy, changes.get(id) ?? 'removed'));
+}
 
 /**
  * The `removed` change `removeUserFromOrganization` records. A held plan names the same change
@@ -136,6 +301,20 @@ export async function inheritedOrganizationMembershipRemovals(
   return removals;
 }
 
+export type RemoveUserFromOrganizationOptions = {
+  excludeChildOrganizationIds?: readonly Organization['id'][];
+  /** SCIM directory sync opts out to preserve customer-created sub-organizations. */
+  cascadeDirectChildMemberships?: boolean;
+  /**
+   * Locks the caller's transaction already holds for every candidate
+   * organization, acquired in the shared order: hierarchy before ascending
+   * membership before ascending group-policy. Transaction-managing callers
+   * pass this so a nested removal validates the locked scope instead of
+   * reacquiring locks out of order.
+   */
+  lockedOrganizationIds?: ReadonlySet<Organization['id']>;
+};
+
 /**
  * Deletes the membership and, when a row was deleted, records the subject's `membership-removed`
  * authority event in the same transaction.
@@ -150,18 +329,27 @@ export async function removeUserFromOrganization(
   removedBy?: User['id'],
   txn?: DrizzleTransaction,
   held = false,
-  options: { excludeChildOrganizationIds?: readonly Organization['id'][] } = {}
+  options: RemoveUserFromOrganizationOptions = {}
 ): Promise<MembershipRemovalResult> {
   const memberWhere = and(
     eq(organization_memberships.organization_id, organizationId),
     eq(organization_memberships.kilo_user_id, userId)
   );
+  const cascadeDirectChildMemberships = options.cascadeDirectChildMemberships ?? true;
+  const excludedChildOrganizationIds = options.excludeChildOrganizationIds ?? [];
   const run = async (
     tx: DrizzleTransaction,
     holding: boolean
   ): Promise<MembershipRemovalResult> => {
-    await lockOrganizationMembershipMutation(tx, organizationId, userId);
-    await bumpOrganizationGroupPolicyRevision(tx, organizationId, removedBy ?? userId);
+    const lockedOrganizationIds = await lockMembershipRemovalOrganizations(
+      tx,
+      organizationId,
+      userId,
+      cascadeDirectChildMemberships,
+      excludedChildOrganizationIds,
+      options.lockedOrganizationIds
+    );
+
     const [membership] = await tx.delete(organization_memberships).where(memberWhere).returning({
       role: organization_memberships.role,
       organizationId: organization_memberships.organization_id,
@@ -169,19 +357,77 @@ export async function removeUserFromOrganization(
 
     // Record the removal so webhook handlers don't re-add the user (Subscription Lifecycle 2)
     if (membership) {
+      await bumpOrganizationGroupPolicyRevision(tx, organizationId, removedBy ?? userId);
+
+      // Re-read under the locks so direct children match the state this
+      // transaction removes from. Cascading applies regardless of the parent
+      // role, and tombstones/deletes only rows that were actually present.
+      const directChildren = cascadeDirectChildMemberships
+        ? await liveDirectChildMemberships(
+            tx,
+            membership.organizationId,
+            userId,
+            excludedChildOrganizationIds
+          )
+        : [];
+      if (directChildren.some(child => !lockedOrganizationIds.has(child.organizationId))) {
+        throw new OrganizationMembershipRemovalConflictError();
+      }
+      let cascadedChildren: DirectChildMembership[] = [];
+      if (directChildren.length > 0) {
+        cascadedChildren = await tx
+          .delete(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.kilo_user_id, userId),
+              inArray(
+                organization_memberships.organization_id,
+                directChildren.map(child => child.organizationId)
+              )
+            )
+          )
+          .returning({
+            organizationId: organization_memberships.organization_id,
+            role: organization_memberships.role,
+          });
+      }
+      const cascadedChildOrganizationIds = cascadedChildren
+        .map(child => child.organizationId)
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      for (const childOrganizationId of cascadedChildOrganizationIds) {
+        await bumpOrganizationGroupPolicyRevision(tx, childOrganizationId, removedBy ?? userId);
+      }
+
       const inheritedRemovals = await inheritedOrganizationMembershipRemovals(
         tx,
         membership.organizationId,
         userId,
         membership.role,
-        { excludeOrganizationIds: options.excludeChildOrganizationIds }
+        {
+          excludeOrganizationIds: [
+            ...excludedChildOrganizationIds,
+            ...cascadedChildOrganizationIds,
+          ],
+        }
       );
-      if (holding && inheritedRemovals.length + 1 > AUTHORITY_HOLD_CHUNK_SIZE) {
+      const removals = membershipRemovalEntries(
+        membership.organizationId,
+        userId,
+        removedBy,
+        cascadedChildOrganizationIds,
+        inheritedRemovals
+      );
+      if (holding && removals.length > AUTHORITY_HOLD_CHUNK_SIZE) {
         throw new OrganizationMembershipRemovalLimitError();
       }
-      const revokedChildOrganizationIds = inheritedRemovals
-        .filter(removal => removal.change === 'removed')
-        .map(removal => removal.organizationId);
+      const revokedChildOrganizationIds = [
+        ...new Set([
+          ...cascadedChildOrganizationIds,
+          ...inheritedRemovals
+            .filter(removal => removal.change === 'removed')
+            .map(removal => removal.organizationId),
+        ]),
+      ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
       const revokedOrganizationIds = [organizationId, ...revokedChildOrganizationIds];
 
       // Soft-delete the member's org-scoped instances in the same transaction so a
@@ -224,25 +470,34 @@ export async function removeUserFromOrganization(
           )
         );
 
-      await tx
-        .insert(organization_membership_removals)
-        .values({
-          organization_id: organizationId,
-          kilo_user_id: userId,
-          removed_by: removedBy,
-          previous_role: membership.role,
-        })
-        .onConflictDoUpdate({
-          target: [
-            organization_membership_removals.organization_id,
-            organization_membership_removals.kilo_user_id,
-          ],
-          set: {
-            removed_at: sql`now()`,
+      const tombstones = [
+        { organizationId, previousRole: membership.role },
+        ...cascadedChildren.map(child => ({
+          organizationId: child.organizationId,
+          previousRole: child.role,
+        })),
+      ];
+      for (const tombstone of tombstones) {
+        await tx
+          .insert(organization_membership_removals)
+          .values({
+            organization_id: tombstone.organizationId,
+            kilo_user_id: userId,
             removed_by: removedBy,
-            previous_role: membership.role,
-          },
-        });
+            previous_role: tombstone.previousRole,
+          })
+          .onConflictDoUpdate({
+            target: [
+              organization_membership_removals.organization_id,
+              organization_membership_removals.kilo_user_id,
+            ],
+            set: {
+              removed_at: sql`now()`,
+              removed_by: removedBy,
+              previous_role: tombstone.previousRole,
+            },
+          });
+      }
 
       // Pending invitations are deleted with the membership they belong to,
       // so the invitation list and the membership stay consistent. Both
@@ -257,12 +512,13 @@ export async function removeUserFromOrganization(
         .limit(1);
 
       if (member) {
+        const invitationOrganizationIds = [organizationId, ...cascadedChildOrganizationIds];
         const pending = await tx
           .select({ id: organization_invitations.id, email: organization_invitations.email })
           .from(organization_invitations)
           .where(
             and(
-              eq(organization_invitations.organization_id, organizationId),
+              inArray(organization_invitations.organization_id, invitationOrganizationIds),
               isNull(organization_invitations.accepted_at),
               gt(organization_invitations.expires_at, sql`NOW()`)
             )
@@ -293,17 +549,6 @@ export async function removeUserFromOrganization(
         }
       }
 
-      const removals = [
-        organizationMembershipRemoval(membership.organizationId, userId, removedBy),
-        ...inheritedRemovals.map(inherited =>
-          organizationMembershipRemoval(
-            inherited.organizationId,
-            userId,
-            removedBy,
-            inherited.change
-          )
-        ),
-      ];
       const revokedOrganizationIdsResult =
         revokedChildOrganizationIds.length > 0 ? revokedOrganizationIds : undefined;
       if (holding) {
@@ -342,8 +587,14 @@ export async function removeUserFromOrganization(
     ? ((await runHeldWebAuthorityMutation({
         subject: userId,
         async plan(tx) {
-          await lockOrganizationMembershipMutation(tx, organizationId, userId);
-          await lockOrganizationGroupPolicy(tx, organizationId);
+          const lockedOrganizationIds = await lockMembershipRemovalOrganizations(
+            tx,
+            organizationId,
+            userId,
+            cascadeDirectChildMemberships,
+            excludedChildOrganizationIds,
+            options.lockedOrganizationIds
+          );
           const [membership] = await tx
             .select({
               role: organization_memberships.role,
@@ -353,24 +604,39 @@ export async function removeUserFromOrganization(
             .where(memberWhere)
             .for('update');
           if (!membership) return null;
+          const cascadedChildren = cascadeDirectChildMemberships
+            ? await liveDirectChildMemberships(
+                tx,
+                membership.organizationId,
+                userId,
+                excludedChildOrganizationIds
+              )
+            : [];
+          if (cascadedChildren.some(child => !lockedOrganizationIds.has(child.organizationId))) {
+            throw new OrganizationMembershipRemovalConflictError();
+          }
+          const cascadedChildOrganizationIds = cascadedChildren
+            .map(child => child.organizationId)
+            .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
           const inheritedRemovals = await inheritedOrganizationMembershipRemovals(
             tx,
             membership.organizationId,
             userId,
             membership.role,
-            { excludeOrganizationIds: options.excludeChildOrganizationIds }
+            {
+              excludeOrganizationIds: [
+                ...excludedChildOrganizationIds,
+                ...cascadedChildOrganizationIds,
+              ],
+            }
           );
-          const removals = [
-            organizationMembershipRemoval(membership.organizationId, userId, removedBy),
-            ...inheritedRemovals.map(inherited =>
-              organizationMembershipRemoval(
-                inherited.organizationId,
-                userId,
-                removedBy,
-                inherited.change
-              )
-            ),
-          ];
+          const removals = membershipRemovalEntries(
+            membership.organizationId,
+            userId,
+            removedBy,
+            cascadedChildOrganizationIds,
+            inheritedRemovals
+          );
           if (removals.length > AUTHORITY_HOLD_CHUNK_SIZE) {
             throw new OrganizationMembershipRemovalLimitError();
           }

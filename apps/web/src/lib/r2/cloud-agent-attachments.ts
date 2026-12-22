@@ -5,6 +5,8 @@ import { randomUUID } from 'crypto';
 import {
   CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION,
   CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS,
+  getPromptMimeForExtension,
+  isActiveAttachmentContentType,
   isDeniedAttachmentExtension,
   normalizeAttachmentExtension,
   type CloudAgentAttachmentAllowedType,
@@ -42,6 +44,12 @@ export async function generateCloudAgentAttachmentUploadUrl({
   contentLength,
   extension,
 }: GenerateCloudAgentAttachmentUploadUrlParams): Promise<GenerateCloudAgentAttachmentUploadUrlResult> {
+  if (isActiveAttachmentContentType(contentType)) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: `Attachment contentType "${contentType}" is not allowed`,
+    });
+  }
   const suffix = extension
     ? (() => {
         const normalized = normalizeAttachmentExtension(extension);
@@ -124,9 +132,12 @@ export async function generateCloudAgentAttachmentDownloadUrl({
   const parsed = cloudAgentRelaxedAttachmentFilenameSchema.parse(filename);
   const key = `${userId}/cloud-agent/${messageUuid}/${parsed}`;
 
+  const extension = parsed.includes('.') ? parsed.slice(parsed.lastIndexOf('.') + 1) : undefined;
   const command = new GetObjectCommand({
     Bucket: r2CloudAgentAttachmentsBucketName,
     Key: key,
+    ResponseContentDisposition: `attachment; filename="${parsed}"`,
+    ResponseContentType: getPromptMimeForExtension(extension),
   });
 
   const signedUrl = await getSignedUrl(await getR2Client(), command, {

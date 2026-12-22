@@ -27,6 +27,11 @@ export interface BrowserToolInteractSession {
   ) => Promise<Record<string, unknown> | undefined>;
 }
 
+export interface InteractBrowserToolOptions {
+  /** Whether the caller was approved to attach local filesystem paths to the page. */
+  readonly allowLocalFilePaths?: boolean | undefined;
+}
+
 /**
  * The eight upstream Playwright MCP interaction tools this module implements.
  * Names are upstream names (no `kilo_` prefix); the executor maps a model-facing
@@ -1295,16 +1300,12 @@ const handlePressKey = async (
   return result.ok ? ok(`Pressed "${parsed.data.key.trim()}".`) : fail(result.error);
 };
 
-export interface InteractBrowserToolOptions {
-  /** Whether the caller was approved to attach local filesystem paths to the page. */
-  readonly allowLocalFilePaths?: boolean | undefined;
-}
-
 /**
  * Runs one interaction tool against the session. `name` accepts the upstream
  * name (`browser_click`) or the model-facing `kilo_browser_click`; `args` are
  * the model's verbatim arguments, parsed per tool at this boundary.
  */
+// eslint-disable-next-line max-params -- the dispatcher mirrors the executor's call shape: name, verbatim arguments, session, overrides
 export const runInteractBrowserTool = async (
   name: string,
   args: Record<string, unknown>,

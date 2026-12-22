@@ -407,6 +407,7 @@ describe('browser_drop', () => {
     ]) {
       const { commands, session } = createFakeSession({ targets: { e70: ref(70) } });
 
+      // eslint-disable-next-line no-await-in-loop -- each case checks its own fresh fake session
       const result = await runInteractBrowserTool('browser_drop', args, session);
 
       expect(result).toEqual({

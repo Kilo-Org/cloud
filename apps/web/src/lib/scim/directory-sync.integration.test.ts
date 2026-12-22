@@ -1146,6 +1146,72 @@ describe('upsertDirectorySubOrganization', () => {
     }
   });
 
+  test('rebinding to a new directory root copies its profile and repairs a stale child copy', async () => {
+    const parentId = await seedOrganization();
+    const child = await createChildOrganization(`Rebound Child ${suffix}`, parentId);
+    trackOrganization(child.id);
+    const newRootId = trackOrganization(randomUUID());
+    const newDirectoryId = `directory_root_${suffix}`;
+    await db.insert(organizations).values({
+      id: newRootId,
+      name: `New Root ${suffix}`,
+      require_seats: false,
+      directory_id: newDirectoryId,
+      anthropic_user_profile_id: 'uprof_new_root',
+    });
+    await db
+      .update(organizations)
+      .set({ anthropic_user_profile_id: 'uprof_old_root' })
+      .where(eq(organizations.id, parentId));
+    await db
+      .update(organizations)
+      .set({ anthropic_user_profile_id: 'uprof_old_root' })
+      .where(eq(organizations.id, child.id));
+
+    await expect(
+      bindDirectorySubOrganization({
+        organizationId: child.id,
+        directoryId: newDirectoryId,
+        directoryGroupId,
+        directoryIdpId,
+        expectedParentOrganizationId: parentId,
+      })
+    ).resolves.toEqual({
+      updated: true,
+      leftFamily: { organizationId: child.id, previousRootOrganizationId: parentId },
+    });
+    const [moved] = await db
+      .select({
+        parent_organization_id: organizations.parent_organization_id,
+        anthropic_user_profile_id: organizations.anthropic_user_profile_id,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, child.id));
+    expect(moved).toEqual({
+      parent_organization_id: newRootId,
+      anthropic_user_profile_id: 'uprof_new_root',
+    });
+
+    await db
+      .update(organizations)
+      .set({ anthropic_user_profile_id: 'uprof_stale' })
+      .where(eq(organizations.id, child.id));
+    await expect(
+      bindDirectorySubOrganization({
+        organizationId: child.id,
+        directoryId: newDirectoryId,
+        directoryGroupId,
+        directoryIdpId,
+        expectedParentOrganizationId: newRootId,
+      })
+    ).resolves.toEqual({ updated: true, leftFamily: null });
+    const [repaired] = await db
+      .select({ anthropic_user_profile_id: organizations.anthropic_user_profile_id })
+      .from(organizations)
+      .where(eq(organizations.id, child.id));
+    expect(repaired?.anthropic_user_profile_id).toBe('uprof_new_root');
+  });
+
   test('rebinding to a new directory root advances the locked hierarchy versions', async () => {
     const parentId = await seedOrganization();
     const child = await createChildOrganization(`Rebound Child ${suffix}`, parentId);

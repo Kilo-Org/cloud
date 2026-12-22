@@ -19,6 +19,8 @@ export type GatewayAnthropicUserProfile = {
   subject: AnthropicUserProfileSubject;
   /** Whether to create a profile for the subject when it has none. */
   create: boolean;
+  /** Whether a child organization's cached profile disagrees with its root's canonical profile. */
+  needsRepair: boolean;
 };
 
 /**
@@ -41,6 +43,7 @@ export async function resolveGatewayAnthropicUserProfile(params: {
 
   let subject: AnthropicUserProfileSubject;
   let userProfileId: string | null;
+  let needsRepair = false;
   if (params.organizationId) {
     const [organization] = await readDb
       .select({
@@ -51,12 +54,24 @@ export async function resolveGatewayAnthropicUserProfile(params: {
       .where(eq(organizations.id, params.organizationId))
       .limit(1);
     if (!organization) return null;
+    const rootOrganizationId = organization.parentOrganizationId ?? params.organizationId;
     subject = {
       kind: 'organization',
       organizationId: params.organizationId,
-      rootOrganizationId: organization.parentOrganizationId ?? params.organizationId,
+      rootOrganizationId,
     };
-    userProfileId = organization.profileId;
+    if (rootOrganizationId === params.organizationId) {
+      userProfileId = organization.profileId;
+    } else {
+      const [root] = await readDb
+        .select({ profileId: organizations.anthropic_user_profile_id })
+        .from(organizations)
+        .where(eq(organizations.id, rootOrganizationId))
+        .limit(1);
+      const rootProfileId = root?.profileId ?? null;
+      userProfileId = rootProfileId;
+      needsRepair = organization.profileId !== rootProfileId;
+    }
   } else {
     subject = { kind: 'user', userId: params.user.id };
     userProfileId = params.user.anthropic_user_profile_id;
@@ -64,5 +79,5 @@ export async function resolveGatewayAnthropicUserProfile(params: {
 
   const decision = decideAnthropicUserProfile(settings, subject, Date.now());
   if (!decision.attribute) return null;
-  return { userProfileId, subject, create: decision.create };
+  return { userProfileId, subject, create: decision.create, needsRepair };
 }

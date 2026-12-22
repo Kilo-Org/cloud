@@ -727,6 +727,7 @@ export async function bindDirectorySubOrganization(
       .select({
         id: organizations.id,
         parent_organization_id: organizations.parent_organization_id,
+        anthropic_user_profile_id: organizations.anthropic_user_profile_id,
         directory_id: organizations.directory_id,
         directory_idp_id: organizations.directory_idp_id,
         deleted_at: organizations.deleted_at,
@@ -801,6 +802,7 @@ export async function bindDirectorySubOrganization(
         directory_group_id: input.directoryGroupId,
         directory_idp_id: input.directoryIdpId,
         parent_organization_id: newParent.id,
+        anthropic_user_profile_id: newParent.anthropic_user_profile_id,
       })
       .where(eq(organizations.id, input.organizationId));
     let leftFamily: BindDirectorySubOrganizationResult['leftFamily'] = null;

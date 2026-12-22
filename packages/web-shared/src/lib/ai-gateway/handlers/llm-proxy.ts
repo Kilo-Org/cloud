@@ -724,11 +724,14 @@ export async function handleLlmProxyRequest(
   const requestCostBalance = requestCostLimit !== null ? await balanceAndSettingsPromise : null;
   const anthropicUserProfile = await anthropicUserProfilePromise;
   if (
-    anthropicUserProfile?.create &&
-    !anthropicUserProfile.userProfileId &&
-    isAnthropicUserProfileRoute(route)
+    anthropicUserProfile &&
+    isAnthropicUserProfileRoute(route) &&
+    (anthropicUserProfile.userProfileId === null
+      ? anthropicUserProfile.create
+      : anthropicUserProfile.needsRepair)
   ) {
-    // This request goes out unattributed; later ones carry the stored profile.
+    // This request goes out unattributed or with the canonical root profile;
+    // later ones carry the stored and repaired profile.
     const { subject } = anthropicUserProfile;
     after(() =>
       ensureAnthropicUserProfile(subject, countryCode).then(

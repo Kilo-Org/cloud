@@ -1754,7 +1754,7 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
     await resetCursor();
     const getToken = vi.fn(async () => 'workers-oidc-jwt');
     const mock = oidcSink(
-      () => Response.json({ accessToken: 'short-lived-access' }),
+      () => Response.json({ accessToken: 'short-lived-access', expiresIn: 3600 }),
       [rawLog(LOG_A, '2026-12-08T09:10:00.000Z')]
     );
 
@@ -1774,7 +1774,9 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
     for (const identityId of [undefined, '  ']) {
       await resetCursor();
       const getToken = vi.fn(async () => 'workers-oidc-jwt');
-      const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));
+      const mock = oidcSink(() =>
+        Response.json({ accessToken: 'short-lived-access', expiresIn: 3600 })
+      );
       const result = await runInfisicalAuditExport(
         oidcEnv(getToken, identityId, TOKEN),
         NOW,
@@ -1789,7 +1791,9 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
 
   it('fails closed when identity id is set without the OIDC binding', async () => {
     await resetCursor();
-    const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));
+    const mock = oidcSink(() =>
+      Response.json({ accessToken: 'short-lived-access', expiresIn: 3600 })
+    );
     const result = await runInfisicalAuditExport(
       { ...testEnv(TOKEN), INFISICAL_AUDIT_IDENTITY_ID: IDENTITY_ID },
       NOW,
@@ -1802,7 +1806,9 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
 
   it('fails closed in production without OIDC configuration, never reading a stored token', async () => {
     await resetCursor();
-    const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));
+    const mock = oidcSink(() =>
+      Response.json({ accessToken: 'short-lived-access', expiresIn: 3600 })
+    );
     const result = await runInfisicalAuditExport(
       { ...testEnv(TOKEN), AUDIT_ENVIRONMENT: 'production' },
       NOW,
@@ -1815,7 +1821,9 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
 
   it('fails closed when the OIDC token is unavailable', async () => {
     await resetCursor();
-    const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));
+    const mock = oidcSink(() =>
+      Response.json({ accessToken: 'short-lived-access', expiresIn: 3600 })
+    );
     const result = await runInfisicalAuditExport(
       oidcEnv(
         async () => {
@@ -1837,6 +1845,7 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
     ['oidc_login_http_401', () => new Response('denied', { status: 401 })],
     ['oidc_login_http_500', () => new Response('down', { status: 500 })],
     ['oidc_login_invalid_response', () => Response.json({ expiresIn: 3600 })],
+    ['oidc_login_invalid_response', () => Response.json({ accessToken: 'short-lived-access' })],
     ['oidc_login_invalid_response', () => new Response('not json', { status: 200 })],
   ])('fails closed with %s when the login is refused or malformed', async (detail, login) => {
     await resetCursor();

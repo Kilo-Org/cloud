@@ -233,6 +233,9 @@ if [[ "$sub" == "scp" ]]; then
   if [[ -f "$VM_STATE_DIR/corrupt-scp" && -f "$VM_HOME/$rel/server.mjs" ]]; then
     printf 'corrupt\\n' >> "$VM_HOME/$rel/server.mjs"
   fi
+  if [[ "\${FAULT_SCP_255:-}" == "1" ]]; then
+    exit 255
+  fi
   exit 0
 fi
 if [[ "$sub" != "ssh" ]]; then exit 1; fi
@@ -703,6 +706,15 @@ exit 22
     assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_APP_SERVER);
     assert.deepEqual(stagedDirectories(fixture), []);
     assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+  });
+
+  it('cleans staging when SCP exhausts retries with a transport failure', () => {
+    const fixture = createFixture();
+    const result = runDeploy(fixture, { FAULT_SCP_255: '1' });
+    assert.equal(result.status, 255);
+    assert.equal(applyAttempts(fixture), 0);
+    assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_APP_SERVER);
+    assert.deepEqual(stagedDirectories(fixture), []);
   });
 
   it('cleans staging and marker when Caddy restore fails after validation failure', () => {

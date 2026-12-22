@@ -189,9 +189,7 @@ gcloud_scp \
   "$STARTUP_FILE" \
   "${RELAY_GCP_INSTANCE}:${REMOTE_STAGE}/" || scp_rc=$?
 if [[ "$scp_rc" -ne 0 ]]; then
-  if [[ "$scp_rc" -ne 255 ]]; then
-    cleanup_remote_stage
-  fi
+  cleanup_remote_stage
   exit "$scp_rc"
 fi
 

@@ -10184,6 +10184,245 @@ describe('the download hold on a real call', () => {
       await call;
     }
   });
+
+  it('registers a popup tab with the hold when it is created from a session tab', async () => {
+    const downloads = createFakeDownloads();
+    const { hold, reports } = holdOver(downloads);
+    const popupId = 88;
+    const popupPage = `${MAIN_ORIGIN}/popup`;
+    const dashboard = `${MAIN_ORIGIN}/dashboard`;
+    const { promise: popupInfo, resolve: resolvePopupInfo } =
+      Promise.withResolvers<BrowserTabInfo>();
+    const tabsApi: BrowserTabsApi = {
+      get: tabId =>
+        tabId === popupId ? popupInfo : { id: TAB_ID, title: 'Example', url: dashboard },
+      query: async () => [{ active: true, id: TAB_ID, title: 'Example', url: dashboard }],
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+      tabsApi,
+    });
+
+    cdp.setHandlers({ 'Input.dispatchMouseEvent': () => ({}) });
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+
+    // The popup opens after the opener's step: its registration and inherited step land before noteTabCreated awaits.
+    const created = runtime.noteTabCreated(popupId, TAB_ID);
+
+    // The page lookup answers asynchronously; its url lands on the registration made for this tab.
+    resolvePopupInfo({ id: popupId, title: 'Popup', url: popupPage });
+    await created;
+
+    hold.handle(
+      {
+        id: 81,
+        referrer: popupPage,
+        url: `${MAIN_ORIGIN}/popup-report.txt`,
+      },
+      () => {}
+    );
+
+    // The popup's file is reported against the step that opened it, not dropped as a foreign download.
+    await vi.waitFor(() => {
+      expect(downloads.cancelled).toStrictEqual([81]);
+      expect(reports.find(report => report.tabId === popupId)?.step?.toolName).toBe(
+        'browser_click'
+      );
+    });
+  });
+
+  it.each(['disposeTab', 'disposeCaller', 'closeSession'] as const)(
+    'ignores a pending popup page lookup after %s',
+    async teardown => {
+      const downloads = createFakeDownloads();
+      const base = createDownloadHold({
+        cancel: async itemId => downloads.api.cancel?.(itemId),
+        search: async itemId => (await downloads.api.search?.({ id: itemId })) ?? [],
+      });
+      const registrations: {
+        readonly page: string;
+        readonly session: string;
+        readonly tabId: number;
+      }[] = [];
+      const hold: DownloadHold = {
+        ...base,
+        tab: input => {
+          if ('tabId' in input) {
+            registrations.push({
+              page: input.page,
+              session: input.session,
+              tabId: input.tabId,
+            });
+          }
+
+          base.tab(input);
+        },
+      };
+      const popupId = 88;
+      const popupPage = `${MAIN_ORIGIN}/popup`;
+      const dashboard = `${MAIN_ORIGIN}/dashboard`;
+      const { promise: popupInfo, resolve: resolvePopupInfo } =
+        Promise.withResolvers<BrowserTabInfo>();
+      const tabsApi: BrowserTabsApi = {
+        get: tabId =>
+          tabId === popupId ? popupInfo : { id: TAB_ID, title: 'Example', url: dashboard },
+        query: async () => [{ active: true, id: TAB_ID, title: 'Example', url: dashboard }],
+      };
+      const { controller } = createGroups();
+      const { runtime } = await createHarness({
+        downloadHold: hold,
+        downloadsApi: downloads.api,
+        tabGroups: controller,
+        tabsApi,
+      });
+
+      const created = runtime.noteTabCreated(popupId, TAB_ID);
+
+      // The tab or its session ends while the page url lookup is still pending.
+      if (teardown === 'disposeTab') {
+        await runtime.disposeTab(popupId);
+      } else if (teardown === 'disposeCaller') {
+        runtime.disposeCaller(agent());
+      } else {
+        await runtime.closeSession({ sessionHandle: 'session-1' });
+      }
+
+      // The stale lookup must not restore the tab in the hold after teardown.
+      resolvePopupInfo({ id: popupId, title: 'Popup', url: popupPage });
+      await created;
+
+      expect(registrations).toStrictEqual([{ page: '', session: 'session-1', tabId: popupId }]);
+    }
+  );
+
+  it('tracks popup tabs opened during a held call without claiming unrelated user tabs', async () => {
+    const downloads = createFakeDownloads();
+    const base = createDownloadHold({
+      cancel: async itemId => downloads.api.cancel?.(itemId),
+      search: async itemId => (await downloads.api.search?.({ id: itemId })) ?? [],
+    });
+    const registeredTabs: number[] = [];
+    const hold: DownloadHold = {
+      ...base,
+      tab: input => {
+        if ('tabId' in input) {
+          registeredTabs.push(input.tabId);
+        }
+
+        base.tab(input);
+      },
+    };
+    const popupId = 88;
+    const userTabId = 91;
+    const dashboard = `${MAIN_ORIGIN}/dashboard`;
+    const openedListeners: ((tab: {
+      readonly id?: number;
+      readonly openerTabId?: number;
+    }) => void)[] = [];
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({
+        id: tabId,
+        title: 'Example',
+        url: tabId === popupId ? `${MAIN_ORIGIN}/popup` : dashboard,
+      }),
+      onCreated: {
+        addListener: listener => {
+          openedListeners.push(listener);
+        },
+        removeListener: listener => {
+          const index = openedListeners.indexOf(listener);
+
+          if (index !== -1) {
+            openedListeners.splice(index, 1);
+          }
+        },
+      },
+      query: async () => [{ active: true, id: TAB_ID, title: 'Example', url: dashboard }],
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+      tabsApi,
+    });
+
+    cdp.setHandlers({
+      'Input.dispatchMouseEvent': () => {
+        for (const listener of openedListeners) {
+          listener({ id: popupId, openerTabId: TAB_ID });
+          listener({ id: userTabId, openerTabId: 999 });
+        }
+
+        return {};
+      },
+    });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+
+    // The held call watches tabs.onCreated itself, registering its own popup and ignoring the user's tab.
+    expect(registeredTabs).toContain(popupId);
+    expect(registeredTabs).not.toContain(userTabId);
+
+    // A delayed no-referrer file on the popup is still claimed by the announcement forwarded for that tab.
+    const url = `${MAIN_ORIGIN}/popup-report.txt`;
+
+    cdp.emitOn(popupId, 'Browser.downloadWillBegin', {
+      guid: 'popup-late',
+      suggestedFilename: 'popup-report.txt',
+      url,
+    });
+    hold.handle({ id: 82, url }, () => {});
+
+    await vi.waitFor(() => {
+      expect(downloads.cancelled).toStrictEqual([82]);
+    });
+  });
+
+  it('forwards a delayed announcement after the call settled to claim a no-referrer file', async () => {
+    const downloads = createFakeDownloads();
+    const { hold } = holdOver(downloads);
+    const { cdp, runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+    });
+    const url = `${MAIN_ORIGIN}/post-settle.txt`;
+
+    cdp.setHandlers({ 'Input.dispatchMouseEvent': () => ({}) });
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+
+    expect(outcome.kind).toBe('result');
+
+    // The call has fully settled; the browser names the file only now, with no referrer at all.
+    cdp.emit('Browser.downloadWillBegin', {
+      guid: 'post-settle',
+      suggestedFilename: 'post-settle.txt',
+      url,
+    });
+    hold.handle({ id: 83, url }, () => {});
+
+    await vi.waitFor(() => {
+      expect(downloads.cancelled).toStrictEqual([83]);
+    });
+  });
 });
 
 /**

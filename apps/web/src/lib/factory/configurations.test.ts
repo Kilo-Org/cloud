@@ -38,6 +38,7 @@ import {
 
 function memoryStore(options?: {
   failPutText?: string;
+  failDeleteText?: string;
   beforePut?: (text: string) => Promise<void>;
 }) {
   const objects = new Map<string, string>();
@@ -54,6 +55,9 @@ function memoryStore(options?: {
       return text === undefined ? null : new Response(text).body;
     },
     delete: async key => {
+      if (options?.failDeleteText === objects.get(key)) {
+        throw new Error('Blob delete failed');
+      }
       objects.delete(key);
     },
   };
@@ -773,6 +777,26 @@ describe('Factory personal configurations with real PostgreSQL', () => {
     const readyStream = await store.get(`content/${readyId}`);
     expect(readyStream).not.toBeNull();
     await expect(new Response(readyStream).text()).resolves.toBe('ready text');
+  });
+
+  it('keeps rows whose Blob deletion failed abandoned for later cleanup', async () => {
+    const { objects, store } = memoryStore({ failDeleteText: 'stuck text' });
+    const ownerId = `owner-${randomUUID()}`;
+    const stuckId = await stageFactoryContent(db, store, ownerId, 'stuck text');
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const discarded = await discardPendingFactoryContent(db, store, ownerId, [stuckId]);
+      expect(discarded).toBe(0);
+      expect(warn).toHaveBeenCalledWith('Factory staged content cleanup delayed');
+      expect(objects.has(`content/${stuckId}`)).toBe(true);
+      const rows = await db
+        .select({ id: contentVersions.id, state: contentVersions.state })
+        .from(contentVersions)
+        .where(eq(contentVersions.ownerId, ownerId));
+      expect(rows).toEqual([{ id: stuckId, state: 'abandoned' }]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('rejects foreign owner reads cross-configuration revisions and cross-owner content references', async () => {

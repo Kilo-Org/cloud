@@ -63,10 +63,11 @@ export async function discardPendingFactoryContent(
   versionIds: readonly string[]
 ): Promise<number> {
   if (versionIds.length === 0) return 0;
-  let deletedRows: Array<{ id: string; objectKey: string }>;
+  let claimedRows: Array<{ id: string; objectKey: string }>;
   try {
-    deletedRows = await db
-      .delete(contentVersions)
+    claimedRows = await db
+      .update(contentVersions)
+      .set({ state: 'abandoned' })
       .where(
         and(
           eq(contentVersions.ownerId, ownerId),
@@ -80,14 +81,25 @@ export async function discardPendingFactoryContent(
     return 0;
   }
 
-  for (const row of deletedRows) {
+  let discarded = 0;
+  for (const row of claimedRows) {
     try {
       await store.delete(row.objectKey);
+      await db
+        .delete(contentVersions)
+        .where(
+          and(
+            eq(contentVersions.id, row.id),
+            eq(contentVersions.ownerId, ownerId),
+            eq(contentVersions.state, 'abandoned')
+          )
+        );
+      discarded += 1;
     } catch {
       console.warn('Factory staged content cleanup delayed');
     }
   }
-  return deletedRows.length;
+  return discarded;
 }
 
 export async function publishFactoryContent(

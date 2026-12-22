@@ -106,7 +106,7 @@
       // bodies offloaded to that Worker's R2 bucket. Cross-script binding: no migration
       // here, because session-ingest owns the class and its schema.
       {
-        "binding": "SESSION_INGEST_DO",
+        "name": "SESSION_INGEST_DO",
         "class_name": "SessionIngestDO",
         "script_name": "session-ingest",
       },

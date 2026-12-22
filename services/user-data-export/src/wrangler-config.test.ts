@@ -27,7 +27,8 @@ describe('wrangler config', () => {
   });
 
   it('binds the session-ingest Durable Object namespace for transcripts', () => {
-    expect(config).toContain('"SESSION_INGEST_DO"');
+    expect(config).toContain('"name": "SESSION_INGEST_DO"');
+    expect(config).not.toContain('"binding": "SESSION_INGEST_DO"');
     expect(config).toContain('"class_name": "SessionIngestDO"');
     expect(config).toContain('"script_name": "session-ingest"');
   });
@@ -59,7 +60,15 @@ describe('wrangler config', () => {
       path.join(__dirname, '..', 'worker-configuration.d.ts'),
       'utf-8'
     );
-    const bindings = [...config.matchAll(/"binding":\s*"([^"]+)"/g)].map(match => match[1]);
+    const durableObjectsStart = config.indexOf('"durable_objects"');
+    const durableObjects = config.slice(
+      durableObjectsStart,
+      config.indexOf('"hyperdrive"', durableObjectsStart)
+    );
+    const bindings = [
+      ...[...config.matchAll(/"binding":\s*"([^"]+)"/g)].map(match => match[1]),
+      ...[...durableObjects.matchAll(/"name":\s*"([^"]+)"/g)].map(match => match[1]),
+    ];
     const varsStart = config.indexOf('"vars": {');
     const vars = [
       ...config

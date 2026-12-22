@@ -81,6 +81,65 @@ const SAFE_SYSTEM_ERROR_CODES = new Set([
   'ERR_STREAM_PREMATURE_CLOSE',
 ]);
 
+/**
+ * PostgreSQL SQLSTATE classes, from the standard class list. A code is only accepted when
+ * its class is one PostgreSQL can produce; accepting any five-character uppercase string
+ * would let a short user-derived canary (for example `PII42`) through verbatim.
+ */
+const SAFE_SQLSTATE_CLASSES = new Set([
+  '00',
+  '01',
+  '02',
+  '03',
+  '08',
+  '09',
+  '0A',
+  '0B',
+  '0F',
+  '0L',
+  '0P',
+  '0Z',
+  '20',
+  '21',
+  '22',
+  '23',
+  '24',
+  '25',
+  '26',
+  '27',
+  '28',
+  '2B',
+  '2D',
+  '2F',
+  '34',
+  '38',
+  '39',
+  '3B',
+  '3D',
+  '3F',
+  '40',
+  '42',
+  '44',
+  '53',
+  '54',
+  '55',
+  '57',
+  '58',
+  '72',
+  'F0',
+  'HV',
+  'P0',
+  'XX',
+]);
+
+function isSafeSqlstate(code: string): boolean {
+  return (
+    code.length === 5 &&
+    SAFE_SQLSTATE_CLASSES.has(code.slice(0, 2)) &&
+    /^[0-9A-Z]{3}$/.test(code.slice(2))
+  );
+}
+
 export function safeError(error: unknown): { errorName: string; errorCode?: string | number } {
   if (!(error instanceof Error)) return { errorName: 'NonErrorThrow' };
   const code = (error as Error & { code?: unknown }).code;
@@ -88,8 +147,7 @@ export function safeError(error: unknown): { errorName: string; errorCode?: stri
   const errorCode =
     typeof code === 'number'
       ? code
-      : typeof code === 'string' &&
-          (SAFE_SYSTEM_ERROR_CODES.has(code) || /^[0-9A-Z]{5}$/.test(code))
+      : typeof code === 'string' && (SAFE_SYSTEM_ERROR_CODES.has(code) || isSafeSqlstate(code))
         ? code
         : undefined;
   return {

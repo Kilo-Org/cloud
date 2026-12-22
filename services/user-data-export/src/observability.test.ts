@@ -62,6 +62,18 @@ describe('export observability', () => {
 
     expect(safeError(error)).toEqual({ errorName: 'Error' });
   });
+
+  it('drops five-character canaries that only resemble a SQLSTATE', () => {
+    const error = Object.assign(new Error('private'), { code: 'PII42' });
+
+    expect(safeError(error)).toEqual({ errorName: 'Error' });
+  });
+
+  it('keeps known PostgreSQL SQLSTATE codes for error classification', () => {
+    const error = Object.assign(new Error('private'), { code: '23505' });
+
+    expect(safeError(error)).toEqual({ errorName: 'Error', errorCode: '23505' });
+  });
 });
 
 describe('span fields', () => {

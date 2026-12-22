@@ -139,7 +139,11 @@
  *        `session_ingest_transcripts`
  *                                 each scoped session's transcript read from its
  *                                 Session Ingest Durable Object, including item bodies
- *                                 offloaded to R2
+ *                                 offloaded to R2. Although the transcript is read live,
+ *                                 it is bounded to `snapshotAt` by the Durable Object's
+ *                                 `ingested_at`, and a session that has since been deleted,
+ *                                 retired, or moved to another tenant is omitted rather
+ *                                 than exported from its current state
  *
  *      The existing `cli_sessions` journal is unchanged. Records from these sources are
  *      additive, and personal and organization exports remain scoped to the subject.

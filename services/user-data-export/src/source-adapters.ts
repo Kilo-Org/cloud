@@ -411,6 +411,12 @@ const CLI_SESSION_V2_COLUMNS = [
   ...Object.keys(CLI_SESSION_V2_FIELDS),
 ];
 
+/**
+ * The session keys the transcript adapter needs, including the snapshot's tenant so the
+ * live Durable Object read can be fenced against a session that has since moved.
+ */
+const TRANSCRIPT_SESSION_COLUMNS = ['session_id', 'kilo_user_id', 'organization_id'];
+
 function cliSessionV2PageQuery(
   scope: keyof typeof SCOPE_COLUMNS,
   columns: readonly string[]
@@ -430,8 +436,8 @@ const cliSessionV2Queries: Record<ExportSubject['type'], string> = {
 
 /** The session keys needed to locate each session's transcript Durable Object. */
 const transcriptSessionQueries: Record<ExportSubject['type'], string> = {
-  user: cliSessionV2PageQuery('user', ['session_id', 'kilo_user_id']),
-  organization: cliSessionV2PageQuery('organization', ['session_id', 'kilo_user_id']),
+  user: cliSessionV2PageQuery('user', TRANSCRIPT_SESSION_COLUMNS),
+  organization: cliSessionV2PageQuery('organization', TRANSCRIPT_SESSION_COLUMNS),
 };
 
 /**
@@ -439,13 +445,17 @@ const transcriptSessionQueries: Record<ExportSubject['type'], string> = {
  * `(kilo_user_id, session_id, turn_message_id)`, and the cursor carries all three in the
  * `(session_id, kilo_user_id, turn_message_id)` order the query pages on, so a page
  * boundary cannot skip a turn.
+ *
+ * `continuation_message_ids` is `text[]` in Postgres but reaches the warehouse flattened to
+ * a single string, like `cwe_ids`, so it is carried verbatim rather than passed through
+ * `jsonValue` (which would emit a raw array literal as if it were JSON).
  */
 const SESSION_CLOSED_TURN_FIELDS: Record<string, (value: unknown) => string | boolean | null> = {
   closed_at: warehouseTimestamp,
   reason: warehouseText,
   requested_model: jsonValue,
   auto: warehouseBoolean,
-  continuation_message_ids: jsonValue,
+  continuation_message_ids: warehouseText,
 };
 
 const SESSION_CLOSED_TURN_COLUMNS = [
@@ -1325,6 +1335,22 @@ const securityFindingQueries = subjectPageQueries({
 const MESSAGE_PAGE_SIZE = 500;
 
 /**
+ * `cli_sessions_v2` emits one `session_id` record plus every metadata field — 29 records
+ * per row. At the default 4,000-row page that is 116,000 records and well over 7 MB of
+ * structural JSON before row contents, so the page is sized to stay inside the shared
+ * byte budget after that fan-out.
+ */
+const CLI_SESSION_V2_PAGE_SIZE = 500;
+
+/**
+ * One whole session transcript per row, each fetched through a separate sequential
+ * Durable Object RPC and buffered until the page is written. A small page bounds both the
+ * serial round trips and the memory held by one page against sessions with large
+ * R2-backed transcripts.
+ */
+const TRANSCRIPT_PAGE_SIZE = 25;
+
+/**
  * `metadata` carries the whole result set of a search, not a single value. The widest
  * source measured here, and with little spread between its typical and worst rows. Raised
  * the least of the four, being the one whose rows are genuinely large rather than
@@ -1414,6 +1440,7 @@ type SessionClosedTurnRow = {
 type TranscriptSessionRow = {
   session_id: string;
   kilo_user_id: string;
+  organization_id: string | null;
 };
 type SystemPromptRow = {
   system_prompt_prefix_id: string;
@@ -1546,12 +1573,19 @@ async function readTranscriptText(stream: ReadableStream<Uint8Array>): Promise<s
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let text = '';
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    text += decoder.decode(value, { stream: true });
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
+  } finally {
+    reader.releaseLock();
   }
-  return text + decoder.decode();
 }
 
 function warehouseBoolean(value: unknown): boolean | null {
@@ -1648,8 +1682,25 @@ function jsonValue(value: unknown): string | null {
  * columns the warehouse did not carry; those columns are no longer returned, so the
  * primary is not read at all and every field in a file is as of the same snapshot.
  */
+export type SessionIngestExportOptions = {
+  /**
+   * Only transcript items ingested strictly before this epoch millisecond are included,
+   * making the live Durable Object read consistent with the warehouse snapshot.
+   */
+  ingestedBeforeMs?: number;
+  /**
+   * The snapshot row's tenant. The Durable Object rejects the read when the session has
+   * since been deleted, retired, left the primary table, or moved to another tenant;
+   * `null` requires it to still be personal at read time.
+   */
+  expectedOrganizationId?: string | null;
+};
+
 export type SessionIngestTranscriptStub = {
-  getAllStream(upToMessageId?: string): Promise<ReadableStream<Uint8Array> | null>;
+  getAllStream(
+    upToMessageId?: string,
+    options?: SessionIngestExportOptions
+  ): Promise<ReadableStream<Uint8Array> | null>;
 };
 
 export type SessionIngestNamespace = {
@@ -1802,6 +1853,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
     {
       name: 'cli_sessions_v2',
       warehouseTable: 'cli_sessions_v2',
+      pageSize: CLI_SESSION_V2_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         const [afterSession, afterUser] = keyCursorValues(input.cursor, 2);
         const rows: CliSessionV2Row[] = await warehouseQuery(
@@ -1893,6 +1945,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
     {
       name: 'session_ingest_transcripts',
       warehouseTable: 'cli_sessions_v2',
+      pageSize: TRANSCRIPT_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         const [afterSession, afterUser] = keyCursorValues(input.cursor, 2);
         const rows: TranscriptSessionRow[] = await warehouseQuery(
@@ -1902,18 +1955,32 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           result.map(row => ({
             session_id: requiredString(row.session_id, 'session_id'),
             kilo_user_id: requiredString(row.kilo_user_id, 'kilo_user_id'),
+            // Lenient like the other warehouse readers: the tenant is a fence value and
+            // the warehouse always supplies a string or NULL for this column.
+            organization_id: warehouseText(row.organization_id),
           }))
         );
         if (!sessionIngestDo) {
           throw new Error('Session ingest binding is unavailable');
+        }
+        const snapshotAtMs = Date.parse(input.snapshotAt);
+        if (Number.isNaN(snapshotAtMs)) {
+          throw new Error('Export has an invalid snapshot timestamp');
         }
         const records: ExportRecord[] = [];
         for (const row of rows) {
           // Key by the session row's own owner and id, never by the export subject id:
           // an organization export reads each member's session from that member's DO.
           const stub = sessionIngestDo.getByName(`${row.kilo_user_id}/${row.session_id}`);
-          const stream = await stub.getAllStream();
-          const transcript = stream === null ? null : await readTranscriptText(stream);
+          // The DO read is fenced to the snapshot's tenant and cutoff, so deleted, retired,
+          // or tenant-moved sessions and post-cutoff content are not exported under a
+          // snapshot claim. A fenced read returns null and contributes no record.
+          const stream = await stub.getAllStream(undefined, {
+            ingestedBeforeMs: snapshotAtMs,
+            expectedOrganizationId: row.organization_id,
+          });
+          if (stream === null) continue;
+          const transcript = await readTranscriptText(stream);
           records.push({
             source: 'session_ingest_transcripts',
             id: `${row.session_id}.${row.kilo_user_id}`,
@@ -2997,7 +3064,9 @@ export const WAREHOUSE_SOURCE_COLUMNS: Record<string, readonly string[]> = {
     'most_significant_position',
     'least_significant_position',
   ],
-  cli_sessions_v2: CLI_SESSION_V2_COLUMNS,
+  // `organization_id` is read by `session_ingest_transcripts` to fence a live transcript
+  // read to the tenant the snapshot row belonged to.
+  cli_sessions_v2: [...new Set([...CLI_SESSION_V2_COLUMNS, ...TRANSCRIPT_SESSION_COLUMNS])],
   session_closed_turns: SESSION_CLOSED_TURN_COLUMNS,
   // The position pair is declared because the query orders and pages on it.
   cloud_agent_code_reviews: [

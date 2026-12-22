@@ -43,6 +43,7 @@ vi.mock('../services/session-creation-fence', () => ({
 }));
 
 import { SessionIngestDO, ingestOrderCursor } from './SessionIngestDO';
+import { readCommittedSessionRetirement } from '../services/session-creation-fence';
 import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import { ingestItems, ingestMeta } from '../db/sqlite-schema';
 import { BRIEFING_MAX_EXCERPT_SOURCE_ROWS } from '../ingest/briefing-excerpt';
@@ -3793,6 +3794,7 @@ describe('SessionIngestDO clone primitives', () => {
       blockConcurrencyWhile: vi.fn((fn: () => void) => fn()),
     } as unknown as DurableObjectState;
     const env = {
+      HYPERDRIVE: { connectionString: 'state-db-unused' },
       SESSION_INGEST_R2: {
         delete: deleteObject,
         list: vi.fn(async () => ({ objects: [], truncated: false })),
@@ -4490,5 +4492,91 @@ describe('SessionIngestDO clone primitives', () => {
     expect(harness.items).toHaveLength(0);
     expect(harness.deleteObject).toHaveBeenCalledWith(['items/stored']);
     expect([...harness.meta.keys()]).toEqual(['deleted']);
+  });
+
+  describe('snapshot-fenced export stream', () => {
+    function primaryTenantRows(rows: { organizationId: string | null }[]) {
+      const limit = vi.fn(async () => rows);
+      const where = vi.fn(() => ({ limit }));
+      const from = vi.fn(() => ({ where }));
+      const select = vi.fn(() => ({ from }));
+      return { select, where, limit };
+    }
+
+    function streamSpy(durableObject: SessionIngestDO) {
+      return vi
+        .spyOn(
+          durableObject as unknown as {
+            buildSessionExportStream: (options: {
+              upToMessageId?: string;
+              ingestedBeforeMs?: number;
+            }) => ReadableStream<Uint8Array>;
+          },
+          'buildSessionExportStream'
+        )
+        .mockReturnValue(new ReadableStream<Uint8Array>());
+    }
+
+    it('returns null after a deleted marker even before cleanup removes rows', async () => {
+      const harness = makeCloneHarness(
+        [itemRow(1, 'message/stored', 'message', 1, 'items/stored')],
+        'usr_test/ses_deleted'
+      );
+      harness.meta.set('deleted', 'true');
+      dbClientMocks.getWorkerDb.mockClear();
+      const build = streamSpy(harness.durableObject);
+
+      await expect(
+        harness.durableObject.getAllStream(undefined, {
+          ingestedBeforeMs: 100,
+          expectedOrganizationId: null,
+        })
+      ).resolves.toBeNull();
+      expect(build).not.toHaveBeenCalled();
+      expect(dbClientMocks.getWorkerDb).not.toHaveBeenCalled();
+    });
+
+    it('returns null when the committed retirement fence says the session is retired', async () => {
+      const harness = makeCloneHarness([], 'usr_test/ses_retired');
+      vi.mocked(readCommittedSessionRetirement).mockResolvedValueOnce(true);
+      const build = streamSpy(harness.durableObject);
+
+      await expect(harness.durableObject.getAllStream()).resolves.toBeNull();
+      expect(build).not.toHaveBeenCalled();
+    });
+
+    it('returns null when the session no longer exists or moved to another tenant', async () => {
+      for (const rows of [[], [{ organizationId: 'org-moved' }]]) {
+        const harness = makeCloneHarness([], 'usr_test/ses_moved');
+        dbClientMocks.getWorkerDb.mockReturnValueOnce(primaryTenantRows(rows) as never);
+        const build = streamSpy(harness.durableObject);
+
+        await expect(
+          harness.durableObject.getAllStream(undefined, {
+            ingestedBeforeMs: 100,
+            expectedOrganizationId: 'org-snapshot',
+          })
+        ).resolves.toBeNull();
+        expect(build).not.toHaveBeenCalled();
+      }
+    });
+
+    it('bounds the stream by snapshot time when the current tenant matches', async () => {
+      const harness = makeCloneHarness([], 'usr_test/ses_current');
+      const primary = primaryTenantRows([{ organizationId: 'org-snapshot' }]);
+      dbClientMocks.getWorkerDb.mockReturnValueOnce(primary as never);
+      const build = streamSpy(harness.durableObject);
+
+      const stream = await harness.durableObject.getAllStream(undefined, {
+        ingestedBeforeMs: 123_456,
+        expectedOrganizationId: 'org-snapshot',
+      });
+
+      expect(stream).not.toBeNull();
+      expect(build).toHaveBeenCalledWith({
+        upToMessageId: undefined,
+        ingestedBeforeMs: 123_456,
+      });
+    });
   });
 });

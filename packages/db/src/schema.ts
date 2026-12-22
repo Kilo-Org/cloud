@@ -8552,6 +8552,13 @@ export const session_closed_turns = pgTable(
       name: 'session_closed_turns_session_fk',
     }).onDelete('cascade'),
     index('IDX_session_closed_turns_org_closed_at').on(table.organization_id, table.closed_at),
+    // Supports the organization-scoped export query, which filters by
+    // `organization_id` and pages in `(session_id, kilo_user_id, turn_message_id)`
+    // order with a limit. Without it every page scans and sorts the whole
+    // organization's closed turns. Built concurrently because the table is live.
+    index('IDX_session_closed_turns_org_page')
+      .on(table.organization_id, table.session_id, table.kilo_user_id, table.turn_message_id)
+      .concurrently(),
     check(
       'session_closed_turns_reason_check',
       sql`${table.reason} IN (${sql.join(

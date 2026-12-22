@@ -2217,12 +2217,71 @@ export class SessionIngestDO extends DurableObject<Env> {
    * Stream the session export. With `upToMessageId`, keep only messages inside
    * the inclusive cut (see `isItemWithinMessageCut`) and emit an empty
    * `sessionDiff`; without it the output is the full export.
+   *
+   * A deleted or retired session never streams, even if cleanup has not removed its
+   * rows yet. When the caller supplies a snapshot fence (`ingestedBeforeMs` and/or
+   * `expectedOrganizationId`), the read is also bounded to items ingested before the
+   * cutoff and rejected unless the session still exists with the snapshot's owner and
+   * tenant in the primary state database.
    */
-  async getAllStream(upToMessageId?: string): Promise<ReadableStream<Uint8Array> | null> {
+  async getAllStream(
+    upToMessageId?: string,
+    options?: { ingestedBeforeMs?: number; expectedOrganizationId?: string | null }
+  ): Promise<ReadableStream<Uint8Array> | null> {
+    if (this.isDeleted()) return null;
+    const identity = this.readSessionIdentity();
+    if (identity && (await this.isRetired(identity.kiloUserId, identity.sessionId))) {
+      return null;
+    }
+    const expectedOrganizationId = options?.expectedOrganizationId;
+    if (expectedOrganizationId !== undefined) {
+      if (!identity || !(await this.isCurrentSnapshotSession(identity, expectedOrganizationId))) {
+        return null;
+      }
+    }
     if (upToMessageId !== undefined && !this.hasMessageItem(upToMessageId)) {
       return null;
     }
-    return this.buildSessionExportStream({ upToMessageId });
+    return this.buildSessionExportStream({
+      upToMessageId,
+      ingestedBeforeMs: options?.ingestedBeforeMs,
+    });
+  }
+
+  private readSessionIdentity(): { kiloUserId: string; sessionId: string } | null {
+    const name = this.ctx.id?.name;
+    if (typeof name === 'string') {
+      const separator = name.indexOf('/');
+      if (separator > 0 && separator < name.length - 1) {
+        return { kiloUserId: name.slice(0, separator), sessionId: name.slice(separator + 1) };
+      }
+    }
+    const rows = this.db
+      .select({ key: ingestMeta.key, value: ingestMeta.value })
+      .from(ingestMeta)
+      .where(inArray(ingestMeta.key, ['kiloUserId', 'sessionId']))
+      .all();
+    const values = new Map(rows.map(row => [row.key, row.value]));
+    const kiloUserId = values.get('kiloUserId');
+    const sessionId = values.get('sessionId');
+    return kiloUserId && sessionId ? { kiloUserId, sessionId } : null;
+  }
+
+  private async isCurrentSnapshotSession(
+    identity: { kiloUserId: string; sessionId: string },
+    expectedOrganizationId: string | null
+  ): Promise<boolean> {
+    const rows = await getWorkerDb(this.env.HYPERDRIVE.connectionString)
+      .select({ organizationId: cli_sessions_v2.organization_id })
+      .from(cli_sessions_v2)
+      .where(
+        and(
+          eq(cli_sessions_v2.session_id, identity.sessionId),
+          eq(cli_sessions_v2.kilo_user_id, identity.kiloUserId)
+        )
+      )
+      .limit(1);
+    return rows.length === 1 && rows[0]?.organizationId === expectedOrganizationId;
   }
 
   /** Include later messages using the same session-info projection as snapshot shares. */
@@ -2340,7 +2399,7 @@ export class SessionIngestDO extends DurableObject<Env> {
                 item_data_r2_key: ingestItems.item_data_r2_key,
               })
               .from(ingestItems)
-              .where(eq(ingestItems.item_type, 'session'))
+              .where(and(eq(ingestItems.item_type, 'session'), ingestedBeforeCondition))
               .limit(1)
               .get();
             if (sessionRow) {

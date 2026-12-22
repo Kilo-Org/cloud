@@ -2696,7 +2696,8 @@ describe('v2 session lifecycle sources', () => {
     reason: 'completed',
     requested_model: { providerID: 'synthetic', modelID: 'model-1' },
     auto: false,
-    continuation_message_ids: ['msg-2'],
+    // `text[]` reaches the warehouse flattened to a single string, not an array.
+    continuation_message_ids: '{msg-2}',
   };
 
   function transcriptStream(text: string): ReadableStream<Uint8Array> {
@@ -2778,25 +2779,29 @@ describe('v2 session lifecycle sources', () => {
       source: 'session_closed_turns',
       id: 'session-v2-1.owner-user.msg-1',
       field: 'continuation_message_ids',
-      value: '["msg-2"]',
+      value: '{msg-2}',
     });
   });
 
   it('reads transcripts through the session row owner and preserves R2-backed bytes', async () => {
     const lookedUp: string[] = [];
+    const streamCalls: unknown[][] = [];
     const transcript = `{"info":{},"messages":[{"info":{"text":"${CANARY_TRANSCRIPT}"}}]}`;
     const sessionIngestDo: SessionIngestNamespace = {
       getByName(name) {
         lookedUp.push(name);
         return {
-          getAllStream: async () => transcriptStream(transcript),
+          getAllStream: async (upToMessageId, options) => {
+            streamCalls.push([upToMessageId, options]);
+            return transcriptStream(transcript);
+          },
         };
       },
     };
     // The organization subject differs from the session row's owner, proving the DO key
     // comes from the row rather than the export subject.
     const { adapters, warehouseCalls } = harness(
-      [{ session_id: 'session-v2-1', kilo_user_id: 'member-user' }],
+      [{ session_id: 'session-v2-1', kilo_user_id: 'member-user', organization_id: 'org-1' }],
       undefined,
       sessionIngestDo
     );
@@ -2808,6 +2813,15 @@ describe('v2 session lifecycle sources', () => {
 
     expect(warehouseCalls[0].text).toContain('WHERE organization_id = $1');
     expect(lookedUp).toEqual(['member-user/session-v2-1']);
+    expect(streamCalls).toEqual([
+      [
+        undefined,
+        {
+          ingestedBeforeMs: Date.parse(ORG_READ_PAGE_INPUT.snapshotAt),
+          expectedOrganizationId: 'org-1',
+        },
+      ],
+    ]);
     expect(page?.nextCursor).toEqual({ key: ['session-v2-1', 'member-user'] });
     expect(page?.records).toEqual([
       {
@@ -2818,6 +2832,65 @@ describe('v2 session lifecycle sources', () => {
       },
     ]);
     expect(page?.records[0]?.value).toContain(CANARY_TRANSCRIPT);
+  });
+
+  it('omits transcripts fenced as deleted or moved and still advances the cursor', async () => {
+    const sessionIngestDo: SessionIngestNamespace = {
+      getByName() {
+        return { getAllStream: async () => null };
+      },
+    };
+    const { adapters } = harness(
+      [{ session_id: 'session-v2-1', kilo_user_id: 'member-user', organization_id: 'org-1' }],
+      undefined,
+      sessionIngestDo
+    );
+
+    const page = await requireAdapter(adapters, 'session_ingest_transcripts').readPage?.({
+      ...ORG_READ_PAGE_INPUT,
+      limit: 1,
+    });
+
+    expect(page?.records).toEqual([]);
+    expect(page?.nextCursor).toEqual({ key: ['session-v2-1', 'member-user'] });
+  });
+
+  it('releases the transcript stream reader when reading fails', async () => {
+    let sent = false;
+    const transcript = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (!sent) {
+          sent = true;
+          controller.enqueue(new TextEncoder().encode('partial'));
+          return;
+        }
+        controller.error(new Error('transcript stream failed'));
+      },
+    });
+    const sessionIngestDo: SessionIngestNamespace = {
+      getByName() {
+        return { getAllStream: async () => transcript };
+      },
+    };
+    const { adapters } = harness(
+      [{ session_id: 'session-v2-1', kilo_user_id: 'member-user', organization_id: null }],
+      undefined,
+      sessionIngestDo
+    );
+
+    await expect(
+      requireAdapter(adapters, 'session_ingest_transcripts').readPage?.({
+        ...READ_PAGE_INPUT,
+        limit: 1,
+      })
+    ).rejects.toThrow('transcript stream failed');
+    expect(transcript.locked).toBe(false);
+  });
+
+  it('bounds pages for the row-fanout and live-transcript sources', () => {
+    const { adapters } = harness();
+    expect(requireAdapter(adapters, 'cli_sessions_v2').pageSize).toBe(500);
+    expect(requireAdapter(adapters, 'session_ingest_transcripts').pageSize).toBe(25);
   });
 
   it('reports the new tables unavailable without failing and probes each table once', () => {
@@ -2832,6 +2905,7 @@ describe('v2 session lifecycle sources', () => {
       [];
     expect(v2Columns).toContain('session_id');
     expect(v2Columns).toContain('kilo_user_id');
+    expect(v2Columns).toContain('organization_id');
     expect(v2Columns.filter(column => column === 'kilo_user_id')).toHaveLength(1);
   });
 });

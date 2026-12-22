@@ -263,6 +263,108 @@ describe('hosted workspace GitHub repository RPCs', () => {
     expect(fetchStartsBeforeRelease).toBe(2);
   });
 
+  it('lists a later page without waiting for a pending primary verification', async () => {
+    const primaryToken = Promise.withResolvers<string>();
+    const service = new HostedWorkspaceGitHubRepositories(
+      async () => installation,
+      {
+        getToken: async () => 'installation-token',
+        getFreshTokenForRepositorySelection: async () => primaryToken.promise,
+      },
+      { forInstallation: async () => null }
+    );
+    githubFetch.mockImplementation(async input => {
+      const url =
+        input instanceof URL ? input : new URL(typeof input === 'string' ? input : input.url);
+      if (url.searchParams.get('page') === '2') return inventory([primary], 201);
+      return inventory([primary]);
+    });
+
+    await expect(service.list({ ...scope, page: 2 })).resolves.toEqual({
+      success: true,
+      repositories: [],
+      nextPage: 3,
+    });
+    primaryToken.resolve('primary-token');
+    await flushMicrotasks();
+  });
+
+  it('fails a later page without waiting for a pending primary verification', async () => {
+    const primaryToken = Promise.withResolvers<string>();
+    const service = new HostedWorkspaceGitHubRepositories(
+      async () => installation,
+      {
+        getToken: async () => 'installation-token',
+        getFreshTokenForRepositorySelection: async () => primaryToken.promise,
+      },
+      { forInstallation: async () => null }
+    );
+    githubFetch.mockImplementation(async input => {
+      const url =
+        input instanceof URL ? input : new URL(typeof input === 'string' ? input : input.url);
+      if (url.searchParams.get('page') === '2') throw new Error('page failed');
+      return inventory([primary]);
+    });
+
+    await expect(service.list({ ...scope, page: 2 })).resolves.toEqual({
+      success: false,
+      reason: 'temporarily_unavailable',
+    });
+    primaryToken.resolve('primary-token');
+    await flushMicrotasks();
+  });
+
+  it('rejects an unavailable primary without waiting for a pending additional lookup', async () => {
+    const additionalToken = Promise.withResolvers<string>();
+    const service = new HostedWorkspaceGitHubRepositories(
+      async () => installation,
+      {
+        getToken: async () => {
+          throw new Error('unexpected installation token');
+        },
+        getFreshTokenForRepositorySelection: async (_installationId, _appType, selection) =>
+          'repositoryNames' in selection ? 'primary-token' : additionalToken.promise,
+      },
+      { forInstallation: async () => null }
+    );
+    githubFetch
+      .mockResolvedValueOnce(inventory([repo(101, 'Org/Main', { archived: true })]))
+      .mockResolvedValueOnce(inventory([additional]));
+
+    await expect(service.resolve({ ...scope, additionalRepositoryIds: [202] })).resolves.toEqual({
+      success: false,
+      reason: 'repository_unavailable',
+    });
+    additionalToken.resolve('ids-token');
+    await flushMicrotasks();
+  });
+
+  it('resolves the primary as its own additional ID without waiting for a pending lookup', async () => {
+    const additionalToken = Promise.withResolvers<string>();
+    const service = new HostedWorkspaceGitHubRepositories(
+      async () => installation,
+      {
+        getToken: async () => {
+          throw new Error('unexpected installation token');
+        },
+        getFreshTokenForRepositorySelection: async (_installationId, _appType, selection) =>
+          'repositoryNames' in selection ? 'primary-token' : additionalToken.promise,
+      },
+      { forInstallation: async () => null }
+    );
+    githubFetch
+      .mockResolvedValueOnce(inventory([primary]))
+      .mockResolvedValueOnce(inventory([primary]));
+
+    await expect(service.resolve({ ...scope, additionalRepositoryIds: [101] })).resolves.toEqual({
+      success: true,
+      primary: { id: 101, fullName: 'Org/Main' },
+      additional: [{ id: 101, fullName: 'Org/Main' }],
+    });
+    additionalToken.resolve('ids-token');
+    await flushMicrotasks();
+  });
+
   it('proves the primary is installed even on a later page with no eligible choices', async () => {
     githubFetch.mockResolvedValueOnce(
       inventory([repo(204, 'Org/Frozen', { archived: true })], 201)
@@ -339,9 +441,10 @@ describe('hosted workspace GitHub repository RPCs', () => {
   });
 
   it.each([{ archived: true }, { disabled: true }])(
-    'rejects an unavailable primary before verifying additional IDs (%j)',
+    'runs additional verification concurrently but ignores its result when the primary is unavailable (%j)',
     async flags => {
       githubFetch.mockResolvedValueOnce(inventory([repo(101, 'Org/Main', flags)]));
+      githubFetch.mockResolvedValueOnce(inventory([additional]));
       await expect(
         createEntrypoint().resolveHostedWorkspaceGitHubRepositories({
           ...scope,

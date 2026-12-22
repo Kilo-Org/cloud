@@ -117,15 +117,14 @@ export class HostedWorkspaceGitHubRepositories {
           (await this.readPrimary(installation, scope.data.primaryRepo));
       } else {
         const primaryPromise = this.readPrimary(installation, scope.data.primaryRepo);
-        const [pageResult, primaryResult] = await Promise.allSettled([pagePromise, primaryPromise]);
-        if (pageResult.status === 'rejected') throw pageResult.reason;
-        repositories = pageResult.value.repositories;
-        hasNextPage = pageResult.value.hasNextPage;
+        // The page alone may prove the primary or decide the failure. Keep the
+        // speculative read from surfacing as unhandled when it is not awaited.
+        void primaryPromise.catch(() => undefined);
+        const pageResult = await pagePromise;
+        repositories = pageResult.repositories;
+        hasNextPage = pageResult.hasNextPage;
         primary = findPrimary(repositories, scope.data.primaryRepo);
-        if (!primary) {
-          if (primaryResult.status === 'rejected') throw primaryResult.reason;
-          primary = primaryResult.value;
-        }
+        if (!primary) primary = await primaryPromise;
       }
       if (!primary || !isEligible(primary, installation))
         return unavailable('repository_unavailable');
@@ -175,12 +174,10 @@ export class HostedWorkspaceGitHubRepositories {
         );
         return this.readPage(token, 1, installation.installationId);
       })();
-      const [primaryResult, additionalResult] = await Promise.allSettled([
-        primaryPromise,
-        additionalPromise,
-      ]);
-      if (primaryResult.status === 'rejected') throw primaryResult.reason;
-      const primary = primaryResult.value;
+      // The primary result can decide the response on its own; do not wait for
+      // the speculative additional lookup or let its rejection go unhandled.
+      void additionalPromise.catch(() => undefined);
+      const primary = await primaryPromise;
       if (!primary || !isEligible(primary, installation)) {
         return unavailable('repository_unavailable');
       }
@@ -193,8 +190,7 @@ export class HostedWorkspaceGitHubRepositories {
           additional: [identity(primary)],
         };
       }
-      if (additionalResult.status === 'rejected') throw additionalResult.reason;
-      const { repositories, hasNextPage } = additionalResult.value;
+      const { repositories, hasNextPage } = await additionalPromise;
       const additional: RepositoryIdentity[] = [];
       for (const id of ids.data) {
         const repo =

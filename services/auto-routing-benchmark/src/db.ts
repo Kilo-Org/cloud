@@ -61,6 +61,14 @@ import {
   runModels,
 } from './db-schema';
 export { PARKED_REQUESTED_AT };
+import {
+  deciderRunScopeSql,
+  minimumPromptRevisionFloorSql,
+  pendingOutputUngradedSql,
+  profileInvalidationFenceSql,
+  reusablePendingOutputPayloadSql,
+  usableGradedResultSql,
+} from './case-reuse-predicates';
 import { pickClassifierWinner } from './winner';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import type { OfflineSweep } from './scoreboard/schema';
@@ -804,23 +812,24 @@ export const PRIOR_CASE_RESULTS_REUSE_SQL = `
     FROM case_results AS source
     CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id
-      AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
-      AND run.router = ? AND run.engine_identity = ?
+      AND ${deciderRunScopeSql({ routerSql: '?', engineIdentitySql: '?' })}
       -- A prior run of any repetition count contributes only the repetitions it
       -- measured, and only the repetitions this run measures: repetition r fills
       -- repetition r, so one stored repetition is never copied to two.
       AND source.rep < ?
       AND source.model = ? AND source.variant = ?
-      AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
-      AND NOT EXISTS (
-        SELECT 1 FROM benchmark_profiles AS profile
-        WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
-          AND profile.repetitions = run.repetitions AND profile.model = source.model
-          AND profile.variant = source.variant AND profile.invalidated_at IS NOT NULL
-          AND run.started_at < profile.invalidated_at
-      )
-      AND NOT EXISTS (SELECT 1 FROM json_each(?) AS minimum
-        WHERE minimum.key = source.case_id AND source.prompt_revision < minimum.value)
+      AND ${usableGradedResultSql('source')}
+      AND ${profileInvalidationFenceSql({
+        routerSql: 'run.router',
+        engineIdentitySql: 'run.engine_identity',
+        sourceModelSql: 'source.model',
+        sourceVariantSql: 'source.variant',
+      })}
+      AND ${minimumPromptRevisionFloorSql({
+        sourceCaseIdSql: 'source.case_id',
+        sourcePromptRevisionSql: 'source.prompt_revision',
+        minimumRevisionsSql: '?',
+      })}
   )
   INSERT INTO case_results (
     run_id, model, variant, case_id, route_key, score, latency_ms, cost_usd,
@@ -850,32 +859,23 @@ export const PRIOR_PENDING_OUTPUTS_REUSE_SQL = `
     FROM pending_decider_outputs AS source
     CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id
-      AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
-      AND run.router = ? AND run.engine_identity = ?
+      AND ${deciderRunScopeSql({ routerSql: '?', engineIdentitySql: '?' })}
       -- Same repetition rule as PRIOR_CASE_RESULTS_REUSE_SQL.
       AND source.rep < ?
       AND source.model = ? AND source.variant = ?
-      AND NOT EXISTS (
-        SELECT 1 FROM benchmark_profiles AS profile
-        WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
-          AND profile.repetitions = run.repetitions AND profile.model = source.model
-          AND profile.variant = source.variant AND profile.invalidated_at IS NOT NULL
-          AND run.started_at < profile.invalidated_at
-      )
-      AND CASE WHEN json_valid(source.payload) THEN
-        json_type(source.payload, '$.result.exitCode') = 'integer'
-        AND json_extract(source.payload, '$.result.exitCode') = 0
-        AND json_type(source.payload, '$.result.timedOut') = 'false'
-        AND json_extract(source.payload, '$.result.unavailableModelId') IS NULL
-      ELSE 0 END
-      AND NOT EXISTS (SELECT 1 FROM json_each(?) AS minimum
-        WHERE minimum.key = source.case_id AND source.prompt_revision < minimum.value)
-      AND NOT EXISTS (
-        SELECT 1 FROM case_results AS graded
-        WHERE graded.run_id = source.run_id AND graded.model = source.model
-          AND graded.variant = source.variant AND graded.case_id = source.case_id
-          AND graded.rep = source.rep
-      )
+      AND ${profileInvalidationFenceSql({
+        routerSql: 'run.router',
+        engineIdentitySql: 'run.engine_identity',
+        sourceModelSql: 'source.model',
+        sourceVariantSql: 'source.variant',
+      })}
+      AND ${reusablePendingOutputPayloadSql('source')}
+      AND ${minimumPromptRevisionFloorSql({
+        sourceCaseIdSql: 'source.case_id',
+        sourcePromptRevisionSql: 'source.prompt_revision',
+        minimumRevisionsSql: '?',
+      })}
+      AND ${pendingOutputUngradedSql('source')}
   )
   INSERT INTO pending_decider_outputs (run_id, model, variant, case_id, rep, payload,
     prompt_revision)
@@ -984,19 +984,21 @@ export const ADOPT_CASE_RESULT_SQL = `
     FROM case_results AS source
     CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id
-      AND run.kind = 'decider' AND run.status IN ('completed', 'failed', 'running')
-      AND run.router = ?2 AND run.engine_identity = ?3
+      AND ${deciderRunScopeSql({
+        routerSql: '?2',
+        engineIdentitySql: '?3',
+        includeRunning: true,
+      })}
       AND source.model = ?4 AND source.variant = ?5 AND source.rep = ?6
       AND source.case_id = ?7
-      AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
+      AND ${usableGradedResultSql('source')}
       AND source.prompt_revision >= ?8
-      AND NOT EXISTS (
-        SELECT 1 FROM benchmark_profiles AS profile
-        WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
-          AND profile.repetitions = run.repetitions AND profile.model = source.model
-          AND profile.variant = source.variant AND profile.invalidated_at IS NOT NULL
-          AND run.started_at < profile.invalidated_at
-      )
+      AND ${profileInvalidationFenceSql({
+        routerSql: 'run.router',
+        engineIdentitySql: 'run.engine_identity',
+        sourceModelSql: 'source.model',
+        sourceVariantSql: 'source.variant',
+      })}
     ORDER BY run.started_at DESC, run.id DESC
     LIMIT 1
   ) AS candidate
@@ -1023,30 +1025,22 @@ export const ADOPT_PENDING_OUTPUT_SQL = `
     FROM pending_decider_outputs AS source
     CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id
-      AND run.kind = 'decider' AND run.status IN ('completed', 'failed', 'running')
-      AND run.router = ?2 AND run.engine_identity = ?3
+      AND ${deciderRunScopeSql({
+        routerSql: '?2',
+        engineIdentitySql: '?3',
+        includeRunning: true,
+      })}
       AND source.model = ?4 AND source.variant = ?5 AND source.rep = ?6
       AND source.case_id = ?7
-      AND NOT EXISTS (
-        SELECT 1 FROM benchmark_profiles AS profile
-        WHERE profile.router = run.router AND profile.engine_identity = run.engine_identity
-          AND profile.repetitions = run.repetitions AND profile.model = source.model
-          AND profile.variant = source.variant AND profile.invalidated_at IS NOT NULL
-          AND run.started_at < profile.invalidated_at
-      )
-      AND CASE WHEN json_valid(source.payload) THEN
-        json_type(source.payload, '$.result.exitCode') = 'integer'
-        AND json_extract(source.payload, '$.result.exitCode') = 0
-        AND json_type(source.payload, '$.result.timedOut') = 'false'
-        AND json_extract(source.payload, '$.result.unavailableModelId') IS NULL
-      ELSE 0 END
+      AND ${profileInvalidationFenceSql({
+        routerSql: 'run.router',
+        engineIdentitySql: 'run.engine_identity',
+        sourceModelSql: 'source.model',
+        sourceVariantSql: 'source.variant',
+      })}
+      AND ${reusablePendingOutputPayloadSql('source')}
       AND source.prompt_revision >= ?8
-      AND NOT EXISTS (
-        SELECT 1 FROM case_results AS graded
-        WHERE graded.run_id = source.run_id AND graded.model = source.model
-          AND graded.variant = source.variant AND graded.case_id = source.case_id
-          AND graded.rep = source.rep
-      )
+      AND ${pendingOutputUngradedSql('source')}
     ORDER BY run.started_at DESC, run.id DESC
     LIMIT 1
   ) AS candidate

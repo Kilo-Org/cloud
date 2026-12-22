@@ -2641,6 +2641,93 @@ describe('staging reuse and paused reopen', () => {
     expect(row).toEqual({ status: 'queued' });
   });
 
+  it('reuses a draw invalidated only for another repetition count', async () => {
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs (
+          id, kind, status, started_at, min_accuracy, switch_cost_factor,
+          max_concurrency, engine_identity, repetitions, purpose, measurement_revision
+        ) VALUES ('source-run', 'decider', 'completed', '2026-01-01T00:00:00.000Z', 0.7, 0.5, 4,
+          ?, 1, 'platform', 3)`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_case_runs (
+          engine_identity, model, variant, rep, case_id, status, generation,
+          platform_covered, result_usable, created_at, updated_at, settled_at
+        ) VALUES (?, ?, '', 0, 'case-1', 'settled', 1, 0, 1, 'x', 'x', 'x')`
+      )
+      .run(ENGINE, MODEL);
+    sqlite
+      .prepare(
+        `INSERT INTO case_results (
+          run_id, model, variant, case_id, score, latency_ms, exit_code, rep,
+          prompt_revision, error, timed_out
+        ) VALUES ('source-run', ?, '', 'case-1', 1, 10, 0, 0, 3, NULL, 0)`
+      )
+      .run(MODEL);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (
+          router, model, variant, engine_identity, repetitions, status,
+          requested_at, updated_at, invalidated_at, platform_requested, user_requested
+        ) VALUES ('efficient', ?, '', ?, 2, 'pending', '2026-11-20T00:00:00.000Z',
+          '2026-11-20T00:00:00.000Z', '2026-06-01T00:00:00.000Z', 1, 0)`
+      )
+      .run(MODEL, ENGINE);
+    await seedRequest(db, 'request-a', alice);
+    await db.batch(
+      enqueuePaidCaseBatchStatements(db, {
+        requestId: 'request-a',
+        cases: [stageKey(CASE)],
+        eligibility: {
+          router: 'efficient',
+          engineIdentity: ENGINE,
+          minimumRevisions: { [CASE]: 1 },
+        },
+      })
+    );
+    const row = sqlite
+      .prepare(`SELECT status FROM paid_benchmark_request_cases WHERE request_id = 'request-a'`)
+      .get() as Record<string, unknown>;
+    expect(row).toEqual({ status: 'reused' });
+  });
+
+  it('reuses a usable stored draw when eligibility is omitted', async () => {
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs (
+          id, kind, status, started_at, min_accuracy, switch_cost_factor,
+          max_concurrency, engine_identity, repetitions, purpose, measurement_revision
+        ) VALUES ('source-run', 'decider', 'completed', '2026-01-01T00:00:00.000Z', 0.7, 0.5, 4,
+          ?, 1, 'platform', 3)`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_case_runs (
+          engine_identity, model, variant, rep, case_id, status, generation,
+          platform_covered, result_usable, created_at, updated_at, settled_at
+        ) VALUES (?, ?, '', 0, 'case-1', 'settled', 1, 0, 1, 'x', 'x', 'x')`
+      )
+      .run(ENGINE, MODEL);
+    sqlite
+      .prepare(
+        `INSERT INTO case_results (
+          run_id, model, variant, case_id, score, latency_ms, exit_code, rep,
+          prompt_revision, error, timed_out
+        ) VALUES ('source-run', ?, '', 'case-1', 1, 10, 0, 0, 3, NULL, 0)`
+      )
+      .run(MODEL);
+    await seedRequest(db, 'request-a', alice);
+    await db.batch(enqueuePaidCaseStatements(db, { key: stageKey(CASE), requestId: 'request-a' }));
+    const row = sqlite
+      .prepare(`SELECT status FROM paid_benchmark_request_cases WHERE request_id = 'request-a'`)
+      .get() as Record<string, unknown>;
+    expect(row).toEqual({ status: 'reused' });
+  });
+
   it('still reuses an older compatible draw above the revision floor', async () => {
     sqlite
       .prepare(

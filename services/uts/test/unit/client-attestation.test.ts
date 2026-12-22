@@ -80,11 +80,11 @@ function pop(
 ): Promise<string> {
   const jwt = new SignJWT({
     jti: overrides.jti ?? crypto.randomUUID(),
+    iat: overrides.iat ?? NOW_S,
     ...(overrides.challenge !== undefined ? { challenge: overrides.challenge } : {}),
   })
     .setProtectedHeader({ alg: 'ES256', typ: overrides.typ ?? 'oauth-client-attestation-pop+jwt' })
-    .setAudience(overrides.aud ?? ISSUER)
-    .setIssuedAt(overrides.iat ?? NOW_S);
+    .setAudience(overrides.aud ?? ISSUER);
   if (overrides.iss !== null) jwt.setIssuer(overrides.iss ?? CLIENT_ID);
   return jwt.sign(overrides.key ?? instance.privateKey);
 }
@@ -284,6 +284,43 @@ describe('verifyClientAttestation', () => {
     expect((await verify(await attestation(), await pop({ iat: NOW_S - 3600 }))).status).toBe(
       'invalid'
     );
+  });
+
+  it('retains replay entries through max-age, clock tolerance, and the full replay margin', async () => {
+    const res = await verify(await attestation(), await pop({ iat: NOW_S }));
+    expect(res.status).toBe('valid');
+    if (res.status !== 'valid') return;
+    expect(res.jtiUse.expiresAt.getTime()).toBe((NOW_S + 300 + 30 + 60) * 1000);
+  });
+
+  it('accepts clock-skew boundaries and preserves the replay expiry margin', async () => {
+    const oldest = await verify(await attestation(), await pop({ iat: NOW_S - 330 }));
+    expect(oldest.status).toBe('valid');
+    if (oldest.status !== 'valid') return;
+    expect(oldest.jtiUse.expiresAt.getTime()).toBe((NOW_S + 60) * 1000);
+    expect((await verify(await attestation(), await pop({ iat: NOW_S - 331 }))).status).toBe(
+      'invalid'
+    );
+
+    const newest = await verify(await attestation(), await pop({ iat: NOW_S + 30 }));
+    expect(newest.status).toBe('valid');
+    if (newest.status !== 'valid') return;
+    expect(newest.jtiUse.expiresAt.getTime()).toBe((NOW_S + 30 + 300 + 30 + 60) * 1000);
+    for (const iat of [NOW_S + 31, NOW_S + 30.5]) {
+      expect((await verify(await attestation(), await pop({ iat }))).status).toBe('invalid');
+    }
+  });
+
+  it('rounds fractional PoP iat upward when extending replay retention', async () => {
+    for (const [iat, expectedExpiry] of [
+      [NOW_S + 0.25, NOW_S + 391],
+      [NOW_S - 330 + 0.25, NOW_S + 61],
+    ] as const) {
+      const res = await verify(await attestation(), await pop({ iat }));
+      expect(res.status).toBe('valid');
+      if (res.status !== 'valid') continue;
+      expect(res.jtiUse.expiresAt.getTime()).toBe(expectedExpiry * 1000);
+    }
   });
 
   it('rejects a PoP not signed by cnf.jwk', async () => {

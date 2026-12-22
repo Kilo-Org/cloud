@@ -3,6 +3,7 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   compute_usage_charge,
   credit_transactions,
+  exa_monthly_usage,
   exa_usage_log,
   kilocode_users,
   microdollar_usage,
@@ -282,6 +283,7 @@ export async function restoreSalesDemoOrganization(args: {
   `);
   await txn.delete(microdollar_usage).where(eq(microdollar_usage.organization_id, organizationId));
   await txn.delete(exa_usage_log).where(eq(exa_usage_log.organization_id, organizationId));
+  await txn.delete(exa_monthly_usage).where(eq(exa_monthly_usage.organization_id, organizationId));
   await txn
     .delete(compute_usage_charge)
     .where(eq(compute_usage_charge.organization_id, organizationId));

@@ -27,7 +27,12 @@ export function getExaFreeAllowanceMicrodollars(_date: Date, _user: User): numbe
 
 /**
  * Returns the user's total Exa spend (microdollars) and stored free allowance
- * for the current calendar month. Aggregates across personal and org rows.
+ * for the current UTC calendar month. Aggregates across personal and org rows.
+ *
+ * Usage is derived from the authoritative per-request `exa_usage_log` ledger so
+ * a stale or missing monthly counter row cannot misreport spend. The stored
+ * free allowance still comes from `exa_monthly_usage`, preserving the
+ * first-request lock-in for the month.
  *
  * The free allowance is intentionally per-user, not per-context. This means
  * org usage counts toward the same free tier as personal usage. Once exhausted,
@@ -41,19 +46,31 @@ export async function getExaMonthlyUsage(
   userId: string,
   fromDb: typeof db = db
 ): Promise<ExaMonthlyUsageResult> {
-  const result = await fromDb
-    .select({
-      total: sql<number>`coalesce(sum(${exa_monthly_usage.total_cost_microdollars}), 0)`,
-      freeAllowance: sql<number | null>`min(${exa_monthly_usage.free_allowance_microdollars})`,
-    })
-    .from(exa_monthly_usage)
-    .where(
-      sql`${exa_monthly_usage.kilo_user_id} = ${userId} AND ${exa_monthly_usage.month} = date_trunc('month', now())::date`
-    );
+  const [ledger, allowanceRows] = await Promise.all([
+    fromDb
+      .select({
+        total: sql<number>`coalesce(sum(${exa_usage_log.cost_microdollars}), 0)`,
+      })
+      .from(exa_usage_log)
+      .where(
+        sql`${exa_usage_log.kilo_user_id} = ${userId}
+          AND ${exa_usage_log.created_at} >= (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+          AND ${exa_usage_log.created_at} < ((date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC')`
+      ),
+    fromDb
+      .select({
+        freeAllowance: sql<number | null>`min(${exa_monthly_usage.free_allowance_microdollars})`,
+      })
+      .from(exa_monthly_usage)
+      .where(
+        sql`${exa_monthly_usage.kilo_user_id} = ${userId} AND ${exa_monthly_usage.month} = date_trunc('month', now() AT TIME ZONE 'UTC')::date`
+      ),
+  ]);
 
-  const total = Number(result[0]?.total ?? 0);
+  const total = Number(ledger[0]?.total ?? 0);
   // min() returns null when there are no rows, which signals "no row yet"
-  const freeAllowance = result[0]?.freeAllowance != null ? Number(result[0].freeAllowance) : null;
+  const freeAllowance =
+    allowanceRows[0]?.freeAllowance != null ? Number(allowanceRows[0].freeAllowance) : null;
 
   return { usage: total, freeAllowance };
 }

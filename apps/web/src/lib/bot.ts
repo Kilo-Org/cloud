@@ -3,7 +3,7 @@ import type { GitHubAdapter } from '@chat-adapter/github';
 import type { LinearAdapter } from '@chat-adapter/linear';
 import type { SlackAdapter } from '@chat-adapter/slack';
 import { captureException } from '@sentry/nextjs';
-import { resolveKiloUserId, unlinkKiloUser } from '@/lib/bot-identity';
+import { resolveKiloUserId, unlinkKiloUser, verifyKiloUserLink } from '@/lib/bot-identity';
 import { retireBotActorLink } from '@/lib/bot-grants';
 import {
   canKiloUserAccessPlatformIntegration,
@@ -83,8 +83,18 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
     // rejection from becoming unhandled.
     organizationRoleLookup?.catch(() => undefined);
     const user = await findUserById(kiloUserId);
+    const linkCurrent =
+      !user ||
+      identity.platform !== 'linear' ||
+      (await verifyKiloUserLink(
+        chatBot.getState(),
+        identity,
+        kiloUserId,
+        user.web_session_pepper ?? null
+      ));
     const hasAccess =
       !!user &&
+      linkCurrent &&
       isBotUserAccountAvailable(user) &&
       (organizationRoleLookup
         ? await canKiloUserAccessPlatformIntegration(

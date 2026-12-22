@@ -102,6 +102,9 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: jest.fn(),
   InsufficientCreditsError: class InsufficientCreditsError extends Error {},
 }));
+jest.mock('@kilocode/worker-utils/organization-sso', () => ({
+  findEffectiveOrganizationSsoStatus: jest.fn(async () => 'not_required'),
+}));
 beforeEach(() => {
   process.env.CALLBACK_TOKEN_SECRET = 'test-callback-secret';
 });

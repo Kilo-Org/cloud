@@ -81,7 +81,7 @@ function htmlPage(title: string, message: string, status = 200): Response {
  */
 async function handleLinearBotLinkCallback(
   request: NextRequest,
-  user: { id: string },
+  user: { id: string; web_session_pepper?: string | null },
   auth: Extract<GetAuthResponse, { authFailedResponse: null }>,
   state: VerifiedLinearBotLinkState
 ): Promise<Response> {
@@ -198,7 +198,8 @@ async function handleLinearBotLinkCallback(
         teamId: identity.organizationId,
         userId: identity.viewerId,
       },
-      user.id
+      user.id,
+      { webSessionPepper: user.web_session_pepper ?? null }
     );
 
     return htmlPage(

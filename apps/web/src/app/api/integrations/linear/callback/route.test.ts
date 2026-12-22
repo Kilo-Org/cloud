@@ -1098,7 +1098,8 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
         teamId: ORGANIZATION_ID,
         userId: OAUTH_VIEWER_LINEAR_ID,
       },
-      USER_ID
+      USER_ID,
+      { webSessionPepper: null }
     );
 
     // The comment author's Linear user id must never reach linkKiloUser.
@@ -1109,6 +1110,29 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
     );
 
     expect(mockedRevokeLinearToken).toHaveBeenCalledWith('lin_user_tok', 'access_token');
+  });
+
+  test('binds the new Linear link to the current web-session pepper', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID, web_session_pepper: 'current-web-pepper' },
+      authFailedResponse: null,
+    } as never);
+
+    const response = await callLinearCallback(
+      makeRequest('/api/integrations/linear/callback?code=abc&state=signed-bot-link')
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedLinkKiloUser).toHaveBeenCalledWith(
+      expect.anything(),
+      {
+        platform: PLATFORM.LINEAR,
+        teamId: ORGANIZATION_ID,
+        userId: OAUTH_VIEWER_LINEAR_ID,
+      },
+      USER_ID,
+      { webSessionPepper: 'current-web-pepper' }
+    );
   });
 
   test('also revokes the refresh token if Linear returned one', async () => {

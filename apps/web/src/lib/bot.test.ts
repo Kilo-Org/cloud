@@ -185,6 +185,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 jest.mock('@/lib/bot-identity', () => ({
   resolveKiloUserId: jest.fn(),
   unlinkKiloUser: jest.fn(async () => undefined),
+  verifyKiloUserLink: jest.fn(async () => true),
 }));
 
 jest.mock('@/lib/bot/platform-helpers', () => ({
@@ -243,7 +244,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 import { captureException } from '@sentry/nextjs';
-import { resolveKiloUserId, unlinkKiloUser } from '@/lib/bot-identity';
+import { resolveKiloUserId, unlinkKiloUser, verifyKiloUserLink } from '@/lib/bot-identity';
 import { retireBotActorLink } from '@/lib/bot-grants';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-authorization';
 import { createGitHubAdapter } from '@chat-adapter/github';
@@ -265,6 +266,7 @@ import { getBot, restoreBotThread } from './bot';
 
 const mockedResolveKiloUserId = jest.mocked(resolveKiloUserId);
 const mockedUnlinkKiloUser = jest.mocked(unlinkKiloUser);
+const mockedVerifyKiloUserLink = jest.mocked(verifyKiloUserLink);
 const mockedCanKiloUserAccessPlatformIntegration = jest.mocked(
   canKiloUserAccessPlatformIntegration
 );
@@ -593,6 +595,35 @@ describe('bot mention authorization', () => {
         platformIntegration: integration,
         state: mockState,
       })
+    );
+    expect(mockedProcessLinkedMessage).not.toHaveBeenCalled();
+  });
+
+  it('unlinks and prompts when a Linear link no longer matches the current session pepper', async () => {
+    const identity = { platform: 'linear', teamId: 'linear-org', userId: 'L123' };
+    const integration = {
+      id: slackIntegrationId,
+      platform: 'linear',
+      owned_by_organization_id: 'org-1',
+    };
+    const user = { id: 'kilo-user-1', web_session_pepper: 'current-pepper' };
+    mockSlackBotPlatform.getIdentity.mockResolvedValue(identity as never);
+    mockedGetPlatformIntegration.mockResolvedValue(integration as never);
+    mockedResolveKiloUserId.mockResolvedValue('kilo-user-1');
+    mockedFindUserById.mockResolvedValue(user as never);
+    mockedVerifyKiloUserLink.mockResolvedValueOnce(false);
+
+    await getMentionHandler()(makeThread(), makeMessage());
+
+    expect(mockedVerifyKiloUserLink).toHaveBeenCalledWith(
+      mockState,
+      identity,
+      'kilo-user-1',
+      'current-pepper'
+    );
+    expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity);
+    expect(mockSlackBotPlatform.promptLinkAccount).toHaveBeenCalledWith(
+      expect.objectContaining({ identity, platformIntegration: integration })
     );
     expect(mockedProcessLinkedMessage).not.toHaveBeenCalled();
   });

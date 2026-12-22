@@ -16,7 +16,11 @@ import {
   BotCloudAgentReconnectRequired,
 } from '@/lib/bot/cloud-agent-authorization';
 import { getBotState } from '@/lib/bot/state';
+import { verifyKiloUserLink } from '@/lib/bot-identity';
 import { isBotUserAccountAvailable } from '@/lib/bot/platform-helpers';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { findEffectiveOrganizationSsoStatus } from '@kilocode/worker-utils/organization-sso';
+import { PLATFORM } from '@/lib/integrations/core/constants';
 import spawnCloudAgentSession, {
   spawnCloudAgentInputSchema,
   type SpawnCloudAgentInput,
@@ -270,6 +274,63 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
       : null;
   const owner = ownerFromIntegration(params.platformIntegration);
 
+  const legacyFallbackSsoRefusal =
+    'Kilo Bot cannot use legacy credentials for this organization while SSO is required or its configuration cannot be verified. Use Kilo in a browser instead or contact your organization owner.';
+  let legacyFallbackCheckPromise:
+    | Promise<{ allowed: true } | { allowed: false; reason: 'link' | 'sso' }>
+    | undefined;
+  const checkLegacyFallback = () => {
+    legacyFallbackCheckPromise ??= (async () => {
+      if (params.platformIntegration.platform === PLATFORM.LINEAR) {
+        const teamId = params.platformIntegration.platform_installation_id;
+        const providerAccountId = sourceMessage?.author.userId;
+        if (
+          typeof teamId !== 'string' ||
+          teamId.length === 0 ||
+          !providerAccountId ||
+          !(await verifyKiloUserLink(
+            getBotState(),
+            { platform: PLATFORM.LINEAR, teamId, userId: providerAccountId },
+            params.user.id,
+            params.user.web_session_pepper ?? null
+          ))
+        ) {
+          return { allowed: false as const, reason: 'link' as const };
+        }
+      }
+      const organizationId = params.platformIntegration.owned_by_organization_id;
+      if (organizationId) {
+        try {
+          const status = await findEffectiveOrganizationSsoStatus(db, organizationId);
+          if (status !== 'not_required') {
+            return { allowed: false as const, reason: 'sso' as const };
+          }
+        } catch (error) {
+          captureException(error, {
+            tags: { component: 'kilo-bot', op: 'legacy-fallback-sso-check' },
+            extra: { organizationId },
+          });
+          return { allowed: false as const, reason: 'sso' as const };
+        }
+      }
+      return { allowed: true as const };
+    })();
+    return legacyFallbackCheckPromise;
+  };
+  const reconnectForStaleLink = async (): Promise<BotAgentContinuation> => {
+    const postedToThread = await promptReconnect();
+    return {
+      finalText: reconnectReply(
+        new Error('Reconnect your Kilo account for this installation, then mention Kilo again.'),
+        postedToThread
+      ),
+      replyAlreadyPosted: postedToThread,
+      startedCloudAgentSession: false,
+      collectedSteps: params.initialSteps ?? [],
+      responseTimeMs: Date.now() - startedAt,
+    };
+  };
+
   // Start all independent setup reads together; each result captures its own
   // failure so early returns and higher-precedence errors never leave a
   // rejected promise unhandled.
@@ -339,15 +400,29 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     };
   }
   const authorization = authorizationResult.value;
+  let legacyInferenceApiKey: string | undefined;
+  if (!authorization) {
+    const fallback = await checkLegacyFallback();
+    if (!fallback.allowed) {
+      if (fallback.reason === 'link') return await reconnectForStaleLink();
+      return {
+        finalText: legacyFallbackSsoRefusal,
+        startedCloudAgentSession: false,
+        collectedSteps: params.initialSteps ?? [],
+        responseTimeMs: Date.now() - startedAt,
+      };
+    }
+    legacyInferenceApiKey = await generateApiToken(
+      params.user,
+      { internalApiUse: true },
+      { expiresIn: TOKEN_EXPIRY.oneHour }
+    );
+  }
   const provider = createOpenAICompatible({
     name: 'kilo-gateway',
     ...(authorization ?? {
       baseURL: `${APP_URL}/api/openrouter`,
-      apiKey: await generateApiToken(
-        params.user,
-        { internalApiUse: true },
-        { expiresIn: TOKEN_EXPIRY.oneHour }
-      ),
+      apiKey: legacyInferenceApiKey,
     }),
     headers,
   });
@@ -422,16 +497,30 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
 
           let cloudAgentToken: string;
           try {
-            cloudAgentToken =
-              (await botCloudAgentToken({
-                platform: params.platformIntegration.platform,
-                integrationId: params.platformIntegration.id,
-                providerAccountId: sourceMessage?.author.userId,
-                subject: params.user.id,
-                organizationId: params.platformIntegration.owned_by_organization_id,
-                operation: 'launch',
-              })) ??
-              (await generateCloudAgentWorkflowToken(
+            const grantToken = await botCloudAgentToken({
+              platform: params.platformIntegration.platform,
+              integrationId: params.platformIntegration.id,
+              providerAccountId: sourceMessage?.author.userId,
+              subject: params.user.id,
+              organizationId: params.platformIntegration.owned_by_organization_id,
+              operation: 'launch',
+            });
+            if (grantToken) {
+              cloudAgentToken = grantToken;
+            } else {
+              const fallback = await checkLegacyFallback();
+              if (!fallback.allowed) {
+                if (fallback.reason === 'link') {
+                  postedReconnectPromptToThread =
+                    (await promptReconnect()) || postedReconnectPromptToThread;
+                  return {
+                    response:
+                      'Reconnect your Kilo account for this installation, then mention Kilo again.',
+                  };
+                }
+                return { response: legacyFallbackSsoRefusal };
+              }
+              cloudAgentToken = await generateCloudAgentWorkflowToken(
                 await prepareCloudAgentWorkflowUser(params.user),
                 {
                   organizationId: owner.type === 'org' ? owner.id : undefined,
@@ -439,7 +528,8 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
                   createdOnPlatform: chatPlatform,
                   expiresIn: TOKEN_EXPIRY.oneHour,
                 }
-              ));
+              );
+            }
           } catch (error) {
             if (error instanceof BotCloudAgentReconnectRequired) {
               postedReconnectPromptToThread =

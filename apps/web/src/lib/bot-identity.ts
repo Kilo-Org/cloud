@@ -5,11 +5,18 @@ import * as z from 'zod';
 import { botIdentityRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { createSignedToken, verifySignedToken } from '@/lib/signed-token';
+import {
+  browserSessionPepperBinding,
+  isBrowserSessionBindingCurrent,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 const CHAT_SDK_CACHE_KEY_PREFIX = 'chat-sdk:cache:';
 const LINK_ACCOUNT_CONTEXT_KEY_PREFIX = 'link-account-context:';
 const REDIS_SCAN_BATCH_SIZE = 100;
 const REDIS_DELETE_BATCH_SIZE = 100;
+
+/** Linear links expire after 30 days; every other platform keeps its existing link lifetime. */
+export const LINEAR_BOT_LINK_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 type RedisScanClient = {
   scanIterator(options: { MATCH: string; COUNT: number }): AsyncIterable<string | string[]>;
@@ -51,28 +58,109 @@ type VerifiedLinkToken = {
   message: SerializedMessage;
 };
 
+type BoundLinearKiloUserLink = {
+  kiloUserId: string;
+  webSessionPepperBinding: string;
+};
+
+function parseStoredKiloUserLink(value: unknown): string | BoundLinearKiloUserLink | null {
+  if (typeof value === 'string') return value.length > 0 ? value : null;
+  if (!value || typeof value !== 'object') return null;
+  const candidate = value as Record<string, unknown>;
+  if (
+    typeof candidate.kiloUserId === 'string' &&
+    candidate.kiloUserId.length > 0 &&
+    typeof candidate.webSessionPepperBinding === 'string' &&
+    candidate.webSessionPepperBinding.length > 0
+  ) {
+    return {
+      kiloUserId: candidate.kiloUserId,
+      webSessionPepperBinding: candidate.webSessionPepperBinding,
+    };
+  }
+  return null;
+}
+
 /**
  * Look up the Kilo user ID linked to a chat-platform user.
  * Returns `null` when no mapping exists yet.
+ *
+ * Linear links written before pepper binding was introduced are bare strings
+ * and therefore treated as stale: they are removed and the user must relink.
  */
 export async function resolveKiloUserId(
   state: StateAdapter,
   identity: PlatformIdentity
 ): Promise<string | null> {
   const { platform, teamId, userId } = identity;
-  return state.get<string>(botIdentityRedisKey(platform, teamId, userId));
+  const parsed = parseStoredKiloUserLink(
+    await state.get<unknown>(botIdentityRedisKey(platform, teamId, userId))
+  );
+  if (!parsed) return null;
+  if (typeof parsed === 'string') {
+    if (platform === PLATFORM.LINEAR) {
+      await unlinkKiloUser(state, identity);
+      return null;
+    }
+    return parsed;
+  }
+  return parsed.kiloUserId;
 }
 
 /**
  * Persist a platform-user → Kilo-user link.
+ *
+ * Linear links carry a bounded TTL and a labelled SHA-256 binding to the
+ * user's current web-session pepper so sign-out-everywhere invalidates them.
  */
 export async function linkKiloUser(
   state: StateAdapter,
   identity: PlatformIdentity,
-  kiloUserId: string
+  kiloUserId: string,
+  options?: { webSessionPepper?: string | null }
 ): Promise<void> {
   const { platform, teamId, userId } = identity;
-  await state.set(botIdentityRedisKey(platform, teamId, userId), kiloUserId);
+  const key = botIdentityRedisKey(platform, teamId, userId);
+  if (platform === PLATFORM.LINEAR) {
+    const link: BoundLinearKiloUserLink = {
+      kiloUserId,
+      webSessionPepperBinding: browserSessionPepperBinding(options?.webSessionPepper ?? null),
+    };
+    await state.set(key, link, LINEAR_BOT_LINK_TTL_MS);
+    return;
+  }
+  await state.set(key, kiloUserId);
+}
+
+/**
+ * Verify that a Linear link still belongs to the given user and matches the
+ * user's current web-session pepper. Missing, stale, unbound, or pepper-mismatched
+ * entries owned by this user are removed and return `false`. A valid link that
+ * belongs to a different Kilo user is left untouched. Non-Linear platforms are
+ * unaffected.
+ */
+export async function verifyKiloUserLink(
+  state: StateAdapter,
+  identity: PlatformIdentity,
+  kiloUserId: string,
+  webSessionPepper: string | null
+): Promise<boolean> {
+  if (identity.platform !== PLATFORM.LINEAR) return true;
+  const { platform, teamId, userId } = identity;
+  const parsed = parseStoredKiloUserLink(
+    await state.get<unknown>(botIdentityRedisKey(platform, teamId, userId))
+  );
+  if (!parsed) return false;
+  if (typeof parsed === 'string') {
+    await unlinkKiloUser(state, identity);
+    return false;
+  }
+  if (parsed.kiloUserId !== kiloUserId) return false;
+  if (!isBrowserSessionBindingCurrent(parsed.webSessionPepperBinding, webSessionPepper)) {
+    await unlinkKiloUser(state, identity);
+    return false;
+  }
+  return true;
 }
 
 /**

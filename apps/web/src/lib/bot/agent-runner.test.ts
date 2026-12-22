@@ -39,6 +39,8 @@ import {
 } from './inference-authorization';
 import { isBotUserAccountAvailable } from './platform-helpers';
 import { botCloudAgentToken, BotCloudAgentReconnectRequired } from './cloud-agent-authorization';
+import { verifyKiloUserLink } from '@/lib/bot-identity';
+import { findEffectiveOrganizationSsoStatus } from '@kilocode/worker-utils/organization-sso';
 import { generateCloudAgentWorkflowToken } from '@/lib/auth/kilo-token-signing';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 
@@ -98,7 +100,13 @@ jest.mock('./cloud-agent-authorization', () => ({
     }
   },
 }));
-jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn() }));
+jest.mock('@/lib/bot-identity', () => ({
+  verifyKiloUserLink: jest.fn(async () => true),
+}));
+jest.mock('@kilocode/worker-utils/organization-sso', () => ({
+  findEffectiveOrganizationSsoStatus: jest.fn(async () => 'not_required'),
+}));
+jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn(() => ({})) }));
 jest.mock('@/lib/bot/platforms', () => ({
   getBotPlatform: async () => ({
     documentationUrl: 'https://kilo.ai/docs',
@@ -254,11 +262,12 @@ function runParams(platform: 'github' | 'slack' | 'linear' = 'github') {
     platformIntegration: {
       id: 'bot-integration-1',
       platform,
+      platform_installation_id: platform === 'linear' ? 'linear-org-1' : 'installation-1',
       owned_by_organization_id: 'org-1',
       owned_by_user_id: null,
       metadata: null,
     } as PlatformIntegration,
-    user: { id: 'user-1' } as User,
+    user: { id: 'user-1', web_session_pepper: 'current-pepper' } as User,
     botRequestId: 'request-1',
     prompt: message.text,
   } satisfies Parameters<typeof runBotAgent>[0];
@@ -267,6 +276,8 @@ function runParams(platform: 'github' | 'slack' | 'linear' = 'github') {
 beforeEach(() => {
   jest.clearAllMocks();
   jest.mocked(botCloudAgentToken).mockResolvedValue(null);
+  jest.mocked(verifyKiloUserLink).mockResolvedValue(true);
+  jest.mocked(findEffectiveOrganizationSsoStatus).mockResolvedValue('not_required');
   toolInput = { prompt: 'Review PR #42 without changing it', mode: 'ask' };
   mockGenerate.mockImplementation(async () => {
     const result = await agentOptions().tools.spawnCloudAgentSession.execute(toolInput);
@@ -530,6 +541,85 @@ describe('Cloud Agent launch token', () => {
     expect(createCloudAgentNextClient).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
     expect(mockGetRequesterInfo).not.toHaveBeenCalled();
+  });
+});
+
+describe('legacy token fallback guards', () => {
+  it.each(['required', 'misconfigured'] as const)(
+    'refuses legacy inference and workflow tokens when organization SSO is %s',
+    async ssoStatus => {
+      jest.mocked(findEffectiveOrganizationSsoStatus).mockResolvedValueOnce(ssoStatus);
+      jest.mocked(generateApiToken).mockClear();
+      jest.mocked(generateCloudAgentWorkflowToken).mockClear();
+
+      const result = await runBotAgent(runParams('linear'));
+
+      expect(result.startedCloudAgentSession).toBe(false);
+      expect(result.finalText).toMatch(/SSO/i);
+      expect(generateApiToken).not.toHaveBeenCalled();
+      expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+      expect(mockGenerate).not.toHaveBeenCalled();
+      expect(findEffectiveOrganizationSsoStatus).toHaveBeenCalledWith(expect.anything(), 'org-1');
+    }
+  );
+
+  it('refuses the legacy Cloud Agent workflow token when SSO is required after UTS inference authorization', async () => {
+    jest.mocked(botInferenceAuthorization).mockResolvedValueOnce({
+      baseURL: 'https://gateway.example.test/api/openrouter',
+      fetch: globalThis.fetch,
+    });
+    jest.mocked(findEffectiveOrganizationSsoStatus).mockResolvedValueOnce('required');
+    jest.mocked(generateCloudAgentWorkflowToken).mockClear();
+    mockGenerate.mockImplementationOnce(async () => {
+      const spawnTool = agentOptions().tools.spawnCloudAgentSession;
+      const result = await spawnTool.execute(toolInput);
+      return { text: result.response };
+    });
+
+    const result = await runBotAgent(runParams('slack'));
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.finalText).toMatch(/SSO/i);
+    expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+    expect(mockPrepareSession).not.toHaveBeenCalled();
+  });
+
+  it('refuses legacy tokens when the organization SSO policy lookup is unavailable', async () => {
+    jest
+      .mocked(findEffectiveOrganizationSsoStatus)
+      .mockRejectedValueOnce(new Error('sso lookup unavailable'));
+    jest.mocked(generateApiToken).mockClear();
+    jest.mocked(generateCloudAgentWorkflowToken).mockClear();
+
+    const result = await runBotAgent(runParams('linear'));
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(generateApiToken).not.toHaveBeenCalled();
+    expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses legacy tokens on a stale Linear link during a callback continuation', async () => {
+    const params = runParams('linear');
+    const sourceMessage = params.rawMessage;
+    delete params.rawMessage;
+    params.callbackSourceMessage = sourceMessage;
+    params.user = { ...params.user, web_session_pepper: 'rotated-pepper' } as User;
+    jest.mocked(verifyKiloUserLink).mockResolvedValueOnce(false);
+    jest.mocked(generateApiToken).mockClear();
+    jest.mocked(generateCloudAgentWorkflowToken).mockClear();
+
+    const result = await runBotAgent(params);
+
+    expect(verifyKiloUserLink).toHaveBeenCalledWith(
+      expect.anything(),
+      { platform: 'linear', teamId: 'linear-org-1', userId: 'requester-1' },
+      'user-1',
+      'rotated-pepper'
+    );
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.finalText).toMatch(/reconnect/i);
+    expect(generateApiToken).not.toHaveBeenCalled();
+    expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
   });
 });
 

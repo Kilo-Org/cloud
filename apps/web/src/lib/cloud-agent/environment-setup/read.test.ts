@@ -2,13 +2,14 @@ import { TRPCError } from '@trpc/server';
 import type { CloudAgentEnvironmentSetupRun, User } from '@kilocode/db/schema';
 import type * as Profile from '@kilocode/cloud-agent-profile';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { setupRunResponse } from './read';
+import { setupRunListResponses, setupRunResponse } from './read';
 
 const mockLegacyMint = jest.fn();
 const mockCreateClient = jest.fn();
 const mockLegacyGetSession = jest.fn();
 const mockUtsRead = jest.fn();
 const mockGetEnvironment = jest.fn();
+const mockGetEnvironmentNames = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
@@ -27,7 +28,11 @@ jest.mock('@/lib/cloud-agent-next/balance-check-eligibility', () => ({
 }));
 jest.mock('@kilocode/cloud-agent-profile', () => {
   const actual = jest.requireActual<typeof Profile>('@kilocode/cloud-agent-profile');
-  return { ...actual, getEnvironment: (...args: unknown[]) => mockGetEnvironment(...args) };
+  return {
+    ...actual,
+    getEnvironment: (...args: unknown[]) => mockGetEnvironment(...args),
+    getEnvironmentNames: (...args: unknown[]) => mockGetEnvironmentNames(...args),
+  };
 });
 
 const user = { id: 'synthetic-user' } as User;
@@ -57,7 +62,9 @@ const runData: CloudAgentEnvironmentSetupRun['data'] = {
   published_settings: null,
 };
 
-function runFixture(): CloudAgentEnvironmentSetupRun {
+function runFixture(
+  overrides: Partial<CloudAgentEnvironmentSetupRun> = {}
+): CloudAgentEnvironmentSetupRun {
   return {
     id: 'run-1',
     owned_by_organization_id: null,
@@ -74,6 +81,7 @@ function runFixture(): CloudAgentEnvironmentSetupRun {
     created_at: '2026-01-01T00:00:00.000Z',
     updated_at: '2026-01-01T00:00:00.000Z',
     completed_at: null,
+    ...overrides,
   };
 }
 
@@ -92,6 +100,7 @@ const ctx = context();
 beforeEach(() => {
   jest.resetAllMocks();
   mockGetEnvironment.mockResolvedValue(null);
+  mockGetEnvironmentNames.mockResolvedValue(new Map());
   mockLegacyMint.mockResolvedValue({ token: 'legacy-control-token' });
   mockCreateClient.mockReturnValue({ getSession: mockLegacyGetSession });
   mockLegacyGetSession.mockResolvedValue({ execution: { status: 'completed' } });
@@ -121,4 +130,81 @@ it('reports unknown on a scoped refusal without falling back to the legacy read'
   expect(response.agentState).toEqual({ kind: 'unknown' });
   expect(mockLegacyMint).not.toHaveBeenCalled();
   expect(mockLegacyGetSession).not.toHaveBeenCalled();
+});
+
+it('returns no responses without querying environments for an empty list', async () => {
+  await expect(setupRunListResponses([], owner)).resolves.toEqual([]);
+
+  expect(mockGetEnvironment).not.toHaveBeenCalled();
+  expect(mockGetEnvironmentNames).not.toHaveBeenCalled();
+});
+
+it('skips querying environments when runs reference no environment IDs', async () => {
+  const responses = await setupRunListResponses(
+    [
+      runFixture({
+        id: 'run-no-env',
+        draft_environment_id: null,
+        target_environment_id: null,
+        published_environment_id: null,
+      }),
+    ],
+    owner
+  );
+
+  expect(mockGetEnvironment).not.toHaveBeenCalled();
+  expect(mockGetEnvironmentNames).not.toHaveBeenCalled();
+  expect(responses).toHaveLength(1);
+  expect(responses[0]?.environmentName).toBeNull();
+  expect(responses[0]?.diff).toBeNull();
+  expect(responses[0]?.agentState).toBeNull();
+});
+
+it('batches environment names across runs and preserves name fallback precedence', async () => {
+  const draftId = 'env-draft';
+  const targetId = 'env-target';
+  const publishedId = 'env-published';
+  const missingId = 'env-missing';
+  mockGetEnvironmentNames.mockResolvedValue(
+    new Map([
+      [draftId, 'Draft name'],
+      [targetId, 'Target name'],
+      [publishedId, 'Published name'],
+    ])
+  );
+  const runs = [
+    runFixture({ id: 'run-draft', draft_environment_id: draftId, target_environment_id: targetId }),
+    runFixture({
+      id: 'run-target',
+      draft_environment_id: missingId,
+      target_environment_id: targetId,
+    }),
+    runFixture({
+      id: 'run-published',
+      draft_environment_id: null,
+      published_environment_id: publishedId,
+      target_environment_id: targetId,
+    }),
+    runFixture({ id: 'run-missing', draft_environment_id: missingId, target_environment_id: null }),
+  ];
+
+  const responses = await setupRunListResponses(runs, owner);
+
+  expect(mockGetEnvironment).not.toHaveBeenCalled();
+  expect(mockGetEnvironmentNames).toHaveBeenCalledTimes(1);
+  expect(mockGetEnvironmentNames).toHaveBeenCalledWith(
+    {},
+    [draftId, targetId, missingId, targetId, publishedId, missingId],
+    owner
+  );
+  expect(responses.map(response => response.environmentName)).toEqual([
+    'Draft name',
+    'Target name',
+    'Published name',
+    null,
+  ]);
+  for (const response of responses) {
+    expect(response.diff).toBeNull();
+    expect(response.agentState).toBeNull();
+  }
 });

@@ -1,6 +1,7 @@
 import type { CloudAgentEnvironmentSetupRun } from '@kilocode/db/schema';
 import {
   getEnvironment,
+  getEnvironmentNames,
   isOpenSetupRunStatus,
   type EnvironmentOwner,
   type EnvironmentResponse,
@@ -8,7 +9,12 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
-import { toSetupRunResponse, type SetupRunAgentState } from './response';
+import {
+  toSetupRunListResponse,
+  toSetupRunResponse,
+  type SetupRunAgentState,
+  type SetupRunResponse,
+} from './response';
 import {
   readEnvironmentSetupUtsSession,
   usesEnvironmentSetupUtsRead,
@@ -83,4 +89,31 @@ export async function setupRunResponse(
     }
   }
   return toSetupRunResponse(run, draft, target, agentState);
+}
+
+export async function setupRunListResponses(
+  runs: readonly CloudAgentEnvironmentSetupRun[],
+  owner: EnvironmentOwner
+): Promise<SetupRunResponse[]> {
+  if (runs.length === 0) return [];
+
+  const environmentIds: string[] = [];
+  for (const run of runs) {
+    if (run.draft_environment_id) environmentIds.push(run.draft_environment_id);
+    const targetId = run.published_environment_id ?? run.target_environment_id;
+    if (targetId) environmentIds.push(targetId);
+  }
+  if (environmentIds.length === 0) {
+    return runs.map(run => toSetupRunListResponse(run, null));
+  }
+
+  const names = await getEnvironmentNames(db, environmentIds, owner);
+  return runs.map(run => {
+    const draftName = run.draft_environment_id
+      ? (names.get(run.draft_environment_id) ?? null)
+      : null;
+    const targetId = run.published_environment_id ?? run.target_environment_id;
+    const targetName = targetId ? (names.get(targetId) ?? null) : null;
+    return toSetupRunListResponse(run, draftName ?? targetName ?? null);
+  });
 }

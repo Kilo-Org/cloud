@@ -1284,6 +1284,28 @@ export async function getEnvironment(
   };
 }
 
+/**
+ * Resolve environment names by ID under one owner in a single query.
+ * Missing or unowned IDs are simply absent from the returned map.
+ */
+export async function getEnvironmentNames(
+  db: WorkerDb,
+  environmentIds: readonly string[],
+  owner: EnvironmentOwner
+): Promise<Map<string, string>> {
+  const ids = [...new Set(environmentIds)];
+  if (ids.length === 0) return new Map();
+
+  const rows = await db
+    .select({ id: cloud_agent_environments.id, name: cloud_agent_environments.name })
+    .from(cloud_agent_environments)
+    .where(
+      and(inArray(cloud_agent_environments.id, ids), buildEnvironmentOwnershipCondition(owner))
+    );
+
+  return new Map(rows.map(row => [row.id, row.name] as const));
+}
+
 async function summarizeEnvironments(
   db: WorkerDb,
   environments: CloudAgentEnvironment[]

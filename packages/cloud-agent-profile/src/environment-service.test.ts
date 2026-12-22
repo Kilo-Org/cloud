@@ -13,6 +13,7 @@ import {
   createEnvironment,
   createEnvironmentWithLockedOwner,
   getEnvironment,
+  getEnvironmentNames,
   loadEnvironmentBuildInput,
   loadEnvironmentForSession,
   loadEnvironmentForSandbox,
@@ -50,6 +51,7 @@ const ORG_OWNER: EnvironmentOwner = { type: 'organization', id: ORG_ID };
 type SelectInfo = {
   table: unknown;
   selection: unknown;
+  where: unknown;
   forStrength: string | undefined;
   selectCount: number;
 };
@@ -59,6 +61,7 @@ type RecordedStatement =
       kind: 'select';
       table: unknown;
       selection: unknown;
+      where: unknown;
       forStrength: string | undefined;
     }
   | { kind: 'insert'; table: unknown; rows: unknown }
@@ -80,6 +83,7 @@ function createFakeDatabase(config: FakeDbConfig = {}) {
 
   class SelectQuery {
     private table: unknown = undefined;
+    private whereClause: unknown = undefined;
     private forStrength: string | undefined = undefined;
     private result: Promise<unknown[]> | undefined;
     constructor(private selection: unknown) {}
@@ -91,7 +95,8 @@ function createFakeDatabase(config: FakeDbConfig = {}) {
     leftJoin() {
       return this;
     }
-    where() {
+    where(clause: unknown) {
+      this.whereClause = clause;
       return this;
     }
     orderBy() {
@@ -112,6 +117,7 @@ function createFakeDatabase(config: FakeDbConfig = {}) {
         const info = {
           table: this.table,
           selection: this.selection,
+          where: this.whereClause,
           forStrength: this.forStrength,
           selectCount: ++selectCount,
         };
@@ -119,6 +125,7 @@ function createFakeDatabase(config: FakeDbConfig = {}) {
           kind: 'select',
           table: this.table,
           selection: this.selection,
+          where: this.whereClause,
           forStrength: this.forStrength,
         });
         if (this.forStrength) events.push(`lock:${this.forStrength}`);
@@ -641,6 +648,47 @@ describe('environment service statement work', () => {
     expect(rendered.toLowerCase()).toContain('case when');
     expect(rendered).toContain('is_secret');
   });
+
+  test('getEnvironmentNames short-circuits empty input without querying', async () => {
+    const fake = createFakeDatabase();
+
+    const names = await getEnvironmentNames(fake.db, [], USER_OWNER);
+
+    expect(names.size).toBe(0);
+    expect(fake.state.statements).toEqual([]);
+  });
+
+  test.each([
+    ['user', USER_OWNER, 'owned_by_user_id', USER_OWNER.id],
+    ['organization', ORG_OWNER, 'owned_by_organization_id', ORG_OWNER.id],
+  ] as const)(
+    'getEnvironmentNames deduplicates IDs in one %s-owner-scoped SELECT',
+    async (_kind, owner, ownerColumn, ownerId) => {
+      const fake = createFakeDatabase({
+        select: () => [
+          { id: 'env-1', name: 'First' },
+          { id: 'env-2', name: 'Second' },
+        ],
+      });
+
+      const names = await getEnvironmentNames(fake.db, ['env-1', 'env-2', 'env-1'], owner);
+
+      expect([...names]).toEqual([
+        ['env-1', 'First'],
+        ['env-2', 'Second'],
+      ]);
+      expect(fake.state.statements).toHaveLength(1);
+      const statement = fake.state.statements[0];
+      expect(statement.kind).toBe('select');
+      if (statement.kind !== 'select') return;
+      expect(statement.table).toBe(cloud_agent_environments);
+      const rendered = new PgDialect().sqlToQuery(statement.where as SQL);
+      expect(rendered.sql).toContain(ownerColumn);
+      expect(rendered.sql.toLowerCase()).toContain('"id" in');
+      expect(rendered.params.filter(value => value === 'env-1')).toHaveLength(1);
+      expect(rendered.params).toContain(ownerId);
+    }
+  );
 
   test('updateEnvironment batches network secret writes and merges column updates', async () => {
     const fake = createFakeDatabase({

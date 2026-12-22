@@ -427,6 +427,7 @@ export {
   deleteEnvironment,
   getEnvironment,
   getEnvironmentAllocation,
+  getEnvironmentNames,
   listEnvironments,
   listEnvironmentsForOwner,
   loadEnvironmentForSession,

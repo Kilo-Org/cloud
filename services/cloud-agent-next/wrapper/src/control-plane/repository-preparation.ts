@@ -152,6 +152,50 @@ export function managedGitHubPreparationGitArgs(
   return [...MANAGED_GITHUB_PREPARATION_GIT_CONFIG];
 }
 
+const GIT_LFS_DISABLE_ENTRIES = [
+  ['filter.lfs.smudge', ''],
+  ['filter.lfs.clean', ''],
+  ['filter.lfs.process', ''],
+  ['filter.lfs.required', 'false'],
+] as const;
+
+/**
+ * Return a copy of `env` that disables system/global git config and every
+ * git-lfs filter, preserving existing enumerated `GIT_CONFIG_*` slots (the
+ * platform credential helper, useHttpPath, and personal signing) at their
+ * original indices. Re-running it on an environment that already disables
+ * git-lfs is a no-op beyond the fixed keys.
+ */
+export function withGitLfsDisabledEnv(env: Record<string, string>): Record<string, string> {
+  const result: Record<string, string> = {
+    ...env,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_LFS_SKIP_SMUDGE: '1',
+  };
+  const rawCount = env.GIT_CONFIG_COUNT;
+  const parsedCount = rawCount !== undefined && /^\d+$/.test(rawCount) ? Number(rawCount) : 0;
+  const count = Number.isSafeInteger(parsedCount) ? parsedCount : 0;
+  const effective = new Map<string, string>();
+  for (let index = 0; index < count; index += 1) {
+    const key = env[`GIT_CONFIG_KEY_${index}`];
+    if (key !== undefined) effective.set(key, env[`GIT_CONFIG_VALUE_${index}`] ?? '');
+  }
+  const missing = GIT_LFS_DISABLE_ENTRIES.filter(([key, value]) => effective.get(key) !== value);
+  if (missing.length === 0) return result;
+  // Append at the active count so indices stay contiguous. Slots at or above
+  // the count are inactive by Git's contract and can be safely reused instead
+  // of resurrecting them by raising the count past a stale key.
+  let next = count;
+  for (const [key, value] of missing) {
+    result[`GIT_CONFIG_KEY_${next}`] = key;
+    result[`GIT_CONFIG_VALUE_${next}`] = value;
+    next += 1;
+  }
+  result.GIT_CONFIG_COUNT = String(next);
+  return result;
+}
+
 /**
  * The remote refusals a bounded retry can clear: a transport failure, a rate
  * limit, or a remote HTTP 5xx. Every other failure is a decision about access,
@@ -329,6 +373,7 @@ export function createRepositoryPreparation(
 
   async function cloneRepository(input: CloneInput): Promise<{ singleBranch: boolean }> {
     const { directory, env, redact, signal, onProgress } = input;
+    const gitEnv = withGitLfsDisabledEnv(env);
     const spec = input;
     onProgress();
     await mkdir(directory);
@@ -390,7 +435,7 @@ export function createRepositoryPreparation(
         ],
         {
           cwd: input.cloneCwd,
-          env,
+          env: gitEnv,
           inheritEnv: false,
           signal,
           onOutput: createGitProgressReporter(progressText =>
@@ -438,7 +483,7 @@ export function createRepositoryPreparation(
     if (useBitmapBlobless) {
       const shallowCheck = await runGit(['rev-parse', '--is-shallow-repository'], {
         cwd: directory,
-        env,
+        env: gitEnv,
         inheritEnv: false,
         signal,
       });
@@ -448,7 +493,7 @@ export function createRepositoryPreparation(
         const deepenArg = `--deepen=${BITMAP_CLONE_HISTORY_DEEPEN}`;
         let deepened = await runNetworkGit(
           [...fetchConfigArgs, 'fetch', '--no-tags', '--filter=blob:none', deepenArg, 'origin'],
-          { cwd: directory, env, inheritEnv: false, signal },
+          { cwd: directory, env: gitEnv, inheritEnv: false, signal },
           redact,
           signal
         );
@@ -460,7 +505,7 @@ export function createRepositoryPreparation(
           );
           deepened = await runNetworkGit(
             [...fetchConfigArgs, 'fetch', '--no-tags', deepenArg, 'origin'],
-            { cwd: directory, env, inheritEnv: false, signal },
+            { cwd: directory, env: gitEnv, inheritEnv: false, signal },
             redact,
             signal
           );
@@ -477,14 +522,14 @@ export function createRepositoryPreparation(
       // work identically to a full-ref clone without downloading unrelated branches.
       const refspec = await runGit(
         ['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
-        { cwd: directory, env, inheritEnv: false, signal }
+        { cwd: directory, env: gitEnv, inheritEnv: false, signal }
       );
       if (refspec.exitCode !== 0) {
         throw gitOperationError(refspec, 'clone', redact, gitRoute);
       }
       const tagOpt = await runGit(['config', '--unset', 'remote.origin.tagOpt'], {
         cwd: directory,
-        env,
+        env: gitEnv,
         inheritEnv: false,
         signal,
       });
@@ -496,7 +541,7 @@ export function createRepositoryPreparation(
     if (useBlobless && !filterRejected) {
       const promisor = await runGit(['config', '--get', 'remote.origin.promisor'], {
         cwd: directory,
-        env,
+        env: gitEnv,
         inheritEnv: false,
         signal,
       });

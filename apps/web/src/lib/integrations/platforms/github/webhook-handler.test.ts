@@ -1563,7 +1563,10 @@ describe('handleGitHubWebhook', () => {
       },
     };
 
-    const response = await handleGitHubWebhook(signedGitHubRequest('repository', payload), 'standard');
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('repository', payload),
+      'standard'
+    );
 
     expect(response.status).toBe(200);
     expect(mockFindIntegrationByInstallationId).toHaveBeenCalledWith('github', '98765', 'standard');

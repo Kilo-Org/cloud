@@ -1834,8 +1834,12 @@ describe('security sync owner lease in PostgreSQL', () => {
           provider_repository_id: null,
         });
         const probedUrls = fetchStub.mock.calls.map(([url]) => String(url));
-        expect(probedUrls).toContain('https://api.github.com/repositories/1901/dependabot/alerts/10');
-        expect(probedUrls).toContain('https://api.github.com/repositories/1901/dependabot/alerts/11');
+        expect(probedUrls).toContain(
+          'https://api.github.com/repositories/1901/dependabot/alerts/10'
+        );
+        expect(probedUrls).toContain(
+          'https://api.github.com/repositories/1901/dependabot/alerts/11'
+        );
         expect(probedUrls).not.toContain(
           'https://api.github.com/repositories/1901/dependabot/alerts/12'
         );

@@ -860,6 +860,40 @@ describe('dispatchNotification', () => {
     expect(headers.get('authorization')).toBe('Bearer sts-token');
     expect(headers.has('X-Internal-Secret')).toBe(false);
   });
+
+  it('treats a response whose HTTP status disagrees with its outcome as unexpected', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json(
+        { outcome: 'retryable_failure', reason: 'provider_unavailable' },
+        { status: 200 }
+      )
+    );
+
+    const outcome = await dispatchNotification(
+      'https://app.kilo.ai',
+      { kind: 'ready', header: 'authorization', value: 'Bearer sts-token' },
+      'notification-1'
+    );
+
+    expect(outcome).toEqual({ outcome: 'retryable_failure', reason: 'unexpected_response' });
+  });
+
+  it('accepts a retryable failure only with the shared 503 status', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json(
+        { outcome: 'retryable_failure', reason: 'provider_unavailable' },
+        { status: 503 }
+      )
+    );
+
+    const outcome = await dispatchNotification(
+      'https://app.kilo.ai',
+      { kind: 'ready', header: 'authorization', value: 'Bearer sts-token' },
+      'notification-1'
+    );
+
+    expect(outcome).toEqual({ outcome: 'retryable_failure', reason: 'provider_unavailable' });
+  });
 });
 
 /**

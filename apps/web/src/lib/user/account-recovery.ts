@@ -1,12 +1,15 @@
 import { randomUUID } from 'crypto';
-import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import {
+  cloud_agent_webhook_triggers,
   kilocode_users,
   magic_link_tokens,
   passkey_credentials,
   pending_auth_links,
   platform_bot_grants,
+  user_activity_tokens,
   user_auth_provider,
+  user_push_tokens,
 } from '@kilocode/db/schema';
 import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { isGmailEmailDomain } from '@kilocode/uts-contracts';
@@ -33,6 +36,10 @@ import {
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
+import {
+  deleteWorkerTrigger,
+  isWebhookAgentConfigured,
+} from '@/lib/webhook-agent/webhook-agent-client';
 
 export type MagicLinkRecoveryResult = {
   removedProviders: AuthProviderId[];
@@ -125,6 +132,55 @@ export async function resetAccountToMagicLink(
     // pre-reset account, and leaving the row lets its completion reattach a
     // provider after the reset.
     await tx.delete(pending_auth_links).where(eq(pending_auth_links.kilo_user_id, kiloUserId));
+    // Personal webhook and scheduled triggers can mint fresh tokens with the
+    // new API-token pepper or post directly to KiloClaw, so they must not
+    // survive recovery. Organization triggers are not the recovered account's
+    // personal authority and stay intact; their worker deletion happens after
+    // commit below because the trigger rows are gone once the transaction ends.
+    const deletedPersonalTriggers = await tx
+      .delete(cloud_agent_webhook_triggers)
+      .where(
+        and(
+          eq(cloud_agent_webhook_triggers.user_id, kiloUserId),
+          isNull(cloud_agent_webhook_triggers.organization_id)
+        )
+      )
+      .returning({ triggerId: cloud_agent_webhook_triggers.trigger_id });
+    // Push tokens and activity tokens are device registrations. Both legacy
+    // rows (no UTS grant) and UTS-stamped rows must stop receiving deliveries
+    // immediately after recovery; a legacy device can otherwise keep receiving
+    // notifications without a live delivery grant.
+    await tx.delete(user_push_tokens).where(eq(user_push_tokens.user_id, kiloUserId));
+    await tx
+      .delete(user_activity_tokens)
+      .where(
+        and(
+          eq(user_activity_tokens.user_id, kiloUserId),
+          ne(user_activity_tokens.kind, 'ios_widget')
+        )
+      );
+    await tx
+      .delete(user_activity_tokens)
+      .where(
+        and(
+          eq(user_activity_tokens.user_id, kiloUserId),
+          eq(user_activity_tokens.kind, 'ios_widget'),
+          isNull(user_activity_tokens.grant_id)
+        )
+      );
+    // A grant-bound widget row is a tombstone that keeps its ownership order
+    // and operation sequence, so retire active ones instead of deleting them.
+    await tx
+      .update(user_activity_tokens)
+      .set({ retired_at: sql`now()` })
+      .where(
+        and(
+          eq(user_activity_tokens.user_id, kiloUserId),
+          eq(user_activity_tokens.kind, 'ios_widget'),
+          isNotNull(user_activity_tokens.grant_id),
+          isNull(user_activity_tokens.retired_at)
+        )
+      );
     // Delegated credentials prove the removed methods, not the mailbox: the
     // personal ChatGPT connection and live bot grants die with the reset,
     // and the Discord membership state the removed Discord method proved is
@@ -235,6 +291,7 @@ export async function resetAccountToMagicLink(
       removedPasskeyCount,
       revokedSessionIds,
       reset,
+      deletedPersonalTriggerIds: deletedPersonalTriggers.map(row => row.triggerId),
     };
   };
   // The hold plans once to prepare UTS and again inside the commit. Only the first plan may
@@ -292,6 +349,27 @@ export async function resetAccountToMagicLink(
     : await withWebAuthorityWriter(tx => apply(tx, false));
 
   if (!outcome) return null;
+
+  if (isWebhookAgentConfigured()) {
+    for (const triggerId of outcome.deletedPersonalTriggerIds) {
+      try {
+        const result = await deleteWorkerTrigger(kiloUserId, undefined, triggerId);
+        if (!result.success) {
+          console.warn(
+            '[account-recovery] Failed to delete worker trigger after recovery:',
+            triggerId,
+            result.error
+          );
+        }
+      } catch (error) {
+        console.warn(
+          '[account-recovery] Failed to delete worker trigger after recovery:',
+          triggerId,
+          error
+        );
+      }
+    }
+  }
 
   evictBotInferenceTokens({ subject: kiloUserId });
 

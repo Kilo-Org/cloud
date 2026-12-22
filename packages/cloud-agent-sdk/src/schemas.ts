@@ -9,7 +9,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 export { customerBillingFailureSchema, type CustomerBillingFailure };
 import type { QuestionInfo } from '@kilocode/app-shared/opencode';
-import { PREPARATION_OUTPUT_MAX_LENGTH } from './limits';
+import { PREPARATION_OUTPUT_MAX_LENGTH, PREPARATION_SNAPSHOT_TIMESTAMP_MAX } from './limits';
 import { PREPARATION_MAX_DETAIL_LENGTH, preparationStepSchema } from './preparation-step';
 import {
   cloudMessageFailedPayloadSchema,
@@ -1086,7 +1086,12 @@ export const preparingDataSchema = z
     commandIndex: z.number().optional(),
     commandCount: z.number().optional(),
     detail: z.string().max(PREPARATION_MAX_DETAIL_LENGTH).optional(),
-    snapshotCapturedAt: z.number().int().nonnegative().max(8_640_000_000_000_000).optional(),
+    snapshotCapturedAt: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(PREPARATION_SNAPSHOT_TIMESTAMP_MAX)
+      .optional(),
     output: z.string().max(PREPARATION_OUTPUT_MAX_LENGTH).optional(),
     safeError: z.string().optional(),
     exitCode: z.number().optional(),

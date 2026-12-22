@@ -30,12 +30,14 @@ import {
   type ActiveUsageFilter,
   addUsageFilter,
   clearUsageFilters,
+  clearUsageUserFilters,
   EMPTY_USAGE_FILTERS,
   hasActiveUsageFilters,
   removeUsageFilter,
   type UsageDimension,
   type UsageFilterDirection,
   type UsageFilters,
+  usageScopeKey,
 } from './usage-filters';
 import { UsageFiltersBar } from './usage-filters-bar';
 import { formatUsageCost, formatUsageCostPrecise } from './usage-format';
@@ -134,9 +136,23 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
   const [metric, setMetric] = useState<UsageMetric>('cost');
   const [view, setView] = useState<UsageView>('usage');
   const [filters, setFilters] = useState<UsageFilters>(EMPTY_USAGE_FILTERS);
+  const [filtersScopeKey, setFiltersScopeKey] = useState(() => usageScopeKey(scope));
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
-  const usage = useUsageAnalytics(scope, range, metric, filters);
-  const hasFilters = hasActiveUsageFilters(filters);
+  // A user filter belongs to the org-wide scope that picked it: another org,
+  // an org-self view or a personal scope would send server-rejected ids (or
+  // the previous org's users), so drop them synchronously on the scope change.
+  const scopeKey = usageScopeKey(scope);
+  const scopeChanged = filtersScopeKey !== scopeKey;
+  if (scopeChanged) {
+    setFiltersScopeKey(scopeKey);
+    setFilters(current => clearUsageUserFilters(current));
+  }
+  const activeFilters =
+    scopeChanged || scope.kind !== 'organization' || !scope.orgWide
+      ? clearUsageUserFilters(filters)
+      : filters;
+  const usage = useUsageAnalytics(scope, range, metric, activeFilters);
+  const hasFilters = hasActiveUsageFilters(activeFilters);
   const clearAllFilters = () => {
     setFilters(clearUsageFilters());
   };
@@ -217,7 +233,7 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
         <>
           <UsageFiltersBar
             scope={scope}
-            filters={filters}
+            filters={activeFilters}
             onOpenSheet={() => {
               setFilterSheetOpen(true);
             }}
@@ -374,7 +390,7 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
         visible={filterSheetOpen}
         scope={scope}
         range={range}
-        filters={filters}
+        filters={activeFilters}
         onClose={() => {
           setFilterSheetOpen(false);
         }}

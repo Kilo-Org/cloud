@@ -1,4 +1,13 @@
-import { type ComponentRef, type ReactNode, useCallback, useMemo, useRef, useState } from 'react';
+/* eslint-disable max-lines -- the sheet owns its visual surface, four data states and scope-aware search */
+import {
+  type ComponentRef,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { I18nManager, Platform, ScrollView, View } from 'react-native';
 
@@ -13,6 +22,7 @@ import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { SearchField } from '@/components/ui/search-field';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Sheet } from '@/components/ui/sheet';
+import { foldForSearch } from '@/i18n/fold-for-search';
 import { tabEntryA11y } from '@/lib/a11y/tab-entry';
 import { useOrgWithMembers } from '@/lib/hooks/use-organization-queries';
 import { type UsageScope, useUsageFilterSuggestions } from '@/lib/hooks/use-usage-analytics';
@@ -112,8 +122,10 @@ export function UsageFilterSheetView({
       scroller.current?.scrollTo({ x: offset, animated: false });
     }
   }, []);
+  // Keep the member lookup running through the sheet's dismiss animation so
+  // user rows do not flip back to raw ids while still on screen.
   const organizationId =
-    visible && dimension === 'user' && scope.kind === 'organization' && scope.orgWide
+    dimension === 'user' && scope.kind === 'organization' && scope.orgWide
       ? scope.organizationId
       : null;
   const orgWithMembers = useOrgWithMembers(organizationId);
@@ -122,7 +134,7 @@ export function UsageFilterSheetView({
     [orgWithMembers.data]
   );
   const activeValues = filterValuesFor(filters, dimension, direction);
-  const normalizedSearch = search.trim().toLocaleLowerCase();
+  const normalizedSearch = foldForSearch(search.trim());
   const rows = suggestions.keys
     .filter(key => key.length > 0)
     .map(key => ({
@@ -134,8 +146,8 @@ export function UsageFilterSheetView({
         return true;
       }
       return (
-        row.label.toLocaleLowerCase().includes(normalizedSearch) ||
-        row.key.toLocaleLowerCase().includes(normalizedSearch)
+        foldForSearch(row.label).includes(normalizedSearch) ||
+        foldForSearch(row.key).includes(normalizedSearch)
       );
     });
   const resolvingUserLabels =
@@ -189,6 +201,7 @@ export function UsageFilterSheetView({
               label={row.label}
               selected={selected}
               disabled={selected}
+              multi
               testID={`usage-filter-${dimension}-${direction}-${row.key}`}
               onPress={() => {
                 onAddFilter(dimension, direction, row.key);
@@ -297,6 +310,13 @@ export function UsageFilterSheet({
   const dimensions = dimensionsForScope(scope);
   const activeDimension = dimensions.includes(dimension) ? dimension : (dimensions[0] ?? 'feature');
   const suggestions = useUsageFilterSuggestions(scope, range, activeDimension, visible);
+  // The field remounts empty once the dismiss completes, so clear the query
+  // that filters the reopened sheet's rows.
+  useEffect(() => {
+    if (!visible) {
+      setSearch('');
+    }
+  }, [visible]);
   return (
     <UsageFilterSheetView
       visible={visible}

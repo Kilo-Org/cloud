@@ -1,9 +1,11 @@
+/* eslint-disable max-lines -- the totals grid, dimension filter and view switcher contracts share one mounted suite */
 // Each tile of the totals grid is one accessibility element, announced in the
 // order the tile reads (caption, value, then its own detail). Reading the grid
 // by position instead puts both values first, both captions second, and the
 // tokens tile's input/output detail after the average-cost caption.
 
 import { createElement } from 'react';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test/render-with-providers';
@@ -221,6 +223,62 @@ describe('UsageContent dimension filters', () => {
       projects: [],
       excludedProjects: [],
     });
+    unmount();
+  });
+
+  it('drops user filters when the scope changes or is no longer org-wide', async () => {
+    usage.calls = [];
+    const orgWide = {
+      kind: 'organization' as const,
+      organizationId: 'org-1',
+      orgWide: true,
+    };
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: orgWide })
+    );
+    // Keep the provider at the root so updating the scope preserves the
+    // component's filter state instead of remounting it.
+    const updateScope = (scope: Parameters<typeof UsageContent>[0]['scope']) => {
+      act(() => {
+        renderer.update(
+          createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            createElement(UsageContent, { scope })
+          )
+        );
+      });
+    };
+    const addFilters = () => {
+      const sheet = renderer.root.findByType('UsageFilterSheet');
+      act(() => {
+        (sheet.props.onAddFilter as (dimension: string, direction: string, value: string) => void)(
+          'user',
+          'include',
+          'user-1'
+        );
+        (sheet.props.onAddFilter as (dimension: string, direction: string, value: string) => void)(
+          'model',
+          'include',
+          'acme/model'
+        );
+      });
+    };
+    const forwarded = () =>
+      usage.calls.at(-1)?.[3] as { models: string[]; userIds: string[] } | undefined;
+    addFilters();
+    expect(forwarded()?.userIds).toEqual(['user-1']);
+
+    updateScope({ kind: 'organization', organizationId: 'org-2', orgWide: true });
+    expect(forwarded()?.userIds).toEqual([]);
+    expect(forwarded()?.models).toEqual(['acme/model']);
+
+    addFilters();
+    expect(forwarded()?.userIds).toEqual(['user-1']);
+
+    updateScope({ kind: 'organization', organizationId: 'org-2', orgWide: false });
+    expect(forwarded()?.userIds).toEqual([]);
+    expect(forwarded()?.models).toEqual(['acme/model']);
     unmount();
   });
 

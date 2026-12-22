@@ -7,6 +7,7 @@ import {
   addUsageFilter,
   buildUsageUserLabelMap,
   clearUsageFilters,
+  clearUsageUserFilters,
   dimensionsForScope,
   EMPTY_USAGE_FILTERS,
   filterValuesFor,
@@ -14,6 +15,7 @@ import {
   removeUsageFilter,
   toUsageAnalyticsFilterInput,
   type UsageFilters,
+  usageScopeKey,
 } from './usage-filters';
 
 const PERSONAL: UsageScope = { kind: 'personal' };
@@ -98,7 +100,25 @@ describe('dimensionsForScope', () => {
   });
 });
 
+describe('usageScopeKey', () => {
+  it('distinguishes personal, org-wide and org-self scopes', () => {
+    expect(usageScopeKey(PERSONAL)).toBe('personal');
+    expect(usageScopeKey(ORG_SELF)).toBe('organization:org-1:self');
+    expect(usageScopeKey(ORG_WIDE)).toBe('organization:org-1:all');
+  });
+});
+
 describe('filter state helpers', () => {
+  it('drops only user filters and reuses the state when there are none', () => {
+    const filters = filledFilters();
+    const withoutUsers = clearUsageUserFilters(filters);
+    expect(withoutUsers.userIds).toEqual([]);
+    expect(withoutUsers.excludedUserIds).toEqual([]);
+    expect(withoutUsers.models).toEqual(['acme/model']);
+    expect(withoutUsers).not.toBe(filters);
+    expect(clearUsageUserFilters(withoutUsers)).toBe(withoutUsers);
+  });
+
   it('adds without duplicates and removes one value at a time', () => {
     const once = addUsageFilter(clearUsageFilters(), 'provider', 'include', 'openrouter');
     const twice = addUsageFilter(once, 'provider', 'include', 'openrouter');

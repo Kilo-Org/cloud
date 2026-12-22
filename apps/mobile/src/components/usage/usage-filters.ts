@@ -106,6 +106,13 @@ export function dimensionsForScope(scope: UsageScope): readonly UsageDimension[]
   return scope.kind === 'organization' && scope.orgWide ? ORG_WIDE_DIMENSIONS : PERSONAL_DIMENSIONS;
 }
 
+/** Stable identity of a usage scope, for resetting UI state that belongs to it. */
+export function usageScopeKey(scope: UsageScope): string {
+  return scope.kind === 'personal'
+    ? 'personal'
+    : `organization:${scope.organizationId}:${scope.orgWide ? 'all' : 'self'}`;
+}
+
 /** The filter-list key one dimension and direction writes into. */
 function filterKeyFor(dimension: UsageDimension, direction: UsageFilterDirection): FilterKey {
   return DIMENSION_FILTER_KEYS[dimension][direction];
@@ -203,6 +210,17 @@ export function clearUsageFilters(): UsageFilters {
     projects: [],
     excludedProjects: [],
   };
+}
+
+/**
+ * Drops the user-dimension filters, which only apply inside one org-wide scope;
+ * returns the same object when there is nothing to drop.
+ */
+export function clearUsageUserFilters(filters: UsageFilters): UsageFilters {
+  if (filters.userIds.length === 0 && filters.excludedUserIds.length === 0) {
+    return filters;
+  }
+  return { ...filters, userIds: [], excludedUserIds: [] };
 }
 
 const DIMENSION_LABEL_KEYS = {

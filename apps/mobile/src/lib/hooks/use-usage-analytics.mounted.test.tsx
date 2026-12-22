@@ -299,14 +299,16 @@ describe('useUsageAnalytics active dimension filters', () => {
     mountedRenderers.push({ unmount });
     await settle();
 
-    for (const input of [
-      ...state.inputs.summary,
-      ...state.inputs.timeseries,
-      ...state.inputs.models,
-      ...state.inputs.features,
+    for (const inputs of [
+      state.inputs.summary,
+      state.inputs.timeseries,
+      state.inputs.models,
+      state.inputs.features,
     ]) {
-      expect(input.models).toEqual(['acme/model']);
-      expect(input.excludedFeatures).toEqual(['code-review']);
+      expect(inputs).toHaveLength(1);
+      const input = inputs[0];
+      expect(input?.models).toEqual(['acme/model']);
+      expect(input?.excludedFeatures).toEqual(['code-review']);
     }
   });
 

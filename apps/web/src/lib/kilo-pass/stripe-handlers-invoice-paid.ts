@@ -3,6 +3,7 @@ import 'server-only';
 import {
   credit_transactions,
   kilo_pass_audit_log,
+  kilo_pass_issuance_items,
   kilo_pass_issuances,
   kilo_pass_scheduled_changes,
   kilo_pass_subscriptions,
@@ -15,7 +16,7 @@ import {
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { and, asc, eq, gte, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, isNull, or, sql } from 'drizzle-orm';
 
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import { blockUser } from '@/lib/user/block';
@@ -265,18 +266,36 @@ async function maybeIssueYearlyRemainingCredits(params: {
   stripe: Stripe;
   stripeEventId: string;
   stripeInvoiceId: string;
+  stripeSubscriptionId: string;
   scheduledChangeId: string;
 }): Promise<boolean> {
-  const { tx, stripe, stripeEventId, stripeInvoiceId, scheduledChangeId } = params;
+  const { tx, stripe, stripeEventId, stripeInvoiceId, stripeSubscriptionId, scheduledChangeId } =
+    params;
 
+  // Match active scheduled changes AND changes released at/after their effective time
+  // (e.g. cancelSubscription released the schedule while a draft/open/uncollectible
+  // upgrade invoice still later settled). Pre-effective cancellations remain excluded.
   const row = await tx.query.kilo_pass_scheduled_changes.findFirst({
     where: and(
       eq(kilo_pass_scheduled_changes.id, scheduledChangeId),
-      isNull(kilo_pass_scheduled_changes.deleted_at)
+      eq(kilo_pass_scheduled_changes.stripe_subscription_id, stripeSubscriptionId),
+      or(
+        isNull(kilo_pass_scheduled_changes.deleted_at),
+        sql`${kilo_pass_scheduled_changes.deleted_at} >= ${kilo_pass_scheduled_changes.effective_at} - interval '5 minutes'`
+      )
     ),
   });
 
   if (!row) {
+    return false;
+  }
+
+  const syntheticStripeInvoiceId = `kilo-pass-yearly-remaining:${row.id}`;
+  const existingRemainingCredit = await tx.query.credit_transactions.findFirst({
+    columns: { id: true },
+    where: eq(credit_transactions.stripe_payment_id, syntheticStripeInvoiceId),
+  });
+  if (existingRemainingCredit) {
     return false;
   }
 
@@ -366,7 +385,6 @@ async function maybeIssueYearlyRemainingCredits(params: {
 
   if (remainingBaseUsd <= 0) return false;
 
-  const syntheticStripeInvoiceId = `kilo-pass-yearly-remaining:${row.id}`;
   const amountCents = Math.round(remainingBaseUsd * 100);
 
   const user = (
@@ -781,6 +799,7 @@ export async function handleKiloPassInvoicePaid(params: {
           stripe,
           stripeEventId: eventId,
           stripeInvoiceId: invoice.id,
+          stripeSubscriptionId: subscription.id,
           scheduledChangeId: metadata.kiloPassScheduledChangeId,
         });
         await releaseScheduledChangeForSubscription({
@@ -868,6 +887,18 @@ export async function handleKiloPassInvoicePaid(params: {
       const paidTermStart = getSubscriptionLineItemPeriodStart(invoice) ?? invoice.created;
       const purchasedAt = new Date(Math.min(invoice.created, paidTermStart) * 1000);
 
+      const basePaidCredit = {
+        source: 'pass' as const,
+        purchasedAt,
+        issuedAt: new Date((invoice.status_transitions?.paid_at ?? paidTermStart) * 1000),
+        terms:
+          invoice.billing_reason === 'subscription_create'
+            ? invoice.parent?.subscription_details?.metadata?.paid_credit_policy === 'one_year'
+              ? ('one_year' as const)
+              : ('legacy' as const)
+            : getPaidCreditTerms('pass', purchasedAt),
+      };
+
       const baseCreditsResult = await issueBaseCreditsForIssuance(tx, {
         issuanceId: issuanceHeader.issuanceId,
         subscriptionId: kiloPassSubscriptionId,
@@ -875,19 +906,74 @@ export async function handleKiloPassInvoicePaid(params: {
         amountUsd: baseAmountUsd,
         stripeInvoiceId: invoice.id,
         description: `Kilo Pass base credits (${tier}, ${cadence})`,
-        paidCredit: {
-          source: 'pass',
-          purchasedAt,
-          issuedAt: new Date((invoice.status_transitions?.paid_at ?? paidTermStart) * 1000),
-          terms:
-            invoice.billing_reason === 'subscription_create'
-              ? invoice.parent?.subscription_details?.metadata?.paid_credit_policy === 'one_year'
-                ? 'one_year'
-                : 'legacy'
-              : getPaidCreditTerms('pass', purchasedAt),
-        },
+        paidCredit: basePaidCredit,
       });
       didMutateBalance ||= baseCreditsResult.wasIssued;
+
+      // If an earlier cron run issued `from_tier` base credits for this month after
+      // a schedule was released during the draft window, top up the Month 1 shortfall
+      // when the upgraded invoice later settles so the customer receives full tier value.
+      let baseThresholdDeltaUsd = baseCreditsResult.wasIssued ? tierConfig.monthlyPriceUsd : 0;
+      if (!baseCreditsResult.wasIssued && baseCreditsResult.issuanceItemId) {
+        const [existingBaseItem] = await tx
+          .select({
+            id: kilo_pass_issuance_items.id,
+            amountUsd: kilo_pass_issuance_items.amount_usd,
+          })
+          .from(kilo_pass_issuance_items)
+          .where(eq(kilo_pass_issuance_items.id, baseCreditsResult.issuanceItemId))
+          .limit(1);
+        const existingAmountCents = Math.round((existingBaseItem?.amountUsd ?? 0) * 100);
+        const targetAmountCents = Math.round(baseAmountUsd * 100);
+        const shortfallCents = targetAmountCents - existingAmountCents;
+        if (existingBaseItem && shortfallCents > 0) {
+          const userForTopUp = await tx.query.kilocode_users.findFirst({
+            where: eq(kilocode_users.id, kiloUserId),
+          });
+          if (!userForTopUp) {
+            throw new Error(`User not found: ${kiloUserId}`);
+          }
+          const topUpPaymentId = `kilo-pass-base-upgrade-topup:${invoice.id}`;
+          const topUpCreditTransactionId = randomUUID();
+          const topUpOk = await processTopUp(
+            userForTopUp,
+            shortfallCents,
+            { type: 'stripe', stripe_payment_id: topUpPaymentId },
+            {
+              dbOrTx: tx,
+              creditTransactionId: topUpCreditTransactionId,
+              creditDescription: `Kilo Pass base credit top-up (${tier}, ${cadence})`,
+              skipPostTopUpFreeStuff: true,
+              paidCredit: basePaidCredit,
+            }
+          );
+          if (topUpOk) {
+            await tx
+              .update(kilo_pass_issuance_items)
+              .set({ amount_usd: targetAmountCents / 100 })
+              .where(eq(kilo_pass_issuance_items.id, existingBaseItem.id));
+            await appendKiloPassAuditLog(tx, {
+              action: KiloPassAuditLogAction.BaseCreditsIssued,
+              result: KiloPassAuditLogResult.Success,
+              kiloUserId,
+              kiloPassSubscriptionId,
+              stripeEventId: eventId,
+              stripeInvoiceId: invoice.id,
+              stripeSubscriptionId: subscription.id,
+              relatedCreditTransactionId: topUpCreditTransactionId,
+              relatedMonthlyIssuanceId: issuanceHeader.issuanceId,
+              payload: {
+                kind: 'base_upgrade_topup',
+                priorAmountUsd: existingAmountCents / 100,
+                topUpAmountUsd: shortfallCents / 100,
+                targetAmountUsd: targetAmountCents / 100,
+              },
+            });
+            didMutateBalance = true;
+            baseThresholdDeltaUsd = shortfallCents / 100;
+          }
+        }
+      }
 
       let referralBonusBlocksNormalBonus = false;
       let monthlyStreakMonths = 1;
@@ -926,10 +1012,10 @@ export async function handleKiloPassInvoicePaid(params: {
         didMutateBalance ||= referralBonusResult.wasIssued;
       }
 
-      if (baseCreditsResult.wasIssued && !referralBonusBlocksNormalBonus) {
+      if (baseThresholdDeltaUsd > 0 && !referralBonusBlocksNormalBonus) {
         await updateKiloPassThresholdAfterBaseCredits(tx, {
           kiloUserId,
-          baseAmountUsd: tierConfig.monthlyPriceUsd,
+          baseAmountUsd: baseThresholdDeltaUsd,
         });
       }
 

@@ -12,6 +12,8 @@ import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { Owner } from '@/lib/integrations/core/types';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
+import { findEffectiveOrganizationSsoStatus } from '@kilocode/worker-utils/organization-sso';
 
 /**
  * Organization roles whose members may start a Cloud Agent session from a
@@ -53,6 +55,7 @@ const USER_OWNER_FIELDS = {
   blocked_at: kilocode_users.blocked_at,
   blocked_reason: kilocode_users.blocked_reason,
   personal_account_disabled: kilocode_users.personal_account_disabled,
+  google_user_email: kilocode_users.google_user_email,
 };
 
 const ORGANIZATION_FIELDS = {
@@ -67,6 +70,8 @@ export type DiscordSessionDenialReason =
   | 'unknown_requester'
   | 'unlinked_account'
   | 'account_unavailable'
+  | 'domain_blocked'
+  | 'sso_required'
   | 'not_installation_owner'
   | 'not_organization_member';
 
@@ -84,12 +89,16 @@ const ORGANIZATION_MEMBER_MESSAGE =
  * names no account condition; the precise denial reason stays in the server log.
  */
 const ACCOUNT_UNAVAILABLE_MESSAGE = `A Cloud Agent session cannot be started from this Discord account. Check the Discord connection of the Kilo account you use here at ${APP_URL}/connected-accounts, or contact Kilo support.`;
+const SSO_REQUIRED_MESSAGE =
+  'Starting a Cloud Agent session from Discord needs your organization’s SSO. Sign in through your organization’s SSO in Kilo, then mention the bot again.';
 
 /** Reply text for each denial reason, so the guidance matches what can unblock it. */
 export const DISCORD_SESSION_DENIAL_MESSAGES: Record<DiscordSessionDenialReason, string> = {
   unknown_requester: LINK_ACCOUNT_MESSAGE,
   unlinked_account: LINK_ACCOUNT_MESSAGE,
   account_unavailable: ACCOUNT_UNAVAILABLE_MESSAGE,
+  domain_blocked: ACCOUNT_UNAVAILABLE_MESSAGE,
+  sso_required: SSO_REQUIRED_MESSAGE,
   not_installation_owner: INSTALLATION_OWNER_MESSAGE,
   not_organization_member: ORGANIZATION_MEMBER_MESSAGE,
 };
@@ -129,6 +138,12 @@ export async function authorizeDiscordSessionRequester(
     if (!requester.ok) {
       return requester.result;
     }
+    if (
+      row.google_user_email &&
+      (await isUserBlacklistedByDomain({ google_user_email: row.google_user_email }))
+    ) {
+      return { authorized: false, reason: 'domain_blocked', discordUserId };
+    }
     return requester.kiloUserId === owner.id
       ? { authorized: true, discordUserId, kiloUserId: requester.kiloUserId }
       : { authorized: false, reason: 'not_installation_owner', discordUserId };
@@ -148,14 +163,31 @@ export async function authorizeDiscordSessionRequester(
   if (!requester.ok) {
     return requester.result;
   }
+  if (
+    row.google_user_email &&
+    (await isUserBlacklistedByDomain({ google_user_email: row.google_user_email }))
+  ) {
+    return { authorized: false, reason: 'domain_blocked', discordUserId };
+  }
 
   const organizationIsLive = row.organizationId !== null && row.organizationDeletedAt === null;
   const isMember =
     organizationIsLive &&
     (row.directMembershipRole !== null || row.inheritedMembershipRole !== null);
-  return isMember
-    ? { authorized: true, discordUserId, kiloUserId: requester.kiloUserId }
-    : { authorized: false, reason: 'not_organization_member', discordUserId };
+  if (!isMember) {
+    return { authorized: false, reason: 'not_organization_member', discordUserId };
+  }
+
+  let ssoStatus: 'required' | 'not_required' | 'misconfigured';
+  try {
+    ssoStatus = await findEffectiveOrganizationSsoStatus(db, owner.id);
+  } catch {
+    return { authorized: false, reason: 'sso_required', discordUserId };
+  }
+  if (ssoStatus !== 'not_required') {
+    return { authorized: false, reason: 'sso_required', discordUserId };
+  }
+  return { authorized: true, discordUserId, kiloUserId: requester.kiloUserId };
 }
 
 type LinkedRequester = {
@@ -164,6 +196,7 @@ type LinkedRequester = {
   blocked_at: string | null;
   blocked_reason: string | null;
   personal_account_disabled: boolean | null;
+  google_user_email: string | null;
 };
 
 function checkLinkedRequester(

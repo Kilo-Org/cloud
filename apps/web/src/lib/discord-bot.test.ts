@@ -1,8 +1,11 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  blacklisted_domains,
   github_app_installations,
   kilocode_users,
+  organization_memberships,
+  organization_sso_domains,
   platform_integrations,
   user_auth_provider,
   type PlatformIntegration,
@@ -26,6 +29,7 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { generateBotUserId } from '@/lib/bot-users/types';
+import { ensureBotUserForOrg } from '@/lib/bot-users/bot-user-service';
 import {
   DISCORD_SESSION_DENIAL_MESSAGES,
   type DiscordSessionDenialReason,
@@ -34,6 +38,8 @@ import { and, eq } from 'drizzle-orm';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
+import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
+import jwt from 'jsonwebtoken';
 
 const mockRunBot = jest.fn<(input: BotRunInput) => Promise<BotRunResult>>();
 const mockRunSessionToCompletion = jest.fn<(input: RunSessionInput) => Promise<RunSessionResult>>();
@@ -45,7 +51,12 @@ const mockDiscordBotConsentUrl = jest.fn<(input: unknown) => Promise<string>>();
 const mockGetModel =
   jest.fn<(owner: Owner, installation?: PlatformIntegration | null) => Promise<string | null>>();
 const mockGetDiscordBotAuthTokenForOwner =
-  jest.fn<(owner: Owner) => Promise<{ authToken: string; userId: string } | { error: string }>>();
+  jest.fn<
+    (
+      owner: Owner,
+      requesterUserId?: string
+    ) => Promise<{ authToken: string; userId: string } | { error: string }>
+  >();
 const mockGetGitHubRepositoryContext =
   jest.fn<(owner: Owner, purpose?: 'workflow' | 'agent') => Promise<GitHubRepositoryContext>>();
 const mockGetDiscordConversationContext =
@@ -78,7 +89,8 @@ jest.mock('@/lib/discord/auth', () => {
   const actual = jest.requireActual<typeof DiscordAuthModule>('@/lib/discord/auth');
   return {
     ...actual,
-    getDiscordBotAuthTokenForOwner: (owner: Owner) => mockGetDiscordBotAuthTokenForOwner(owner),
+    getDiscordBotAuthTokenForOwner: (owner: Owner, requesterUserId?: string) =>
+      mockGetDiscordBotAuthTokenForOwner(owner, requesterUserId),
   };
 });
 
@@ -242,8 +254,8 @@ describe('processDiscordBotMessage session start authorization', () => {
     mockGetModel.mockImplementation((owner, installation) =>
       actualDiscordService.getModel(owner, installation)
     );
-    mockGetDiscordBotAuthTokenForOwner.mockImplementation(owner =>
-      actualDiscordAuth.getDiscordBotAuthTokenForOwner(owner)
+    mockGetDiscordBotAuthTokenForOwner.mockImplementation((owner, requesterUserId) =>
+      actualDiscordAuth.getDiscordBotAuthTokenForOwner(owner, requesterUserId)
     );
     mockGetGitHubRepositoryContext.mockImplementation((owner, purpose) =>
       actualGitHubRepositoryContext.getGitHubRepositoryContext(owner, purpose)
@@ -557,6 +569,83 @@ describe('processDiscordBotMessage session start authorization', () => {
     expect(sessionInput.prepareInput).toMatchObject({ createdOnPlatform: 'discord' });
   });
 
+  it('authenticates organization inference as the requesting member without a botId claim', async () => {
+    const organization = await makeOrganizationOwned();
+    const member = await insertTestUser();
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: member.id,
+      role: 'member',
+    });
+    const discordUserId = nextSnowflake();
+    await linkDiscordAccount(member.id, discordUserId);
+
+    const result = await processDiscordBotMessage(
+      `Change something in ${CONNECTED_REPOSITORY}`,
+      guildId,
+      eventContext(discordUserId)
+    );
+
+    expect(result.response).toBe('The session finished.');
+    expect(mockGetDiscordBotAuthTokenForOwner).toHaveBeenCalledWith(
+      { type: 'org', id: organization.id },
+      member.id
+    );
+    const [runInput] = mockRunBot.mock.calls[0];
+    const claims = jwt.verify(runInput.authToken, getEnvVariable('NEXTAUTH_SECRET')) as Record<
+      string,
+      unknown
+    >;
+    expect(claims.kiloUserId).toBe(member.id);
+    expect(claims.kiloUserId).not.toBe(generateBotUserId(organization.id, 'discord-bot'));
+    expect(claims.botId).toBeUndefined();
+    expect(claims.internalApiUse).toBe(true);
+  });
+
+  it('refuses a domain-blacklisted requester before calling the model or minting a token', async () => {
+    const discordUserId = nextSnowflake();
+    await linkDiscordAccount(installationOwner.id, discordUserId);
+    const domain = `blocked-${nextSnowflake()}.test`;
+    await db.insert(blacklisted_domains).values({ domain });
+    await db
+      .update(kilocode_users)
+      .set({ google_user_email: `user@${domain}` })
+      .where(eq(kilocode_users.id, installationOwner.id));
+    clearEmailBlacklistCache();
+
+    const result = await processDiscordBotMessage(
+      `Change something in ${CONNECTED_REPOSITORY}`,
+      guildId,
+      eventContext(discordUserId)
+    );
+
+    expect(result.response).toBe(DISCORD_SESSION_DENIAL_MESSAGES.domain_blocked);
+    expect(mockGetModel).not.toHaveBeenCalled();
+    expect(mockGetDiscordBotAuthTokenForOwner).not.toHaveBeenCalled();
+    expect(mockRunBot).not.toHaveBeenCalled();
+  });
+
+  it('refuses an organization with required SSO before calling the model or minting a token', async () => {
+    const organization = await makeOrganizationOwned();
+    const discordUserId = nextSnowflake();
+    await linkDiscordAccount(installationOwner.id, discordUserId);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${nextSnowflake()}.test`,
+    });
+
+    const result = await processDiscordBotMessage(
+      `Change something in ${CONNECTED_REPOSITORY}`,
+      guildId,
+      eventContext(discordUserId)
+    );
+
+    expect(result.response).toBe(DISCORD_SESSION_DENIAL_MESSAGES.sso_required);
+    expect(mockGetModel).not.toHaveBeenCalled();
+    expect(mockGetDiscordBotAuthTokenForOwner).not.toHaveBeenCalled();
+    expect(mockRunBot).not.toHaveBeenCalled();
+  });
+
   it('returns the installation-bound consent link directly, outside model context, when no installation grant exists', async () => {
     const { BotCloudAgentReconnectRequired } = await import('@/lib/bot/cloud-agent-authorization');
     const discordUserId = nextSnowflake();
@@ -610,6 +699,7 @@ describe('processDiscordBotMessage session start authorization', () => {
           .update(platform_integrations)
           .set({ owned_by_user_id: null, owned_by_organization_id: organization.id })
           .where(eq(platform_integrations.owned_by_user_id, installationOwner.id));
+        await ensureBotUserForOrg(organization.id, 'discord-bot');
       }
       const actingUserId = organization
         ? generateBotUserId(organization.id, 'discord-bot')

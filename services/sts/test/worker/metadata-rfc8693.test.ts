@@ -17,6 +17,7 @@ import { UTS_ACR_AAL2, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, jwtVerify, type JWTPayload } from 'jose';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
+import { VERIFIER_RETRY_AFTER_SECONDS } from '../../src/constants';
 import { TokenSignerDO } from '../../src/dos/TokenSignerDO';
 import { getDenialStub } from '../../src/dos/stubs';
 import { readConfig } from '../../src/env';
@@ -31,6 +32,7 @@ import {
   handleOAuthTokenExchange,
   OAUTH_TOKEN_TYPE_ACCESS_TOKEN,
   OAUTH_TOKEN_TYPE_ID_TOKEN,
+  OAUTH_TOKEN_TYPE_JWT,
 } from '../../src/oauth-token-exchange';
 import { loadPolicies } from '../../src/policy/load';
 import { resetMintRateBuckets, type MintAuthority } from '../../src/tokens/mint';
@@ -343,6 +345,102 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
     );
     expect(actor.status).toBe(400);
     expect(await actor.json()).toMatchObject({ error: 'invalid_request' });
+  });
+
+  it('rejects disallowed subject_token_type values before verifying identity without recording a denial', async () => {
+    let verifierCalls = 0;
+    const verifier = {
+      verify: async () => {
+        verifierCalls += 1;
+        throw new Error('subject_token_type validation must run before identity verification');
+      },
+    } as unknown as IdentityVerifier;
+
+    for (const subjectTokenType of [
+      OAUTH_TOKEN_TYPE_ACCESS_TOKEN,
+      'urn:ietf:params:oauth:token-type:refresh_token',
+      'not-a-token-type',
+    ]) {
+      const response = await exchange(
+        new URLSearchParams({
+          grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+          subject_token: 'not-a-jwt',
+          subject_token_type: subjectTokenType,
+          scope: 'gateway:models.read',
+        }),
+        { verifier }
+      );
+      expect(response.status).toBe(400);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('pragma')).toBe('no-cache');
+      expect(await response.json()).toEqual({
+        error: 'invalid_request',
+        error_description: 'subject_token_type must be id_token or jwt',
+      });
+    }
+
+    expect(verifierCalls).toBe(0);
+    expect(await denialRows()).toEqual([]);
+
+    const jwtResponse = await exchange(
+      new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: '__VALID__',
+        subject_token_type: OAUTH_TOKEN_TYPE_JWT,
+        scope: 'gateway:models.read',
+      })
+    );
+    expect(jwtResponse.status).toBe(200);
+    expect(await jwtResponse.json()).toMatchObject({
+      issued_token_type: OAUTH_TOKEN_TYPE_ACCESS_TOKEN,
+      token_type: 'Bearer',
+      scope: 'gateway:models.read',
+    });
+  });
+
+  it('maps provider discovery and JWKS outages to 503 temporarily_unavailable with Retry-After', async () => {
+    const provider = await createProvider(FLY_ISSUER, config.issuer);
+    const subjectToken = await signToken(
+      provider,
+      {
+        org_id: '1111',
+        org_name: 'acme',
+        app_id: '2222',
+        app_name: 'fly-app',
+      },
+      { audience: config.issuer }
+    );
+
+    for (const stage of ['discovery', 'jwks'] as const) {
+      const fetch = providerFetch([provider]);
+      fetch.faults[stage] = 'error';
+      const verifier = new IdentityVerifier({
+        policies: TEST_POLICIES.all(),
+        environment: config.environment,
+        audience: config.issuer,
+        fetch: fetch.fetch,
+      });
+
+      const response = await exchange(
+        new URLSearchParams({
+          grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+          subject_token: subjectToken,
+          subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+          scope: 'gateway:models.read',
+        }),
+        { verifier }
+      );
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe(String(VERIFIER_RETRY_AFTER_SECONDS));
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('pragma')).toBe('no-cache');
+      expect(await response.json()).toEqual({
+        error: 'temporarily_unavailable',
+        error_description: 'identity provider keys are temporarily unavailable',
+      });
+    }
+
+    expect(await denialRows()).toEqual([]);
   });
 
   it('maps policy denials to RFC 8693 / RFC 6749 error codes', async () => {

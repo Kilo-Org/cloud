@@ -9,12 +9,20 @@ import {
   ORGANIZATION_PARENT_ACCESS_ROLES,
   ORGANIZATION_ROLE_PRIORITY,
   ORGANIZATION_ROLES,
+  ORGANIZATION_SESSION_ACCESS_ROLES,
   ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES,
 } from './roles';
 
 describe('ORGANIZATION_ROLES', () => {
   it('is exactly owner, admin, member, billing_manager', () => {
     expect(ORGANIZATION_ROLES).toEqual(['owner', 'admin', 'member', 'billing_manager']);
+  });
+});
+
+describe('ORGANIZATION_SESSION_ACCESS_ROLES', () => {
+  it('is owner, admin, and member, excluding billing_manager', () => {
+    expect(ORGANIZATION_SESSION_ACCESS_ROLES).toEqual(['owner', 'admin', 'member']);
+    expect(ORGANIZATION_SESSION_ACCESS_ROLES).not.toContain('billing_manager');
   });
 });
 

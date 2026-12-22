@@ -1,3 +1,4 @@
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
@@ -32,8 +33,6 @@ const grants = [
   { scope: UTS_WORK_GRANT_LINK_SCOPE, workload: 'uts', caller: 'uts' },
 ] as const;
 
-const CREATOR_ORGANIZATION_ROLES = ['owner', 'admin', 'member'] as const;
-
 function outcome(status: 204 | 402 | 403 | 503) {
   return new Response(null, { status, headers: { 'cache-control': 'no-store' } });
 }
@@ -51,7 +50,7 @@ async function hasActiveOrganizationMembership(source: AutomationRuntimeSource) 
     source.scope === 'cloud-agent-next:webhook.org-bot.execute'
       ? INTERNAL_BOT_ORGANIZATION_ROLES
       : source.scope === 'cloud-agent-next:webhook.creator.execute'
-        ? CREATOR_ORGANIZATION_ROLES
+        ? ORGANIZATION_SESSION_ACCESS_ROLES
         : undefined;
   const [membership] = await db
     .select({ id: organization_memberships.id })

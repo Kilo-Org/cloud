@@ -3,7 +3,7 @@ import {
   CLASSIFIER_MODEL_CONFIG_KEY,
   CLASSIFIER_WINNER_KV_KEY,
   ClassifierWinnerSchema,
-  RoutingTableSchema,
+  ConsumerRoutingTableSchema,
   type ClassifierWinner,
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
@@ -134,7 +134,7 @@ const shadowRoutingTableCache = ttlCached(
     const raw = await env.AUTO_ROUTING_CONFIG.get(SHADOW_ROUTING_TABLE_CONFIG_KEY);
     if (raw === null) return null;
     try {
-      const parsed = RoutingTableSchema.safeParse(JSON.parse(raw));
+      const parsed = ConsumerRoutingTableSchema.safeParse(JSON.parse(raw));
       return parsed.success ? parsed.data : null;
     } catch {
       return null;

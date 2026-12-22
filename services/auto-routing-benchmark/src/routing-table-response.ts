@@ -1,6 +1,6 @@
 import type { AutoRouter, RoutingTable } from '@kilocode/auto-routing-contracts';
 import { formatError } from '@kilocode/worker-utils';
-import { getLatestRoutingTable, getLatestRoutingTablePublication } from './db';
+import { getLatestRoutingTableForResponse, getLatestRoutingTablePublication } from './db';
 
 type RoutingTableResponseEnv = Pick<Env, 'AUTO_ROUTING_CONFIG' | 'BENCH_DB'>;
 
@@ -144,6 +144,10 @@ async function readCache(env: RoutingTableResponseEnv, router: AutoRouter): Prom
  * pointer missing or different from D1 repairs it with the same write-then-re-read rule
  * as a publish. A read that raced a publish can therefore store an older body, but never
  * make it servable.
+ *
+ * The body carries the full D1 representation, never this build's consumer-stripped
+ * projection: workers on both sides of a rolling deploy share the cache under the same
+ * publication token, and each reader applies its own taxonomy tolerance when parsing.
  */
 export async function loadRoutingTableResponse(
   env: RoutingTableResponseEnv,
@@ -159,7 +163,7 @@ export async function loadRoutingTableResponse(
     return cache.body;
   }
 
-  const latest = await getLatestRoutingTable(env.BENCH_DB, router);
+  const latest = await getLatestRoutingTableForResponse(env.BENCH_DB, router);
   const body = JSON.stringify({
     table: latest?.table ?? null,
     publishedAt: latest?.publishedAt ?? null,

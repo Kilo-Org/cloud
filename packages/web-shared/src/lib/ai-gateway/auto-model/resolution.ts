@@ -22,18 +22,16 @@ import {
   type CustomRouterResolution,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/custom-router';
 import {
+  AUTO_ROUTING_FALLBACK_MODELS,
   AUTO_SMALL_TARGET_MODELS,
+  autoModelTier,
   KILO_AUTO_FREE_MODEL,
   KILO_AUTO_SMALL_MODEL,
-  KILO_AUTO_BALANCED_MODEL,
-  KILO_AUTO_EFFICIENT_MODEL,
-  KILO_AUTO_FRONTIER_MODEL,
   type ResolvedAutoModel,
   ORG_AUTO_MODEL,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import {
   type AutoFreeModel,
-  PRIMARY_DEFAULT_MODEL,
   selectAutoFreeCandidate,
 } from '@kilocode/web-shared/lib/ai-gateway/models';
 import {
@@ -409,51 +407,29 @@ export async function resolveAutoModel(
       },
     };
   }
-  if (model === KILO_AUTO_EFFICIENT_MODEL.id || model === KILO_AUTO_BALANCED_MODEL.id) {
-    const fallbackModel = { model: PRIMARY_DEFAULT_MODEL };
-    let decision: AutoRoutingDecision | null = null;
-    if (params.efficientDecision) {
-      try {
-        decision = await params.efficientDecision();
-      } catch {
-        return { kind: 'auto_routing_unavailable' };
-      }
-    }
-    if (decision && !isVirtualAutoModelId(decision.model)) {
-      const resolvedFromDecision = await resolveAutoRoutingDecisionModel(decision);
-      if (resolvedFromDecision) {
-        return {
-          kind: 'ok',
-          resolved: resolvedFromDecision,
-          routingOutcome: decision.fallback ? 'fallback' : 'auto',
-        };
-      }
-      // Exact catalog variant missing or removed: never serve the chosen model
-      // with implicit defaults — use the same fallback as the no-decision path.
-      return { kind: 'ok', resolved: fallbackModel, routingOutcome: 'fallback' };
-    }
-    // Static fallback when the worker is slow or unavailable.
-    return { kind: 'ok', resolved: fallbackModel, routingOutcome: 'fallback' };
+  const tier = autoModelTier(model);
+  if (!tier) return { kind: 'auto_routing_unavailable' };
+
+  const decide = tier === 'frontier' ? params.frontierDecision : params.efficientDecision;
+  let decision: AutoRoutingDecision | null;
+  try {
+    decision = (await decide?.()) ?? null;
+  } catch {
+    // A failed policy lookup must not be treated as an unavailable worker (null).
+    return { kind: 'auto_routing_unavailable' };
   }
-  if (model === KILO_AUTO_FRONTIER_MODEL.id && params.frontierDecision) {
-    let decision: AutoRoutingDecision | null = null;
-    try {
-      decision = await params.frontierDecision();
-    } catch {
-      return { kind: 'auto_routing_unavailable' };
-    }
-    if (decision && !isVirtualAutoModelId(decision.model)) {
-      const resolvedFromDecision = await resolveAutoRoutingDecisionModel(decision);
-      if (resolvedFromDecision) {
-        return {
-          kind: 'ok',
-          resolved: resolvedFromDecision,
-          routingOutcome: decision.fallback ? 'fallback' : 'auto',
-        };
-      }
+  if (decision && !isVirtualAutoModelId(decision.model)) {
+    const resolved = await resolveAutoRoutingDecisionModel(decision);
+    if (resolved) {
+      return { kind: 'ok', resolved, routingOutcome: decision.fallback ? 'fallback' : 'auto' };
     }
   }
-  return { kind: 'auto_routing_unavailable' };
+  // An uncatalogued variant is also unusable: never serve the pick with implicit defaults.
+  return {
+    kind: 'ok',
+    resolved: { model: AUTO_ROUTING_FALLBACK_MODELS[tier] },
+    routingOutcome: 'fallback',
+  };
 }
 
 export async function applyResolvedAutoModel(

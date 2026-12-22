@@ -106,7 +106,8 @@ It does not fabricate measurements or reuse the Efficient table.
 Frontier serves all authenticated callers through the benchmark router.
 It has no per-user rollout toggle or mode-based legacy model selection.
 Publish a complete Frontier table before deploying the gateway cutover.
-Missing or invalid Frontier decisions return service unavailable without invoking a legacy or organization fallback model.
+When a decision is missing or unusable, the gateway uses the selected tier's static fallback model.
+An Organization Auto route to Frontier stays on Frontier rather than switching to the organization's default route.
 Authentication, organization access, privacy restrictions, and classification billing retain their existing checks.
 Catalog annotations and pre-classification denial hints use visible Frontier table candidates, independently of Efficient custom pools.
 

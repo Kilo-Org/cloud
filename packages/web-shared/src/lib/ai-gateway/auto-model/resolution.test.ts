@@ -57,7 +57,6 @@ import type {
 } from '@kilocode/auto-routing-contracts';
 import type { CustomRouterResolution } from './custom-router';
 import type * as CustomRouters from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
-import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import type { User } from '@kilocode/db';
 
@@ -74,7 +73,8 @@ const baseParams = {
 
 const nullUserPromise = Promise.resolve(null);
 const zeroBalancePromise = Promise.resolve(0);
-const primaryDefaultFallback = { model: PRIMARY_DEFAULT_MODEL };
+const efficientFallback = { model: 'deepseek/deepseek-v4.1-flash-1214' };
+const frontierFallback = { model: 'openai/gpt-6.1-terra' };
 const { getOpenRouterChatModelIdsFromDatabase: mockedGetOpenRouterChatModelIds } = jest.requireMock<
   jest.Mocked<typeof GatewayModelsCache>
 >('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache');
@@ -249,7 +249,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
     });
   });
 
-  it('falls back to PRIMARY_DEFAULT_MODEL when no thunk is provided and apiKind=responses', async () => {
+  it('uses the Efficient fallback when no thunk is provided and apiKind=responses', async () => {
     const result = await resolveAutoModel(
       { ...baseParams, apiKind: 'responses' },
       nullUserPromise,
@@ -258,12 +258,12 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
-      resolved: primaryDefaultFallback,
+      resolved: efficientFallback,
       routingOutcome: 'fallback',
     });
   });
 
-  it('falls back to PRIMARY_DEFAULT_MODEL when no thunk is provided and apiKind=messages', async () => {
+  it('uses the Efficient fallback when no thunk is provided and apiKind=messages', async () => {
     const result = await resolveAutoModel(
       { ...baseParams, apiKind: 'messages' },
       nullUserPromise,
@@ -272,12 +272,12 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
-      resolved: primaryDefaultFallback,
+      resolved: efficientFallback,
       routingOutcome: 'fallback',
     });
   });
 
-  it('falls back to PRIMARY_DEFAULT_MODEL when no thunk is provided and apiKind=chat_completions', async () => {
+  it('uses the Efficient fallback when no thunk is provided and apiKind=chat_completions', async () => {
     const result = await resolveAutoModel(
       { ...baseParams, apiKind: 'chat_completions' },
       nullUserPromise,
@@ -286,13 +286,13 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
-      resolved: primaryDefaultFallback,
+      resolved: efficientFallback,
       routingOutcome: 'fallback',
     });
   });
 
   it.each([KILO_AUTO_BALANCED_MODEL.id, KILO_AUTO_EFFICIENT_MODEL.id])(
-    'falls back to PRIMARY_DEFAULT_MODEL for %s when the worker returns no decision',
+    'uses the Efficient fallback for %s when the worker returns no decision',
     async model => {
       const result = await resolveAutoModel(
         {
@@ -307,13 +307,13 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
       expect(result).toEqual({
         kind: 'ok',
-        resolved: primaryDefaultFallback,
+        resolved: efficientFallback,
         routingOutcome: 'fallback',
       });
     }
   );
 
-  it('falls back to PRIMARY_DEFAULT_MODEL when the worker returns a virtual auto model', async () => {
+  it('uses the Efficient fallback when the worker returns a virtual auto model', async () => {
     const result = await resolveAutoModel(
       {
         ...baseParams,
@@ -329,7 +329,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
-      resolved: primaryDefaultFallback,
+      resolved: efficientFallback,
       routingOutcome: 'fallback',
     });
   });
@@ -428,7 +428,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
     });
   });
 
-  it('falls back to PRIMARY_DEFAULT_MODEL when variant is absent from the model catalog', async () => {
+  it('uses the Efficient fallback when variant is absent from the model catalog', async () => {
     // Claude has no "thinking" key — only none/low/medium/high/xhigh/max
     const result = await resolveAutoModel(
       {
@@ -446,12 +446,12 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
-      resolved: primaryDefaultFallback,
+      resolved: efficientFallback,
       routingOutcome: 'fallback',
     });
   });
 
-  it('falls back to PRIMARY_DEFAULT_MODEL when the model exposes no variants but decision has a variant', async () => {
+  it('uses the Efficient fallback when the model exposes no variants but decision has a variant', async () => {
     const result = await resolveAutoModel(
       {
         ...baseParams,
@@ -468,7 +468,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
-      resolved: primaryDefaultFallback,
+      resolved: efficientFallback,
       routingOutcome: 'fallback',
     });
   });
@@ -587,7 +587,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
-      resolved: primaryDefaultFallback,
+      resolved: efficientFallback,
       routingOutcome: 'fallback',
     });
   });
@@ -595,7 +595,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
 describe('resolveAutoModel — kilo-auto/frontier branch', () => {
   it.each(['code', 'architect', null] as const)(
-    'fails closed without a frontier decision for mode %s',
+    'uses the Frontier fallback without a decision for mode %s',
     async modeHeader => {
       const efficientDecision = jest.fn(async () => sampleDecision);
       const result = await resolveAutoModel(
@@ -610,7 +610,11 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
         zeroBalancePromise
       );
 
-      expect(result).toEqual({ kind: 'auto_routing_unavailable' });
+      expect(result).toEqual({
+        kind: 'ok',
+        resolved: frontierFallback,
+        routingOutcome: 'fallback',
+      });
       expect(efficientDecision).not.toHaveBeenCalled();
     }
   );
@@ -651,7 +655,7 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
     ['missing frontier table', null],
     ['virtual model', { ...sampleDecision, model: KILO_AUTO_EFFICIENT_MODEL.id }],
     ['missing catalog variant', { ...sampleDecision, variant: 'missing-variant' }],
-  ] as const)('fails closed without legacy routing for %s', async (_, decision) => {
+  ] as const)('uses the Frontier fallback for %s', async (_, decision) => {
     const result = await resolveAutoModel(
       {
         ...baseParams,
@@ -664,7 +668,7 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'auto_routing_unavailable' });
+    expect(result).toEqual({ kind: 'ok', resolved: frontierFallback, routingOutcome: 'fallback' });
   });
 
   it('returns auto_routing_unavailable when frontierDecision throws', async () => {
@@ -694,7 +698,7 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
-      resolved: primaryDefaultFallback,
+      resolved: efficientFallback,
       routingOutcome: 'fallback',
     });
     expect(frontierDecision).not.toHaveBeenCalled();
@@ -1042,7 +1046,7 @@ describe('resolveAutoModel — Organization Auto branch', () => {
     });
   });
 
-  it('does not fall back from an unavailable organization frontier route', async () => {
+  it('uses the Frontier fallback within the configured organization route', async () => {
     const result = await resolveAutoModel(
       {
         ...baseParams,
@@ -1066,7 +1070,12 @@ describe('resolveAutoModel — Organization Auto branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'auto_routing_unavailable' });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: frontierFallback,
+      routingOutcome: 'fallback',
+      routingTarget: 'kilo-auto/frontier',
+    });
   });
 
   it('falls build back to the canonical code route', async () => {
@@ -1207,7 +1216,7 @@ describe('resolveAutoModel — Organization Auto branch', () => {
     expect(result).toEqual({
       kind: 'ok',
       routingOutcome: 'fallback',
-      resolved: primaryDefaultFallback,
+      resolved: efficientFallback,
       routingTarget: 'kilo-auto/balanced',
     });
   });

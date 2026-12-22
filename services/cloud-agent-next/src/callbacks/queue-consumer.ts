@@ -91,7 +91,17 @@ async function processMessage(
       break;
 
     case 'failed':
-      // TODO: Send to DLQ when implemented
+      if (result.deadLetter === true) {
+        logger
+          .withFields({
+            ...identity,
+            attempts: message.attempts,
+            deadLetter: true,
+          })
+          .error(`Callback delivery exhausted retries: ${result.error}`);
+        message.retry();
+        break;
+      }
       logger
         .withFields({
           ...identity,

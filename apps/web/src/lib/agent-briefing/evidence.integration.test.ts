@@ -889,6 +889,9 @@ it('limits paid model requests across overlapping scheduler invocations', async 
   const runs = rows.map(row => runBriefingSummary(row.id));
   try {
     await twoStarted;
+    // Wait for the third overlapping invocation to hit the 2-slot cap and return
+    // before releasing the two in-flight fetches so it cannot race into a freed slot.
+    await Promise.race(runs);
     const statuses = await db.select().from(agent_briefing_snapshots);
     expect(statuses.filter(row => row.summary.status === 'running')).toHaveLength(2);
     expect(fetcher).toHaveBeenCalledTimes(2);

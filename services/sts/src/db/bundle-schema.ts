@@ -20,16 +20,6 @@ export const bundle = sqliteTable('bundle', {
 });
 
 /**
- * Legacy per-UTC-minute (`YYYY-MM-DDTHH:MM`) counter for 304 revalidations. No longer written:
- * 304s are not counted here. The table is retained so the alarm can detect pending pruning
- * and delete rows older than the retention window.
- */
-export const deliveryCounter = sqliteTable('delivery_counter', {
-  minute: text('minute').primaryKey(),
-  count: integer('count').notNull(),
-});
-
-/**
  * One row per (delivery, secret key) a BundleDO handed out: the delivered-key index the
  * secret-CRUD delete gate scans in O(matches) instead of re-reading up to 5,000 audit rows.
  * `own_folder` is 0 when the event proved the key without this folder's own copy: a direct

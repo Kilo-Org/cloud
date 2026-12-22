@@ -2775,9 +2775,6 @@ describe('bundle audit relay', () => {
         oldEvent,
         eightDaysAgo
       );
-      state.storage.sql.exec(
-        `INSERT INTO delivery_counter (minute, count) VALUES ('2020-01-01T00:00', 5)`
-      );
     });
     await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
     const first = await read(stub);
@@ -2785,20 +2782,13 @@ describe('bundle audit relay', () => {
     await read(stub, first.etag);
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
-    const afterFirst = await runInDurableObject(stub, (_instance, state) => ({
-      seqs: state.storage.sql
+    const afterFirst = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
         .exec<{ seq: number }>('SELECT seq FROM audit_event ORDER BY seq')
         .toArray()
-        .map(row => row.seq),
-      minutes: state.storage.sql
-        .exec<{ minute: string }>('SELECT minute FROM delivery_counter')
-        .toArray()
-        .map(row => row.minute),
-    }));
-    expect(afterFirst.seqs).toEqual([2]);
-    // 304 revalidations no longer write to `delivery_counter`, while the alarm still drains any
-    // historical rows left over from earlier builds during a rolling deploy.
-    expect(afterFirst.minutes).toEqual([]);
+        .map(row => row.seq)
+    );
+    expect(afterFirst).toEqual([2]);
 
     await runInDurableObject(stub, async (_instance, state) => {
       state.storage.sql.exec('UPDATE audit_event SET created_at = ?', eightDaysAgo);

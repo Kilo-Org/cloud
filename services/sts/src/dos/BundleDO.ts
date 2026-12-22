@@ -10,12 +10,11 @@ import {
 } from '@kilocode/sts-contracts';
 import { plainRpcResult } from '@kilocode/uts-contracts';
 import { DurableObject } from 'cloudflare:workers';
-import { eq, lt } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 import migrations from '../../drizzle.bundle/migrations';
-import { utcMinute } from '../audit/denials';
 import { bundleDeliveredEvent } from '../audit/events';
 import {
   AlarmTracker,
@@ -31,7 +30,6 @@ import {
   AUDIT_RETRY_AFTER_SECONDS,
   BUNDLE_OBJECT_DEADLINE_MS,
   COLD_FILL_RETRY_AFTER_SECONDS,
-  DELIVERY_COUNTER_RETENTION_MS,
   MANAGER_RETRY_AFTER_SECONDS,
   REFRESH_INTERVAL_MS,
   RETAINED_LAST_GOOD_MAX_MS,
@@ -873,12 +871,6 @@ export class BundleDO extends DurableObject<Env> {
     }
     const now = Date.now();
     const pruneDue = now >= this.#audit.nextPruneAt();
-    if (pruneDue) {
-      this.#db
-        .delete(schema.deliveryCounter)
-        .where(lt(schema.deliveryCounter.minute, utcMinute(now - DELIVERY_COUNTER_RETENTION_MS)))
-        .run();
-    }
     // The bounded prune has no interval gate of its own, so the alarm keeps `pruneIfDue`'s
     // cadence here: at most once per prune interval, however often maintenance ticks fire.
     const prune = pruneDue
@@ -1478,12 +1470,6 @@ export class BundleDO extends DurableObject<Env> {
     pruneMore = false,
     relayCapped = false
   ): Promise<void> {
-    const counters =
-      this.#db
-        .select({ minute: schema.deliveryCounter.minute })
-        .from(schema.deliveryCounter)
-        .limit(1)
-        .get() !== undefined;
     const backfillAt =
       backfillState === 'more'
         ? now + DELIVERED_KEY_BACKFILL_RETRY_MS
@@ -1500,7 +1486,6 @@ export class BundleDO extends DurableObject<Env> {
         : RELAY_DELAY_MS;
     const relayAt = relaySkippedUntil ?? (hasUnrelayed ? now + relayDelay : null);
     const auditPruneAt = !hasUnrelayed ? this.#audit.nextAlarmAt(now, relayFailed) : null;
-    const counterPruneAt = counters ? Math.max(now + 1_000, this.#audit.nextPruneAt()) : null;
     // A bounded prune with work left ticks again in a second; that maintenance tick must never
     // pull a fenced relay earlier, so the relay deadline is fenced in KV whenever maintenance
     // would otherwise fire first.
@@ -1510,7 +1495,7 @@ export class BundleDO extends DurableObject<Env> {
     if (maintenanceAt !== null && relayAt !== null && maintenanceAt < relayAt) {
       this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, relayAt);
     }
-    const candidates = [maintenanceAt, relayAt, auditPruneAt, counterPruneAt].filter(
+    const candidates = [maintenanceAt, relayAt, auditPruneAt].filter(
       (at): at is number => at !== null
     );
     // No candidate: `#alarm.clear()` at the top of `alarm()` already forgot the firing alarm,

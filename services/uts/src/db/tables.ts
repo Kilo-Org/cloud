@@ -2642,9 +2642,8 @@ export const networkEmailStartAttestations = uts.table(
  * The project-wide daily Play Integrity decodes the unauthenticated native email start may spend
  * (migration `email_start_play_decode_budget`): Google's default 10,000 decodes a day are shared
  * with `POST /token`'s own, so the start is held to at most half of them, whatever isolates serve
- * it. `budget_day` is the Pacific calendar day Google's quota resets on. During the cutover
- * (migration `0072_email_start_dual_calendar`), the insert guard accepts either the UTC or the
- * Pacific date for the current instant.
+ * it. `budget_day` is the Pacific calendar day Google's quota resets on (enforced by migration
+ * `0160_email_start_pacific_calendar`).
  */
 export const emailStartPlayDecodeBudget = uts.table(
   'email_start_play_decode_budget',

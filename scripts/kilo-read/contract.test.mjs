@@ -193,6 +193,17 @@ test('CLI commands post to the shared contract paths', async () => {
   }
 });
 
+test('CLI validates Pylon time fields and PostHog active filters from the shared contract', () => {
+  for (const timeField of internalReadProxyCliContract.pylonTimeFields) {
+    assert.doesNotThrow(() => parse('pylon', ['search', '--time-field', timeField]));
+  }
+  assert.throws(() => parse('pylon', ['search', '--time-field', 'closed_at']));
+  for (const active of internalReadProxyCliContract.posthogActiveValues) {
+    assert.doesNotThrow(() => parse('posthog', ['flags', '--active', active]));
+  }
+  assert.throws(() => parse('posthog', ['flags', '--active', 'yes']));
+});
+
 test('CLI next-page hints accept only cursors allowed by the shared regexes', async () => {
   const pylonValid = parse('pylon', ['search']);
   const validPylon = await run('pylon', pylonValid, {

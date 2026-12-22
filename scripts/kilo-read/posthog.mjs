@@ -39,7 +39,7 @@ const ACTIONS = {
   },
 };
 const ACTION_FLAGS = ['active', 'search', 'limit', 'offset'];
-const ACTIVE_VALUES = ['true', 'false', 'STALE'];
+const ACTIVE_VALUES = internalReadProxyCliContract.posthogActiveValues;
 
 const POSTHOG_USAGE = Object.entries(ACTIONS).map(([name, action]) => {
   const id = action.id ? ` ${action.id}` : '';

@@ -58,36 +58,125 @@ export const INFISICAL_AUDIT_TIMEOUT_MS = 10_000;
 
 const EVENT_CLASSES = ['management', 'authentication', 'authorization', 'data-access'] as const;
 
+/** Per-field bounds shared by raw sanitization and archive replay validation. */
+const LIMITS = {
+  eventType: 128,
+  actorType: 64,
+  actorId: 128,
+  orgId: 64,
+  projectId: 128,
+  projectName: 256,
+  userAgentType: 64,
+  environment: 64,
+  secretPath: 512,
+  secretKey: 256,
+} as const;
+
 const RequiredLogSchema = z.object({
   id: z.uuid(),
   createdAt: z.iso.datetime(),
   event: z.object({
-    type: z.string().min(1).max(128),
+    type: z.string().min(1).max(LIMITS.eventType),
     class: z.enum(EVENT_CLASSES),
   }),
-  actor: z.object({
-    type: z.string().min(1).max(64),
-  }),
+  actor: z.object({ type: z.string().min(1).max(LIMITS.actorType) }),
 });
 
 const AuditLogsResponseSchema = z.object({ auditLogs: z.array(z.unknown()) });
 
-/** One appended JSONL line: only fields an incident responder needs. */
+type SanitizeInput = {
+  required: z.infer<typeof RequiredLogSchema>;
+  source: Record<string, unknown>;
+  eventMetadata: Record<string, unknown>;
+  actorMetadata: Record<string, unknown>;
+};
+
+type SanitizedLogField = {
+  /** Whether the field is forwarded as an Axiom/CloudEvents attribute. */
+  axiom: boolean;
+  /** Replay validation schema for one field of the sanitized archive line. */
+  schema: z.ZodTypeAny;
+  /** Extracts and bounds the field from a raw Infisical entry. */
+  sanitize: (input: SanitizeInput) => unknown;
+};
+
+const nullableString = (max: number) => z.string().max(max).nullable();
+
+const logField = <S extends z.ZodTypeAny>(
+  axiom: boolean,
+  schema: S,
+  sanitize: (input: SanitizeInput) => unknown
+) => ({ axiom, schema, sanitize });
+
+/**
+ * One appended JSONL line: only fields an incident responder needs. This table is the single
+ * source of truth for the field set, its bounds, the sanitized type, archive replay validation,
+ * and the forwarded Axiom attributes.
+ */
+const SANITIZED_LOG_FIELDS = {
+  id: logField(false, z.uuid(), ({ required }) => required.id),
+  createdAt: logField(false, z.iso.datetime(), ({ required }) => required.createdAt),
+  eventType: logField(
+    true,
+    z.string().min(1).max(LIMITS.eventType),
+    ({ required }) => required.event.type
+  ),
+  eventClass: logField(true, z.enum(EVENT_CLASSES), ({ required }) => required.event.class),
+  actorType: logField(true, z.string().min(1).max(LIMITS.actorType), ({ required }) =>
+    canonicalActorType(required.actor.type)
+  ),
+  actorId: logField(
+    false,
+    nullableString(LIMITS.actorId),
+    ({ actorMetadata }) =>
+      canonicalId(actorMetadata.userId, LIMITS.actorId) ??
+      canonicalId(actorMetadata.identityId, LIMITS.actorId)
+  ),
+  orgId: logField(true, nullableString(LIMITS.orgId), ({ source }) =>
+    canonicalId(source.orgId, LIMITS.orgId)
+  ),
+  projectId: logField(true, nullableString(LIMITS.projectId), ({ source }) =>
+    canonicalId(source.projectId, LIMITS.projectId)
+  ),
+  projectName: logField(true, nullableString(LIMITS.projectName), ({ source }) =>
+    optionalString(source.projectName, LIMITS.projectName)
+  ),
+  userAgentType: logField(true, nullableString(LIMITS.userAgentType), ({ source }) =>
+    typeof source.userAgentType === 'string' &&
+    source.userAgentType.length <= LIMITS.userAgentType &&
+    /^[A-Za-z][A-Za-z0-9_-]*$/.test(source.userAgentType)
+      ? source.userAgentType
+      : null
+  ),
+  environment: logField(true, nullableString(LIMITS.environment), ({ eventMetadata }) =>
+    optionalString(eventMetadata.environment, LIMITS.environment)
+  ),
+  secretPath: logField(true, nullableString(LIMITS.secretPath), ({ eventMetadata }) =>
+    optionalString(eventMetadata.secretPath, LIMITS.secretPath)
+  ),
+  secretKey: logField(true, nullableString(LIMITS.secretKey), ({ eventMetadata }) =>
+    optionalString(eventMetadata.secretKey, LIMITS.secretKey)
+  ),
+  secretVersion: logField(
+    true,
+    z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).nullable(),
+    ({ eventMetadata }) => optionalInteger(eventMetadata.secretVersion, Number.MAX_SAFE_INTEGER)
+  ),
+} as const satisfies Record<string, SanitizedLogField>;
+
+type SanitizedLogFieldKey = keyof typeof SANITIZED_LOG_FIELDS;
+
+const SANITIZED_LOG_FIELD_KEYS = Object.keys(SANITIZED_LOG_FIELDS) as SanitizedLogFieldKey[];
+
+/** Canonical ordered field names of one sanitized JSONL archive line. */
+export const INFISICAL_AUDIT_LOG_FIELDS: readonly SanitizedLogFieldKey[] = SANITIZED_LOG_FIELD_KEYS;
+
+/** Canonical field names forwarded as Axiom/CloudEvents attributes. */
+export const INFISICAL_AUDIT_ATTRIBUTE_FIELDS: readonly SanitizedLogFieldKey[] =
+  SANITIZED_LOG_FIELD_KEYS.filter(key => SANITIZED_LOG_FIELDS[key].axiom);
+
 export type SanitizedInfisicalAuditLog = {
-  id: string;
-  createdAt: string;
-  eventType: string;
-  eventClass: (typeof EVENT_CLASSES)[number];
-  actorType: string;
-  actorId: string | null;
-  orgId: string | null;
-  projectId: string | null;
-  projectName: string | null;
-  userAgentType: string | null;
-  environment: string | null;
-  secretPath: string | null;
-  secretKey: string | null;
-  secretVersion: number | null;
+  [K in SanitizedLogFieldKey]: z.infer<(typeof SANITIZED_LOG_FIELDS)[K]['schema']>;
 };
 
 /** An optional string field, bounded; anything else becomes null. */
@@ -144,35 +233,18 @@ export type SanitizeResult =
 export function sanitizeInfisicalAuditLog(raw: unknown): SanitizeResult {
   const required = RequiredLogSchema.safeParse(raw);
   if (!required.success) return { ok: false, reason: 'required_field' };
-  const log = required.data;
   const source = recordOf(raw);
-  const event = recordOf(source.event);
-  const eventMetadata = recordOf(event.metadata);
-  const actorMetadata = recordOf(recordOf(source.actor).metadata);
-  return {
-    ok: true,
-    log: {
-      id: log.id,
-      createdAt: log.createdAt,
-      eventType: log.event.type,
-      eventClass: log.event.class,
-      actorType: canonicalActorType(log.actor.type),
-      // Never the email or username: the machine id is enough to correlate.
-      actorId: canonicalId(actorMetadata.userId, 128) ?? canonicalId(actorMetadata.identityId, 128),
-      orgId: canonicalId(source.orgId, 64),
-      projectId: canonicalId(source.projectId, 128),
-      projectName: optionalString(source.projectName, 256),
-      userAgentType:
-        typeof source.userAgentType === 'string' &&
-        /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(source.userAgentType)
-          ? source.userAgentType
-          : null,
-      environment: optionalString(eventMetadata.environment, 64),
-      secretPath: optionalString(eventMetadata.secretPath, 512),
-      secretKey: optionalString(eventMetadata.secretKey, 256),
-      secretVersion: optionalInteger(eventMetadata.secretVersion, Number.MAX_SAFE_INTEGER),
-    },
+  const input: SanitizeInput = {
+    required: required.data,
+    source,
+    eventMetadata: recordOf(recordOf(source.event).metadata),
+    actorMetadata: recordOf(recordOf(source.actor).metadata),
   };
+  const log = {} as Record<SanitizedLogFieldKey, unknown>;
+  for (const key of SANITIZED_LOG_FIELD_KEYS) {
+    log[key] = SANITIZED_LOG_FIELDS[key].sanitize(input);
+  }
+  return { ok: true, log: log as SanitizedInfisicalAuditLog };
 }
 
 /**
@@ -185,21 +257,11 @@ export function infisicalAuditEvent(
 ): AuditEvent {
   const outcome = log.eventType.includes('failed') ? 'failure' : 'success';
   const attributes: Record<string, string | number> = {};
-  const set = (key: string, value: string | null) => {
-    if (value === null) return;
-    attributes[key] = value.length > 512 ? value.slice(0, 512) : value;
-  };
-  set('eventType', log.eventType);
-  set('eventClass', log.eventClass);
-  set('actorType', log.actorType);
-  set('orgId', log.orgId);
-  set('projectId', log.projectId);
-  set('projectName', log.projectName);
-  set('userAgentType', log.userAgentType);
-  set('environment', log.environment);
-  set('secretPath', log.secretPath);
-  set('secretKey', log.secretKey);
-  if (log.secretVersion !== null) attributes.secretVersion = log.secretVersion;
+  for (const key of INFISICAL_AUDIT_ATTRIBUTE_FIELDS) {
+    const value = log[key];
+    if (value === null) continue;
+    attributes[key] = typeof value === 'number' ? value : value.slice(0, 512);
+  }
   return {
     specversion: '1.0',
     id: log.id,
@@ -659,22 +721,9 @@ export async function fetchInfisicalAuditWindow(
   return { logs: entries.map(entry => entry.log), jsonl, bytes: retained.bytes };
 }
 
-const SanitizedLogSchema = z.object({
-  id: z.uuid(),
-  createdAt: z.iso.datetime(),
-  eventType: z.string().min(1).max(128),
-  eventClass: z.enum(EVENT_CLASSES),
-  actorType: z.string().min(1).max(64),
-  actorId: z.string().max(128).nullable(),
-  orgId: z.string().max(64).nullable(),
-  projectId: z.string().max(128).nullable(),
-  projectName: z.string().max(256).nullable(),
-  userAgentType: z.string().max(64).nullable(),
-  environment: z.string().max(64).nullable(),
-  secretPath: z.string().max(512).nullable(),
-  secretKey: z.string().max(256).nullable(),
-  secretVersion: z.number().int().min(0).nullable(),
-});
+const SanitizedLogSchema = z.object(
+  Object.fromEntries(SANITIZED_LOG_FIELD_KEYS.map(key => [key, SANITIZED_LOG_FIELDS[key].schema]))
+) as unknown as z.ZodType<SanitizedInfisicalAuditLog>;
 
 /**
  * Parses one of our own JSONL archives; a bad line, or a second row with an id already read,

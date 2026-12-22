@@ -6,6 +6,11 @@ Monorepo for Kilo Code cloud platform. Use pnpm; required version is in root
 `package.json`'s `packageManager` field. Before changing a subtree, check for a
 nearer `AGENTS.md` and follow its scoped invariants.
 
+Change a documented invariant only with explicit user approval. If a proposed
+fix would reverse a regression test, check what behavior it protects. If the
+fix conflicts with a documented rule the user hasn't asked to change, explain
+the tradeoff and ask before changing the code or the test.
+
 | Path | Description |
 |---|---|
 | `apps/web/` | Next.js web application deployed to Vercel |

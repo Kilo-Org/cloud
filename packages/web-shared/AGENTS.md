@@ -95,9 +95,13 @@ work, work after the upstream request starts, and exceptional paths may use it.
   handoff is unavailable.
 - Unselected accounting from Frankfurt is written locally. Direct accounting
   also remains for non-production deployments.
-- Selected queue usage falls back to a direct write only in the pre-publication
-  cases where nothing was sent: missing or unparseable publisher configuration
-  (including an invalid STS destination), failed
+- For selected queue usage, use `isNothingSentOutcome()` in
+  `usage-publication-outcome.ts` as the sole test for direct fallback. Never
+  add HTTP status exceptions: a final rejection cannot rule out an earlier
+  attempt reaching the queue. To avoid switching writers after a send, we
+  accept that usage may go unrecorded if the queue never accepted it.
+- The gateway falls back only when nothing was sent: missing or unparseable
+  publisher configuration (including an invalid STS destination), failed
   lifetime registration, and, in confirmed production, `not_sent` (STS
   denied the token or gave none in time: within 1 second for a single attempt or
   2 seconds with retries, always leaving the first request at least 1 second,

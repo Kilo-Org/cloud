@@ -44,9 +44,9 @@ export function OrganizationCard({ org }: OrganizationCardProps) {
               </div>
               <div className="min-w-0 flex-1">
                 <div className="mb-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
-                  <h3 className="text-foreground min-w-0 max-w-full text-lg font-semibold break-words">
+                  <h2 className="text-foreground min-w-0 max-w-full text-lg font-semibold break-words">
                     {org.organizationName}
-                  </h3>
+                  </h2>
                   <Badge
                     variant={getRoleBadgeVariant(org.role)}
                     className="flex shrink-0 items-center gap-1 whitespace-nowrap"

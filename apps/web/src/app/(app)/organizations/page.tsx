@@ -5,6 +5,8 @@ import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server'
 import { NoOrganizationsState } from '@/components/organizations/NoOrganizationsState';
 import { OrganizationsErrorState } from '@/components/organizations/OrganizationsErrorState';
 import { OrganizationsList } from '@/components/organizations/OrganizationsList';
+import { OrganizationsPageHeader } from '@/components/organizations/OrganizationsPageHeader';
+import { NewOrganizationButton } from '@/components/organizations/new/NewOrganizationButton';
 import { PageLayout } from '@/components/PageLayout';
 
 const RETRYABLE_ERROR_CODES = new Set([
@@ -72,10 +74,8 @@ export default async function OrganizationsPage() {
   const hasAnyOrganizations = orgs.length > 0;
 
   return (
-    <PageLayout
-      title="Organizations"
-      subtitle={hasAnyOrganizations ? 'Manage and access your organizations' : undefined}
-    >
+    <PageLayout title="Organizations">
+      <OrganizationsPageHeader action={<NewOrganizationButton />} />
       {!hasAnyOrganizations ? <NoOrganizationsState /> : <OrganizationsList orgs={orgs} />}
     </PageLayout>
   );

@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, promise/prefer-await-to-callbacks, typescript/unbound-method, vitest/no-conditional-in-test -- Storage mocks branch on keys, callback watches mirror the storage contract, and tests capture arrow-function methods to inject failures. */
+/* eslint-disable max-lines, promise/prefer-await-to-callbacks, typescript/unbound-method, vitest/max-expects, vitest/no-conditional-in-test, vitest/no-hooks, vitest/require-top-level-describe -- Storage mocks branch on keys, callback watches mirror the storage contract, and tests capture arrow-function methods to inject failures while resetting the account scope after each case. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setAccountScope } from './account-scope';
 import {
@@ -23,6 +23,7 @@ import {
   PENDING_WORKFLOW_SAVE_STORAGE_KEY,
   WORKFLOW_SETTINGS_STORAGE_KEY,
   addAgentWorkflow,
+  captureWorkflowWriteScope,
   clearPendingWorkflowDraft,
   deleteAgentWorkflow,
   invalidateAgentWorkflowsCache,
@@ -1156,13 +1157,17 @@ describe('workflow metadata index and cache', () => {
 
   it('drops an in-flight workflow write when the account switches before persistence', async () => {
     const remove = Promise.withResolvers<void>();
+    const removeStarted = Promise.withResolvers<void>();
     const values = new Map<string, unknown>();
     const setItem = vi.fn((key: string, value: unknown) => {
       values.set(key, value);
     });
     const storage: AgentWorkflowsStorageArea = {
       getItem: key => values.get(key),
-      removeItem: () => remove.promise,
+      removeItem: () => {
+        removeStarted.resolve();
+        return remove.promise;
+      },
       setItem: (key, value) => {
         setItem(key, value);
       },
@@ -1177,12 +1182,52 @@ describe('workflow metadata index and cache', () => {
 
     setAccountScope('account-a');
     const pending = saveAgentWorkflows(storage, [workflow]);
+    await removeStarted.promise;
     setAccountScope('account-b');
     remove.resolve();
 
     await pending;
     expect(setItem).not.toHaveBeenCalled();
     expect(values.size).toBe(0);
+  });
+
+  it('keeps captured-scope workflow and draft writes off the next account stores', async () => {
+    const storage = createStorage();
+    const draft: PendingAgentWorkflowDraft = {
+      createdAt: 1,
+      description: 'Draft',
+      name: 'Draft',
+      scopeOrigin: 'https://example.com',
+      script: 'return 1;',
+    };
+    const workflowB: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-b',
+      updatedAt: 1,
+    };
+    const draftB: PendingAgentWorkflowDraft = { ...draft, name: 'Account B draft' };
+
+    setAccountScope('account-a');
+    const scope = captureWorkflowWriteScope();
+    setAccountScope('account-b');
+    storage.values.set(`${AGENT_WORKFLOWS_STORAGE_KEY}:account-b`, [workflowB]);
+    storage.values.set(`${PENDING_WORKFLOW_SAVE_STORAGE_KEY}:account-b`, draftB);
+
+    await savePendingWorkflowDraft(storage, draft, scope);
+    await clearPendingWorkflowDraft(storage, scope);
+    await addAgentWorkflow(storage, baseInput, scope);
+    await updateAgentWorkflow(storage, 'wf-b', { name: 'Renamed' }, scope);
+
+    expect(storage.values.get(`${AGENT_WORKFLOWS_STORAGE_KEY}:account-b`)).toStrictEqual([
+      workflowB,
+    ]);
+    expect(storage.values.get(`${PENDING_WORKFLOW_SAVE_STORAGE_KEY}:account-b`)).toStrictEqual(
+      draftB
+    );
+    expect(storage.values.has(`${AGENT_WORKFLOWS_STORAGE_KEY}:account-a`)).toBe(false);
+    expect(storage.values.has(`${PENDING_WORKFLOW_SAVE_STORAGE_KEY}:account-a`)).toBe(false);
   });
 
   it.each([
@@ -1204,29 +1249,22 @@ describe('workflow metadata index and cache', () => {
       const storage: AgentWorkflowsStorageArea = {
         getItem: key => values.get(key),
         removeItem: vi.fn(),
-        setItem: (key, value) => {
+        setItem: async (key, value) => {
           if (key === `${AGENT_WORKFLOWS_STORAGE_KEY}:account-a`) {
-            return pauseStaleWrite().then(() => {
-              setItem(key, value);
-            });
+            await pauseStaleWrite();
           }
           setItem(key, value);
         },
         watch: () => () => {},
         ...(batched
           ? {
-              setItems: items => {
+              setItems: async items => {
                 if (items.some(item => item.key === `${AGENT_WORKFLOWS_STORAGE_KEY}:account-a`)) {
-                  return pauseStaleWrite().then(() => {
-                    for (const item of items) {
-                      setItem(item.key, item.value);
-                    }
-                  });
+                  await pauseStaleWrite();
                 }
                 for (const item of items) {
                   setItem(item.key, item.value);
                 }
-                return undefined;
               },
             }
           : {}),

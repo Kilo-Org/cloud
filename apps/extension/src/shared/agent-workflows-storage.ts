@@ -521,18 +521,20 @@ const areWorkflowListsEqual = (
     return other !== undefined && areWorkflowsEqual(workflow, other);
   });
 
-interface WorkflowWriteScope {
+export interface WorkflowWriteScope {
   readonly generation: number;
   readonly workflowsKey: `local:${string}`;
   readonly indexKey: `local:${string}`;
   readonly revisionKey: `local:${string}`;
+  readonly pendingDraftKey: `local:${string}`;
 }
 
-const captureWorkflowWriteScope = (): WorkflowWriteScope => ({
+export const captureWorkflowWriteScope = (): WorkflowWriteScope => ({
   generation: accountScopeGeneration(),
-  workflowsKey: scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY),
   indexKey: scopedStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY),
+  pendingDraftKey: scopedStoreKey(PENDING_WORKFLOW_SAVE_STORAGE_KEY),
   revisionKey: scopedStoreKey(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY),
+  workflowsKey: scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY),
 });
 
 const isScopeCurrent = (scope: WorkflowWriteScope): boolean =>
@@ -602,6 +604,7 @@ const cacheWrittenWorkflows = (
   entry.expiresAt = Date.now() + AGENT_WORKFLOWS_CACHE_TTL_MS;
 };
 
+// eslint-disable-next-line max-params -- The store, next and previous lists, and captured write scope are separate inputs.
 const writeWorkflowStore = async (
   storageArea: AgentWorkflowsStorageArea,
   workflows: AgentWorkflow[],
@@ -667,10 +670,11 @@ const writeWorkflowStore = async (
           if (!isScopeCurrent(scope)) {
             return;
           }
-          if (!(await canonicalPersistedByThisWrite())) {
-            if (isScopeCurrent(scope)) {
-              invalidateCachedEntry(storageArea);
-            }
+          const canonicalPersistedAfterRetry = await canonicalPersistedByThisWrite();
+          if (!canonicalPersistedAfterRetry && isScopeCurrent(scope)) {
+            invalidateCachedEntry(storageArea);
+          }
+          if (!canonicalPersistedAfterRetry) {
             throw error;
           }
         }
@@ -716,10 +720,10 @@ export const saveAgentWorkflows = async (
 
 export const addAgentWorkflow = async (
   storageArea: AgentWorkflowsStorageArea,
-  input: AgentWorkflowInput
+  input: AgentWorkflowInput,
+  scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<AgentWorkflow> => {
   const parsedInput = agentWorkflowInputSchema.parse(input);
-  const scope = captureWorkflowWriteScope();
   const workflows = await loadAgentWorkflows(storageArea);
 
   if (workflows.length >= MAX_WORKFLOW_COUNT) {
@@ -748,12 +752,13 @@ export const addAgentWorkflow = async (
   return workflow;
 };
 
+// eslint-disable-next-line max-params -- The store, target id, updates, and captured write scope are separate inputs.
 export const updateAgentWorkflow = async (
   storageArea: AgentWorkflowsStorageArea,
   id: string,
-  updates: Partial<AgentWorkflowInput>
+  updates: Partial<AgentWorkflowInput>,
+  scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<AgentWorkflow> => {
-  const scope = captureWorkflowWriteScope();
   const workflows = await loadAgentWorkflows(storageArea);
   const existing = workflows.find(workflow => workflow.id === id);
   if (existing === undefined) {
@@ -817,11 +822,14 @@ export const deleteAgentWorkflow = async (
 
 export const savePendingWorkflowDraft = async (
   storageArea: AgentWorkflowsStorageArea,
-  draft: PendingAgentWorkflowDraft
+  draft: PendingAgentWorkflowDraft,
+  scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<void> => {
   const parsed = toPendingDraft(pendingAgentWorkflowDraftSchema.parse(draft));
-  const key = scopedStoreKey(PENDING_WORKFLOW_SAVE_STORAGE_KEY);
-  await storageArea.setItem(key, parsed);
+  if (!isScopeCurrent(scope)) {
+    return;
+  }
+  await storageArea.setItem(scope.pendingDraftKey, parsed);
 };
 
 export const loadPendingWorkflowDraft = async (
@@ -847,10 +855,13 @@ export const loadPendingWorkflowDraft = async (
 };
 
 export const clearPendingWorkflowDraft = async (
-  storageArea: AgentWorkflowsStorageArea
+  storageArea: AgentWorkflowsStorageArea,
+  scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<void> => {
-  const key = scopedStoreKey(PENDING_WORKFLOW_SAVE_STORAGE_KEY);
-  await storageArea.removeItem(key);
+  if (!isScopeCurrent(scope)) {
+    return;
+  }
+  await storageArea.removeItem(scope.pendingDraftKey);
 };
 
 export const loadWorkflowSettings = async (

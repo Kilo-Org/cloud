@@ -13,12 +13,16 @@ import type { AgentWorkflowInput, PendingAgentWorkflowDraft } from '@/src/shared
 import { hashWorkflowScript } from '@/src/shared/agent-workflows';
 import {
   addAgentWorkflow,
+  captureWorkflowWriteScope,
   clearPendingWorkflowDraft,
   loadWorkflowSettings,
   savePendingWorkflowDraft,
   updateAgentWorkflow,
 } from '@/src/shared/agent-workflows-storage';
-import type { AgentWorkflowsStorageArea } from '@/src/shared/agent-workflows-storage';
+import type {
+  AgentWorkflowsStorageArea,
+  WorkflowWriteScope,
+} from '@/src/shared/agent-workflows-storage';
 
 export type ApprovalFailureCode = 'store_full';
 
@@ -238,28 +242,34 @@ const isMemoryDraft = (draft: ApprovalDraft): draft is PendingAgentMemoryDraft =
 const isWorkflowDraft = (draft: ApprovalDraft): draft is PendingAgentWorkflowDraft =>
   'script' in draft && 'scopeOrigin' in draft;
 
+// eslint-disable-next-line max-params -- The store, kind, draft, and captured write scope are separate inputs.
 const persistDraft = async (
   storage: UnifiedStorage,
   kind: ApprovalKind,
-  draft: ApprovalDraft
+  draft: ApprovalDraft,
+  workflowScope?: WorkflowWriteScope
 ): Promise<void> => {
   if (kind === 'memory' && isMemoryDraft(draft)) {
     await savePendingAgentMemoryDraft(storage, draft);
     return;
   }
   if (kind === 'workflow' && isWorkflowDraft(draft)) {
-    await savePendingWorkflowDraft(storage, draft);
+    await savePendingWorkflowDraft(storage, draft, workflowScope);
     return;
   }
   throw new Error('Approval draft does not match its kind.');
 };
 
-const clearDraft = async (storage: UnifiedStorage, kind: ApprovalKind): Promise<void> => {
+const clearDraft = async (
+  storage: UnifiedStorage,
+  kind: ApprovalKind,
+  workflowScope?: WorkflowWriteScope
+): Promise<void> => {
   if (kind === 'memory') {
     await clearPendingAgentMemoryDraft(storage);
     return;
   }
-  await clearPendingWorkflowDraft(storage);
+  await clearPendingWorkflowDraft(storage, workflowScope);
 };
 
 /**
@@ -272,16 +282,19 @@ const clearDraft = async (storage: UnifiedStorage, kind: ApprovalKind): Promise<
  *
  * The caller disables its buttons while applying so persist-then-clear cannot double-fire.
  */
-// eslint-disable-next-line max-params -- The public approval contract needs storage, kind, draft, and decision.
+// eslint-disable-next-line max-params -- The public approval contract needs storage, kind, draft, decision, and optional write scope.
 export const applyApprovalDecision = async (
   storage: UnifiedStorage,
   kind: ApprovalKind,
   draft: ApprovalDraft,
-  approved: boolean
+  approved: boolean,
+  approvalScope?: WorkflowWriteScope
 ): Promise<ApprovalOutcome> => {
+  const workflowScope =
+    kind === 'workflow' ? (approvalScope ?? captureWorkflowWriteScope()) : undefined;
   if (!approved) {
     try {
-      await clearDraft(storage, kind);
+      await clearDraft(storage, kind, workflowScope);
     } catch {
       // Draft could not be cleared — still report rejected so the caller does not throw.
     }
@@ -345,13 +358,18 @@ export const applyApprovalDecision = async (
 
   try {
     if (workflowDraft.workflowId !== undefined) {
-      const updated = await updateAgentWorkflow(storage, workflowDraft.workflowId, input);
-      await clearPendingWorkflowDraft(storage);
+      const updated = await updateAgentWorkflow(
+        storage,
+        workflowDraft.workflowId,
+        input,
+        workflowScope
+      );
+      await clearPendingWorkflowDraft(storage, workflowScope);
       return { autoApproved: false, savedId: updated.id, status: 'approved' };
     }
 
-    const saved = await addAgentWorkflow(storage, input);
-    await clearPendingWorkflowDraft(storage);
+    const saved = await addAgentWorkflow(storage, input, workflowScope);
+    await clearPendingWorkflowDraft(storage, workflowScope);
     return { autoApproved: false, savedId: saved.id, status: 'approved' };
   } catch (error) {
     if (isStoreFullError(error)) {
@@ -457,6 +475,7 @@ export const requestApproval = async (
   signal: AbortSignal
 ): Promise<ApprovalOutcome> => {
   const atomStore = getDefaultStore();
+  const workflowScope = kind === 'workflow' ? captureWorkflowWriteScope() : undefined;
 
   if (atomStore.get(pendingLifecycleAtom).phase !== 'idle') {
     return { reason: 'Another approval is already pending.', status: 'failed' };
@@ -506,7 +525,7 @@ export const requestApproval = async (
         if (signal.aborted) {
           return { status: 'aborted' };
         }
-        const outcome = await applyApprovalDecision(storage, kind, draft, true);
+        const outcome = await applyApprovalDecision(storage, kind, draft, true, workflowScope);
         if (!stillOwnsLock()) {
           return { status: 'aborted' };
         }
@@ -526,7 +545,7 @@ export const requestApproval = async (
     }
 
     try {
-      await persistDraft(storage, kind, draft);
+      await persistDraft(storage, kind, draft, workflowScope);
     } catch (error) {
       if (!stillOwnsLock()) {
         return { status: 'aborted' };
@@ -540,7 +559,7 @@ export const requestApproval = async (
     if (!stillOwnsLock() || signal.aborted) {
       // Canceled or aborted after persisting: remove the draft without publishing an entry.
       try {
-        await clearDraft(storage, kind);
+        await clearDraft(storage, kind, workflowScope);
       } catch {
         // Best-effort draft cleanup on abort must not reject settlement.
       }
@@ -583,7 +602,7 @@ export const requestApproval = async (
         atomStore.set(pendingLifecycleAtom, { entry, phase: 'settling' });
         const settlement = (async () => {
           try {
-            await clearDraft(storage, kind);
+            await clearDraft(storage, kind, workflowScope);
           } catch {
             // Best-effort draft cleanup on abort must not reject settlement.
           }

@@ -107,7 +107,7 @@ const openAuthenticatedSidePanel = async (
   await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
   await seedExtensionAuth(sidePanel);
   await sidePanel.reload();
-  await expect(sidePanel.getByLabel('Settings')).toBeVisible({ timeout: 15_000 });
+  await expect(sidePanel.getByLabel('New conversation')).toBeEnabled({ timeout: 15_000 });
   return sidePanel;
 };
 
@@ -130,6 +130,30 @@ const enableWorkflowsInSafeMode = async (sidePanel: Page): Promise<void> => {
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
   }
   await closeSettings(sidePanel);
+};
+
+const readAccountSubject = async (sidePanel: Page): Promise<string | undefined> => {
+  const ownerRaw = await readExtensionLocalStorage(sidePanel, 'kiloAccountOwner');
+  let owner: unknown = ownerRaw;
+  if (typeof ownerRaw === 'string') {
+    try {
+      owner = JSON.parse(ownerRaw);
+    } catch {
+      owner = undefined;
+    }
+  }
+  if (typeof owner !== 'object' || owner === null || !('subject' in owner)) {
+    return undefined;
+  }
+  return typeof owner.subject === 'string' ? owner.subject : undefined;
+};
+
+const readScopedStorageKey = async (sidePanel: Page, baseKey: string): Promise<string> => {
+  const subject = await readAccountSubject(sidePanel);
+  if (subject === undefined) {
+    throw new Error('Signed-in account subject is unavailable.');
+  }
+  return `${baseKey}:${subject}`;
 };
 
 /**
@@ -187,27 +211,6 @@ const seedWorkflowSettings = async (
       autoApproveWorkflowRuns: overrides.autoApproveWorkflowRuns ?? false,
     },
   });
-};
-
-const readAccountSubject = async (sidePanel: Page): Promise<string | undefined> => {
-  const ownerRaw = await readExtensionLocalStorage(sidePanel, 'kiloAccountOwner');
-  let owner: unknown = ownerRaw;
-  if (typeof ownerRaw === 'string') {
-    try {
-      owner = JSON.parse(ownerRaw);
-    } catch {
-      owner = undefined;
-    }
-  }
-  if (typeof owner !== 'object' || owner === null || !('subject' in owner)) {
-    return undefined;
-  }
-  return typeof owner.subject === 'string' ? owner.subject : undefined;
-};
-
-const readScopedStorageKey = async (sidePanel: Page, baseKey: string): Promise<string> => {
-  const subject = await readAccountSubject(sidePanel);
-  return subject === undefined ? baseKey : `${baseKey}:${subject}`;
 };
 
 /**

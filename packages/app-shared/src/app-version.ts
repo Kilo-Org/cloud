@@ -64,3 +64,48 @@ export function isAppVersionAtLeast(current: string | null | undefined, min: str
   }
   return compareAppVersions(current, min) >= 0;
 }
+
+/**
+ * The app-info request headers the first-party mobile client sends, and the
+ * rules every server surface that reads them shares: request-timing dimensions,
+ * the minimum-version gate, and latency ingest. Kept here so producers and
+ * consumers cannot drift apart.
+ */
+export const APP_CLIENT_HEADER = 'x-kilo-client';
+export const APP_PLATFORM_HEADER = 'x-kilo-app-platform';
+export const APP_VERSION_HEADER = 'x-kilo-app-version';
+
+/** The `x-kilo-client` value the mobile app sends. */
+export const MOBILE_CLIENT = 'mobile';
+
+/** Whether an `x-kilo-client` value names the first-party mobile app. */
+export function isMobileClient(client: string | null | undefined): boolean {
+  return client === MOBILE_CLIENT;
+}
+
+/** The platforms `x-kilo-app-platform` names. Any other value is unknown. */
+export const KNOWN_PLATFORMS = ['ios', 'android'] as const;
+export type KnownPlatform = (typeof KNOWN_PLATFORMS)[number];
+
+export function isKnownPlatform(value: string | null | undefined): value is KnownPlatform {
+  return value != null && KNOWN_PLATFORMS.some(platform => platform === value);
+}
+
+/** Map a mobile OS name to the wire platform value, defaulting to Android. */
+export function appPlatformForOs(os: string): KnownPlatform {
+  return os === 'ios' ? 'ios' : 'android';
+}
+
+/** The accepted app version shape: dot-separated numbers, e.g. `1.0.4`. */
+export const APP_VERSION_PATTERN = /^\d+(\.\d+)*$/;
+
+/** Upper bound on caller-supplied app version headers, e.g. `1.0.13`. */
+export const APP_VERSION_MAX_LENGTH = 32;
+
+/**
+ * Whether a header value has the app version shape. Length limits belong to the
+ * caller that sets one.
+ */
+export function isAppVersion(value: string | null | undefined): value is string {
+  return value != null && APP_VERSION_PATTERN.test(value);
+}

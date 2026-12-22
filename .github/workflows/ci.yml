@@ -1287,7 +1287,7 @@ jobs:
           PQC_CRYPTO_GUARD_RESULT: ${{ needs.pqc-crypto-guard.result }}
         run: |
           echo "$RESULTS"
-          [[ "$BROWSER_ACL_RESULT" == success || ( "$BROWSER_ACL_NEEDED" != true && "$BROWSER_ACL_RESULT" == skipped ) ]] &&
+          [[ "$BROWSER_ACL_RESULT" == success || ( "$BROWSER_ACL_NEEDED" == false && "$BROWSER_ACL_RESULT" == skipped ) ]] &&
             [[ "$PQC_CRYPTO_GUARD_RESULT" == success ]] &&
             jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null
 

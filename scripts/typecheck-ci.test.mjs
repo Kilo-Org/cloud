@@ -816,6 +816,13 @@ test('the required test result denies a missing ACL or PQC guard check or invali
   for (const acl of ['skipped', 'failure', 'cancelled', '']) {
     assert.notEqual(aggregate(acl, 'success', '["success","skipped"]'), 0, `ACL result ${acl}`);
   }
+  for (const needed of ['', 'unexpected']) {
+    assert.notEqual(
+      aggregate('skipped', 'success', '["success","skipped"]', needed),
+      0,
+      `skipped ACL fails closed when BROWSER_ACL_NEEDED=${JSON.stringify(needed)}`
+    );
+  }
   for (const acl of ['failure', 'cancelled', '']) {
     assert.notEqual(
       aggregate(acl, 'success', '["success","skipped"]', 'false'),

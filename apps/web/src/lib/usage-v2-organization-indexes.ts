@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import type { BackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 import {
   buildMicrodollarUsageOrganizationIndexDefinition,
   MICRODOLLAR_USAGE_ORGANIZATION_INDEX_SUFFIX,
@@ -47,7 +48,10 @@ async function inspectIndexes(db: DrizzleDatabase) {
 // Each tick does one concurrent build OR one invalid-index cleanup, never both. The
 // transaction pins an advisory lock even behind a transaction pool; the DDL itself must
 // run outside it, on the primary pool, as in webhook-event partition maintenance.
-export async function prepareUsageOrganizationIndex(db: DrizzleDatabase) {
+export async function prepareUsageOrganizationIndex(
+  db: DrizzleDatabase,
+  telemetry?: BackfillTelemetry
+) {
   return db.transaction(async lock => {
     const {
       rows: [lease],
@@ -62,6 +66,11 @@ export async function prepareUsageOrganizationIndex(db: DrizzleDatabase) {
     const next = missing[0];
     if (!next) return null;
     const partition = next.partition_name;
+    telemetry?.log('index_start', {
+      partition,
+      action: next.index_oid === null ? 'create' : 'discard_invalid',
+      remaining: missing.length,
+    });
     if (next.index_oid !== null) {
       // A cancelled concurrent build can leave its name behind. Do not drop a live
       // replacement, an active build, or an object with another definition.

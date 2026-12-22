@@ -192,6 +192,9 @@ changes. Do not use v2 as a read fallback.
 - Start at 500 rows every 5 s, ten batches per run. Change `MIN_START_INTERVAL_MS`
   in `apps/web/src/lib/microdollar-usage-backfill.ts` only by reviewed PR after
   checking replica lag, WAL and vacuum progress. Never ramp automatically.
+- In Axiom `vercel`, filter parsed `message.type` on `microdollar_usage_backfill`
+  and group by `runId`. The summary ETA uses planner estimates and the current
+  scheduled rate, not a full ledger count.
 - To replay a gap, pause, rewind `cursor_at` and clear `cursor_id`. Existing
   `(id, created_at)` rows are skipped. At `cursor_at = end_at`, verify parity
   and remove the temporary cron by PR.

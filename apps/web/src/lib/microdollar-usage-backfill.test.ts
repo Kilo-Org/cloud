@@ -24,6 +24,7 @@ import { backfillUsageBatch, runUsageBackfill } from '@/lib/microdollar-usage-ba
 import { populateSalesDemoUsage } from '@/lib/organizations/sales-demo-usage';
 import { collectReplicationHealth } from '@/lib/replication-health';
 import { prepareUsageOrganizationIndex } from '@/lib/usage-v2-organization-indexes';
+import { backfillEstimate, createBackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 
 jest.mock('@/lib/replication-health', () => ({ collectReplicationHealth: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => ({
@@ -148,7 +149,15 @@ describe('backfillUsageBatch', () => {
     const originals = await source();
     const originalMetadata = await metadata();
 
-    await runFinalBatch(4);
+    // Different timestamp, null timestamp and missing metadata each need an ID probe.
+    expect(await backfillUsageBatch(db)).toMatchObject({
+      status: 'complete',
+      scanned: 4,
+      inserted: 4,
+      metadata_fallbacks: 3,
+      total_scanned: 4,
+      total_inserted: 4,
+    });
     const rows = await db.select().from(microdollar_usage_v2);
     expect(rows).toHaveLength(4);
     const copied = rows.find(row => row.id === full.id);
@@ -456,7 +465,47 @@ describe('backfillUsageBatch', () => {
       expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
         { scanned: 0, inserted: 0 },
       ]);
-      expect(await runUsageBackfill(db)).toMatchObject({ status: 'complete', inserted: 1 });
+      const telemetry = createBackfillTelemetry();
+      const events = jest.spyOn(telemetry, 'log');
+      expect(await runUsageBackfill(db, telemetry)).toMatchObject({
+        status: 'complete',
+        inserted: 1,
+      });
+      expect(events).toHaveBeenCalledWith(
+        'replication',
+        expect.objectContaining({
+          replicas: expect.arrayContaining([
+            expect.objectContaining({ replayDelaySeconds: 0.1, replayGapBytes: 0 }),
+          ]),
+        })
+      );
+      expect(events).toHaveBeenCalledWith(
+        'vacuum',
+        expect.objectContaining({
+          partitions: expect.arrayContaining([
+            expect.objectContaining({
+              partition: 'microdollar_usage_v2_2098_12',
+              insertsSinceVacuum: expect.any(Number),
+            }),
+          ]),
+        })
+      );
+      expect(events).toHaveBeenCalledWith(
+        'batch',
+        expect.objectContaining({
+          batch: 1,
+          scanned: 1,
+          inserted: 1,
+          metadataFallbacks: 1,
+          batchMs: expect.any(Number),
+          executionRowsPerSecond: expect.any(Number),
+        })
+      );
+      expect(telemetry.context).toMatchObject({
+        totalScanned: 1,
+        totalInserted: 1,
+        cursorAt: telemetry.context.endAt,
+      });
       expect(await db.select().from(microdollar_usage_v2)).toHaveLength(2);
     } finally {
       await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_12`);
@@ -483,6 +532,44 @@ describe('backfillUsageBatch', () => {
       expect(rows).toEqual([{ retained: true }]);
     } finally {
       await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_11`);
+    }
+  });
+
+  test('estimates remaining work at the scheduled rate, not the burst SQL rate', async () => {
+    const telemetry = createBackfillTelemetry();
+    telemetry.context.cursorAt = start;
+    telemetry.context.endAt = end;
+    expect(await backfillEstimate(db, telemetry, 5000)).toMatchObject({
+      rowsPerSecond: 5000 / 60,
+      estimatedRemainingRows: expect.any(Number),
+      estimatedCompletionAt: expect.any(String),
+    });
+  });
+
+  test('reports the failed phase and last committed cursor without logging bound values', () => {
+    const telemetry = createBackfillTelemetry();
+    telemetry.context.phase = 'copy';
+    telemetry.context.cursorAt = start;
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      telemetry.failure(
+        new Error('sensitive SQL and parameters', {
+          cause: { code: '55P03', detail: 'sensitive detail' },
+        })
+      );
+      const line = error.mock.calls[0][0];
+      expect(line).not.toContain('sensitive');
+      expect(JSON.parse(String(line))).toMatchObject({
+        type: 'microdollar_usage_backfill',
+        event: 'summary',
+        runId: telemetry.context.runId,
+        phase: 'copy',
+        status: 'failed',
+        code: '55P03',
+        cursorAt: start,
+      });
+    } finally {
+      error.mockRestore();
     }
   });
 

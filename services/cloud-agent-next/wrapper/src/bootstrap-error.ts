@@ -1,10 +1,8 @@
 import type { WorkspaceFailureSubtype } from '../../src/shared/wrapper-bootstrap.js';
+import type { WrapperBootstrapErrorCode } from '../../src/shared/retryable-result-codes.js';
 import type { ControlPlaneGitFailure } from '../../src/shared/control-plane-protocol.js';
 
-export type WrapperBootstrapErrorCode =
-  | 'WORKSPACE_RECONCILIATION_FAILED'
-  | 'WORKSPACE_SETUP_FAILED'
-  | 'KILO_SERVER_FAILED';
+export type { WrapperBootstrapErrorCode };
 
 export class WrapperBootstrapError extends Error {
   readonly code: WrapperBootstrapErrorCode;

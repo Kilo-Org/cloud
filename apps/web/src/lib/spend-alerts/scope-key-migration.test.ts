@@ -25,7 +25,7 @@ describe('spend alert scope key normalization migration', () => {
   beforeEach(cleanupDbForTest);
   afterEach(cleanupDbForTest);
 
-  it('rewrites legacy organization keys and keeps the canonical row on a collision', async () => {
+  it('rewrites legacy organization keys and keeps the most recently updated row on a collision', async () => {
     const user = await insertTestUser();
     const legacyOnly = await createOrganization('Scope key legacy only', user.id);
     const colliding = await createOrganization('Scope key collision', user.id);
@@ -122,7 +122,7 @@ describe('spend alert scope key normalization migration', () => {
     expect(organizationRows).toEqual(
       expect.arrayContaining([
         { id: legacySettings.id, scopeKey: `org:${legacyOnly.id}`, enabled: true },
-        { id: oldCanonical.id, scopeKey: `org:${colliding.id}`, enabled: false },
+        { id: newMixedCase.id, scopeKey: `org:${colliding.id}`, enabled: true },
         { id: canonicalSettings.id, scopeKey: `org:${canonical.id}`, enabled: true },
       ])
     );
@@ -138,10 +138,10 @@ describe('spend alert scope key normalization migration', () => {
         ])
       );
     expect(keptRules.map(rule => rule.settings_id).sort()).toEqual(
-      [legacySettings.id, oldCanonical.id].sort()
+      [legacySettings.id, newMixedCase.id].sort()
     );
-    const threshold = keptRules.find(rule => rule.settings_id === oldCanonical.id);
-    expect(threshold?.threshold_microdollars).toBe(1_000_000);
+    const threshold = keptRules.find(rule => rule.settings_id === newMixedCase.id);
+    expect(threshold?.threshold_microdollars).toBe(9_000_000);
 
     const untouched = await db
       .select({ id: spend_alert_settings.id, scopeKey: spend_alert_settings.scope_key })

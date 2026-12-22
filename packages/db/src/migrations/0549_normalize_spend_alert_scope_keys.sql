@@ -1,16 +1,16 @@
 -- Older releases stored the caller's organization UUID casing in the scope key
 -- (`org:<uuid>`), so one organization could have rows under multiple casings.
 -- Normalize every such key to lowercase. When casings collide on the same
--- organization, keep the canonical row when one exists, otherwise the most
--- recently updated row, so one scope has one settings row and its rules.
+-- organization, keep the most recently updated row so the latest configuration
+-- and its rules survive, breaking ties in favor of canonical casing.
 WITH ranked AS (
   SELECT
     id,
     row_number() OVER (
       PARTITION BY lower(substring(scope_key FROM 5))
       ORDER BY
-        (scope_key = 'org:' || lower(substring(scope_key FROM 5))) DESC,
         updated_at DESC,
+        (scope_key = 'org:' || lower(substring(scope_key FROM 5))) DESC,
         id DESC
     ) AS position
   FROM "spend_alert_settings"

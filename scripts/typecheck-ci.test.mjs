@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, posix, resolve } from 'node:path';
+import { join, posix } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -1730,6 +1730,8 @@ const scriptSuiteInputs = [
   '.github/workflows/extension-store-release.yml',
   'apps/extension/wxt.config.ts',
   'packages/session-ingest-contracts/src/index.ts',
+  'packages/trpc/tsconfig.json',
+  'packages/trpc/tsconfig.build.json',
   'pnpm-lock.yaml',
 ];
 const dataRegressionInputs = [
@@ -1872,6 +1874,11 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     rootScripts['test:oxlint-plugins'],
     /tools\/oxlint\//,
     'the plugin suite runs the plugin tests'
+  );
+  assert.match(
+    runnerSource,
+    /scripts\/typecheck-trpc-declaration\.test\.mjs/,
+    'test-scripts runner reaches the tRPC declaration regression'
   );
 
   for (const webJob of ['web-test', 'build', 'dependency-cycle-check']) {
@@ -3229,37 +3236,93 @@ test('no workflow or composite action interpolates expressions directly into run
   assert.deepEqual(offenders, [], 'expressions must reach run scripts through env, never ${{');
 });
 
-test('the tRPC declaration build excludes database tests and migrations', () => {
-  const root = fileURLToPath(new URL('..', import.meta.url));
-  const trpc = join(root, 'packages/trpc');
-  const result = spawnSync(
-    join(root, 'node_modules/.bin/tsgo'),
-    ['-p', 'tsconfig.build.json', '--listFilesOnly'],
-    { cwd: trpc, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
+test('the tRPC declaration build config excludes database tests and migrations', () => {
+  const stripJsonc = text => {
+    let out = '';
+    let inString = false;
+    for (let index = 0; index < text.length; index += 1) {
+      const char = text[index];
+      const next = text[index + 1];
+      if (inString) {
+        out += char;
+        if (char === '\\') out += text[++index];
+        else if (char === '"') inString = false;
+      } else if (char === '"') {
+        inString = true;
+        out += char;
+      } else if (char === '/' && next === '/') {
+        while (index < text.length && text[index] !== '\n') index += 1;
+        out += '\n';
+      } else if (char === '/' && next === '*') {
+        index += 2;
+        while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) {
+          index += 1;
+        }
+        index += 1;
+      } else {
+        out += char;
+      }
+    }
+    return out;
+  };
+  const trpcTsconfig = JSON.parse(
+    stripJsonc(readFileSync(new URL('../packages/trpc/tsconfig.json', import.meta.url), 'utf8'))
   );
-  assert.equal(result.status, 0, result.stderr || result.error?.message);
-  const files = result.stdout
-    .split('\n')
-    .map(line => line.trim())
-    .filter(Boolean)
-    .map(file => posix.relative(root, resolve(trpc, file)));
-  assert.ok(
-    files.includes('packages/db/src/schema.ts'),
-    'router-imported database sources stay in the declaration program'
-  );
-  assert.deepEqual(
-    files.filter(file => file.startsWith('packages/db/src/migrations/')),
-    [],
-    'migration files and snapshots stay out of the declaration build'
-  );
-  assert.deepEqual(
-    files.filter(file => /^packages\/db\/src\/.*\.test\.[^/]+$/.test(file)),
-    [],
-    'database test files stay out of the declaration build'
+  const buildTsconfig = JSON.parse(
+    stripJsonc(
+      readFileSync(new URL('../packages/trpc/tsconfig.build.json', import.meta.url), 'utf8')
+    )
   );
   assert.equal(
-    files.includes('packages/db/src/test-globals.d.ts'),
-    false,
-    'database test globals stay out of the declaration build'
+    buildTsconfig.extends,
+    './tsconfig.json',
+    'the declaration build keeps extending the package config'
+  );
+  assert.equal(
+    buildTsconfig.files,
+    undefined,
+    'the declaration build inherits the package files instead of overriding them'
+  );
+  assert.equal(
+    buildTsconfig.include,
+    undefined,
+    'the declaration build inherits the package include instead of adding database paths'
+  );
+  const includes = Array.isArray(trpcTsconfig.include) ? trpcTsconfig.include : [];
+  assert.ok(includes.includes('src/**/*'), 'the package sources stay in the declaration program');
+  const dbIncludes = includes
+    .map(entry => posix.normalize(posix.join('packages/trpc', entry)))
+    .filter(entry => entry === 'packages/db' || entry.startsWith('packages/db/'));
+  assert.deepEqual(
+    dbIncludes,
+    [],
+    'database tests and migrations stay out of the declaration build'
+  );
+});
+
+test('the path filters select changes to the tRPC declaration configs', () => {
+  const filters = JSON.parse(
+    readFileSync(new URL('./ci/ci-path-filters.json', import.meta.url), 'utf8')
+  );
+  const configs = ['packages/trpc/tsconfig.json', 'packages/trpc/tsconfig.build.json'];
+  for (const path of configs) {
+    assert.ok(
+      filters.wiring.some(pattern => posix.matchesGlob(path, pattern)),
+      `the wiring filter must select ${path}`
+    );
+    assert.ok(
+      filters.test_scripts.some(pattern => posix.matchesGlob(path, pattern)),
+      `the test_scripts filter must select ${path}`
+    );
+    assert.ok(
+      filters.kilocode_backend.some(pattern => posix.matchesGlob(path, pattern)),
+      `the kilocode_backend filter must select ${path}`
+    );
+  }
+  assert.ok(
+    filters.kilocode_backend.some(pattern =>
+      posix.matchesGlob('packages/trpc/rollup.config.mjs', pattern)
+    ),
+    'the kilocode_backend filter keeps selecting package root files'
   );
 });

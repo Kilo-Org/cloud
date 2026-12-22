@@ -30,6 +30,7 @@ const SUITES = [
   ['js-yaml-version', ['node', '--test', 'scripts/js-yaml-version.test.mjs']],
   ['dependency-cruiser-version', ['node', '--test', 'scripts/dependency-cruiser-version.test.mjs']],
   ['test:validate', ['pnpm', 'run', 'test:validate']],
+  ['typecheck-trpc-declaration', ['node', '--test', 'scripts/typecheck-trpc-declaration.test.mjs']],
 ];
 
 function parseShard(argv) {

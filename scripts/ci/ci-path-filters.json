@@ -110,6 +110,8 @@
     "services/sts/policy/ci-cloud-extension-release.yaml",
     "services/sts/test/repo/external-workloads.json",
     "packages/harness-sdk/tsconfig.json",
+    "packages/trpc/tsconfig.json",
+    "packages/trpc/tsconfig.build.json",
     "package.json",
     "**/package.json",
     "pnpm-workspace.yaml",
@@ -155,7 +157,9 @@
     "package.json",
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
-    "patches/**"
+    "patches/**",
+    "packages/trpc/tsconfig.json",
+    "packages/trpc/tsconfig.build.json"
   ],
   "test_scripts_db": [
     "services/session-ingest/**",

@@ -408,7 +408,8 @@ describe('Desktop custom GitHub subjects', () => {
           scopes: policy.scopes,
           secrets: [],
           localOnlySecrets: [...policy.secrets],
-          dynamic: policy.dynamic,
+          dynamic: [],
+          aliases: undefined,
         },
       },
     };

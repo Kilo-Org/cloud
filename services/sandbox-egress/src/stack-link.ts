@@ -428,7 +428,6 @@ export function createStackLink(input: {
       socket.readyState === SOCKET_OPEN ? 'challenge' : 'connecting';
     let renewedAt = now();
     let heartbeat: ReturnType<typeof setInterval> | undefined;
-    let handshakeTimeout: ReturnType<typeof setTimeout> | undefined;
     let terminalFailure = false;
     let finished = false;
     const proving = new AbortController();
@@ -565,7 +564,7 @@ export function createStackLink(input: {
     });
     socket.addEventListener('close', finish);
     socket.addEventListener('error', onSocketError);
-    handshakeTimeout = setTimeout(() => {
+    const handshakeTimeout = setTimeout(() => {
       if (finished || state === 'ready') return;
       reportFailure('handshake_timeout', phase);
       proving.abort();

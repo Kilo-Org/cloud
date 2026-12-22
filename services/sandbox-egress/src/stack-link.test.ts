@@ -1777,23 +1777,14 @@ describe('stack proxy link fault injection', () => {
     try {
       const controller = new AbortController();
       controller.abort();
-      const aborted = f.stack.gitSign(
-        grant,
-        'handle-token',
-        new TextEncoder().encode('commit'),
-        controller.signal
-      );
-      let outcome: unknown;
-      aborted.then(
-        () => {
-          outcome = 'resolved';
-        },
-        error => {
-          outcome = error;
-        }
-      );
-      await flushMicrotasks();
-      expect(outcome).toBeInstanceOf(ControlPlaneUnavailable);
+      await expect(
+        f.stack.gitSign(
+          grant,
+          'handle-token',
+          new TextEncoder().encode('commit'),
+          controller.signal
+        )
+      ).rejects.toBeInstanceOf(ControlPlaneUnavailable);
       expect(socket.sent.some(message => message.type === 'git_sign')).toBe(false);
       const next = await f.stack.gitSign(
         grant,
@@ -1825,23 +1816,14 @@ describe('stack proxy link fault injection', () => {
     try {
       for (const readyState of [2, 3]) {
         socket.readyState = readyState;
-        const call = f.stack.gitSign(
-          grant,
-          'handle-token',
-          new TextEncoder().encode('commit'),
-          new AbortController().signal
-        );
-        let outcome: unknown;
-        call.then(
-          () => {
-            outcome = 'resolved';
-          },
-          error => {
-            outcome = error;
-          }
-        );
-        await flushMicrotasks();
-        expect(outcome).toBeInstanceOf(ControlPlaneUnavailable);
+        await expect(
+          f.stack.gitSign(
+            grant,
+            'handle-token',
+            new TextEncoder().encode('commit'),
+            new AbortController().signal
+          )
+        ).rejects.toBeInstanceOf(ControlPlaneUnavailable);
       }
       expect(socket.sent.some(message => message.type === 'git_sign')).toBe(false);
       socket.readyState = 1;
@@ -1877,23 +1859,14 @@ describe('stack proxy link fault injection', () => {
       socket.send = () => {
         throw new Error('send failed');
       };
-      const call = f.stack.gitSign(
-        grant,
-        'handle-token',
-        new TextEncoder().encode('commit'),
-        new AbortController().signal
-      );
-      let outcome: unknown;
-      call.then(
-        () => {
-          outcome = 'resolved';
-        },
-        error => {
-          outcome = error;
-        }
-      );
-      await flushMicrotasks();
-      expect(outcome).toBeInstanceOf(ControlPlaneUnavailable);
+      await expect(
+        f.stack.gitSign(
+          grant,
+          'handle-token',
+          new TextEncoder().encode('commit'),
+          new AbortController().signal
+        )
+      ).rejects.toBeInstanceOf(ControlPlaneUnavailable);
       expect(socket.sent.some(message => message.type === 'git_sign')).toBe(false);
       socket.send = send;
       const next = await f.stack.gitSign(

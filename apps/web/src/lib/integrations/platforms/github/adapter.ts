@@ -652,12 +652,7 @@ export async function fetchGitHubRepositoryById(
   full_name: string;
   private: boolean;
 } | null> {
-  const octokit = await resolveInstallationClient(
-    installationId,
-    appType,
-    undefined,
-    'management'
-  );
+  const octokit = await resolveInstallationClient(installationId, appType, undefined, 'management');
   try {
     const response = await octokit.request('GET /repositories/{repository_id}', {
       repository_id: repositoryId,

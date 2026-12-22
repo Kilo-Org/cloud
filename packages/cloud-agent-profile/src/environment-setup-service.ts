@@ -700,7 +700,6 @@ export type UpdateDraftByAgentInput = {
   plainVars?: Record<string, string>;
   secrets?: EnvironmentSecretChange[];
   sandboxAllocation?: string | null;
-  requiredHosts?: string[];
 };
 
 export async function updateDraftByAgent(
@@ -750,13 +749,6 @@ export async function updateDraftByAgent(
     );
   }
 
-  if (input.requiredHosts !== undefined && draft.egress_mode === 'allowlist') {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'The network policy is restricted. Use request_network_hosts.',
-    });
-  }
-
   const pendingSecretKeys = new Set(
     run.data.secret_requests
       .filter(request => request.state === 'pending')
@@ -800,7 +792,6 @@ export async function updateDraftByAgent(
       ...(input.sandboxAllocation === undefined
         ? {}
         : { sandboxAllocation: input.sandboxAllocation }),
-      ...(input.requiredHosts === undefined ? {} : { requiredHosts: input.requiredHosts }),
     },
     draft
   );

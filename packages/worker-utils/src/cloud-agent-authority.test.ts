@@ -853,7 +853,6 @@ describe('environment setup authority', () => {
   const updateDraft = {
     runId: setupRunId,
     expectedRevision: 3,
-    requiredHosts: ['registry.npmjs.org'],
   };
   const verificationLaunch = {
     ...launch,
@@ -928,6 +927,25 @@ describe('environment setup authority', () => {
     expect(schema).toMatchObject({ additionalProperties: false });
     expect(schema).not.toHaveProperty('properties.runId');
     expect(schema).toHaveProperty('required', expect.arrayContaining(['expectedRevision']));
+  });
+
+  it('rejects agent network host requests and required host updates', () => {
+    const requestNetworkHosts = 'cloudEnvironments.setupRuns.agent.requestNetworkHosts';
+    const updateDraftProcedure = 'cloudEnvironments.setupRuns.agent.updateDraft';
+    expect(cloudAgentAuthorityProcedures(setupScope)).not.toContain(requestNetworkHosts);
+    expect(() => cloudAgentAuthorityInputSchema(setupScope, requestNetworkHosts)).toThrow();
+    expect(() =>
+      validateCloudAgentAuthorityRequest(setupScope, requestNetworkHosts, {
+        runId: setupRunId,
+        hosts: [{ host: 'registry.npmjs.org', reason: 'Install dependencies' }],
+      })
+    ).toThrow();
+    expect(() =>
+      validateCloudAgentAuthorityRequest(setupScope, updateDraftProcedure, {
+        ...updateDraft,
+        requiredHosts: ['registry.npmjs.org'],
+      })
+    ).toThrow();
   });
 
   it('allows only a matching draft and verification launch pair', () => {

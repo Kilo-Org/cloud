@@ -197,6 +197,26 @@ describe('loadAgentDraft', () => {
 });
 
 describe('setup agent mutations', () => {
+  test('does not expose requestNetworkHosts', () => {
+    expect(Object.keys(cloudEnvironmentSetupAgentRouter._def.procedures)).not.toContain(
+      'requestNetworkHosts'
+    );
+  });
+
+  test('rejects requiredHosts on updateDraft before invoking the service', async () => {
+    mockRequireAgentScope.mockResolvedValue(scope());
+
+    await expect(
+      caller().updateDraft({
+        runId: RUN_ID,
+        expectedRevision: 1,
+        requiredHosts: ['registry.npmjs.org'],
+      } as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    expect(mockUpdateDraftByAgent).not.toHaveBeenCalled();
+  });
+
   test('updateDraft skips pre-transaction reads and passes expected draft id', async () => {
     mockRequireAgentScope.mockResolvedValue(scope());
     mockUpdateDraftByAgent.mockResolvedValue({ configurationRevision: 2 });

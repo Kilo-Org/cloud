@@ -1,5 +1,6 @@
 import type { ClassifierSubtaskType, ClassifierTaskType } from '@kilocode/auto-routing-contracts';
 import type { ProbeAnswerCheck } from '../grading';
+import { AGENT_SYS } from './decider-system-prompts';
 
 let probeTranscriptBuildCount = 0;
 
@@ -45,9 +46,6 @@ type ProbeTranscriptContent = Omit<ProbeTranscript, 'id' | 'taskType' | 'subtask
 // seeded output is derived from the generated files the same way the command
 // derives it. The test materializes each workspace, reruns every seeded command
 // under bash, and runs a reference solution against the pinned answer.
-
-const AGENT_SYS =
-  'You are a precise coding agent with file and terminal tools available. Complete the task exactly as specified, then answer with only what is asked, no explanations.';
 
 const RESUME = 'Continue.';
 

@@ -18,6 +18,7 @@ import {
   LAST_POLL_KEY,
   PAGE_LIMIT,
   PARKED_EVENT_RETENTION_MS,
+  SCIM_SYNC_WORKLOAD,
   SEED_CURSOR_KEY,
 } from '../../src/util/constants';
 import { logger } from '../../src/util/logger';
@@ -125,7 +126,7 @@ describe('cursor', () => {
     configured.STS = {
       async getBundle() {
         return {
-          ...testBundle('cloudflare-scim-sync', { ...scimTestSecrets, WORKOS_API_KEY: apiKey }),
+          ...testBundle(SCIM_SYNC_WORKLOAD, { ...scimTestSecrets, WORKOS_API_KEY: apiKey }),
           etag: `"${apiKey}"`,
         };
       },
@@ -655,7 +656,7 @@ describe('response classes', () => {
     function stsFixture() {
       const minted: unknown[] = [];
       const fakeSts = {
-        getBundle: async () => testBundle('cloudflare-scim-sync', scimTestSecrets),
+        getBundle: async () => testBundle(SCIM_SYNC_WORKLOAD, scimTestSecrets),
         async mintTokens(request: unknown) {
           minted.push(request);
           return {

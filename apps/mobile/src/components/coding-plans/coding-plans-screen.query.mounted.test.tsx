@@ -128,27 +128,31 @@ describe('CodingPlansScreen mounted query wiring', () => {
     expect(view.renderer.root.findAllByType('QueryError')).toHaveLength(0);
   });
 
-  it('suppresses Retry for permanent initial errors, even when committed offline', async () => {
-    const cases = [
-      { code: 'FORBIDDEN', variant: 'permission' },
-      { code: 'UNAUTHORIZED', variant: 'permission' },
-      { code: 'NOT_FOUND', variant: 'not-found' },
-    ] as const;
-    for (const connectivity of ['online', 'offline'] as const) {
-      for (const { code, variant } of cases) {
-        state.connectivity = connectivity;
-        state.list.mockReset();
-        state.list.mockRejectedValueOnce(trpcError(code));
-        const view = await mountScreen();
-        await waitFor(() => view.renderer.root.findAllByType('QueryError').length === 1);
+  async function expectPermanentInitialError(
+    connectivity: 'online' | 'offline',
+    code: string,
+    variant: 'permission' | 'not-found'
+  ): Promise<void> {
+    state.connectivity = connectivity;
+    state.list.mockReset();
+    state.list.mockRejectedValueOnce(trpcError(code));
+    const view = await mountScreen();
+    await waitFor(() => view.renderer.root.findAllByType('QueryError').length === 1);
 
-        const error = view.renderer.root.findByType('QueryError');
-        expect(error.props.variant).toBe(variant);
-        expect(error.props.onRetry).toBeUndefined();
-        view.unmount();
-        mounted = undefined;
-      }
-    }
+    const error = view.renderer.root.findByType('QueryError');
+    expect(error.props.variant).toBe(variant);
+    expect(error.props.onRetry).toBeUndefined();
+    view.unmount();
+    mounted = undefined;
+  }
+
+  it('suppresses Retry for permanent initial errors, even when committed offline', async () => {
+    await expectPermanentInitialError('online', 'FORBIDDEN', 'permission');
+    await expectPermanentInitialError('online', 'UNAUTHORIZED', 'permission');
+    await expectPermanentInitialError('online', 'NOT_FOUND', 'not-found');
+    await expectPermanentInitialError('offline', 'FORBIDDEN', 'permission');
+    await expectPermanentInitialError('offline', 'UNAUTHORIZED', 'permission');
+    await expectPermanentInitialError('offline', 'NOT_FOUND', 'not-found');
   });
 
   it.each([

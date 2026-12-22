@@ -223,7 +223,7 @@ describe('live query presentation and refresh contracts', () => {
     });
     expect(live().isPaused).toBe(false);
     expect(live().hasAcceptedSuccess).toBe(true);
-    expect(live().activeSessions.map(row => row.id)).toEqual(['live-1']);
+    expect(live().activeSessions.map((row: { id: string }) => row.id)).toEqual(['live-1']);
   });
 
   it.each([
@@ -243,7 +243,7 @@ describe('live query presentation and refresh contracts', () => {
       await render();
       expect(live().terminalError?.error).toBe(error);
       expect(live().hasAcceptedSuccess).toBe(false);
-      expect(live().activeSessions.map(row => row.id)).toEqual(['a1']);
+      expect(live().activeSessions.map((row: { id: string }) => row.id)).toEqual(['a1']);
       const network = deferred<CachedActiveSessionsData>();
       state.request.mockReturnValue(network.promise);
       const { pending } = await startRefresh();
@@ -269,7 +269,9 @@ describe('live query presentation and refresh contracts', () => {
         ],
       });
       await render();
-      expect(live().activeSessions.map(row => row.id)).toEqual([organizationId ?? 'personal']);
+      expect(live().activeSessions.map((row: { id: string }) => row.id)).toEqual([
+        organizationId ?? 'personal',
+      ]);
     }
   );
 
@@ -316,7 +318,7 @@ describe('live query presentation and refresh contracts', () => {
           sessions: [makeCached({ id: 'b', organizationId: 'org-b' })],
         });
         await render();
-        expect(live().activeSessions.map(row => row.id)).toEqual(['b']);
+        expect(live().activeSessions.map((row: { id: string }) => row.id)).toEqual(['b']);
       } else if (change === 'clear') {
         await act(async () => {
           client.clear();
@@ -525,7 +527,7 @@ describe('live query presentation and refresh contracts', () => {
       setSignOutActive(false);
       await render();
       expect(leases).toBe(2);
-      expect(live().activeSessions.map(row => row.id)).toEqual(['a1']);
+      expect(live().activeSessions.map((row: { id: string }) => row.id)).toEqual(['a1']);
     }
   );
 });

@@ -328,10 +328,21 @@ describe('SEP-2322 MRTR + Form Elicitation for OTP-protected calls', () => {
     );
     const listedTools = (
       (await listRes.json()) as {
-        result: { tools: Array<{ name: string; outputSchema?: unknown }> };
+        result: {
+          tools: Array<{
+            name: string;
+            outputSchema?: unknown;
+            inputSchema: { properties: Record<string, Record<string, unknown>> };
+          }>;
+        };
       }
     ).result.tools;
     expect(listedTools.find(t => t.name === 'call_protected')?.outputSchema).toBeUndefined();
+    expect(
+      listedTools.find(t => t.name === 'call_protected')?.inputSchema.properties['path']?.[
+        'x-mcp-header'
+      ]
+    ).toBe('Path');
 
     // Non-elicitation client gets normal CallToolResult with structuredContent
     const fallbackRes = await handler(modernCallProtected({}, {}), ADMIN_AUTH);

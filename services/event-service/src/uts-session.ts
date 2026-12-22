@@ -2,6 +2,7 @@ import { EVENT_SERVICE_AUDIENCE } from '@kilocode/worker-utils/internal-service-
 import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
   createUtsUserGate,
+  EVENT_SERVICE_SUBSCRIBE_SCOPE,
   stsFeedAuthFromEnv,
   type StsFeedEnv,
   type UserBearerEnv,
@@ -54,7 +55,7 @@ export const eventServiceUserGate = createUtsUserGate({
   audience: EVENT_SERVICE_AUDIENCE,
   routes: {
     connectTicket: {
-      scope: 'event-service:events.subscribe',
+      scope: EVENT_SERVICE_SUBSCRIBE_SCOPE,
       requiresSession: true,
       org: 'forbidden',
     },

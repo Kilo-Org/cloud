@@ -174,6 +174,8 @@ import {
 import {
   SignerKeysAnswerSchema,
   SignerKeysReadSchema,
+  UTS_KEY_SET_COPY_MS,
+  UTS_KEY_SET_SHARD_DEADLINE_MS,
   UTS_SIGNER_KEYS_ENTRYPOINT,
   UTS_SIGNER_KEYS_HOLD_MS,
   type FeedKeysEntry,
@@ -641,6 +643,8 @@ describe('SignerKeysAnswerSchema', () => {
   it('names the signer-keys entrypoint, holds keys 24 hours, and reads its wire results', () => {
     expect(UTS_SIGNER_KEYS_ENTRYPOINT).toBe('SignerKeys');
     expect(UTS_SIGNER_KEYS_HOLD_MS).toBe(24 * 60 * 60 * 1000);
+    expect(UTS_KEY_SET_COPY_MS).toBe(5 * 1000);
+    expect(UTS_KEY_SET_SHARD_DEADLINE_MS).toBe(8 * 1000);
     const answer = { signers: signers(), feeds: feeds() };
     expect(SignerKeysReadSchema.parse({ status: 'answered', answer })).toEqual({
       status: 'answered',

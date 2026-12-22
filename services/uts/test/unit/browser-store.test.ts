@@ -584,6 +584,9 @@ describe('mintBrowserToken staff step-up purpose binding', () => {
     await expect(
       mintWithPurpose('uts:keys.revoke-kid', 'staff:uts:keys.revoke-kid')
     ).resolves.toMatchObject({ outcome: 'issued' });
+    await expect(
+      mintWithPurpose('internal-read-proxy:staff.manage', 'staff:internal-read-proxy:staff.manage')
+    ).resolves.toMatchObject({ outcome: 'issued' });
   });
 
   it("refuses a legacy unbound staff proof, a generic proof, and another scope's proof", async () => {
@@ -596,6 +599,16 @@ describe('mintBrowserToken staff step-up purpose binding', () => {
     await expect(
       mintWithPurpose('uts:keys.revoke-kid', 'staff:sts:secret-crud.manage')
     ).resolves.toEqual({ outcome: 'step_up_required' });
+    for (const purpose of [
+      'staff',
+      null,
+      'staff:sts:secret-crud.manage',
+      'staff:uts:keys.revoke-kid',
+    ] as const) {
+      await expect(mintWithPurpose('internal-read-proxy:staff.manage', purpose)).resolves.toEqual({
+        outcome: 'step_up_required',
+      });
+    }
   });
 
   it('fails closed for an unmapped step-up scope with a fresh passkey and null handle purpose', async () => {

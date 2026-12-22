@@ -54,6 +54,7 @@ import {
   KiloPassAuditLogAction,
   KiloPassAuditLogResult,
   KiloPassCadence,
+  KiloPassIssuanceItemKind,
   KiloPassIssuanceSource,
   KiloPassPaymentProvider,
   KiloPassWelcomePromoEligibilityReason,

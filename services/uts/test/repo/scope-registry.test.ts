@@ -21,6 +21,7 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   OrgRoleSchema,
   PAGES_DEV_TOOLS_USE_SCOPE,
+  PAGES_TOOLS_USE_SCOPE,
   SANDBOX_V1_SCOPES,
   KILO_WEB_CALLBACK_PATH,
   UTS_ACCOUNT_AUDIENCE,
@@ -816,24 +817,28 @@ describe('the UTS scope registry', () => {
     ).toBeNull();
   });
 
-  it('lists the pages-dev tool scope for the web app only, 5 minutes, with a session', () => {
-    expect(utsScopeEntry(PAGES_DEV_TOOLS_USE_SCOPE)).toEqual({
-      audience: 'pages-dev',
-      maxLifetimeSeconds: 300,
-      allowedClients: ['kilo-web'],
-      subjects: { kind: 'any_user' },
-      thirdPartySafe: false,
-      stepUp: false,
-      patEligible: false,
-      privileged: false,
-      requiresSession: true,
-      requiresOrgClaim: false,
-      delegable: false,
-      issuance: 'grant',
-      delegatesTo: [],
-      consentText: null,
-    });
-    expect(utsScopeEntry('pages:tools.use')).toBeNull();
+  it('lists the pages and pages-dev tool scopes for the web app only, 5 minutes, with a session', () => {
+    for (const [scope, audience] of [
+      [PAGES_TOOLS_USE_SCOPE, 'pages'],
+      [PAGES_DEV_TOOLS_USE_SCOPE, 'pages-dev'],
+    ] as const) {
+      expect(utsScopeEntry(scope)).toEqual({
+        audience,
+        maxLifetimeSeconds: 300,
+        allowedClients: ['kilo-web'],
+        subjects: { kind: 'any_user' },
+        thirdPartySafe: false,
+        stepUp: false,
+        patEligible: false,
+        privileged: false,
+        requiresSession: true,
+        requiresOrgClaim: false,
+        delegable: false,
+        issuance: 'grant',
+        delegatesTo: [],
+        consentText: null,
+      });
+    }
   });
 
   it('gives a consent line exactly to the scopes a third-party client can ask for', () => {
